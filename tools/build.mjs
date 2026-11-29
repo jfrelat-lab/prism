@@ -513,6 +513,25 @@ if (target.host === 'sdl') {
   };
   // pushKey is the shim's own door, returned by installSDL2 and reached through the env.
   if (env.sdl2?.pushKey) sdlKey = (code, down) => env.sdl2.pushKey(code & 0xff, !!down);
+  /*
+   * An OPENGL program on SDL 2 never presents a renderer: its frame ends at SDL_GL_SwapWindow (src/env/sdl2gl.js
+   * onSwap). Counting only SDL_RenderPresent left --frames unreachable for Dear ImGui's example, which then ran on
+   * for ever. --png writes the GL framebuffer at the last frame.
+   */
+  if (env.sdl2gl) {
+    env.sdl2gl.onSwap = (gl) => {
+      frames++;
+      tapKeys();
+      if (!frameCap || frames < frameCap) return;
+      if (pngPath) {
+        const W = gl.state.width, H = gl.state.height, px = gl.readPixels(), bgrx = new Uint8Array(W * H * 4);
+        for (let i = 0; i < W * H; i++) { bgrx[4 * i] = px[4 * i + 2]; bgrx[4 * i + 1] = px[4 * i + 1]; bgrx[4 * i + 2] = px[4 * i]; }
+        writeRgbPng(pngPath, { bytes: bgrx, width: W, height: H });
+        console.log(`  frame ${frames} -> ${pngPath}`);
+      }
+      throw new Error('__frames_done');
+    };
+  }
 }
 if ((frameCap || pngPath) && dibBase && program.F.BitBlt) {
   const inner = program.F.BitBlt;

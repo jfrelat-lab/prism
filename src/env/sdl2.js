@@ -257,6 +257,32 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (hp) dv().setInt32(hp, state.winH | 0, true);
     },
     SDL_GetWindowDisplayIndex: () => 0,
+    SDL_GetWindowPosition: (_w, xp, yp) => { if (xp) dv().setInt32(xp, 0, true); if (yp) dv().setInt32(yp, 0, true); },
+    // The page is no driver SDL knows: Dear ImGui then reads the mouse from events, as the page gives it.
+    SDL_GetCurrentVideoDriver: () => intern('prism'),
+    // The page does not say how dense its pixels are: an error, as SDL answers a driver that cannot.
+    SDL_GetDisplayDPI: () => { state.error = intern('That operation is not supported'); return -1; },
+    SDL_GetWindowWMInfo: () => { state.error = intern("Video driver doesn't support window manager information"); return 0; },
+    SDL_Vulkan_GetDrawableSize: (w, wp, hp) => api.SDL_GetWindowSize(w, wp, hp),
+    // The cursor: one object per system cursor, the one set kept (the page draws its own pointer).
+    SDL_CreateSystemCursor: (id) => { state.cursors ??= new Map(); if (!state.cursors.has(id)) state.cursors.set(id, M.rt.malloc(4)); return state.cursors.get(id); },
+    SDL_SetCursor: (c) => { if (c) state.cursor = c; },
+    SDL_FreeCursor: () => 0,
+    // No pointer beyond the window: the global state is the window's, and capture is not available.
+    SDL_GetGlobalMouseState: (xp, yp) => api.SDL_GetMouseState(xp, yp),
+    SDL_CaptureMouse: () => { state.error = intern('That operation is not supported'); return -1; },
+    SDL_GetKeyboardFocus: () => state.window || NULLPTR,
+    SDL_GetMouseFocus: () => state.window || NULLPTR,
+    // The clipboard is the program's own (a copy, as SDL_GetClipboardText gives one, freed with SDL_free).
+    SDL_SetClipboardText: (p) => { state.clipboard = p ? cstr(p) : ''; return 0; },
+    SDL_GetClipboardText: () => {
+      const s = new TextEncoder().encode(state.clipboard ?? '');
+      const p = M.rt.malloc(s.length + 1);
+      M.mod.u8.set(s, p); M.mod.u8[p + s.length] = 0;
+      return p;
+    },
+    SDL_HasClipboardText: () => (state.clipboard ? 1 : 0),
+    SDL_OpenURL: () => { state.error = intern('That operation is not supported'); return -1; },
     SDL_GetNumVideoDisplays: () => 1,
     /** One display, the size of the window the program asked for. */
     SDL_GetDisplayBounds: (_i, rect) => {
@@ -495,6 +521,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_GameControllerClose: () => 0,
     SDL_GameControllerFromInstanceID: () => NULLPTR,
     SDL_GameControllerRumble: () => -1,
+    SDL_GameControllerGetAxis: () => 0,
+    SDL_GameControllerGetButton: () => 0,
     SDL_GameControllerAddMapping: () => 0,
     SDL_GameControllerAddMappingsFromRW: (rw, freerw) => { if (rw && freerw) closeStream(rw); return rw ? 0 : -1; },
     SDL_HapticOpen: () => NULLPTR,
@@ -829,6 +857,12 @@ export function sdl2Builtins(T) {
     SDL_GetKeyboardState: f(P, P), SDL_SetTextInputRect: f(V, P),
     SDL_JoystickRumble: f(I, P, T.USHORT, T.USHORT, U),
     SDL_IsGameController: f(I, I), SDL_GameControllerOpen: f(P, I), SDL_GameControllerClose: f(V, P),
+    SDL_GameControllerGetAxis: f(T.SHORT, P, I), SDL_GameControllerGetButton: f(T.UCHAR, P, I),
+    SDL_GetWindowPosition: f(V, P, P, P), SDL_GetCurrentVideoDriver: f(P), SDL_GetDisplayDPI: f(I, I, P, P, P),
+    SDL_GetWindowWMInfo: f(I, P, P), SDL_Vulkan_GetDrawableSize: f(V, P, P, P),
+    SDL_CreateSystemCursor: f(P, I), SDL_SetCursor: f(V, P), SDL_FreeCursor: f(V, P),
+    SDL_GetGlobalMouseState: f(U, P, P), SDL_CaptureMouse: f(I, I), SDL_GetKeyboardFocus: f(P), SDL_GetMouseFocus: f(P),
+    SDL_SetClipboardText: f(I, P), SDL_GetClipboardText: f(P), SDL_HasClipboardText: f(I), SDL_OpenURL: f(I, P),
     SDL_GameControllerFromInstanceID: f(P, I), SDL_GameControllerRumble: f(I, P, T.USHORT, T.USHORT, U),
     SDL_GameControllerAddMapping: f(I, P), SDL_GameControllerAddMappingsFromRW: f(I, P, I),
     SDL_HapticOpen: f(P, I), SDL_HapticRumbleInit: f(I, P), SDL_HapticRumblePlay: f(I, P, T.FLOAT, U),

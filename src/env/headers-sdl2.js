@@ -106,9 +106,11 @@ typedef enum {
     SDL_SCANCODE_KP_1 = 89, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3, SDL_SCANCODE_KP_4,
     SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_6, SDL_SCANCODE_KP_7, SDL_SCANCODE_KP_8,
     SDL_SCANCODE_KP_9, SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_PERIOD,
+    SDL_SCANCODE_NONUSBACKSLASH = 100,
     SDL_SCANCODE_APPLICATION = 101,
     SDL_SCANCODE_MUTE = 127, SDL_SCANCODE_VOLUMEUP, SDL_SCANCODE_VOLUMEDOWN,
     SDL_SCANCODE_CLEAR = 156,
+    SDL_SCANCODE_RETURN2 = 158,
     SDL_SCANCODE_LCTRL = 224, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LALT, SDL_SCANCODE_LGUI,
     SDL_SCANCODE_RCTRL, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RALT, SDL_SCANCODE_RGUI,
     SDL_SCANCODE_AUDIOMUTE = 262,
@@ -212,6 +214,54 @@ const SDL_KEYCODE = `
 #define KMOD_SHIFT (KMOD_LSHIFT | KMOD_RSHIFT)
 #define KMOD_ALT   (KMOD_LALT | KMOD_RALT)
 #define KMOD_GUI   (KMOD_LGUI | KMOD_RGUI)
+/* The rest of SDL_keycode.h that Dear ImGui's SDL2 backend maps (SDL 2.26.5's values). */
+#define SDLK_COMMA 44
+#define SDLK_PERIOD 46
+#define SDLK_SEMICOLON 59
+#define SDLK_CAPSLOCK 1073741881
+#define SDLK_PRINTSCREEN 1073741894
+#define SDLK_SCROLLLOCK 1073741895
+#define SDLK_PAUSE 1073741896
+#define SDLK_INSERT 1073741897
+#define SDLK_HOME 1073741898
+#define SDLK_PAGEUP 1073741899
+#define SDLK_END 1073741901
+#define SDLK_PAGEDOWN 1073741902
+#define SDLK_NUMLOCKCLEAR 1073741907
+#define SDLK_KP_DIVIDE 1073741908
+#define SDLK_KP_MULTIPLY 1073741909
+#define SDLK_KP_MINUS 1073741910
+#define SDLK_KP_PLUS 1073741911
+#define SDLK_KP_ENTER 1073741912
+#define SDLK_KP_1 1073741913
+#define SDLK_KP_2 1073741914
+#define SDLK_KP_3 1073741915
+#define SDLK_KP_4 1073741916
+#define SDLK_KP_5 1073741917
+#define SDLK_KP_6 1073741918
+#define SDLK_KP_7 1073741919
+#define SDLK_KP_8 1073741920
+#define SDLK_KP_9 1073741921
+#define SDLK_KP_0 1073741922
+#define SDLK_KP_PERIOD 1073741923
+#define SDLK_APPLICATION 1073741925
+#define SDLK_KP_EQUALS 1073741927
+#define SDLK_F13 1073741928
+#define SDLK_F14 1073741929
+#define SDLK_F15 1073741930
+#define SDLK_F16 1073741931
+#define SDLK_F17 1073741932
+#define SDLK_F18 1073741933
+#define SDLK_F19 1073741934
+#define SDLK_F20 1073741935
+#define SDLK_F21 1073741936
+#define SDLK_F22 1073741937
+#define SDLK_F23 1073741938
+#define SDLK_F24 1073741939
+#define SDLK_AC_BACK 1073742094
+#define SDLK_AC_FORWARD 1073742095
+#define SDLK_LGUI 1073742051
+#define SDLK_RGUI 1073742055
 #endif
 `;
 
@@ -380,6 +430,14 @@ typedef struct SDL_Keysym {
 #define SDL_WINDOWEVENT_RESIZED       5
 #define SDL_WINDOWEVENT_FOCUS_GAINED 12
 #define SDL_WINDOWEVENT_FOCUS_LOST   13
+#define SDL_WINDOWEVENT_SHOWN         1
+#define SDL_WINDOWEVENT_HIDDEN        2
+#define SDL_WINDOWEVENT_MINIMIZED     7
+#define SDL_WINDOWEVENT_MAXIMIZED     8
+#define SDL_WINDOWEVENT_ENTER        10
+#define SDL_WINDOWEVENT_LEAVE        11
+#define SDL_WINDOWEVENT_CLOSE        14
+#define SDL_WINDOWEVENT_TAKE_FOCUS   15
 #define SDL_IGNORE 0
 #define SDL_DISABLE 0
 #define SDL_ENABLE 1
@@ -388,6 +446,9 @@ typedef struct SDL_Keysym {
 #define SDL_BUTTON_MIDDLE 2
 #define SDL_BUTTON_RIGHT  3
 #define SDL_BUTTON_X1     4
+#define SDL_BUTTON_X2     5
+/* The mouse ID touch events carry (SDL_touch.h): ((Uint32)-1). */
+#define SDL_TOUCH_MOUSEID ((Uint32)-1)
 #define SDL_BUTTON_LMASK  SDL_BUTTON(SDL_BUTTON_LEFT)
 #define SDL_BUTTON_MMASK  SDL_BUTTON(SDL_BUTTON_MIDDLE)
 #define SDL_BUTTON_RMASK  SDL_BUTTON(SDL_BUTTON_RIGHT)
@@ -460,6 +521,38 @@ typedef struct SDL_Texture SDL_Texture;
 #define SDL_WINDOW_OPENGL 0x00000002
 #define SDL_WINDOW_SHOWN 0x00000004
 #define SDL_WINDOW_BORDERLESS 0x00000010
+/* SDL_video.h makes the flags an enum, SDL_WindowFlags; here they are the macros above, and the type is
+   the 32-bit integer that enum is laid out as (Dear ImGui casts to it: (SDL_WindowFlags)(SDL_WINDOW_OPENGL | ...)). */
+typedef Uint32 SDL_WindowFlags;
+#define SDL_WINDOW_MINIMIZED 0x00000040
+#define SDL_WINDOW_MAXIMIZED 0x00000080
+#define SDL_WINDOW_INPUT_FOCUS 0x00000200
+#define SDL_WINDOW_MOUSE_FOCUS 0x00000400
+#define SDL_WINDOW_VULKAN 0x10000000
+#define SDL_WINDOW_METAL 0x20000000
+void SDL_GetWindowPosition(SDL_Window *window, int *x, int *y);
+/* The video driver's name: "prism", the page -- which is not one SDL's own list knows. */
+const char *SDL_GetCurrentVideoDriver(void);
+int SDL_GetDisplayDPI(int displayIndex, float *ddpi, float *hdpi, float *vdpi);
+/* SDL_mouse.h: the cursor, global state and capture; SDL_clipboard.h; SDL_misc.h. */
+typedef struct SDL_Cursor SDL_Cursor;
+typedef enum {
+    SDL_SYSTEM_CURSOR_ARROW, SDL_SYSTEM_CURSOR_IBEAM, SDL_SYSTEM_CURSOR_WAIT, SDL_SYSTEM_CURSOR_CROSSHAIR,
+    SDL_SYSTEM_CURSOR_WAITARROW, SDL_SYSTEM_CURSOR_SIZENWSE, SDL_SYSTEM_CURSOR_SIZENESW, SDL_SYSTEM_CURSOR_SIZEWE,
+    SDL_SYSTEM_CURSOR_SIZENS, SDL_SYSTEM_CURSOR_SIZEALL, SDL_SYSTEM_CURSOR_NO, SDL_SYSTEM_CURSOR_HAND,
+    SDL_NUM_SYSTEM_CURSORS
+} SDL_SystemCursor;
+SDL_Cursor *SDL_CreateSystemCursor(SDL_SystemCursor id);
+void SDL_SetCursor(SDL_Cursor *cursor);
+void SDL_FreeCursor(SDL_Cursor *cursor);
+Uint32 SDL_GetGlobalMouseState(int *x, int *y);
+int SDL_CaptureMouse(SDL_bool enabled);
+SDL_Window *SDL_GetKeyboardFocus(void);
+SDL_Window *SDL_GetMouseFocus(void);
+int SDL_SetClipboardText(const char *text);
+char *SDL_GetClipboardText(void);
+SDL_bool SDL_HasClipboardText(void);
+int SDL_OpenURL(const char *url);
 #define SDL_WINDOWPOS_CENTERED_DISPLAY(X) (0x2FFF0000u | (X))
 #define SDL_WINDOWPOS_UNDEFINED_DISPLAY(X) (0x1FFF0000u | (X))
 typedef void *SDL_GLContext;
@@ -702,6 +795,8 @@ SDL_RWops *SDL_RWFromFile(const char *file, const char *mode);
 SDL_Haptic *SDL_HapticOpen(int device_index);
 int SDL_HapticRumbleInit(SDL_Haptic *haptic);
 int SDL_HapticRumblePlay(SDL_Haptic *haptic, float strength, Uint32 length);
+Sint16 SDL_GameControllerGetAxis(SDL_GameController *gamecontroller, SDL_GameControllerAxis axis);
+Uint8 SDL_GameControllerGetButton(SDL_GameController *gamecontroller, SDL_GameControllerButton button);
 #endif
 `;
 
@@ -752,6 +847,8 @@ const SDL_MAIN = `
 #define SDL_HINT_RENDER_VSYNC "SDL_RENDER_VSYNC"
 #define SDL_HINT_IME_SHOW_UI "SDL_IME_SHOW_UI"
 #define SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE "SDL_MOUSE_RELATIVE_SYSTEM_SCALE"
+#define SDL_HINT_MOUSE_AUTO_CAPTURE "SDL_MOUSE_AUTO_CAPTURE"
+#define SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH "SDL_MOUSE_FOCUS_CLICKTHROUGH"
 /* The compiled-against version. OpenTyrian tests it with SDL_VERSION_ATLEAST. */
 #define SDL_MAJOR_VERSION 2
 #define SDL_MINOR_VERSION 0
@@ -831,4 +928,17 @@ export const SDL2_HEADERS = {
   'SDL_audio.h': SDL_AUDIO,
   'SDL_joystick.h': SDL_JOYSTICK,
   'SDL_log.h': SDL_LOG,
+  // What these declare is in SDL_video.h here; the names are SDL's, for the programs that include them.
+  // SDL 2's SDL_opengl.h brings gl.h and glext.h -- not glu.h, which SDL 1.2's did.
+  'SDL_opengl.h': '#include <GL/gl.h>\n#ifndef NO_SDL_GLEXT\n#include <GL/glext.h>\n#endif\n',
+  'SDL2/SDL_opengl.h': '#include <GL/gl.h>\n#ifndef NO_SDL_GLEXT\n#include <GL/glext.h>\n#endif\n',
+  'SDL_mouse.h': '#include <SDL.h>\n',
+  'SDL_clipboard.h': '#include <SDL.h>\n',
+  /*
+   * The window-manager info (SDL_syswm.h) and Vulkan surfaces (SDL_vulkan.h): the page is neither a
+   * window manager nor a Vulkan device. The functions exist so a program that names them links;
+   * each answers as SDL does when the subsystem is absent (SDL_FALSE, an error) -- src/env/sdl2.js.
+   */
+  'SDL_syswm.h': '#include <SDL.h>\n#ifndef _PRISM_SDL_SYSWM_H\n#define _PRISM_SDL_SYSWM_H\ntypedef enum { SDL_SYSWM_UNKNOWN } SDL_SYSWM_TYPE;\ntypedef struct SDL_SysWMinfo { SDL_version version; SDL_SYSWM_TYPE subsystem; union { Uint8 dummy[64]; } info; } SDL_SysWMinfo;\nSDL_bool SDL_GetWindowWMInfo(SDL_Window *window, SDL_SysWMinfo *info);\n#endif\n',
+  'SDL_vulkan.h': '#include <SDL.h>\n#ifndef _PRISM_SDL_VULKAN_H\n#define _PRISM_SDL_VULKAN_H\nvoid SDL_Vulkan_GetDrawableSize(SDL_Window *window, int *w, int *h);\n#endif\n',
 };

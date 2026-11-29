@@ -63,12 +63,14 @@ const OP_CODE = { '+': 'pl', '-': 'mi', '*': 'ml', '/': 'dv', '%': 'rm', '^': 'e
   new: 'nw', delete: 'dl', 'new[]': 'na', 'delete[]': 'da' };
 
 /** Lower a parsed C++ unit to C text. `tag` names the unit, for its static-initialiser function. */
-export function lowerCxx(unit, { tag = 'unit', builtins = null, msvc = false, gcc2 = false } = {}) {
+export function lowerCxx(unit, { tag = 'unit', builtins = null, msvc = false, gcc2 = false, std11 = false } = {}) {
   const sema = new Sema(tag);
   sema.builtins = builtins;
   // What Visual C++ 7.1 accepts that g++ refuses (src/cxx/index.js, MSVC rules).
   sema.msvc = msvc;
   sema.gcc2 = gcc2;
+  // The C++11 subset (src/cxx/parse.js): what changes meaning, not only syntax, under it.
+  sema.std11 = std11;
   return sema.run(unit);
 }
 
@@ -133,6 +135,7 @@ export class Sema {
         }
         return it.template ? this.declareTemplate(it, env) : this.declareClass(it, env);
       case 'enum': return this.declareEnum(it, env);
+      case 'static_assert': { const c = this.staticAssert(it, env); if (c) this.out.vars.push(c); return null; }
       case 'fwdclass': {
         // `template <typename T> struct Hash;`: a class template whose specialisations come first.
         if (it.template) { if (env.scope.get(it.name)?.k !== 'template') this.declareTemplate(it, env); return null; }
@@ -520,11 +523,24 @@ export class Sema {
 
   // ---------------------------------------------------------------- enums
   declareEnum(it, env) {
-    const cname = this.scopedName(it.name ?? `__enum${++this.anon}`, env);
-    const en = { k: 'enuminfo', name: it.name, cname, unsigned: true, values: new Map() };
+    /*
+     * C++11: `enum E : int;` declares E opaque -- complete, of its underlying type, with no
+     * enumerators yet -- and `enum E : int { ... }` later defines that same type (7.2/3).
+     */
+    const prior = it.name && it.base ? env.scope.get(it.name) : null;
+    const reuse = prior?.k === 'type' && prior.type.k === 'enum' && prior.type.en.opaque ? prior.type.en : null;
+    const cname = reuse?.cname ?? this.scopedName(it.name ?? `__enum${++this.anon}`, env);
+    const en = reuse ?? { k: 'enuminfo', name: it.name, cname, unsigned: true, values: new Map() };
+    if (it.base && !en.base) {
+      const bt = T.uncst(this.declType(it.base.specs, it.base.derivs, env, it));
+      if (!T.isInteger(bt) || bt.k === 'enum') this.fail(`an enumeration's underlying type must be an integer type, not ${T.show(bt)}`, it);
+      en.base = bt;
+    }
     it.info = en;
     const type = { k: 'enum', en };
     if (it.name) env.scope.set(it.name, { k: 'type', type });
+    if (!it.values) { en.opaque = true; return en; }
+    en.opaque = false;
     let next = 0;
     for (const v of it.values) {
       if (v.e) {
@@ -550,6 +566,20 @@ export class Sema {
       next = typeof next === 'number' ? next + 1 : { text: `(${next.text} + 1)` };
     }
     return en;
+  }
+  /**
+   * C++11 static_assert: decided here when this front end can fold the condition; otherwise --
+   * `offsetof(ImDrawCmd, TexRef) == sizeof(ImVec4)`, whose answer is the C compiler's layout -- a C
+   * declaration that the C compiler refuses when the condition is false (an array of size -1).
+   */
+  staticAssert(n, env) {
+    const v = this.constInt(n.e, env);
+    if (v === 0) this.fail(`static assertion failed${n.msg && n.msg !== '""' ? `: ${n.msg}` : ''}`, n);
+    if (v !== null) return '';
+    const cx = { env, fn: null, pending: [], constOnly: true, node: n };
+    const e = this.expr(n.e, cx);
+    // Whether it is a constant at all is the C compiler's to say: an array size must be one.
+    return `typedef char __prism_static_assert_${++this.anon}[(${e.c}) ? 1 : -1];`;
   }
   scopedName(name, env) {
     if (env.cls) return `${env.cls.cname}_${name}`;
@@ -618,6 +648,7 @@ export class Sema {
       // `struct Resource;` inside a class: a nested class named now, defined later (kyra's FilenameTable).
       if (m.k === 'fwdclass') { if (!cls.scope.get(m.name)) cls.scope.set(m.name, { k: 'type', type: { k: 'class', cls: this.newClass(m.name, m.key, m, cenv) } }); continue; }
       if (m.k === 'enum') { this.declareEnum(m, cenv); continue; }
+      if (m.k === 'static_assert') { const c = this.staticAssert(m, cenv); if (c) this.out.vars.push(c); continue; }
       if (m.k === 'typedef') { cls.scope.set(this.lastName(m.decl.name), { k: 'type', type: this.declType(m.specs, m.decl.derivs, cenv, m) }); continue; }
       if (m.k === 'func') { this.memberFunction(m, cls, cenv, m); continue; }
       if (m.k === 'decl') {
@@ -914,7 +945,9 @@ export class Sema {
     // Two templates are the same one only if their parameters are written alike, template parameters
     // counted by position: func.h's two mem_fun differ by a `const` on the member function alone.
     const pos = new Map(it.template.map((p, i) => [p.name, `#${i}`]));
-    const sig = JSON.stringify([it.template.length, fd.params.map((p) => [p.specs.type, p.specs.cv, p.decl.derivs]), fd.cv],
+    // A parameter's own top-level const is no part of the signature (8.3.5/3): imgui_internal.h declares
+    // DragBehaviorT(..., T v_min, ...) and imgui_widgets.cpp defines it with const TYPE v_min.
+    const sig = JSON.stringify([it.template.length, fd.params.map((p) => [p.specs.type, p.decl.derivs.length ? p.specs.cv : {}, p.decl.derivs]), fd.cv],
       (k, v) => (k === 'loc' ? undefined : k === 'name' && pos.has(v) ? pos.get(v) : v));
     let ft = list.find((t) => t.sig === sig);
     if (!ft) { ft = { name, params: it.template, nparams: fd.params.length, sig, ast: it, env, instances: new Map() }; list.push(ft); }
@@ -1237,7 +1270,10 @@ export class Sema {
       const owner = this.qualified({ parts: q.slice(0, -1).map((p) => ({ name: p.name })), global: it.decl.name.global }, env, it);
       if (owner?.k === 'namespace') {
         const nenv = { scope: owner.ns.scope, cls: null, bind: env.bind };
-        return this.functionDefinition({ ...it, decl: { ...it.decl, name: { parts: [q[q.length - 1]], global: false } } }, nenv);
+        const local = { ...it, decl: { ...it.decl, name: { parts: [q[q.length - 1]], global: false } } };
+        // A function template of the namespace, defined from outside it: `template<typename T> bool ImGui::CheckboxFlagsT(...)`.
+        if (it.template?.length) return this.declareFunctionTemplate(local, nenv);
+        return this.functionDefinition(local, nenv);
       }
       const tmpl = owner?.k === 'template' ? owner.tmpl : null;
       if (it.template && tmpl) { tmpl.outOfLine.push(it); for (const cls of this.instances.values()) if (cls.template === tmpl && cls.complete && !cls.specialised) this.outOfLine(it, cls); return null; }

@@ -1,0 +1,24 @@
+{
+  "name": "imgui",
+  "title": "Dear ImGui 1.93.1 (Omar Cornut; C++: its demo window on SDL 2 and OpenGL 2, examples/example_sdl2_opengl2)",
+  "dir": "corpus/imgui-1.93.1",
+  "fetch": "curl -sL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.93.1 | tar -xz -C corpus (sha256 of the archive: ab054563...dfe2af)",
+  "_build": "examples/example_sdl2_opengl2/Makefile, as its Linux branch builds it: main.cpp, the five library units and the SDL2 and OpenGL2 backends, -std=c++11 -I../.. -I../../backends, linked with -lGL and sdl2-config's libraries. Nothing generated.",
+  "units": {
+    "list": [
+      "examples/example_sdl2_opengl2/main.cpp",
+      "imgui.cpp",
+      "imgui_demo.cpp",
+      "imgui_draw.cpp",
+      "imgui_tables.cpp",
+      "imgui_widgets.cpp",
+      "backends/imgui_impl_sdl2.cpp",
+      "backends/imgui_impl_opengl2.cpp"
+    ]
+  },
+  "include": [".", "backends"],
+  "defines": { "__linux__": "1" },
+  "compile": { "cxx": { "std": "c++11" }, "memory": 128, "collect": true },
+  "host": "sdl2",
+  "env": ["stdio", "environ", "sdl2", "gl", "sdl2gl"]
+}

@@ -318,6 +318,8 @@ export const stmtMethods = {
       case 'label': return `${n.name}: ${n.s.k === 'decl' ? ';\n' : ''}${this.stmt(n.s, cx)}`;
       case 'return': return this.returnStmt(n, cx);
       case 'using': this.using(n.item, cx.env.scope, cx.env); return '';
+      case 'static_assert': return this.staticAssert(n, cx.env);
+      case 'rangefor': return this.rangeFor(n, cx);
       default: this.fail(`statement ${n.k}`, n);
     }
   },
@@ -388,6 +390,12 @@ export const stmtMethods = {
 
   returnStmt(n, cx) {
     const f = cx.fn.f;
+    // A lambda's return type, from its first return with a value (sema-expr.js lambda).
+    if (f.deduceRet && n.e) {
+      const x = this.decay(this.expr(n.e, { ...cx, pending: [] }));
+      f.type = { ...f.type, ret: T.uncst(x.t) };
+      f.deduceRet = false;
+    }
     const ret = f.type.ret;
     // A constructor or destructor returns through its end, where the members are still to be handled.
     if (f.isCtor || f.isDtor) { cx.fn.usesEnd = true; return [...this.unwindKeepingFn(cx), 'goto __end;'].join('\n'); }
@@ -439,6 +447,54 @@ export const stmtMethods = {
   },
 
   // ---------------------------------------------------------------- local declarations
+  /**
+   * C++11's range-based for (6.5.4), lowered as the standard spells it out:
+   *
+   *   { auto &&__range = range; auto __begin = begin-expr, __end = end-expr;
+   *     for (; __begin != __end; ++__begin) { decl = *__begin; body } }
+   *
+   * begin-expr is the array itself (and __end is past its last element) or the class's own begin()
+   * and end() -- Dear ImGui's ImVector and ImSpan, whose iterators are plain pointers. An iterator
+   * that is a class, and a range that is a temporary needing destruction, are refused by name.
+   */
+  rangeFor(n, cx) {
+    const k = ++this.anon;
+    const scope = new Scope(cx.env.scope);
+    const inner = { ...cx, env: { ...cx.env, scope } };
+    const cl = { vars: [], kind: 'block' };
+    cx.fn.cleanups.push(cl);
+    try {
+      const loc = n.loc;
+      const id = (name) => ({ k: 'id', name: { parts: [{ name }], global: false }, loc });
+      const R = `__range${k}`, B = `__begin${k}`, E = `__end${k}`;
+      const { e: r, after } = this.full(n.range, inner);
+      if (after.length) this.fail('a range-based for over a temporary that needs destroying', n);
+      const lines = [];
+      let bt;
+      if (r.t.k === 'array') {
+        if (r.t.n == null) this.fail('a range-based for over an array of unknown size', n);
+        bt = T.ptr(r.t.of);
+        lines.push(`${this.ct(bt, B)} = ${r.c};`, `${this.ct(bt, E)} = ${B} + ${r.t.n};`);
+      } else if (r.t.k === 'class') {
+        if (!r.lv && !r.addr) this.fail('a range-based for over a class temporary', n);
+        const rp = T.ptr(r.t);
+        lines.push(`${this.ct(rp, R)} = ${this.addrOf(r, inner)};`);
+        scope.set(R, { k: 'var', name: R, type: rp, cname: R, local: true });
+        const call = (m) => ({ k: 'call', fn: { k: 'member', obj: { k: 'unary', op: '*', e: id(R), loc }, arrow: false, name: { parts: [{ name: m }], global: false }, loc }, args: [], loc });
+        for (const [v, m] of [[B, 'begin'], [E, 'end']]) {
+          const { e, after: a } = this.full(call(m), inner);
+          if (a.length || e.t.k === 'class') this.fail(`a range-based for whose ${m}() returns a class (${T.show(e.t)}): only pointer iterators are supported`, n);
+          bt = T.uncst(e.t);
+          lines.push(`${this.ct(bt, v)} = ${e.c};`);
+        }
+      } else this.fail(`a range-based for over ${T.show(r.t)}`, n);
+      for (const v of [B, E]) scope.set(v, { k: 'var', name: v, type: bt, cname: v, local: true });
+      const decl = { k: 'decl', items: [{ k: 'decl', specs: n.specs, decl: n.decl, init: { k: 'unary', op: '*', e: id(B), loc }, loc }], loc };
+      const b = this.body({ k: 'block', stmts: [decl, n.body], loc }, inner, 'loop');
+      return `{\n${indent([...lines, `for (; ${B} != ${E}; ++${B}) ${b}`, ...this.destroy(cl.vars, cx)].filter(Boolean).join('\n'))}\n}`;
+    } finally { cx.fn.cleanups.pop(); }
+  },
+
   localItem(it, cx) {
     switch (it.k) {
       case 'class': this.declareClass(it, cx.env); return '';
@@ -481,6 +537,9 @@ export const stmtMethods = {
       return done(`${this.ct(T.ptr(type.to), name)} = ${c};`);
     }
     const cls = type.k === 'class' ? this.complete(type.cls, it) : null;
+    // C++11 list-initialisation of a class with constructors (8.5.4/3): `ImFontAtlasRect r = {};` is its default
+    // constructor, `T x{a, b}` and `T x = {a, b}` the constructor a and b choose.
+    if (cls && cls.ctors.length && it.init?.k === 'braces' && !it.init.items.some((x) => x.k === 'braces')) it = { ...it, init: null, ctorArgs: it.init.items };
     if (cls) {
       const decl = `${st}${this.ct(T.uncst(type), name)}`;
       const d = this.dtorOf(cls);
@@ -569,16 +628,46 @@ export const stmtMethods = {
       this.use(ctor);
       return done(`${decl}\n{ int __i; for (__i = 0; __i < ${flat.n}; __i++) ${ctor.cname}(${[`&${flat.at}[__i]`, ...this.defaultArgs(ctor, 0, cx)].join(', ')}); }`);
     }
-    const decl = `${st}${this.ct(type, name)}`;
+    /*
+     * A function's static object lives at file scope under a name of its own (as staticLocal keeps one
+     * of class type): a class defined in the function may name it from a member function, which is a
+     * C function of its own -- imgui_demo.cpp's MyTreeNode::DisplayNode reads tree_node_flags_base.
+     */
+    // Not when its type is sized by the function's own constants (`static bool bools[columns_count * rows_count]`):
+    // only the C compiler folds those, and only where they are in scope.
+    const localSize = (t) => t.k === 'array' && (typeof t.n !== 'number' || localSize(t.of));
+    // ...nor when its initialiser names a variable of the function that stays in it (ScummVM's kyra
+    // staticres.cpp: `static Button *buttonDataListPtr[] = { &buttonData[1], ... }`, buttonData an array of objects).
+    const namesLocal = (x) => {
+      if (!x || typeof x !== 'object') return false;
+      if (Array.isArray(x)) return x.some(namesLocal);
+      if (x.k === 'id') { const e = this.lookupName(x.name, cx.env)?.ent; return e?.k === 'var' && !!e.local && !String(e.cname).startsWith('__static_'); }
+      return Object.entries(x).some(([k, v]) => k !== 'loc' && v && typeof v === 'object' && namesLocal(v));
+    };
+    const hoist = isStatic && !localSize(type) && !namesLocal(it.init) && !namesLocal(it.ctorArgs);
+    const cname = hoist ? (ent.cname = `__static_${name}_${++this.anon}`) : name;
+    const decl = `${st}${this.ct(type, cname)}`;
+    const out = (text) => { if (!hoist) return done(text); this.out.vars.push(text); return done(''); };
     if (it.ctorArgs) {
       if (it.ctorArgs.length !== 1) this.fail(`'${name}' initialised with ${it.ctorArgs.length} values`, it);
       it = { ...it, init: it.ctorArgs[0] };
     }
-    if (!it.init) return done(`${decl};`);
-    if (it.init.k === 'braces') return done(`${decl} = ${this.bracesInit(it.init, type, cx)};`);
+    if (!it.init) return out(`${decl};`);
+    if (it.init.k === 'braces') {
+      if (!hoist) return done(`${decl} = ${this.bracesInit(it.init, type, cx)};`);
+      // Constant at file scope; what is not constant among the braces assigned the first time control passes.
+      const dynFix = [];
+      const text = this.bracesInit(it.init, type, { env: cx.env, fn: null, pending: [], constOnly: true, node: it, dynFix });
+      this.out.vars.push(`${decl} = ${text};`);
+      if (!dynFix.length) return done('');
+      const g = `__guard_${cname}`;
+      this.out.vars.push(`static int ${g};`);
+      const sets = dynFix.map((dx) => { const { e, after } = this.full(dx.x, cx, (m, c) => ({ c: this.dynSet(`${cname}${dx.path.join('')}`, dx.type, this.expr(m, c), c, m) })); return [e.c, ...after].join(' '); });
+      return done(`if (!${g}) { ${g} = 1; ${sets.join(' ')} }`);
+    }
     if (type.k === 'array') {
       if (it.init.k !== 'str') this.fail('an array initialised by an expression', it);
-      return done(`${decl} = ${it.init.parts.join(' ')};`);
+      return out(`${decl} = ${it.init.parts.join(' ')};`);
     }
     // The name is in scope in its own initialiser (`int x = x;` is legal, if useless).
     if (isStatic) {
@@ -589,11 +678,15 @@ export const stmtMethods = {
       // No constant, whatever the reason: the guarded path says what is wrong, if anything is.
       try { c = this.coerce(this.expr(it.init, probe), T.uncst(type), probe, it, 'initialisation'); } catch { c = null; }
       if (probe.dynamic || c === null || this.readsVariable(it.init, cx.env)) {
-        const g = `__guard_${name}_${++this.anon}`;
+        const g = `__guard_${cname}`;
         cx.env.scope.set(cppName, ent);
         const { e, after } = this.full(it.init, cx, (m, cc) => ({ c: this.coerce(this.expr(m, cc), T.uncst(type), cc, m, 'initialisation'), t: type }));
-        return [`static ${this.ct(T.uncst(type), name)};`, `static int ${g};`, `if (!${g}) { ${g} = 1; ${name} = ${e.c}; ${after.join(' ')} }`].join('\n');
+        const guard = `if (!${g}) { ${g} = 1; ${cname} = ${e.c}; ${after.join(' ')} }`;
+        if (!hoist) return [`static ${this.ct(T.uncst(type), cname)};`, `static int ${g};`, guard].join('\n');
+        this.out.vars.push(`static ${this.ct(T.uncst(type), cname)};`, `static int ${g};`);
+        return guard;
       }
+      if (hoist) return out(`${decl} = ${c};`);
     }
     const { e, after } = this.full(it.init, cx, (m, c) => ({ c: this.coerce(this.expr(m, c), T.uncst(type), c, m, 'initialisation'), t: type }));
     return done([`${decl} = ${e.c};`, ...after].join('\n'));
@@ -631,6 +724,11 @@ export const stmtMethods = {
       }
       case 'bin': return this.readsVariable(x.a, env) || this.readsVariable(x.b, env);
       case 'unary': return x.op !== '&' && this.readsVariable(x.e, env);
+      // A member reached through an object or a pointer reads that object: `draw_list->Flags & ...` (imgui_demo.cpp).
+      case 'member': return x.arrow ? this.readsVariable(x.obj, env) || x.obj.k !== 'this' : this.readsVariable(x.obj, env);
+      case 'index': return this.readsVariable(x.obj, env) || this.readsVariable(x.idx, env);
+      case 'call': return true;
+      case 'cond': return this.readsVariable(x.c, env) || this.readsVariable(x.a, env) || this.readsVariable(x.b, env);
       default: return false;
     }
   },
@@ -678,7 +776,14 @@ export const stmtMethods = {
     const elem = type.of.cls;
     const lines = [];
     items.forEach((x, i) => {
-      if (x.k === 'braces') this.fail(`${elem.name} has constructors: braces cannot initialise it`, node);
+      // C++11: an element's own braces are its constructor's arguments (8.5.4/3) -- Dear ImGui's
+      // `const ImVec2 cp3[3] = { { 0.0f, sz * 0.6f }, ... }`. Before C++11 there was no such thing.
+      if (x.k === 'braces') {
+        if (!this.std11) this.fail(`${elem.name} has constructors: braces cannot initialise it`, node);
+        const { e, after } = this.full(x, cx, (m, c) => ({ c: this.constructAt(`${target}[${i}]`, elem, m.items.map((y) => this.expr(y, c)), c, m) }));
+        lines.push(e.c, ...after);
+        return;
+      }
       // Copy-initialised in place: a pinned element's temporary is built there.
       const { e, after } = this.full(x, cx, (m, c) => ({ c: this.constructAt(`${target}[${i}]`, elem, [this.expr(m, c)], c, m) }));
       lines.push(e.c, ...after);

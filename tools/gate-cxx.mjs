@@ -24,6 +24,8 @@ const VERBOSE = process.argv.includes('--verbose');
 const FILTER = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
 const cases = [];
 const C = (name, src) => cases.push({ name, src });
+// A case in the C++11 subset (src/cxx/parse.js): g++ -std=gnu++11 against compile.cxx.std gnu++11.
+const C11 = (name, src) => cases.push({ name, src, std: 'gnu++11' });
 
 C('class-methods-operators', `
 #include <stdio.h>
@@ -2193,6 +2195,192 @@ struct __attribute__((packed)) C2 { unsigned char a; unsigned int c; };
 int main() { printf("%d %d %d %d %d\\n", (int)sizeof(A), (int)offsetof(A, c), (int)sizeof(B), (int)sizeof(C2), (int)offsetof(C2, c)); return 0; }
 `);
 
+/*
+ * THE C++11 SUBSET, the part Dear ImGui is written in. Each case is a promise of the language that a
+ * wrong lowering prints differently: an overload a nullptr picks, the size an underlying type gives,
+ * a range-for that sees each element once and by reference, a lambda's deduced return type.
+ */
+C11('cxx11-nullptr-overload', `
+#include <stdio.h>
+static const char *f(int) { return "int"; }
+static const char *f(const char *) { return "pointer"; }
+struct S { int *p; S() : p(nullptr) {} };
+int main() {
+  S s; int x = 3; int *q = &x;
+  printf("%s %d %d\\n", f(nullptr), s.p == nullptr, q != nullptr);
+  return 0;
+}
+`);
+C11('cxx11-enum-base-opaque', `
+#include <stdio.h>
+typedef unsigned char U8;
+enum Dir : int;
+enum Small : U8;
+struct Spec { Small dir; U8 other; short s; };
+static int take(Dir d) { return (int)d * 10; }
+enum Dir : int { Dir_None = -1, Dir_Left, Dir_Right, Dir_COUNT };
+enum Small : U8 { Small_A, Small_B = 200 };
+int main() {
+  Spec sp; sp.dir = Small_B; sp.other = 7;
+  printf("%d %d %d %d %d\\n", (int)sizeof(Small), (int)sizeof(Spec), take(Dir_Right), (int)sp.dir, Dir_COUNT);
+  printf("%d\\n", (int)(Small_B + 100));
+  return 0;
+}
+`);
+C11('cxx11-range-for', `
+#include <stdio.h>
+template<typename T> struct Vec {
+  int Size; T Data[8];
+  Vec() : Size(0) {}
+  void push_back(const T &v) { Data[Size++] = v; }
+  T *begin() { return Data; } T *end() { return Data + Size; }
+  const T *begin() const { return Data; } const T *end() const { return Data + Size; }
+};
+struct P { int x, y; };
+static int sum(const Vec<int> &v) { int s = 0; for (int e : v) s += e; return s; }
+int main() {
+  Vec<int> v; for (int i = 1; i <= 5; i++) v.push_back(i * i);
+  for (int &e : v) e += 1;
+  int arr[4] = { 3, 1, 4, 1 }, n = 0;
+  for (int a : arr) { if (a == 1) continue; n += a; }
+  Vec<P> ps; P p = { 1, 2 }; ps.push_back(p); p.x = 5; ps.push_back(p);
+  for (P &q : ps) q.y *= 10;
+  for (const P &q : ps) printf("(%d,%d)", q.x, q.y);
+  printf(" %d %d\\n", sum(v), n);
+  return 0;
+}
+`);
+C11('cxx11-lambda-captureless', `
+#include <stdio.h>
+#include <stdlib.h>
+typedef const char *(*Getter)(void *data, int idx);
+static const char *pick(Getter g, void *d, int i) { return g(d, i); }
+static int apply(int (*f)(int, int), int a, int b) { return f(a, b); }
+int main() {
+  const char *names[] = { "zero", "one", "two" };
+  int v[6] = { 5, 3, 9, 1, 7, 2 };
+  qsort(v, 6, sizeof(int), [](const void *a, const void *b) -> int { return *(const int *)a - *(const int *)b; });
+  for (int i = 0; i < 6; i++) printf("%d ", v[i]);
+  printf("%s %d", pick([](void *d, int i) { return ((const char **)d)[i]; }, names, 2), apply([](int a, int b) { return a * b + 1; }, 6, 7));
+  void (*hello)() = []() { printf(" hi"); };
+  hello();
+  printf("\\n");
+  return 0;
+}
+`);
+C11('cxx11-constexpr-static-assert', `
+#include <stdio.h>
+#include <stddef.h>
+struct V2 { float x, y; constexpr V2() : x(0.0f), y(0.0f) {} constexpr V2(float a, float b) : x(a), y(b) {} };
+struct Cmd { V2 a; int n; };
+static_assert(sizeof(V2) == 8, "V2 is two floats");
+static_assert(offsetof(Cmd, n) == sizeof(V2), "");
+int main() {
+  static_assert(sizeof(int) == 4, "int");
+  V2 v(1.5f, 2.5f), z;
+  printf("%g %g %g\\n", v.x, v.y, z.x);
+  return 0;
+}
+`);
+
+/*
+ * What Dear ImGui found in the C++98 rules themselves, each a case g++ prints one way and a wrong
+ * lowering another.
+ */
+// argument-dependent lookup JOINS ordinary lookup: inside N, log(g, ...) also reaches ::log(Ctx &, ...)
+C('adl-joins-ordinary-lookup', `
+#include <stdio.h>
+struct Ctx { int n; };
+static const char *logv(Ctx &, const char *) { return "global(Ctx&)"; }
+namespace N {
+  const char *logv(const char *) { return "N(const char*)"; }
+  const char *run(Ctx &g) { return logv(g, "x"); }
+  const char *run2() { return logv("y"); }
+}
+int main() { Ctx c = { 1 }; printf("%s %s\\n", N::run(c), N::run2()); return 0; }
+`);
+// by value against by reference to const: a tie, which the plain function wins over a template's instance;
+// T & against const T & still picks T & for a non-const lvalue (13.3.3.2/3)
+C('overload-ref-const-tie', `
+#include <stdio.h>
+struct V { float x; };
+template<typename T> static const char *pick(T, T) { return "template"; }
+static const char *pick(const V &, const V &) { return "plain"; }
+static const char *g(V &) { return "ref"; }
+static const char *g(const V &) { return "cref"; }
+int main() { V a = { 1 }, b = { 2 }; const V c = { 3 }; printf("%s %s %s %s\\n", pick(a, b), pick(1, 2), g(a), g(c)); return 0; }
+`);
+// with no class operand, a user operator== is a candidate only if a parameter is the enumeration's type
+C('enum-operator-candidates', `
+#include <stdio.h>
+struct Ref { int v; Ref(int x) : v(x) {} };
+static bool operator==(const Ref &, const Ref &) { return false; }
+enum Key { Key_A = 3, Key_COUNT = 7 };
+enum Mode { Mode_X, Mode_Y };
+static bool operator==(Mode, int) { return true; }
+static const int names[7] = { 0 };
+int main() {
+  printf("%d %d %d\\n", Key_COUNT == (int)(sizeof(names) / sizeof(*names)), Key_A == 4, Mode_Y == 99);
+  return 0;
+}
+`);
+// a class defined in a function reaches the function's static object; a static initialised from a local is
+// initialised the first time control passes, once
+C('local-class-reads-function-static', `
+#include <stdio.h>
+static int run(int seed) {
+  static int base = 40;
+  static int first = seed * 2;
+  struct Node { static int get(int k) { return base + k; } };
+  base++;
+  return Node::get(1) * 1000 + first;
+}
+int main() { int a = run(3); int b = run(5); printf("%d %d\\n", a, b); return 0; }
+`);
+// a placement operator new with an argument of its own, called with the object's size first
+C('placement-new-own-operator', `
+#include <stdio.h>
+#include <stdlib.h>
+struct Wrap {};
+inline void *operator new(size_t n, Wrap, void *p) { printf("new %d ", (int)n); return p; }
+inline void operator delete(void *, Wrap, void *) {}
+struct P { int a, b; P(int x) : a(x), b(x * 2) {} };
+int main() { void *m = malloc(sizeof(P)); P *p = new(Wrap(), m) P(21); printf("%d %d\\n", p->a, p->b); free(m); return 0; }
+`);
+// a function template of a namespace defined from outside it, whose parameter is const only there
+C('namespace-template-out-of-line', `
+#include <stdio.h>
+namespace N { template<typename T> T clampv(T v, T lo, T hi); }
+template<typename T> T N::clampv(const T v, const T lo, const T hi) { return v < lo ? lo : v > hi ? hi : v; }
+int main() { printf("%d %g\\n", N::clampv(15, 0, 10), N::clampv(-0.5, 0.0, 1.0)); return 0; }
+`);
+// sizeof(T(x)) is the size of an expression when T(x) cannot be a type
+C('sizeof-functional-cast', `
+#include <stdio.h>
+struct L { int a[5]; L(void *) {} };
+int main() { printf("%d %d\\n", (int)sizeof(L(0)), (int)sizeof(L)); return 0; }
+`);
+// C++11: braces as an argument (a constructor's, an aggregate's), `T x = {}` of a class with a
+// constructor, an array of such classes from braces, sizeof of a member named by its class
+C11('cxx11-list-init', `
+#include <stdio.h>
+#include <string.h>
+struct V2 { float x, y; V2() : x(-1), y(-1) {} V2(float a, float b) : x(a), y(b) {} };
+struct Pair { int id; int win; };
+struct Rect { unsigned short x, y; Rect() { memset((void *)this, 0, sizeof(*this)); x = 9; } };
+struct IO { int down[5]; float wheel; };
+static float area(const V2 &a, const V2 &b) { return (b.x - a.x) * (b.y - a.y); }
+static int idOf(const Pair &p) { return p.id * 10 + p.win; }
+int main() {
+  const V2 pts[3] = { { 0.0f, 1.0f }, { 2.0f, 3.0f }, { 4.0f, 5.0f } };
+  Rect r = {};
+  V2 d = {};
+  const char *args[] { "open", "--", 0 };
+  printf("%g %d %g %g %d %d %s %d\\n", area({ 1, 1 }, { 4, 3 }), idOf({ 7, 2 }), pts[2].y, d.x, r.x, r.y, args[1], (int)(sizeof(IO::down) / sizeof(*IO::down)));
+  return 0;
+}
+`);
+
 const active = cases.filter((c) => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-cxx: ${active.length} cases\n`);
@@ -2201,7 +2389,7 @@ rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 for (const [n, c] of active.entries()) writeFileSync(join(dir, `x${n}.cpp`), c.src);
 const script = active.map((c, n) =>
-  `echo "===CASE ${n}"; g++ -std=gnu++98 -w -o /tmp/x${n} cxx/x${n}.cpp -lm 2>&1 && /tmp/x${n}; rc=$?; echo; echo "===RC $rc"`).join('; ');
+  `echo "===CASE ${n}"; g++ -std=${c.std ?? 'gnu++98'} -w -o /tmp/x${n} cxx/x${n}.cpp -lm 2>&1 && /tmp/x${n}; rc=$?; echo; echo "===RC $rc"`).join('; ');
 const r = sh(script, { timeout: 900000 });
 const ref = new Map();
 {
@@ -2220,7 +2408,7 @@ for (const [n, c] of active.entries()) {
   const g = ref.get(n);
   if (!g) { fails.push({ c, why: 'no oracle output' }); continue; }
   let got;
-  try { got = compile(c.src, { file: `x${n}.cpp` }).run(); } catch (e) { fails.push({ c, why: `PRISM: ${e.message.split('\n')[0]}` }); continue; }
+  try { got = compile(c.src, { file: `x${n}.cpp`, ...(c.std ? { cxx: { std: c.std } } : {}) }).run(); } catch (e) { fails.push({ c, why: `PRISM: ${e.message.split('\n')[0]}` }); continue; }
   const ours = got.stdout.replace(/\n$/, ''), theirs = g.out.replace(/\n$/, '');
   if (ours === theirs && got.code === g.rc) { pass++; if (VERBOSE) console.log(`  ok   ${c.name}`); continue; }
   fails.push({ c, why: `stdout differs (exit prism=${got.code} g++=${g.rc})\n    prism: ${JSON.stringify(ours)}\n    g++  : ${JSON.stringify(theirs)}` });

@@ -22,11 +22,15 @@ export const isCxxFile = (file) => /\.(cpp|cc|cxx|c\+\+|C)$/.test(file);
  *                                   which warned where today's refuses (GCC2_RULES below).
  *   cxx: { compiler: "watcom" }     Watcom C++ 10 (1994): the same pre-standard rules as gcc2.
  *
- * ONE dialect exists: the C++98 subset src/cxx/parse.js states. `std` is there so that a target
- * SAYS what it was written in, and so that asking for a newer one is refused by name rather than
- * compiled as something it is not.
+ * The dialect is the C++98 subset src/cxx/parse.js states; `std` says what a target was written in.
+ * c++11 and gnu++11 add the part of C++11 parse.js lists (Dear ImGui's: nullptr, constexpr, enum
+ * underlying types, static_assert, the range-based for, lambdas without captures) and define
+ * __cplusplus as 201103L. Anything newer is refused by name rather than compiled as something it is not.
  */
-const STANDARDS = new Set(['c++98', 'gnu++98', 'c++03', 'gnu++03']);
+const STANDARDS = new Set(['c++98', 'gnu++98', 'c++03', 'gnu++03', 'c++11', 'gnu++11']);
+const STD11 = new Set(['c++11', 'gnu++11']);
+/** Whether a `cxx` option asks for the C++11 subset. */
+export const cxxStd11 = (cxx) => !!(cxx && typeof cxx === 'object' && STD11.has(cxx.std));
 const LANGUAGES = new Set(['c', 'c++']);
 const COMPILERS = new Set(['gcc', 'msvc', 'gcc2', 'gcc3', 'watcom']);
 const KEYS = new Set(['std', 'language', 'compiler']);
@@ -79,7 +83,7 @@ export function checkCxxOption(cxx) {
   if (typeof cxx !== 'object') throw new Error(`compile.cxx must be true, false or an object, not ${JSON.stringify(cxx)}`);
   for (const k of Object.keys(cxx)) if (!KEYS.has(k) && !k.startsWith('_')) throw new Error(`compile.cxx has no '${k}' (it has ${[...KEYS].join(', ')})`);
   if (cxx.std !== undefined && !STANDARDS.has(cxx.std)) {
-    throw new Error(`compile.cxx.std '${cxx.std}' is not available: PRISM's C++ front end implements a C++98 subset (${[...STANDARDS].join(', ')})`);
+    throw new Error(`compile.cxx.std '${cxx.std}' is not available: PRISM's C++ front end implements a C++98 subset and part of C++11 (${[...STANDARDS].join(', ')})`);
   }
   if (cxx.compiler !== undefined && !COMPILERS.has(cxx.compiler)) {
     throw new Error(`compile.cxx.compiler '${cxx.compiler}' is not one PRISM knows (${[...COMPILERS].join(', ')})`);
@@ -116,11 +120,13 @@ export function unitLanguage(file, cxx) {
 
 /** What the preprocessor predefines for a C++ unit, beyond the C set (g++ -std=gnu++98). */
 export const CXX_DEFINES = { __cplusplus: '199711L' };
+/** ...and under one of the C++11 standards (g++ -std=gnu++11). */
+export const cxxDefines = (cxx) => (cxxStd11(cxx) ? { __cplusplus: '201103L' } : CXX_DEFINES);
 
-export function cxxToC(tokens, { file = 'unit.cpp', builtins = null, compiler = 'gcc' } = {}) {
+export function cxxToC(tokens, { file = 'unit.cpp', builtins = null, compiler = 'gcc', std11 = false } = {}) {
   // PRISM's own headers are C headers: their declarations have C linkage, as if in extern "C".
-  const unit = parseCxx(tokens, { cLinkage: (t) => !!t?.loc?.file?.startsWith('<'), gcc3: compiler === 'gcc3' || compiler === 'gcc2', altTokens: compiler !== 'msvc' });
-  const c = lowerCxx(unit, { tag: file, builtins, msvc: compiler === 'msvc', gcc2: compiler === 'gcc2' || compiler === 'watcom' });
+  const unit = parseCxx(tokens, { cLinkage: (t) => !!t?.loc?.file?.startsWith('<'), gcc3: compiler === 'gcc3' || compiler === 'gcc2', altTokens: compiler !== 'msvc', std11 });
+  const c = lowerCxx(unit, { tag: file, builtins, msvc: compiler === 'msvc', gcc2: compiler === 'gcc2' || compiler === 'watcom', std11 });
   // The unit's `#pragma aux` routines, for the C front end: they name the function as the source does,
   // and compile.js finds its C name (the mangled one) when no C function bears it.
   return unit.auxLines.length ? `${c}\n${unit.auxLines.map((l) => `#${l}`).join('\n')}\n` : c;

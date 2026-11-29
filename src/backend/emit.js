@@ -1894,7 +1894,7 @@ export class FunctionEmitter {
    *    the vendor in EBX, EDX, ECX: "GenuineIntel", as the oracle's i386 reports), and an output in a
    *    register ("=r") receives what is moved to it, as one in memory does.
    *  - idlib/Lib.cpp's AssertFailed: `int $0x03`, the breakpoint. With no debugger attached, SIGTRAP's
-   *    default action ends the process: abort.
+   *    default action ends the process: abort. (Dear ImGui's IM_DEBUG_BREAK: `int3;nop`.)
    */
   #gccAsmMoves(text, operands) {
     const bare = (c) => String(c ?? '').replace(/^L?"|"$/g, '');
@@ -1918,6 +1918,8 @@ export class FunctionEmitter {
       if (l === 'rdtsc') { plan.push({ op: 'rdtsc' }); continue; }
       if (l === 'cpuid') { plan.push({ op: 'cpuid' }); continue; }
       if (/^int\s+\$(0x0*3|3)$/.test(l) || l === 'int3') { plan.push({ op: 'trap' }); continue; }
+      // Dear ImGui's IM_DEBUG_BREAK is `int3;nop`: the nop is nothing.
+      if (l === 'nop') continue;
       let m = /^(push|pop)l?\s+%%?(e[abcd]x)$/.exec(l);
       if (m) {
         if (m[1] === 'push') stack.push({ reg: m[2], at: plan.length });

@@ -17,6 +17,13 @@
 //   templates; template parameters that are values, with defaults; explicit specialisations of class
 //   templates; pointers to member functions and .* / ->*; dynamic_cast; declarations as conditions.
 //   try/catch/throw and exception specifications (the latter read and dropped); typeid.
+//
+// Under std c++11 (parseCxx's std11), the part of C++11 Dear ImGui is written in: nullptr; constexpr
+// on functions (read as inline); an enumeration's underlying type, and its opaque declaration
+// `enum E : int;`; static_assert; the range-based for; lambdas that capture nothing, which are
+// functions (sema-expr.js lambda); a braced list as an operand, `push_back({ a, b })` (sema-expr.js
+// braceConv); and attributes `[[gnu::artificial]]`, read and dropped as
+// __attribute__ is (none of them changes what a program means).
 
 import { ID, NUM, STR, CHR, PUNCT, EOF } from '../cpp/token.js';
 
@@ -48,6 +55,8 @@ export const KEYWORDS = new Set([...BUILTIN, ...CV, ...STORAGE, ...FUNCSPEC, 'cl
   'break', 'continue', 'goto', 'namespace', 'using', 'try', 'catch', 'throw', 'static_cast',
   'dynamic_cast', 'const_cast', 'reinterpret_cast', 'typeid', '__attribute__', '__extension__',
   '__asm__', 'asm', '__typeof__', 'typeof']);
+// What C++11 makes a keyword: only under std11, so a C++98 program may still name a variable so.
+const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert']);
 const REFUSED = new Set();
 const NAMED_CASTS = new Set(['static_cast', 'const_cast', 'reinterpret_cast', 'dynamic_cast']);
 const ALT_TOKENS = { and: '&&', or: '||', not: '!', bitand: '&', bitor: '|', xor: '^', compl: '~',
@@ -91,9 +100,11 @@ class PScope {
  * Parse a preprocessed token stream. `cLinkage(tok)` says whether a token comes from a header PRISM
  * supplies -- C headers, whose declarations have C linkage as if wrapped in extern "C".
  */
-export function parseCxx(tokens, { cLinkage = () => false, gcc3 = false, altTokens = true } = {}) {
+export function parseCxx(tokens, { cLinkage = () => false, gcc3 = false, altTokens = true, std11 = false } = {}) {
   const p = new CxxParser(tokens, cLinkage, altTokens);
   p.gcc3 = gcc3;
+  p.std11 = std11;
+  p.keywords = std11 ? KEYWORDS11 : KEYWORDS;
   return p.unit();
 }
 
@@ -120,6 +131,8 @@ class CxxParser {
     this.scope = new PScope();
     this.root = this.scope;
     this.linkage = null;                   // 'C' inside extern "C" { }
+    this.keywords = KEYWORDS;
+    this.std11 = false;
   }
 
   // ---------------------------------------------------------------- tokens
@@ -132,7 +145,7 @@ class CxxParser {
   eatKw(v) { if (this.isKw(v)) { this.i++; return true; } return false; }
   expectP(v) { if (!this.eatP(v)) this.fail(`expected '${v}' but found '${this.peek().v || 'end of file'}'`); }
   fail(msg, t = this.peek()) { throw new CxxError(msg, t); }
-  isIdent(k = 0) { const t = this.peek(k); return t.k === ID && !KEYWORDS.has(t.v); }
+  isIdent(k = 0) { const t = this.peek(k); return t.k === ID && !this.keywords.has(t.v); }
   ident() { if (!this.isIdent()) this.fail(`expected an identifier, found '${this.peek().v}'`); return this.next().v; }
   loc() { return this.peek().loc; }
 
@@ -156,7 +169,7 @@ class CxxParser {
     const names = [];
     for (;;) {
       const t = this.peek(j);
-      if (t.k !== ID || KEYWORDS.has(t.v)) return names.length ? null : null;
+      if (t.k !== ID || this.keywords.has(t.v)) return names.length ? null : null;
       names.push(t.v);
       const kind = sc ? sc.own(t.v) : this.scope.find(t.v);
       let inner = sc ? sc.own(t.v, 'inner') : this.scope.find(t.v, 'inner');
@@ -167,7 +180,7 @@ class CxxParser {
         // `collate_byname<char>::string_type`: the explicit specialisation's own scope, when there is one.
         inner = this.specScope([t.v, ...this.ts.slice(this.i + from, this.i + j).map((x) => x.v)].join(' ')) ?? inner;
       }
-      if (inner && this.isP('::', j) && this.peek(j + 1).k === ID && !KEYWORDS.has(this.peek(j + 1).v)) { sc = inner; j++; continue; }
+      if (inner && this.isP('::', j) && this.peek(j + 1).k === ID && !this.keywords.has(this.peek(j + 1).v)) { sc = inner; j++; continue; }
       return { kind, scope: inner, end: j, names };
     }
   }
@@ -243,6 +256,7 @@ class CxxParser {
     if (this.isKw('template')) return this.templateDecl();
     if (this.isKw('namespace')) return this.namespaceDecl();
     if (this.isKw('using')) return this.usingDecl();
+    if (this.std11 && this.isKw('static_assert')) return this.staticAssert();
     if (t.k === ID && REFUSED.has(t.v)) this.fail(`C++ '${t.v}' is not supported`);
     return this.declaration({ top: true });
   }
@@ -524,12 +538,16 @@ class CxxParser {
     const s = { storage: null, inline: false, virtual: false, friend: false, explicit: false, cv: {}, type: null };
     const words = [];
     for (;;) {
+      if (this.skipAttributes11()) continue;
       const t = this.peek();
       if (t.k !== ID) break;
       const v = t.v;
       if (STORAGE.has(v)) { this.next(); if (v === 'mutable') s.mutable = true; else if (v !== 'register' && v !== 'auto') s.storage = v; continue; }
       if (CV.has(v)) { this.next(); const c = v.replace(/^__|__$/g, ''); if (c === 'const' || c === 'volatile') s.cv[c] = true; continue; }
       if (v === 'inline' || v === '__inline' || v === '__inline__') { this.next(); s.inline = true; continue; }
+      // C++11 constexpr: a constexpr function is inline (7.1.5/2), and what it promises a constant
+      // expression asks nothing more of this front end. On an object it also means const.
+      if (v === 'constexpr' && this.std11) { this.next(); s.inline = true; s.constexpr = true; continue; }
       if (v === 'virtual') { this.next(); s.virtual = true; continue; }
       if (v === 'friend') { this.next(); s.friend = true; continue; }
       if (v === 'explicit') { this.next(); s.explicit = true; continue; }
@@ -567,6 +585,18 @@ class CxxParser {
     return r.names[r.names.length - 1] === r.names[r.names.length - 2];
   }
 
+  /** Past a C++11 attribute-specifier `[[ ... ]]`, if one is here (std11 only); whether one was. */
+  skipAttributes11() {
+    if (!this.std11 || !this.isP('[') || !this.isP('[', 1)) return false;
+    this.next(); this.next();
+    let depth = 2;
+    while (depth && !this.done) {
+      const t = this.next();
+      if (t.k === PUNCT && t.v === '[') depth++;
+      if (t.k === PUNCT && t.v === ']') depth--;
+    }
+    return true;
+  }
   /** Past `__attribute__((...))`; the names written in it (`packed`, `__packed__` as `packed`). */
   skipAttribute() {
     this.next();
@@ -588,7 +618,14 @@ class CxxParser {
     let name = null;
     if (this.isIdent()) name = this.ident();
     if (name) this.scope.set(name, 'type');
-    if (!this.eatP('{')) return { k: 'named', qname: { parts: [{ name }], global: false }, enumRef: true };
+    // C++11: `enum E : ImU8 { ... }` lays E out as its underlying type; `enum E : int;` declares it
+    // opaque, to be defined later (Dear ImGui forward-declares its key and direction enums so).
+    let base = null;
+    if (this.std11 && this.isP(':')) { this.next(); base = this.typeId(); }
+    if (!this.eatP('{')) {
+      if (base) return { k: 'enum', name, values: null, base, loc };
+      return { k: 'named', qname: { parts: [{ name }], global: false }, enumRef: true };
+    }
     const values = [];
     while (!this.isP('}')) {
       const n = this.ident();
@@ -601,7 +638,7 @@ class CxxParser {
       if (!this.eatP(',')) break;
     }
     this.expectP('}');
-    return { k: 'enum', name, values, loc };
+    return { k: 'enum', name, values, base, loc };
   }
 
   classSpecifier() {
@@ -691,6 +728,7 @@ class CxxParser {
         }
         // A member template: a class template inside the class, or a function template member.
         if (this.isKw('template')) { for (const m of this.templateDecl({ member: true, cls: name })) { m.access = access; members.push(m); } continue; }
+        if (this.std11 && this.isKw('static_assert')) { members.push(this.staticAssert()); continue; }
         // The same object, not a copy: a member declared with a class defined in place points at that definition.
         for (const m of [].concat(this.declaration({ member: true, cls: name }))) { m.access = access; members.push(m); }
       }
@@ -856,7 +894,11 @@ class CxxParser {
         item.pure = true;
       } else if (this.eatP('=')) {
         item.init = this.isP('{') ? this.braceInit() : this.assignment();
-      } else if (this.isP('(') && !isFunc) {
+      } else if (this.std11 && this.isP('{') && !isFunc) {
+        // C++11 direct-list-initialisation: `const char *args[] { "xdg-open", path, NULL };` (imgui.cpp).
+        item.init = this.braceInit();
+        item.listInit = true;
+} else if (this.isP('(') && !isFunc) {
         // Direct initialisation: `T x(a, b);`
         this.next();
         item.ctorArgs = this.isP(')') ? [] : this.exprList();
@@ -1104,6 +1146,7 @@ class CxxParser {
   }
 
   statement() {
+    while (this.skipAttributes11()) { /* [[fallthrough]] and the like describe, and change nothing */ }
     const loc = this.loc();
     const t = this.peek();
     if (t.k === PUNCT && t.v === '{') return this.compound();
@@ -1127,6 +1170,18 @@ class CxxParser {
           const saved = this.scope;
           this.scope = new PScope(this.scope, saved.cls);
           try {
+            // C++11's range-based for: `for (T &x : range) body` (sema-stmt.js rangefor).
+            if (this.std11 && this.startsDeclaration()) {
+              const at = this.i;
+              const specs = this.declSpecifiers();
+              const decl = this.declarator();
+              if (this.eatP(':')) {
+                const range = this.expression();
+                this.expectP(')');
+                return { k: 'rangefor', specs, decl, range, body: this.statement(), loc };
+              }
+              this.i = at;
+            }
             let init = null;
             if (!this.isP(';')) {
               if (this.startsDeclaration()) init = { k: 'decl', items: this.declaration(), loc };
@@ -1145,6 +1200,7 @@ class CxxParser {
         case 'return': { this.next(); const e = this.isP(';') ? null : this.expression(); this.expectP(';'); return { k: 'return', e, loc }; }
         case 'goto': { this.next(); const name = this.ident(); this.expectP(';'); return { k: 'goto', name, loc }; }
         case 'using': return { k: 'using', item: this.usingDecl(), loc };
+        case 'static_assert': if (this.std11) return this.staticAssert(); break;
         // try { ... } catch (T x) { ... } catch (...) { ... }  -- lowered in sema-stmt.js.
         case 'try': {
           this.next();
@@ -1298,7 +1354,12 @@ class CxxParser {
     if (t.k === ID) {
       if (t.v === 'sizeof') {
         this.next();
-        if (this.isP('(') && this.startsType(1)) { this.next(); const ty = this.typeId(); this.expectP(')'); return { k: 'sizeof', type: ty, loc }; }
+        // A type-id when it can be one (8.2/2), else an expression: `sizeof(ImDrawList(NULL))` is the size of a
+        // temporary, as Dear ImGui's IM_NEW(ImDrawList(NULL)) writes it.
+        if (this.isP('(') && this.startsType(1)) {
+          const at = this.i, saved = this.scope;
+          try { this.next(); const ty = this.typeId(); this.expectP(')'); return { k: 'sizeof', type: ty, loc }; } catch (e) { if (!(e instanceof CxxError)) throw e; this.i = at; this.scope = saved; }
+        }
         return { k: 'sizeof', e: this.unary(), loc };
       }
       if (t.v === 'new' || (t.v === '::' && this.isKw('new', 1))) return this.newExpr();
@@ -1383,6 +1444,35 @@ class CxxParser {
       return e;
     }
   }
+  /**
+   * A lambda that captures nothing: `[](int a, int b) { return a < b; }`, `[]() -> int { ... }`. A
+   * capture is refused by name: it would need a closure object, and nothing here makes one.
+   */
+  lambda() {
+    const loc = this.loc();
+    this.expectP('[');
+    if (!this.isP(']')) this.fail('a lambda that captures is not supported (only [])');
+    this.next();
+    const fn = this.isP('(') ? this.paramList() : { k: 'func', params: [], variadic: false };
+    if (this.isKw('mutable')) this.next();
+    let ret = null;
+    if (this.eatP('->')) ret = this.typeId();
+    const body = this.compound();
+    return { k: 'lambda', params: fn.params, variadic: fn.variadic, ret, body, loc };
+  }
+  /** C++11 static_assert( constant-expression , string-literal ) ; -- at namespace, class or block scope. */
+  staticAssert() {
+    const loc = this.loc();
+    this.next();
+    this.expectP('(');
+    const e = this.conditional();
+    const parts = [];
+    if (this.eatP(',')) while (this.peek().k === STR) parts.push(this.next().v);
+    this.expectP(')');
+    this.expectP(';');
+    return { k: 'static_assert', e, msg: parts.join(' '), loc };
+  }
+
   primary() {
     const t = this.peek();
     const loc = t.loc;
@@ -1394,9 +1484,13 @@ class CxxParser {
       return { k: 'str', parts, loc };
     }
     if (t.k === PUNCT && t.v === '(') { this.next(); const e = this.expression(); this.expectP(')'); return { k: 'paren', e, loc }; }
+    if (t.k === PUNCT && t.v === '[' && this.std11) return this.lambda();
+    // C++11 list-initialisation where an operand is: its type is the parameter's, or the assignment's.
+    if (t.k === PUNCT && t.v === '{' && this.std11) return { ...this.braceInit(), loc };
     if (t.k === ID) {
       if (t.v === 'this') { this.next(); return { k: 'this', loc }; }
       if (t.v === 'true' || t.v === 'false') { this.next(); return { k: 'bool', v: t.v === 'true', loc }; }
+      if (t.v === 'nullptr' && this.std11) { this.next(); return { k: 'nullptr', loc }; }
       if (NAMED_CASTS.has(t.v)) {
         this.next(); this.expectP('<'); const type = this.typeId(); this.expectP('>');
         this.expectP('('); const e = this.expression(); this.expectP(')');

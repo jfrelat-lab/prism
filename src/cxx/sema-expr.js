@@ -36,6 +36,35 @@ const CMP = new Set(['==', '!=', '<', '>', '<=', '>=']);
 export const exprMethods = {
   // ---------------------------------------------------------------- C spelling of types
   /** The C declaration of `name` with type t, having made sure the structs it needs are declared. */
+  /**
+   * A C++11 lambda that captures nothing is a function with a closure type that converts to a pointer
+   * to it (5.1.2/6) -- and every lambda Dear ImGui writes is used that way: a comparator, a getter,
+   * a callback field. So it is written as a static C function, and the expression is its address.
+   * Its return type is the declared one, else deduced from its first `return e` (decayed, without
+   * const; C++11 asks for a single return statement, g++ for returns of one type), else void.
+   */
+  lambda(n, cx) {
+    const env = { ...cx.env, cls: null };
+    const fd = { k: 'func', params: n.params, variadic: n.variadic };
+    const retSpecs = n.ret?.specs ?? { storage: null, inline: false, cv: {}, type: { k: 'builtin', words: ['void'] } };
+    const type = this.declType(retSpecs, [...(n.ret?.derivs ?? []), fd], env, n);
+    const hasValue = (s) => {
+      if (!s || typeof s !== 'object') return false;
+      if (s.k === 'lambda') return false;
+      if (s.k === 'return') return !!s.e;
+      return Object.values(s).some((v) => (Array.isArray(v) ? v.some(hasValue) : v && typeof v === 'object' && v.k ? hasValue(v) : false));
+    };
+    const name = `__prism_lambda${++this.anon}_${T.cIdent(String(this.tag ?? 'unit')).replace(/[^A-Za-z0-9_]/g, '_')}`;
+    const f = {
+      k: 'func', name, display: 'lambda', cls: null, type, isStatic: true, cLink: false, node: n, params: this.paramInfo(fd, env),
+      inline: false, fileStatic: true, cname: name, deduceRet: !n.ret && hasValue(n.body),
+    };
+    this.attachBody(f, { body: n.body, decl: { derivs: [fd] } }, env);
+    f.cStatic = true;
+    this.writeFunction(f);
+    this.use(f);
+    return { c: name, t: T.ptr(f.type), lv: false };
+  },
   ct(t, name = '') { this.needType(t, true); return T.cDecl(this.abiType(t), name); },
   /**
    * The type as C has to spell it: a function that returns a pinned class takes the hidden result
@@ -253,6 +282,8 @@ export const exprMethods = {
   /** A new function-level temporary of type t; its C name. */
   temp(cx, t) {
     // In a constant initialiser there is nowhere to put one: the initialiser is dynamic.
+    // In sizeof's operand, which is never evaluated, an object of the type is all it needs: a null one.
+    if (!cx.fn && cx.sizeofOnly) return `(*(${this.ct(T.ptr(T.uncst(t)))})0)`;
     if (!cx.fn) { cx.dynamic = true; return '__dyn'; }
     const name = `__t${++cx.fn.ntemp}`;
     cx.fn.temps.push(`${this.ct(t, name)};`);
@@ -499,11 +530,11 @@ export const exprMethods = {
           if (path && !(e.t.c && !U.c)) {
             // A temporary binds to a reference to const only.
             if ((e.lv || e.addr) || U.c) {
-              return { rank: (path.length ? CONV + path.length * HOP : EXACT) + (U.c && !e.t.c ? QUAL : 0), gen: () => this.upcastPtr(this.addrOf(e, cx), path, U.cls) };
+              return { rank: (path.length ? CONV + path.length * HOP : EXACT) + (U.c && !e.t.c ? QUAL : 0), refQual: U.c && !e.t.c ? QUAL : 0, gen: () => this.upcastPtr(this.addrOf(e, cx), path, U.cls) };
             }
           }
         } else if ((e.lv || e.addr) && T.same(e.t, U, { top: false }) && !(e.t.c && !U.c) && e.t.k !== 'array') {
-          return { rank: EXACT + (U.c && !e.t.c ? QUAL : 0), gen: () => this.addrOf(e, cx) };
+          return { rank: EXACT + (U.c && !e.t.c ? QUAL : 0), refQual: U.c && !e.t.c ? QUAL : 0, gen: () => this.addrOf(e, cx) };
         } else if ((e.lv || e.addr) && e.t.k === 'array' && U.k === 'array' && T.same(e.t.of, U.of, { top: false })) {
           return { rank: EXACT, gen: () => `(&${e.c})` };
         }
@@ -522,6 +553,7 @@ export const exprMethods = {
       return { rank, gen: () => { const name = this.temp(cx, T.uncst(U)); const cls = this.isClassy(U); if (cls && this.dtorOf(cls)) cx.pending.push({ name, cls }); return `(${name} = ${v.gen()}, &${name})`; } };
     }
     const V = T.uncst(to);
+    if (e.braceList) return this.braceConv(e, V, cx);
     if (V.k === 'class') {
       if (!V.cls.complete && !V.cls.pending) return null;
       this.complete(V.cls);
@@ -645,7 +677,7 @@ export const exprMethods = {
       const P = f.type.params;
       if (args.length > P.length && !f.type.variadic) continue;
       if (args.length < P.length && !f.params.slice(args.length).every((p) => p.def)) continue;
-      const ranks = [], convs = [];
+      const ranks = [], convs = [], refq = [];
       let ok = true;
       if (obj && f.cls && !f.isStatic && !f.isCtor) {
         if (obj.t.c && !f.type.thisConst) continue;
@@ -654,17 +686,26 @@ export const exprMethods = {
         // const char*), not basic_ostream's member operator<<(const void *).
         const hops = obj.t.k === 'class' && obj.t.cls !== f.cls ? (this.derivedPath(obj.t.cls, f.cls)?.length ?? 0) : 0;
         ranks.push((hops ? CONV + hops * HOP : EXACT) + (f.type.thisConst && !obj.t.c ? QUAL : 0));
-      } else ranks.push(EXACT);
+        refq.push(f.type.thisConst && !obj.t.c ? QUAL : 0);
+      } else { ranks.push(EXACT); refq.push(null); }
       for (let i = 0; i < args.length; i++) {
-        if (i >= P.length) { ranks.push(ELLIPSIS); convs.push({ gen: () => this.variadicArg(args[i], cx) }); continue; }
+        if (i >= P.length) { ranks.push(ELLIPSIS); refq.push(null); convs.push({ gen: () => this.variadicArg(args[i], cx) }); continue; }
         const v = this.convert(args[i], P[i], cx);
         if (!v) { ok = false; break; }
-        ranks.push(v.rank); convs.push(v);
+        ranks.push(v.rank); refq.push(v.refQual ?? null); convs.push(v);
       }
-      if (ok) viable.push({ f, ranks, convs });
+      if (ok) viable.push({ f, ranks, convs, refq });
     }
     if (!viable.length) return null;
-    const better = (a, b) => a.ranks.every((r, i) => r <= b.ranks[i]) && a.ranks.some((r, i) => r < b.ranks[i]);
+    /*
+     * The const a reference to const adds decides only between two reference bindings (13.3.3.2/3):
+     * f(T &) over f(const T &) for a T lvalue -- but against a parameter taken by value it is identity
+     * to identity, a tie, and then the plain function beats a template's instance below (Dear ImGui's
+     * ImMin(const ImVec2 &, const ImVec2 &) over its template<T> T ImMin(T, T)).
+     */
+    // refq: what the binding's const added, for a reference binding (the implicit object is one); null otherwise.
+    const rankOf = (a, b, i) => a.ranks[i] - (a.refq[i] != null && b.refq[i] == null ? a.refq[i] : 0);
+    const better = (a, b) => a.ranks.every((_r, i) => rankOf(a, b, i) <= rankOf(b, a, i)) && a.ranks.some((_r, i) => rankOf(a, b, i) < rankOf(b, a, i));
     const best = viable.filter((a) => viable.every((b) => b === a || better(a, b) || (!better(b, a) && a === viable.find((x) => !viable.some((y) => better(y, x))))));
     let winners = viable.filter((a) => !viable.some((b) => b !== a && better(b, a)));
     // Between a plain function and a template's instance that convert as well, the plain one.
@@ -894,6 +935,16 @@ export const exprMethods = {
     for (let s = cx.env.scope; s; s = s.parent) if (!s.cls) { const e = s.find(name); if (e) { add(e); break; } }
     for (const o of operands) if (o.t.k === 'class') add(this.homeScope(o.t.cls).find(name));
     add(this.global.find(name));
+    /*
+     * With no operand of class type, a non-member is a candidate only if a parameter is the type of an
+     * enumeration operand, or a reference to it (13.3.1.2/3): `ImGuiKey_NamedKey_COUNT == IM_COUNTOF(...)`
+     * is the built-in ==, not operator==(const ImTextureRef &, const ImTextureRef &) by two conversions.
+     */
+    if (!operands.some((o) => o.t.k === 'class')) {
+      const enums = operands.filter((o) => o.t.k === 'enum').map((o) => o.t.en);
+      const takesEnum = (f) => f.type.params.some((p) => { const q = p.k === 'ref' ? p.to : p; return q.k === 'enum' && enums.includes(q.en); });
+      for (let i = cands.length - 1; i >= 0; i--) if (!cands[i].member && !takesEnum(cands[i].f)) cands.splice(i, 1);
+    }
     if (!cands.length) return null;
     // Members take the first operand as their object; the others take every operand as an argument.
     const viable = [];
@@ -951,6 +1002,12 @@ export const exprMethods = {
         const v = this.parseNumber(n.v);
         return { c: n.v, t: v.type, lv: false, zero: !T.isFloat(v.type) && v.value === 0 };
       }
+      // C++11 nullptr: a null pointer constant that converts to no integer -- C's NULL, ((void *)0), is
+      // exactly that here (convert), so an overload taking a pointer wins over one taking an int.
+      case 'nullptr': return { c: '((void *)0)', t: T.ptr(T.VOID), lv: false, zero: true };
+      case 'lambda': return this.lambda(n, cx);
+      // A braced list has no type of its own: what it initialises gives it one (convert, braceConv).
+      case 'braces': return { c: null, t: { k: 'void', initList: true }, lv: false, braceList: n };
       // '\0' is an integral constant of value 0, so a null pointer constant (C++03 4.10): Doom 3's classname != '\0'
       case 'chr': return { c: n.v, t: /^L/.test(n.v) ? T.WCHAR : T.CHAR, lv: false, zero: this.charValue(n.v) === 0 };
       // `false` is an integral constant 0, so a null pointer constant in C++98: `if (_fd == false)` (animation_he.cpp).
@@ -1179,7 +1236,17 @@ export const exprMethods = {
     switch (ent.k) {
       case 'enumerator': return { c: ent.ctext ?? String(ent.value), t: ent.type, lv: false, enumerator: ent.ctext === undefined };
       case 'var':
-        if (ent.field) return this.fieldOf(this.thisObject(cx, n), ent, r.path, cx);
+        if (ent.field) {
+          // C++11: an unevaluated operand may name a non-static member by its class (5.1.1/13) -- `sizeof(ImGuiIO::MouseDown)`.
+          // The object is a null pointer's: nothing reads it.
+          if (cx.sizeofOnly && !(cx.fn?.f.cls && !cx.fn.f.isStatic)) {
+            const cls = r.cls ?? ent.field;
+            this.needStruct(cls);
+            const p = `((${this.ct(T.ptr({ k: 'class', cls }))})0)`;
+            return this.fieldOf({ c: `(*${p})`, t: { k: 'class', cls }, lv: true, addr: p }, ent, r.path, cx);
+          }
+          return this.fieldOf(this.thisObject(cx, n), ent, r.path, cx);
+        }
         return this.varExpr(ent, cx);
       case 'funcs': {
         const targs = n.name.parts[n.name.parts.length - 1].targs ?? null;
@@ -1290,6 +1357,19 @@ export const exprMethods = {
     // `enableSpecialDebugLevel(option)` with a Common::String, and the function is Common's.
     const adl = n.fn.k === 'id' && n.fn.name.parts.length === 1 && !n.fn.name.global && !this.lookupName(n.fn.name, cx.env) ? this.adlLookup(this.lastName(n.fn.name), args) : null;
     let fn = adl ?? (n.fn.k === 'id' && !this.lookupName(n.fn.name, cx.env) ? this.fail(`'${this.qualText(n.fn.name)}' is not declared`, n.fn) : this.expr(n.fn, cx));
+    /*
+     * ...and beside what ordinary lookup found, when that is a set of namespace-scope functions (3.4.2/3):
+     * inside ImGui::LogText, `LogTextV(g, fmt, args)` finds ImGui::LogTextV(const char *, va_list),
+     * and the static ::LogTextV(ImGuiContext &, ...) it means comes from g's namespace, the global one.
+     */
+    if (!adl && n.fn.k === 'id' && n.fn.name.parts.length === 1 && !n.fn.name.global && fn.funcs?.length && fn.funcs.every((x) => !x.cls)) {
+      const more = this.adlLookup(this.lastName(n.fn.name), args);
+      if (more) {
+        const funcs = [...fn.funcs, ...more.funcs.filter((x) => !fn.funcs.includes(x))];
+        const templates = [...(fn.templates ?? []), ...(more.templates ?? []).filter((x) => !(fn.templates ?? []).includes(x))];
+        fn = { ...fn, funcs, ...(templates.length ? { templates, targs: fn.targs ?? null } : {}) };
+      }
+    }
     if (fn.dtorCall) {
       // A pseudo-destructor, `x.~T()` with T a scalar (Cube's vector<int>::setsize): the object is
       // evaluated and nothing is destroyed.
@@ -1652,6 +1732,44 @@ export const exprMethods = {
       + '  return r < 0 ? (void *)0 : (void *)(top + r);\n}');
   },
   /** `T(args)`: a conversion for a non-class T, a temporary built by a constructor for a class. */
+  /**
+   * C++11 list-initialisation of a value of type V from `{ ... }` (8.5.4): a class with constructors
+   * by the constructor its elements choose -- `AddRectFilled({ x, y }, ...)` makes an ImVec2(x, y) --
+   * an aggregate member by member (a C compound literal), a scalar from its one element or zero.
+   * Ranked as the user-defined conversion it is (13.3.3.1.5). The elements are lowered once, however
+   * many candidates are tried.
+   */
+  braceConv(e, V, cx) {
+    const b = e.braceList;
+    if (V.k === 'class') {
+      if (!V.cls.complete && !V.cls.pending) return null;
+      const cls = this.complete(V.cls, b);
+      if (cls.ctors.length) {
+        if (b.items.some((x) => x.k === 'braces')) return null;
+        e.items ??= b.items.map((x) => this.expr(x, cx));
+        let pick;
+        try { pick = this.pickCtor(cls, e.items, cx, cx.node ?? b); } catch { return null; }
+        return {
+          rank: USER, gen: () => {
+            if (pick.copy) return this.copyOf(pick.copy, cls, cx);
+            const name = this.temp(cx, V);
+            if (this.dtorOf(cls)) cx.pending.push({ name, cls });
+            if (!pick.f) return name;
+            this.use(pick.f);
+            if (cx.constOnly) cx.dynamic = true;
+            return `(*(${pick.f.cname}(${[`&${name}`, ...pick.cArgs].join(', ')}), &${name}))`;
+          },
+        };
+      }
+      if (cls.bases.length || cls.hasVptr || b.items.length > cls.fields.length) return null;
+      return { rank: USER, gen: () => `((${this.ct(V)})${this.bracesInit(b, V, cx)})` };
+    }
+    if (V.k === 'array' || V.k === 'func' || V.k === 'void') return null;
+    if (!b.items.length) return { rank: EXACT, gen: () => `((${this.ct(V)})0)` };
+    if (b.items.length !== 1 || b.items[0].k === 'braces') return null;
+    e.items ??= [this.expr(b.items[0], cx)];
+    return this.convert(e.items[0], V, cx);
+  },
   functionalCast(n, cx) {
     const t = T.uncst(this.declType(n.type.specs, n.type.derivs, cx.env, n));
     const args = n.args.map((a) => this.expr(a, cx));
@@ -1700,8 +1818,15 @@ export const exprMethods = {
     const p = this.temp(cx, pt);
     // Placement new, `new (where) T(...)`: the object is built at that address, nothing allocated
     // (the <new> operator new(size_t, void *) returns its argument).
-    if (n.place && n.place.length !== 1) this.fail('placement new with more than one argument', n);
-    const alloc = n.place
+    /*
+     * With more placement arguments it is an operator new the program declares -- Dear ImGui's
+     * operator new(size_t, ImNewWrapper, void *), which IM_NEW goes through -- called as written,
+     * with the object's size first (5.3.4/12).
+     */
+    const own = n.place && n.place.length !== 1
+      ? this.expr({ k: 'call', fn: { k: 'id', name: { parts: [{ name: 'operatornew' }], global: false }, loc: n.loc }, args: [{ k: 'sizeof', type: n.type, loc: n.loc }, ...n.place], loc: n.loc }, cx)
+      : null;
+    const alloc = own ? `${p} = (${this.ct(pt)})(${own.c})` : n.place
       ? `${p} = (${this.ct(pt)})(${this.coerce(this.expr(n.place[0], cx), T.ptr(T.VOID), cx, n)})`
       : `${p} = (${this.ct(pt)})malloc(sizeof(${this.ct(t)}))`;
     if (!cls) {

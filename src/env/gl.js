@@ -2749,6 +2749,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
      * answers what Mesa 22's llvmpipe answers, 16384, so the program and its reference size images
      * alike. Any other name is refused, naming itself.
      */
+    // The texture environment mode of the active unit (Dear ImGui's OpenGL 2 backend saves it and puts it back).
+    glGetTexEnviv: (target, p, out) => {
+      if (target !== 0x2300 || p !== TEX.ENV_MODE) throw new Error(`gl: glGetTexEnviv 0x${target.toString(16)} 0x${p.toString(16)}`);
+      const u = xunit();
+      dv().setInt32(out, (u ? u.envMode : s.envMode) ?? TEX.MODULATE, true);
+    },
     glGetIntegerv: (p, out) => {
       // The pixel store: the two alignments and the unpack row length and skips kept, the other modes 0.
       const store = p === 0x0cf5 ? [s.unpackAlign] : p === 0x0d05 ? [s.packAlign] : p === 0x0cf2 ? [s.unpackRowLength]
@@ -2757,7 +2763,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         : p === 0x84e0 ? [0x84c0 + s.activeUnit] : p === 0x84e1 ? [0x84c0 + s.clientUnit]
         // MAX_TEXTURE_COORDS and MAX_TEXTURE_IMAGE_UNITS (the program units), PROGRAM_ERROR_POSITION, MAX_CUBE_MAP_TEXTURE_SIZE
         : p === 0x8871 ? [PROGRAM_UNITS] : p === 0x8872 ? [PROGRAM_UNITS] : p === 0x864b ? [arb.errorPosition()] : p === 0x851c ? [16384]
-        : p === 0x0b07 ? [s.raster.x, s.raster.y, s.raster.z * 2147483647, 1].map(Math.round) : p === 0x0b08 ? [s.raster.valid ? 1 : 0] : null;
+        : p === 0x0b07 ? [s.raster.x, s.raster.y, s.raster.z * 2147483647, 1].map(Math.round) : p === 0x0b08 ? [s.raster.valid ? 1 : 0]
+        // What Dear ImGui's OpenGL 2 backend saves before drawing and puts back after: TEXTURE_BINDING_2D (the
+        // active unit's), POLYGON_MODE (front, back), SCISSOR_BOX, SHADE_MODEL.
+        : p === 0x8069 ? [xunit() ? xunit().bound : s.bound] : p === 0x0b40 ? [...s.polyMode] : p === 0x0c10 ? [...s.scissor] : p === 0x0b54 ? [s.shade] : null;
       if (!vals) throw new Error(`gl: glGetIntegerv 0x${p.toString(16)}`);
       vals.forEach((v, k) => dv().setInt32(out + 4 * k, v, true));
     },
@@ -3844,7 +3853,7 @@ export function glBuiltins(T) {
     glLightfv: f(V, U, U, P), glMaterialfv: f(V, U, U, P),
     glLightModelfv: f(V, U, P), glLightModelf: f(V, U, F), glLightModeli: f(V, U, I), glIsTexture: f(U, U),
     glFogf: f(V, U, F), glFogi: f(V, U, I), glFogfv: f(V, U, P),
-    glBindTexture: f(V, U, U), glTexParameterf: f(V, U, U, F), glTexEnvf: f(V, U, U, F), glTexEnvfv: f(V, U, U, P), glTexParameteri: f(V, U, U, I), glTexEnvi: f(V, U, U, I),
+    glBindTexture: f(V, U, U), glTexParameterf: f(V, U, U, F), glTexEnvf: f(V, U, U, F), glTexEnvfv: f(V, U, U, P), glTexParameteri: f(V, U, U, I), glTexEnvi: f(V, U, U, I), glGetTexEnviv: f(V, U, U, P),
     glTexImage2D: f(V, U, I, I, I, I, I, U, U, P), glTexSubImage2D: f(V, U, I, I, I, I, I, U, U, P),
     glTexImage3D: f(V, U, I, I, I, I, I, I, U, U, P), glTexSubImage3D: f(V, U, I, I, I, I, I, I, I, U, U, P),
     glCopyTexSubImage2D: f(V, U, I, I, I, I, I, I, I), glCopyTexImage2D: f(V, U, I, U, I, I, I, I, I),

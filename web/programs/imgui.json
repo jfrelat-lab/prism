@@ -1,0 +1,22 @@
+{
+  "title": "Dear ImGui",
+  "subtitle": "Omar Cornut, 1.93.1 (2026) — its demo window, examples/example_sdl2_opengl2, C++11 on SDL 2 and OpenGL 2, built by PRISM",
+  "target": "imgui",
+  "host": "sdl2",
+  "fps": 60,
+  "memory": 134217728,
+  "controls": [
+    [
+      "mouse",
+      "everything"
+    ],
+    [
+      "keyboard",
+      "text fields, Tab, arrows"
+    ],
+    [
+      "Ctrl+Tab",
+      "switch windows"
+    ]
+  ]
+}

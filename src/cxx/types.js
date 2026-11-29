@@ -66,7 +66,8 @@ export function same(a, b, { top = true } = {}) {
 export function promote(t) {
   // An enumeration whose values all fit in an int promotes to int (C++03 4.5/2), whatever unsigned
   // type gcc lays it out in: registerDefault(key, Logic::DEFAULT_TALK_SPEED) is the int overload.
-  if (t.k === 'enum') return t.en.fitsInt === false ? UINT : INT;
+  // C++11: one with a fixed underlying type promotes as that type does (4.5/4): an ImU8 to int.
+  if (t.k === 'enum') return t.en.base ? promote(t.en.base) : t.en.fitsInt === false ? UINT : INT;
   if (isFloat(t)) return uncst(t);
   return intRank(t) < 3 || t.name === 'wchar_t' ? INT : uncst(t);
 }
@@ -133,7 +134,8 @@ export function cDecl(t, name = '') {
   switch (t.k) {
     case 'void': return `${q}void${name ? ` ${name}` : ''}`;
     case 'prim': return `${q}${C_PRIM[t.name] ?? t.name}${name ? ` ${name}` : ''}`;
-    case 'enum': return `${q}${t.en.unsigned ? 'unsigned int' : 'int'}${name ? ` ${name}` : ''}`;
+    // A fixed underlying type (C++11 `enum E : ImU8`) is the layout; otherwise the integer gcc picks.
+    case 'enum': return t.en.base ? cDecl(t.c ? { ...t.en.base, c: true } : t.en.base, name) : `${q}${t.en.unsigned ? 'unsigned int' : 'int'}${name ? ` ${name}` : ''}`;
     case 'class': return `${q}${t.cls.key === 'union' ? 'union' : 'struct'} ${t.cls.cname}${name ? ` ${name}` : ''}`;
     case 'ptr': case 'ref': {
       const inner = `*${t.c && t.k === 'ptr' ? 'const ' : ''}${name}`;
