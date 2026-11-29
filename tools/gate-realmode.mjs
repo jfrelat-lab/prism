@@ -15,8 +15,10 @@
 //      on the first aligned paragraph. And WITHOUT the macro the flat DJGPP meaning stays, because
 //      Heretic's DPMI calls depend on it.
 //
-//   C. The choice is made by the model: compiling for dos16l predefines __PRISM_REALMODE__, compiling
-//      for i386 does not.
+//   C. The choice is made by the model: dos16l predefines __PRISM_REALMODE__ (the linear seg*16+off
+//      above); dos16 and dos16m predefine __PRISM_FARSEGOFF__, Borland's own far pointer -- segment in
+//      the high word, offset in the low -- which Wolfenstein 3-D's compiled scalers need (gate-dos16-run
+//      segoff.c); i386 gets neither, the flat DJGPP meaning.
 import { Module } from '../src/link/module.js';
 import { Preprocessor } from '../src/cpp/cpp.js';
 import { compileProgram, builtinHeaderResolver, modelDefines } from '../src/compile.js';
@@ -69,11 +71,11 @@ const run = (source, defines) => compileProgram([{ file: 'rm.c', source }],
 }
 
 // --- C. the model chooses
-for (const [model, want] of [['dos16l', true], ['dos16', true], ['i386', false]]) {
+for (const [model, want] of [['dos16l', 'linear'], ['dos16', 'seg:off'], ['dos16m', 'seg:off'], ['i386', 'flat']]) {
   const text = new Preprocessor({ defines: modelDefines(model), resolve: builtinHeaderResolver() })
     .run('#include <dos.h>\nFP_SEG(x)\n', 'c.c').map((t) => t.v).join(' ');
-  const real = text.includes('>> 4');
-  report(real === want, `${model} gets the ${want ? 'real-mode' : 'flat'} FP_SEG`, real ? 'seg*16+off' : 'flat');
+  const got = text.includes('>> 4') ? 'linear' : text.includes('>> 16') ? 'seg:off' : 'flat';
+  report(got === want, `${model} gets the ${want} FP_SEG`, got === 'linear' ? 'seg*16+off' : got === 'seg:off' ? 'the high word' : 'flat');
 }
 
 console.log(bad ? `\n${bad} WRONG` : '\nreal-mode far pointers: conventional memory, exact arithmetic, chosen by the model.');
