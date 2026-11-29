@@ -525,7 +525,7 @@ export const stmtMethods = {
     // A name is declared from its declarator on, so its own initialiser may name it (C++ 3.3.1): Doom 3 allocates
     // `viewEntity_t *guiSpace = (viewEntity_t *)R_ClearedFrameAlloc( sizeof( *guiSpace ) );`.
     if (type.k !== 'class' && type.k !== 'ref') cx.env.scope.set(cppName, ent);
-    if (type.c && T.isInteger(type) && it.init) { const v = this.constInt(it.init, cx.env); if (v !== null) ent.constValue = v; }
+    if (type.c && T.isInteger(type) && it.init) { const v = this.constInt(it.init, cx.env, type); if (v !== null) ent.constValue = v; }
 
     if (type.k === 'ref') {
       if (!it.init && !it.ctorArgs) this.fail(`reference '${name}' is not initialised`, it);
@@ -1015,9 +1015,33 @@ export const stmtMethods = {
     });
     lines.push(...this.setVptr(cls));
     for (const fld of cls.fields) {
-      const init = fld.name ? inits.get(fld.name) : null;
+      let init = fld.name ? inits.get(fld.name) : null;
       const target = `this->${fld.cname}`;
       const c = this.isClassy(fld.type);
+      /*
+       * Not named by the constructor: its default member initialiser, if it has one (C++11 12.6.2/8) --
+       * `= e` as one argument, braces as the list they are. An array of scalars from braces is
+       * assigned element by element, the rest value-initialised. Dear ImGui's TableMergeDrawChannels
+       * declares `struct MergeGroup { ImRect ClipRect; int ChannelsCount = 0; ... } merge_groups[4];`
+       * and counted on the zero.
+       */
+      if (!init && fld.def) {
+        const d = fld.def;
+        if (fld.type.k === 'array' && !c) {
+          const items = d.k === 'braces' && !(d.items.length === 1 && d.items[0].k === 'str') ? d.items : null;
+          const str = d.k === 'str' ? d : d.k === 'braces' && d.items[0]?.k === 'str' ? d.items[0] : null;
+          if (!items && !str) this.fail(`member ${fld.name}: an array initialised by an expression`, f.defNode);
+          lines.push(`{ unsigned int __i; for (__i = 0; __i < sizeof(${target}); __i++) ((char *)${target})[__i] = 0; }`);
+          // A character array from a string literal: its characters, up to the terminator, the rest left zero.
+          if (str) { lines.push(`{ const char *__s = ${str.parts.join(' ')}; unsigned int __i; for (__i = 0; __i < sizeof(${target}) && (__i == 0 || __s[__i - 1]); __i++) ${target}[__i] = __s[__i]; }`); continue; }
+          items.forEach((x, i) => {
+            const { e, after } = this.full(x, cx, (m, cc) => ({ c: this.coerce(this.expr(m, cc), T.uncst(fld.type.of), cc, m, 'member initialisation') }));
+            lines.push(`${target}[${i}] = ${e.c};`, ...after);
+          });
+          continue;
+        }
+        init = { args: d.k === 'braces' ? d.items : [d] };
+      }
       if (fld.type.k === 'class') {
         const { e, after } = this.full({ k: 'ctor' }, cx, (_m, cc) => {
           const args = (init?.args ?? []).map((a) => this.expr(a, cc));

@@ -1940,6 +1940,24 @@ int main(void)
 }
 `);
 
+// The length modifier sizes the object stored, each next to a sentinel that a wider store would hit:
+// %lf a double (Dear ImGui's InputDouble), %hd a short, %hhd a char, %lld a long long.
+C('scanf-length-modifiers', `#include <stdio.h>
+int main(void)
+{
+    struct { double d; int g1; } x = { 999999.5, 77 };
+    struct { float f; int g; } y = { 0, 55 };
+    struct { short s; short g; } z = { 0, 66 };
+    struct { signed char c; signed char g; } w = { 0, 44 };
+    struct { long long q; int g; } v = { 0, 33 };
+    int k = sscanf(\"999999.00000001 2.5 -1234 -7 -123456789012345\", \"%lf %f %hd %hhd %lld\", &x.d, &y.f, &z.s, &w.c, &v.q);
+    printf(\"%d %.8f %d %g %d %d %d %d %d %lld %d\\n\", k, x.d, x.g1, y.f, y.g, z.s, z.g, w.c, w.g, v.q, v.g);
+    k = sscanf(\"0x7fff 300 1e300\", \"%hi %hhu %le\", &z.s, (unsigned char *)&w.c, &x.d);
+    printf(\"%d %d %d %g\\n\", k, z.s, (unsigned char)w.c, x.d);
+    return 0;
+}
+`);
+
 // What a scan returns when the input ENDS, measured on glibc: white space in the format is satisfied
 // by none at all, so running out while skipping it is not a failure; a conversion that finds the
 // input already ended is one, and is EOF when nothing was assigned before it. SDLPoP's ini reader

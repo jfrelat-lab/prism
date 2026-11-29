@@ -2381,6 +2381,45 @@ int main() {
 }
 `);
 
+// integral constants fold as the compiler folds them: each operand of its type, 64 bits where it is long long,
+// a cast's width, unsigned arithmetic -- in array sizes, case labels and const objects alike
+C('constant-folding-typed', `
+#include <stdio.h>
+static const long long S64_MIN = -9223372036854775807LL - 1;
+static const unsigned long long U64_MAX = (2ULL * 9223372036854775807LL + 1);
+static const unsigned char NARROW = 300;
+static const unsigned UHALF = (unsigned)-1 / 2;
+static const int SHIFTED = (int)(1u << 31) >> 4;
+static int sized[(unsigned char)300];
+enum { NEG_DIV = -7 / 2, NEG_MOD = -7 % 2, WIDE = (unsigned short)70000 };
+static const char *which(unsigned short v) { switch (v) { case (unsigned short)70000: return "wrapped"; case 4464 + 1: return "other"; } return "none"; }
+int main() {
+  printf("%lld %llu %d %u %d\\n", S64_MIN / 2, U64_MAX / 2, (int)NARROW, UHALF, SHIFTED);
+  printf("%d %d %d %d %s\\n", (int)(sizeof(sized) / sizeof(*sized)), NEG_DIV, NEG_MOD, WIDE, which(4464));
+  const long long local = S64_MIN / 2 + 1;
+  printf("%d %d\\n", local < 0, (int)(U64_MAX / 2 > (unsigned long long)S64_MIN));
+  return 0;
+}
+`);
+
+// C++11 default member initialisers: the implicit default constructor and a constructor that does not name the
+// member both apply them; one that names it does not; a class member from braces is list-initialised. Dear
+// ImGui's TableMergeDrawChannels keeps a local struct MergeGroup { ...; int ChannelsCount = 0; } merge_groups[4].
+C11('cxx11-default-member-initialisers', `
+#include <stdio.h>
+struct V { float x, y; V() : x(-1), y(-1) {} V(float a, float b) : x(a), y(b) {} };
+struct Group { V clip; int count = 7; const char *mask = 0; char name[8] = "grp"; int pair[3] = { 4, 5 }; V at{ 2.5f, 3.5f }; };
+struct Named { int a = 1, b = 2; Named() : b(20) {} Named(int v) : a(v) {} };
+int main() {
+  int junk[64]; for (int i = 0; i < 64; i++) junk[i] = 0x5a5a5a5a; (void)junk;
+  Group g[2];
+  Named n1, n2(30);
+  printf("%d %d %s %d %d %d %g %g %g\\n", g[1].count, g[1].mask == 0, g[1].name, g[1].pair[0], g[1].pair[1], g[1].pair[2], g[1].clip.x, g[1].at.x, g[1].at.y);
+  printf("%d %d %d %d\\n", n1.a, n1.b, n2.a, n2.b);
+  return 0;
+}
+`);
+
 const active = cases.filter((c) => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-cxx: ${active.length} cases\n`);

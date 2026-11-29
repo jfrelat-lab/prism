@@ -698,6 +698,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     const d = new DataView(e.buffer);
     d.setUint32(0, down ? 0x300 : 0x301, true);      // SDL_KEYDOWN / SDL_KEYUP
     d.setUint32(4, state.clock.now() >>> 0, true);   // timestamp
+    // windowID: the window with the keyboard focus, as SDL_SendKeyboardKey sets it -- Dear ImGui's backend
+    // drops a key event for no window of its own.
+    d.setUint32(8, state.window ? 1 : 0, true);
     d.setUint8(12, down ? 1 : 0);                    // state
     d.setUint32(16, scancode, true);                 // keysym.scancode
     d.setInt32(20, keycodeOf(scancode), true);       // keysym.sym

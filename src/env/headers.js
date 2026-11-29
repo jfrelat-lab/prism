@@ -566,6 +566,10 @@ const LIMITS = `
 #define LONG_MIN (-2147483647L - 1L)
 #define LONG_MAX 2147483647L
 #define ULONG_MAX 4294967295UL
+/* C99 (and C++11), as glibc gives them: Dear ImGui's demo takes LLONG_MIN/2 when limits.h has it. */
+#define LLONG_MIN (-9223372036854775807LL - 1LL)
+#define LLONG_MAX 9223372036854775807LL
+#define ULLONG_MAX 18446744073709551615ULL
 #endif
 `;
 

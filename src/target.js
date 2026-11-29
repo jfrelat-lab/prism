@@ -460,6 +460,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     // measured"; see types.js makeTypes.
     signedChar: c.signedChar,
     longDouble: c.longDouble,
+    // ...and what its code does with a float no int holds (compile.floatToInt: 'trunc' or 'fist').
+    floatToInt: c.floatToInt,
     // ...and the order its code evaluates a call's arguments in, which C leaves unspecified. 'rtl'
     // is Watcom's (see backend/emit.js #callArgs); absent is left to right.
     argOrder: c.argOrder,

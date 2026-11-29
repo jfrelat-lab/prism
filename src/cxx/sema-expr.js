@@ -142,7 +142,7 @@ export const exprMethods = {
   needsCtor(cls) {
     this.complete(cls, cls.node);
     return cls.ctors.length > 0 || cls.ctorTemplates?.length > 0 || cls.hasVptr || cls.vbases.length > 0 || cls.bases.some((b) => this.needsCtor(b))
-      || cls.fields.some((f) => { const c = this.isClassy(f.type); return c && this.needsCtor(c); });
+      || cls.fields.some((f) => { const c = this.isClassy(f.type); return (c && this.needsCtor(c)) || !!f.def; });
   },
   needsDtor(cls) {
     this.complete(cls, cls.node);

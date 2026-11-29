@@ -63,6 +63,24 @@ const OP_CODE = { '+': 'pl', '-': 'mi', '*': 'ml', '/': 'dv', '%': 'rm', '^': 'e
   new: 'nw', delete: 'dl', 'new[]': 'na', 'delete[]': 'da' };
 
 /** Lower a parsed C++ unit to C text. `tag` names the unit, for its static-initialiser function. */
+/** An integer type's width in bits on i386 (bool counted as a byte holding 0 or 1). */
+function intBits(t) {
+  if (t.k === 'enum') return t.en.base ? intBits(t.en.base) : 32;
+  switch (t.name) {
+    case 'bool': case 'char': case 'signed char': case 'unsigned char': return 8;
+    case 'short': case 'unsigned short': return 16;
+    case 'long long': case 'unsigned long long': return 64;
+    default: return 32;
+  }
+}
+/** v as a value of integer type t: its width, its signedness. */
+function wrapInt(v, t) {
+  if (t.k === 'prim' && t.name === 'bool') return v ? 1n : 0n;
+  const bits = intBits(t);
+  const unsigned = t.k === 'enum' ? (t.en.base ? T.isUnsigned(t.en.base) : t.en.fitsInt === false) : T.isUnsigned(t);
+  return unsigned ? BigInt.asUintN(bits, v) : BigInt.asIntN(bits, v);
+}
+
 export function lowerCxx(unit, { tag = 'unit', builtins = null, msvc = false, gcc2 = false, std11 = false } = {}) {
   const sema = new Sema(tag);
   sema.builtins = builtins;
@@ -439,7 +457,7 @@ export class Sema {
    * its expression (varExpr).
    */
   recordConst(ent, init, env) {
-    const v = this.constInt(init, env);
+    const v = this.constInt(init, env, ent.type);
     if (v !== null) { ent.constValue = v; return; }
     if (this.readsVariable(init, env)) return;
     const cx = { env, fn: null, pending: [], constOnly: true, node: init };
@@ -448,38 +466,81 @@ export class Sema {
     if (!cx.dynamic && T.isInteger(e.t)) ent.constText = `(${e.c})`;
   }
   /** An integer constant expression's value, or null if it is not one this front end can fold. */
-  constInt(e, env) {
+  /**
+   * An integral constant expression's value, as the C++ compiler folds it: each operand of its type,
+   * the usual arithmetic conversions, the result wrapped to its type's width (i386: int and long 32,
+   * long long 64) -- in BigInt, because a JavaScript number has 53 bits: Dear ImGui's
+   * `IM_S64_MIN / 2` came out positive and `IM_U64_MAX / 2` as 192, and SliderBehavior's assertion
+   * on them failed. null when it is no constant here; a value beyond a safe JavaScript integer is
+   * null too, and the C compiler, which folds 64 bits, is handed the expression instead.
+   */
+  constInt(e, env, as = null) {
+    let r;
+    try { r = this.constTyped(e, env); } catch { r = null; }
+    if (!r) return null;
+    let v = r.v;
+    if (as && T.isInteger(as)) v = wrapInt(v, T.uncst(as));
+    const n = Number(v);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  /** { v: BigInt, t } for an integral constant expression, or null. */
+  constTyped(e, env) {
+    const I = (v, t) => ({ v: wrapInt(v, t), t });
     switch (e.k) {
-      case 'num': { const v = this.parseNumber(e.v); return T.isFloat(v.type) ? null : v.value; }
-      case 'chr': return this.charValue(e.v);
-      case 'bool': return e.v ? 1 : 0;
-      case 'paren': return this.constInt(e.e, env);
+      case 'num': {
+        const p = this.parseNumber(e.v);
+        return T.isFloat(p.type) ? null : I(p.big, p.type);
+      }
+      // One character is a char; several (SCUMM's MKID('SMAP')) an int, as gcc makes it.
+      case 'chr': { const c = this.charValue(e.v); return I(BigInt(c), /^L/.test(e.v) ? T.WCHAR : c > 255 || c < -128 ? T.INT : T.CHAR); }
+      case 'bool': return { v: e.v ? 1n : 0n, t: T.BOOL };
+      case 'paren': return this.constTyped(e.e, env);
       case 'id': {
-        const ent = this.lookupName(e.name, env);
-        if (ent?.ent?.k === 'enumerator') return ent.ent.value;
-        if (ent?.ent?.k === 'var' && ent.ent.constValue !== undefined) return ent.ent.constValue;
+        const ent = this.lookupName(e.name, env)?.ent;
+        if (ent?.k === 'enumerator' && ent.value !== null) return I(BigInt(ent.value), ent.type);
+        if (ent?.k === 'var' && ent.constValue !== undefined) return I(BigInt(ent.constValue), T.uncst(ent.type));
         return null;
       }
-      case 'unary': {
-        const v = this.constInt(e.e, env);
-        if (v === null) return null;
-        return e.op === '-' ? -v : e.op === '+' ? v : e.op === '~' ? ~v : e.op === '!' ? (v ? 0 : 1) : null;
+      case 'cast': {
+        const x = this.constTyped(e.e, env);
+        if (!x) return null;
+        const t = T.uncst(this.declType(e.type.specs, e.type.derivs, env, e));
+        return T.isInteger(t) ? I(x.v, t) : null;
       }
-      case 'cast': return this.constInt(e.e, env);
-      case 'bin': {
-        const a = this.constInt(e.a, env), b = this.constInt(e.b, env);
-        if (a === null || b === null) return null;
+      case 'unary': {
+        const x = this.constTyped(e.e, env);
+        if (!x) return null;
+        const t = T.promote(x.t);
         switch (e.op) {
-          case '+': return a + b; case '-': return a - b; case '*': return a * b;
-          case '/': return b ? Math.trunc(a / b) : null; case '%': return b ? a % b : null;
-          case '<<': return a << b; case '>>': return a >> b; case '&': return a & b; case '|': return a | b;
-          case '^': return a ^ b; case '==': return +(a === b); case '!=': return +(a !== b);
-          case '<': return +(a < b); case '>': return +(a > b); case '<=': return +(a <= b); case '>=': return +(a >= b);
-          case '&&': return +(a && b); case '||': return +(a || b);
+          case '+': return I(x.v, t);
+          case '-': return I(-wrapInt(x.v, t), t);
+          case '~': return I(~wrapInt(x.v, t), t);
+          case '!': return { v: x.v ? 0n : 1n, t: T.BOOL };
           default: return null;
         }
       }
-      case 'cond': { const c = this.constInt(e.c, env); if (c === null) return null; return this.constInt(c ? e.a : e.b, env); }
+      case 'bin': {
+        const x = this.constTyped(e.a, env), y = this.constTyped(e.b, env);
+        if (!x || !y) return null;
+        if (e.op === '&&') return { v: x.v && y.v ? 1n : 0n, t: T.BOOL };
+        if (e.op === '||') return { v: x.v || y.v ? 1n : 0n, t: T.BOOL };
+        if (e.op === '<<' || e.op === '>>') {
+          const t = T.promote(x.t), n = Number(y.v);
+          if (n < 0 || n >= intBits(t)) return null;
+          return I(e.op === '<<' ? wrapInt(x.v, t) << BigInt(n) : wrapInt(x.v, t) >> BigInt(n), t);
+        }
+        const t = T.usual(x.t, y.t), p = wrapInt(x.v, t), q = wrapInt(y.v, t);
+        switch (e.op) {
+          case '+': return I(p + q, t); case '-': return I(p - q, t); case '*': return I(p * q, t);
+          case '/': return q ? I(p / q, t) : null; case '%': return q ? I(p % q, t) : null;
+          case '&': return I(p & q, t); case '|': return I(p | q, t); case '^': return I(p ^ q, t);
+          case '==': return { v: p === q ? 1n : 0n, t: T.BOOL }; case '!=': return { v: p !== q ? 1n : 0n, t: T.BOOL };
+          case '<': return { v: p < q ? 1n : 0n, t: T.BOOL }; case '>': return { v: p > q ? 1n : 0n, t: T.BOOL };
+          case '<=': return { v: p <= q ? 1n : 0n, t: T.BOOL }; case '>=': return { v: p >= q ? 1n : 0n, t: T.BOOL };
+          default: return null;
+        }
+      }
+      case 'cond': { const c = this.constTyped(e.c, env); if (!c) return null; return this.constTyped(c.v ? e.a : e.b, env); }
       default: return null;
     }
   }
@@ -491,7 +552,8 @@ export class Sema {
     }
     const m = /^(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)([ul]*)$/.exec(s);
     if (!m) return { type: T.INT, value: 0 };
-    const value = Number(BigInt.asIntN(64, BigInt(m[1].startsWith('0x') ? m[1] : /^0[0-7]+$/.test(m[1]) ? `0o${m[1].slice(1)}` : m[1])));
+    const big = BigInt.asUintN(64, BigInt(m[1].startsWith('0x') ? m[1] : /^0[0-7]+$/.test(m[1]) ? `0o${m[1].slice(1)}` : m[1]));
+    const value = Number(BigInt.asIntN(64, big));
     const u = m[2].includes('u'), l = (m[2].match(/l/g) ?? []).length;
     let type;
     if (l >= 2) type = T.prim(u ? 'unsigned long long' : 'long long');
@@ -499,7 +561,7 @@ export class Sema {
     else if (u) type = T.UINT;
     else if (value > 0x7fffffff) type = /^0/.test(m[1]) && value <= 0xffffffff ? T.UINT : T.prim('long long');
     else type = T.INT;
-    return { type, value };
+    return { type, value, big };
   }
   /*
    * A character constant's value. With several characters -- SCUMM's MKID('SMAP'), a resource tag --
@@ -660,12 +722,14 @@ export class Sema {
         const name = this.lastName(m.decl.name);
         if (m.specs.storage === 'static') {
           const ent = { k: 'var', name, type, cname: `${cls.cname}_${name}`, global: true, storage: 'extern', staticMember: true, ownerCls: cls };
-          if (type.c && T.isInteger(type) && m.init) { const v = this.constInt(m.init, cenv); if (v !== null) ent.constValue = v; }
+          if (type.c && T.isInteger(type) && m.init) { const v = this.constInt(m.init, cenv, type); if (v !== null) ent.constValue = v; }
           cls.scope.set(name, ent);
           continue;
         }
         const bits = m.bits ? this.constInt(m.bits, cenv) : null;
-        const field = { k: 'var', name, type, cname: T.cIdent(name), field: cls, bits, mutable: !!m.specs.mutable };
+        // C++11's default member initialiser, `int ChannelsCount = 0;` (9.2/4): what a constructor that does not
+        // name the member initialises it with -- the implicit default constructor among them (sema-stmt.js ctorPrologue).
+        const field = { k: 'var', name, type, cname: T.cIdent(name), field: cls, bits, mutable: !!m.specs.mutable, def: m.init ?? null };
         cls.fields.push(field);
         cls.scope.set(name, field);
       }

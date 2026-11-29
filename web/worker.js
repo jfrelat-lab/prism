@@ -564,6 +564,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       model: program.compile?.model ?? 'i386',
       signedChar: program.compile?.signedChar,
       longDouble: program.compile?.longDouble,
+      floatToInt: program.compile?.floatToInt,
       argOrder: program.compile?.argOrder ?? toolchainCompile(program.env).argOrder,
       enums: program.compile?.enums,
       ppSizeof: program.compile?.ppSizeof ?? null,

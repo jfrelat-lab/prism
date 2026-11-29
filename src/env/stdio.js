@@ -674,7 +674,13 @@ export function installStdio(M, {
       if (fmt[i] === '*') { suppress = true; i++; }
       let width = '';
       while (/[0-9]/.test(fmt[i])) width += fmt[i++];
-      while ('hlL'.includes(fmt[i])) i++;
+      /*
+       * The length modifier says how wide the object is (C99 7.19.6.2p11), and it was skipped: %lf stored
+       * a float into the double (Dear ImGui's InputDouble read 999999.00000001 back as 999999.14346421,
+       * its low half a float's bits), %hd four bytes into a short, %lld four into eight.
+       */
+      let len = '';
+      while ('hlLjzt'.includes(fmt[i])) len += fmt[i++];
       const conv = fmt[i];
 
       /*
@@ -791,8 +797,17 @@ export function installStdio(M, {
       } else if (conv === 's' || scanset) {
         const bytes = enc.encode(tok);
         u8().set(bytes, dst); u8()[dst + bytes.length] = 0;
-      } else if ('efg'.includes(conv)) {
-        dv.setFloat32(dst, Math.fround(parseFloat(tok)), true);
+      } else if ('efgEaAG'.includes(conv)) {
+        if (len === 'L') throw new Error('scanf: %L' + conv + ' (long double) is not supported');
+        if (len === 'l') dv.setFloat64(dst, parseFloat(tok), true);
+        else dv.setFloat32(dst, Math.fround(parseFloat(tok)), true);
+      } else if (len === 'hh' || len === 'h' || len === 'll' || len === 'j') {
+        const radix = 'xX'.includes(conv) ? 16 : conv === 'o' ? 8 : conv === 'i' ? 0 : 10;
+        const neg = tok.startsWith('-'), body = tok.replace(/^[-+]/, '');
+        const big = BigInt.asIntN(64, (neg ? -1n : 1n) * (radix === 0 ? BigInt(/^0[xX]/.test(body) ? body : /^0[0-7]/.test(body) ? '0o' + body.slice(1) : body) : radix === 10 ? BigInt(body) : BigInt((radix === 16 ? '0x' : '0o') + body.replace(/^0[xX]/, ''))));
+        if (len === 'hh') dv.setInt8(dst, Number(BigInt.asIntN(8, big)));
+        else if (len === 'h') dv.setInt16(dst, Number(BigInt.asIntN(16, big)), true);
+        else dv.setBigInt64(dst, big, true);
       } else {
         const radix = 'xX'.includes(conv) ? 16 : conv === 'o' ? 8 : conv === 'i' ? 0 : 10;
         flatShapeOnly('scanf into an int');            // %d is an int, and an int is not always four
