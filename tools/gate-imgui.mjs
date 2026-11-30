@@ -99,7 +99,7 @@ function scenarios() {
     SUBSECTIONS.forEach((s, i) => list.push(scenario(`Widgets/${s}`, [WIDGETS, [697, 186 + 17 * i]], s === 'Basic' ? 70 : 40)));
     for (const [h, y] of HEADERS) list.push(scenario(h, [[700, y]], 50));
   }
-  return only ? list.filter((s) => s.name.includes(only)) : list;
+  return only ? list.filter((s) => only.split(',').some((o) => s.name.includes(o))) : list;
 }
 
 function nativeBuild() {
@@ -173,12 +173,15 @@ function nativeRun(sc, pushes) {
 /*
  * In the page (--gl3, --page) the picture is WebGL's, SwiftShader's rasterisation against llvmpipe's: the
  * same triangles, but an anti-aliased fringe pixel -- a header's arrow, the check mark, the close cross,
- * where ImGui fades the vertex alpha over one pixel -- can be covered or interpolated a little apart. The
- * OpenGL 2 build drawn in the page shows exactly the same pixels as the OpenGL 3 one (both are compared
- * below), so they are the GPU's, not a backend's: at most FRINGE_BUDGET of them per picture, within
- * FRINGE_TOL. Measured on the click: 35 to 37 pixels, 7 levels at most.
+ * where ImGui fades the vertex alpha over one pixel -- can be covered or interpolated a little apart, and
+ * a magnified texture (Widgets/Images' zoomed font atlas) filtered a little apart. The OpenGL 2 build
+ * drawn in the page shows exactly the same pixels as the OpenGL 3 one (both are compared below), so they
+ * are the GPU's, not a backend's. Measured over the whole --gl3 tour (2026-11-30): 7 levels at most on the
+ * fringes, 13 on the magnified texture (32 px, the same with the OpenGL 2 build in the page); up to 2185
+ * such pixels in a picture (Multi-component Widgets' colour fields), of 1,024,000. Allowed: FRINGE_BUDGET
+ * per picture within FRINGE_TOL. A defect of the program moves 100,000 (the click's controls).
  */
-const FRINGE_TOL = 8, FRINGE_BUDGET = 64;
+const FRINGE_TOL = 16, FRINGE_BUDGET = Number(process.argv.find((a) => a.startsWith('--fringe-budget='))?.slice(16) ?? 4096);
 /** Pixels with some channel off by more than TOL (in the page, beyond the fringe allowance), and the largest difference. */
 function diff(a, b, { exact = false } = {}) {
   if (!a || !b || a.w !== b.w || a.h !== b.h) return { bad: Infinity, max: Infinity };
