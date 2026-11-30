@@ -1080,6 +1080,7 @@ const DLFCN = `
 #define _PRISM_DLFCN_H
 #define RTLD_LAZY   0x0001
 #define RTLD_NOW    0x0002
+#define RTLD_NOLOAD 0x0004
 #define RTLD_GLOBAL 0x0100
 #define RTLD_LOCAL  0x0000
 void *dlopen(const char *path, int flags);

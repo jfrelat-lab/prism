@@ -24,9 +24,24 @@ export function makeArbPrograms(ctx) {
     programs: new Map(), next: 1,
     bound: { [VP]: 0, [FP]: 0 },
     env: { [VP]: new Float32Array(4 * MAX_ENV), [FP]: new Float32Array(4 * MAX_ENV) },
-    attribs: Array.from({ length: ATTRIBS }, () => ({ on: false, size: 4, type: 0x1406, norm: false, stride: 0, n: 4, step: 16, ptr: 0, buffer: 0, offset: 0, value: [0, 0, 0, 1] })),
+    attribs: null,                                  // the bound vertex array object's (below)
     errorPos: -1, errorString: '',
     links: new Map(),
+  };
+  /*
+   * Vertex array objects (OpenGL 3.0, 2.10): each holds the generic arrays' pointers and enables and the
+   * element array binding. Object 0 is the default one, what a program without VAOs draws from; binding
+   * another swaps the arrays and gl.js's element buffer for its own.
+   */
+  const newArrays = () => Array.from({ length: ATTRIBS }, () => ({ on: false, size: 4, type: 0x1406, norm: false, stride: 0, n: 4, step: 16, ptr: 0, buffer: 0, offset: 0, value: [0, 0, 0, 1] }));
+  st.attribs = newArrays();
+  const vaos = new Map([[0, { attribs: st.attribs, element: 0 }]]);
+  let vao = 0, nextVao = 1;
+  const bindVao = (id) => {
+    const o = vaos.get(id);
+    if (!o) throw new Error(`gl: glBindVertexArray: ${id} is not a vertex array object`);
+    vaos.get(vao).element = s.elementBuffer;
+    vao = id; st.attribs = o.attribs; s.elementBuffer = o.element;
   };
   const object = (target, id = st.bound[target]) => {
     let p = st.programs.get(id);
@@ -108,6 +123,23 @@ export function makeArbPrograms(ctx) {
     },
     glEnableVertexAttribArrayARB: (i) => { st.attribs[i].on = true; },
     glDisableVertexAttribArrayARB: (i) => { st.attribs[i].on = false; },
+    glGenVertexArrays: (n, out) => {
+      for (let k = 0; k < n; k++) {
+        while (vaos.has(nextVao)) nextVao++;
+        vaos.set(nextVao, { attribs: newArrays(), element: 0 });
+        dv().setUint32(out + 4 * k, nextVao++, true);
+      }
+    },
+    glBindVertexArray: (id) => bindVao(id >>> 0),
+    glDeleteVertexArrays: (n, ids) => {
+      for (let k = 0; k < n; k++) {
+        const id = dv().getUint32(ids + 4 * k, true);
+        if (!id || !vaos.has(id)) continue;
+        if (id === vao) bindVao(0);             // deleting the bound object binds 0 (2.10)
+        vaos.delete(id);
+      }
+    },
+    glIsVertexArray: (id) => (id && vaos.has(id >>> 0) ? 1 : 0),
     glVertexAttrib4fARB: (i, x, y, z, w) => { st.attribs[i].value = [x, y, z, w]; },
     glVertexAttrib4fvARB: (i, p) => { st.attribs[i].value = four(p); },
   };
@@ -211,6 +243,46 @@ export function makeArbPrograms(ctx) {
     s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
   }
 
-  return { api, active, draw, state: st,
+  /*
+   * A draw under a GLSL program that declares its own attributes (glsl.js): each fed from the generic
+   * array at its location, or that array's current value when it is off, and drawn by WebGL with the
+   * program and gl.js's raster state, as draw() does for an ARB pair.
+   */
+  function drawGeneric(program, mode, count, indexAt) {
+    const webgl = ctx.webgl();
+    if (!webgl) throw new Error('gl: GLSL programs are drawn by the WebGL rasteriser only');
+    const el = new Uint32Array(count);
+    for (let i = 0; i < count; i++) el[i] = indexAt(i);
+    const tri = ctx.triangleIndices(mode, el, false);
+    if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under a GLSL program is not implemented`);
+    if (!tri.length) return;
+    let lo = Infinity, hi = -1;
+    for (const i of tri) { if (i < lo) lo = i; if (i > hi) hi = i; }
+    const consts = [], spans = [];
+    for (const { loc } of program.attributes) {
+      const a = st.attribs[loc];
+      if (!a.on) { consts.push({ loc, value: a.value }); continue; }
+      const base = where(a);
+      spans.push({ loc, a, norm: a.norm, start: base + lo * a.step, end: base + hi * a.step + a.size * a.n });
+    }
+    spans.sort((x, y) => x.start - y.start);
+    const ranges = [];
+    for (const sp of spans) {
+      const r = ranges.at(-1);
+      if (r && sp.start <= r.end + 256) { r.end = Math.max(r.end, sp.end); r.spans.push(sp); } else ranges.push({ start: sp.start, end: sp.end, spans: [sp] });
+    }
+    const uploads = [], attribs = [];
+    ranges.forEach((r, i) => {
+      const base = r.start & ~3;
+      uploads.push(M.u8.slice(base, r.end));
+      for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
+    });
+    const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
+    for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
+    webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices);
+    s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+  }
+
+  return { api, active, draw, drawGeneric, state: st, vertexArray: () => vao,
     errorPosition: () => st.errorPos, errorString: () => st.errorString };
 }

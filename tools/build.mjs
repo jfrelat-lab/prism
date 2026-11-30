@@ -217,7 +217,7 @@ try {
      */
     compile: {
       // ...and a DOS/4GW program's timer needs them too: see the INT 8 below.
-      safepoints: flag('safepoints') || leashMs > 0 || (target.env ?? []).includes('watcom'),
+      safepoints: flag('safepoints') || leashMs > 0 || (Array.isArray(target.env) ? target.env.includes('watcom') : !!target.env?.watcom),
       ...(opt('memory') ? { memory: +opt('memory') } : {}),
     },
     envExtra: {

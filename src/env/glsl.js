@@ -89,6 +89,19 @@ export const translateFragment = (src) => translate(src, 'fragment');
  *  colour, texture coordinate and normal), its outputs the fragment stage's inputs. */
 export const translateVertex = (src) => translate(src, 'vertex');
 
+/**
+ * A vertex shader's own attributes, in the order it declares them: `in vec2 Position;` (GLSL 1.30) or
+ * `attribute vec2 Position;`, with `layout(location = N)` when it gives one. Only declarations at
+ * global scope end in `;` straight after the name -- a function's `in` parameter does not.
+ */
+export function vertexAttributes(src) {
+  const text = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '');
+  const out = [];
+  const re = /(?:layout\s*\(\s*location\s*=\s*(\d+)\s*\)\s*)?\b(?:in|attribute)\s+(?:(?:lowp|mediump|highp)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;/g;
+  for (let m; (m = re.exec(text));) out.push({ name: m[3], type: m[2], loc: m[1] === undefined ? -1 : +m[1] });
+  return out;
+}
+
 /*
  * THE BUILT-IN MATRICES (GLSL 1.10, 7.4), uniforms in both stages: the modelview, projection, their
  * product and the texture matrix, each also inverted, transposed or both, and the normal matrix. ES has
@@ -473,7 +486,7 @@ export function makeGLSL(M) {
   const dv = () => M.mod.dv;
   const cstr = (p) => (M.cstr ? M.cstr(p) : M.mod.cstr(p));
   const objects = new Map();                      // id -> shader { kind: 'shader', type, source, es } | program
-  let next = 1, current = null, version = 0;
+  let next = 1, current = null, currentId = 0, version = 0;
   const get = (id) => objects.get(id >>> 0);
   const shaderOf = (id) => { const o = get(id); if (!o || o.kind !== 'shader') throw new Error(`gl: GLSL: ${id} is not a shader`); return o; };
   const programOf = (id) => { const o = get(id); if (!o || o.kind !== 'program') throw new Error(`gl: GLSL: ${id} is not a program`); return o; };
@@ -497,8 +510,12 @@ export function makeGLSL(M) {
       }
       shaderOf(sh).source = src;
     },
-    glCompileShader: (sh) => { const o = shaderOf(sh); o.es = o.type === FRAGMENT_SHADER ? translateFragment(o.source) : o.type === VERTEX_SHADER ? translateVertex(o.source) : null; },
-    glCreateProgram: () => create({ kind: 'program', shaders: [], fragment: null, vertex: null, locations: [], values: new Map(), gpu: null }),
+    glCompileShader: (sh) => {
+      const o = shaderOf(sh);
+      o.es = o.type === FRAGMENT_SHADER ? translateFragment(o.source) : o.type === VERTEX_SHADER ? translateVertex(o.source) : null;
+      if (o.type === VERTEX_SHADER) o.attributes = vertexAttributes(o.source);
+    },
+    glCreateProgram: () => create({ kind: 'program', shaders: [], fragment: null, vertex: null, locations: [], values: new Map(), gpu: null, bindings: new Map(), attributes: [] }),
     glAttachShader: (p, sh) => { programOf(p).shaders.push(shaderOf(sh)); },
     glDetachShader: (p, sh) => { const o = programOf(p); o.shaders = o.shaders.filter((x) => x !== shaderOf(sh)); },
     glLinkProgram: (p) => {
@@ -506,11 +523,27 @@ export function makeGLSL(M) {
       o.fragment = o.shaders.find((x) => x.type === FRAGMENT_SHADER) || null;
       o.vertex = o.shaders.find((x) => x.type === VERTEX_SHADER) || null;
       o.gpu = null; o.values = new Map(); version++;
+      /*
+       * The vertex shader's own attributes, each given its location now, as a linker does (OpenGL 3.0,
+       * 2.20.3): `layout(location)` first, then glBindAttribLocation, then the lowest free, in the order
+       * declared. A program that has any is drawn from the generic vertex arrays (glarb.js drawGeneric),
+       * not from the fixed function's -- Dear ImGui's OpenGL 3 backend asks glGetAttribLocation for
+       * Position, UV and Color and points glVertexAttribPointer at each.
+       */
+      const own = o.vertex?.attributes ?? [], taken = new Set();
+      o.attributes = own.map((a) => ({ ...a, loc: a.loc >= 0 ? a.loc : o.bindings.get(a.name) ?? -1 }));
+      for (const a of o.attributes) if (a.loc >= 0) taken.add(a.loc);
+      for (const a of o.attributes) if (a.loc < 0) { let l = 0; while (taken.has(l)) l++; a.loc = l; taken.add(l); }
       // The built-in matrices either stage reads: gl.js sends them with every draw that uses the program.
       o.matrices = [...new Set([o.fragment, o.vertex].flatMap((x) => (x && x.es ? x.es.matrices : [])))];
     },
+    glBindAttribLocation: (p, loc, name) => { programOf(p).bindings.set(cstr(name), loc); },
+    glGetAttribLocation: (p, name) => {
+      const n = cstr(name), a = programOf(p).attributes.find((x) => x.name === n);
+      return a ? a.loc : -1;
+    },
     glUseProgram: (p) => {
-      current = p ? programOf(p) : null;
+      current = p ? programOf(p) : null; currentId = current ? p >>> 0 : 0;
       if (current && !current.fragment) throw new Error('gl: GLSL: a program with a vertex shader and no fragment shader is not implemented');
       version++;
     },
@@ -581,6 +614,8 @@ export function makeGLSL(M) {
     api,
     /** The program in use, or null: what a draw is made with. */
     current: () => current,
+    /** Its name, for GL_CURRENT_PROGRAM. */
+    currentId: () => currentId,
     /** A key that changes whenever what a draw needs from GLSL does (the program, its uniforms). */
     key: () => (current ? version : 0),
   };
@@ -607,7 +642,8 @@ export function makeGLSLWebGL(g, layout, shader) {
         const p = g.createProgram();
         g.attachShader(p, shader(g.VERTEX_SHADER, program.vertex ? program.vertex.es.source : FIXED_VERTEX));
         g.attachShader(p, shader(g.FRAGMENT_SHADER, program.fragment.es.source));
-        (program.vertex ? VERTEX_ATTRIBUTES : layout).forEach((n, i) => g.bindAttribLocation(p, i, n));
+        if (program.attributes?.length) for (const a of program.attributes) g.bindAttribLocation(p, a.loc, a.name);
+        else (program.vertex ? VERTEX_ATTRIBUTES : layout).forEach((n, i) => g.bindAttribLocation(p, i, n));
         g.linkProgram(p);
         if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(`gl: GLSL: link: ${g.getProgramInfoLog(p)}`);
         program.gpu = { p, zFlip: g.getUniformLocation(p, 'zFlip'), loc: new Map() };

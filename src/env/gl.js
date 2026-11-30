@@ -324,7 +324,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       return l;
     }),
     depthFunc: 0x201, depthMask: true, depthRange: [0, 1],
-    alphaFunc: 0x207, alphaRef: 0, blend: [1, 0],
+    alphaFunc: 0x207, alphaRef: 0, blend: [1, 0, 1, 0], blendEq: [0x8006, 0x8006],   // src/dst RGB, src/dst alpha; FUNC_ADD
     envMode: TEX.MODULATE, combine: newCombine(),
     fog: { mode: FOG.EXP, density: 1, start: 0, end: 1, colour: [0, 0, 0, 0] },
     textures: new Map([[0, newTexture()], [D1, { ...newTexture(), oneD: true }]]), bound: 0, nextTexture: 1, genTextures: new Set(),
@@ -1251,8 +1251,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const out = [o0, o1, o2, o3];
       const dst = [s.color[o] / 255, s.color[o + 1] / 255, s.color[o + 2] / 255, s.color[o + 3] / 255];
       const sf = BLEND(s.blend[0], out, dst, out[3], dst[3]), df = BLEND(s.blend[1], out, dst, out[3], dst[3]);
+      // alpha by its own factors (glBlendFuncSeparate), the same ones unless a program set others
+      const sa = s.blend[2] === s.blend[0] ? sf[3] : BLEND(s.blend[2], out, dst, out[3], dst[3])[3];
+      const da = s.blend[3] === s.blend[1] ? df[3] : BLEND(s.blend[3], out, dst, out[3], dst[3])[3];
       o0 = clamp01(out[0] * sf[0] + dst[0] * df[0]); o1 = clamp01(out[1] * sf[1] + dst[1] * df[1]);
-      o2 = clamp01(out[2] * sf[2] + dst[2] * df[2]); o3 = clamp01(out[3] * sf[3] + dst[3] * df[3]);
+      o2 = clamp01(out[2] * sf[2] + dst[2] * df[2]); o3 = clamp01(out[3] * sa + dst[3] * da);
     }
     const m = s.colorMask;
     if (m[0]) s.color[o] = Math.round(o0 * 255);
@@ -1742,7 +1745,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       min: textured ? t.min : 0, mag: textured ? t.mag : 0, wrapS: textured ? t.wrapS : 0, wrapT: textured ? t.wrapT : 0,
       multi,
       tex3: textured3 ? s.bound3D : -1, params3: textured3 ? `${t3.min},${t3.mag},${t3.wrapS},${t3.wrapT},${t3.wrapR}` : '',
-      blend: s.caps.has(CAP.BLEND) ? `${s.blend[0]},${s.blend[1]}` : '',
+      blend: s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
       alpha: s.caps.has(CAP.ALPHA_TEST) ? `${s.alphaFunc},${s.alphaRef}` : '',
       depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
@@ -1906,7 +1909,14 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glDepthRange: (n, f) => { s.depthRange = [clamp01(n), clamp01(f)]; },
     glClearDepth: (d) => { s.clearDepth = clamp01(d); },
     glAlphaFunc: (f, ref) => { s.alphaFunc = f; s.alphaRef = clamp01(ref); },
-    glBlendFunc: (sf, df) => { s.blend = [sf, df]; },
+    glBlendFunc: (sf, df) => { s.blend = [sf, df, sf, df]; },
+    glBlendFuncSeparate: (sf, df, sa, da) => { s.blend = [sf, df, sa, da]; },
+    // FUNC_ADD only, the one both rasterisers blend with; another is refused by name.
+    glBlendEquationSeparate: (rgb, a) => {
+      if (rgb !== 0x8006 || a !== 0x8006) throw new Error(`gl: blend equation 0x${rgb.toString(16)}/0x${a.toString(16)} is not implemented`);
+      s.blendEq = [rgb, a];
+    },
+    glBlendEquation: (e) => exec.glBlendEquationSeparate(e, e),
     glMatrixMode: (m) => { if (!s.stacks[m]) throw new Error(`gl: glMatrixMode 0x${m.toString(16)}`); s.mode = m; },
     glLoadIdentity: () => setTop(ident()),
     glLoadMatrixf: (m) => setTop(Float64Array.from(m)),
@@ -2766,7 +2776,23 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         : p === 0x0b07 ? [s.raster.x, s.raster.y, s.raster.z * 2147483647, 1].map(Math.round) : p === 0x0b08 ? [s.raster.valid ? 1 : 0]
         // What Dear ImGui's OpenGL 2 backend saves before drawing and puts back after: TEXTURE_BINDING_2D (the
         // active unit's), POLYGON_MODE (front, back), SCISSOR_BOX, SHADE_MODEL.
-        : p === 0x8069 ? [xunit() ? xunit().bound : s.bound] : p === 0x0b40 ? [...s.polyMode] : p === 0x0c10 ? [...s.scissor] : p === 0x0b54 ? [s.shade] : null;
+        : p === 0x8069 ? [xunit() ? xunit().bound : s.bound] : p === 0x0b40 ? [...s.polyMode] : p === 0x0c10 ? [...s.scissor] : p === 0x0b54 ? [s.shade]
+        // ...and what its OpenGL 3 backend saves: the blend factors and equations, the program, the buffer
+        // and vertex array bindings (glarb.js), and the version it chooses its GLSL by.
+        : p === 0x0be1 || p === 0x80c9 ? [s.blend[0]] : p === 0x0be0 || p === 0x80c8 ? [s.blend[1]] : p === 0x80cb ? [s.blend[2]] : p === 0x80ca ? [s.blend[3]]
+        : p === 0x8009 ? [s.blendEq[0]] : p === 0x883d ? [s.blendEq[1]] : p === 0x8b8d ? [glsl.currentId()]
+        : p === 0x8894 ? [s.arrayBuffer] : p === 0x8895 ? [s.elementBuffer] : p === 0x88ef || p === 0x88ed ? [0] : p === 0x85b5 ? [arb.vertexArray()]
+        : null;
+      /*
+       * GL_MAJOR_VERSION, GL_MINOR_VERSION and GL_NUM_EXTENSIONS are OpenGL 3.0's: answered when the
+       * version this layer reports is 3.0 or later; before, a GL 2 driver's GL_INVALID_ENUM, the value
+       * left as it was (Dear ImGui's loader then reads glGetString(GL_VERSION)).
+       */
+      if (p === 0x821b || p === 0x821c || p === 0x821d) {
+        const [major, minor] = (/^(\d+)\.(\d+)/.exec(version) ?? [0, '1', '1']).slice(1).map(Number);
+        if (major >= 3) dv().setInt32(out, p === 0x821b ? major : p === 0x821c ? minor : 0, true);
+        return;
+      }
       if (!vals) throw new Error(`gl: glGetIntegerv 0x${p.toString(16)}`);
       vals.forEach((v, k) => dv().setInt32(out + 4 * k, v, true));
     },
@@ -2776,6 +2802,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // outside the wrapper that records exec's calls.
     glDrawArrays: (mode, first, count) => {
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawArrays([mode, first, count])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
+      if (glsl.current()?.attributes.length) { arb.drawGeneric(glsl.current(), mode, count, (i) => first + i); return; }
       if (arb.active()) { arb.draw(mode, count, (i) => first + i); return; }
       if (gpuArrays(mode, count, (i) => first + i)) return;
       exec.glBegin(mode);
@@ -2788,6 +2815,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
       if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
       const indexAt = size === 4 ? (i) => dv().getUint32(ptr + 4 * i, true) : size === 2 ? (i) => dv().getUint16(ptr + 2 * i, true) : (i) => M.u8[ptr + i];
+      if (glsl.current()?.attributes.length) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
       if (arb.active()) { arb.draw(mode, count, indexAt); return; }
       if (gpuArrays(mode, count, indexAt)) return;
       exec.glBegin(mode);
@@ -2829,6 +2857,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glBindBufferARB: (target, id) => {
       if (id && !s.buffers.has(id)) s.buffers.set(id, { ptr: 0, size: 0 });
       if (target === 0x8892) s.arrayBuffer = id; else if (target === 0x8893) s.elementBuffer = id;
+      else if ((target === 0x88eb || target === 0x88ec) && !id) return;   // PIXEL_PACK/UNPACK_BUFFER: none, as here
       else throw new Error(`gl: buffer target 0x${target.toString(16)}`);
     },
     // New storage, filled from `data` or left zero; an array pointing into the old one follows it.
@@ -2873,6 +2902,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     ...fboApi,
     glFinish: () => {}, glFlush: () => {},
   });
+  // OpenGL 1.5's names for ARB_vertex_buffer_object's entry points, as a 1.5 driver exports both
+  for (const n of ['GenBuffers', 'BindBuffer', 'BufferData', 'BufferSubData', 'DeleteBuffers', 'IsBuffer']) api[`gl${n}`] ??= api[`gl${n}ARB`];
   Object.assign(M.rt, api);
 
   const gl = {
@@ -3269,7 +3300,7 @@ void main() {
   // ARB programs (drawProgram): cube textures, the linked programs by their pair, and their buffers
   const gpuTexCube = new Map(), arbProgs = new Map(), arbBuffers = [];
   const cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
-  let arbVao = null, arbIndexBuffer = null;   // the same for GL_TEXTURE_3D (its default object is id 0)
+  let arbVao = null, arbIndexBuffer = null, genVao = null;   // the same for GL_TEXTURE_3D (its default object is id 0)
   const put = (k, v, send) => { if (applied[k] !== v) { applied[k] = v; send(); } };
   function apply(st, tnlKey = null) {
     // The program first: a GLSL program's (its uniforms, and the depth range's flip, which its vertex
@@ -3321,7 +3352,13 @@ void main() {
     put('textured', st.tex >= 0 || st.cube >= 0, () => g.uniform1i(U.textured, st.tex >= 0 || st.cube >= 0 ? 1 : 0));
     put('base', st.base, () => g.uniform1i(U.base, BASES[st.base] ?? 0));
     put('env', st.env, () => g.uniform1i(U.env, ENVS[st.env] ?? 0));
-    put('blend', st.blend, () => { if (st.blend) { const [sf, df] = st.blend.split(',').map(Number); g.enable(g.BLEND); g.blendFunc(sf, df); } else g.disable(g.BLEND); });
+    put('blend', st.blend, () => {
+      if (!st.blend) { g.disable(g.BLEND); return; }
+      const f = st.blend.split(',').map(Number);
+      g.enable(g.BLEND);
+      if (f.length === 4) { g.blendFuncSeparate(f[0], f[1], f[2], f[3]); }
+      else g.blendFunc(f[0], f[1]);
+    });
     put('stipple', st.stipple, () => {
       g.uniform1i(U.stipOn, st.stipple ? 1 : 0);
       if (st.stipple) g.uniform1uiv(U.stip, Uint32Array.from(st.stipple.split(','), Number));
@@ -3582,6 +3619,30 @@ void main() {
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
     },
+    /*
+     * A draw under a GLSL program with its own attributes (glarb.js drawGeneric): the raster state and the
+     * program as apply() sets them for any GLSL draw -- its uniforms, the bound texture on unit 0 -- then
+     * the arrays' bytes in a vertex array object of its own, as drawProgram does.
+     */
+    drawGeneric(st, uploads, attribs, consts, indices) {
+      flush();
+      apply(st);
+      genVao ??= g.createVertexArray();
+      g.bindVertexArray(genVao);
+      for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
+      uploads.forEach((bytes, i) => { g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[i] ??= g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, bytes, g.STREAM_DRAW); });
+      for (const a of attribs) {
+        g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[a.range]);
+        g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
+      }
+      for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
+      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, arbIndexBuffer ??= g.createBuffer());
+      g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
+      g.drawElements(g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+      g.bindVertexArray(null);
+      g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
+      key = null;
+    },
     upload3D(id, t) {
       flush();
       let tx = gpuTex3.get(id);
@@ -3825,7 +3886,7 @@ export function glBuiltins(T) {
     glActiveTexture: f(V, U), glClientActiveTexture: f(V, U),
     glClear: f(V, U), glClearColor: f(V, F, F, F, F), glEnable: f(V, U), glDisable: f(V, U),
     glShadeModel: f(V, U), glCullFace: f(V, U), glFrontFace: f(V, U), glViewport: f(V, I, I, I, I),
-    glDepthFunc: f(V, U), glDepthMask: f(V, U), glDepthRange: f(V, D, D), glClearDepth: f(V, D), glAlphaFunc: f(V, U, F), glBlendFunc: f(V, U, U),
+    glDepthFunc: f(V, U), glDepthMask: f(V, U), glDepthRange: f(V, D, D), glClearDepth: f(V, D), glAlphaFunc: f(V, U, F), glBlendFunc: f(V, U, U), glBlendFuncSeparate: f(V, U, U, U, U), glBlendEquation: f(V, U), glBlendEquationSeparate: f(V, U, U),
     glMatrixMode: f(V, U), glLoadIdentity: f(V), glLoadMatrixf: f(V, P), glPushMatrix: f(V), glPopMatrix: f(V), glPushAttrib: f(V, U), glPopAttrib: f(V), glPushClientAttrib: f(V, U), glPopClientAttrib: f(V),
     glTranslatef: f(V, F, F, F), glRotatef: f(V, F, F, F, F), glScalef: f(V, F, F, F),
     glFrustum: f(V, D, D, D, D, D, D), glOrtho: f(V, D, D, D, D, D, D), glGetFloatv: f(V, U, P),

@@ -42,9 +42,15 @@ export function installDl(M, { modules = {}, verbose = false } = {}) {
      * message honest: a miss here means no module of that name was DECLARED, not that a file is
      * absent from disk.
      */
-    dlopen: (pathPtr, _flags) => {
+    dlopen: (pathPtr, flags) => {
       const path = pathPtr ? M.mod.cstr(pathPtr) : '';
       const name = bySoname.get(base(path));
+      /*
+       * RTLD_NOLOAD (glibc 0x4): a handle only for what is already loaded, by its soname. A program linked
+       * with -lGL has libGL.so.1 and nothing else of GL's: Dear ImGui's gl3w loader asks for libEGL.so.1
+       * and libGLX.so.0 that way first, and must be told no, then finds libGL.so.1.
+       */
+      if ((flags & 4) && !(name || base(path) === 'libgl.so.1')) { setError(`${base(path)}: not loaded`); return 0; }
       /*
        * A SYSTEM library: libGL. Quake III's linux_qgl.c dlopens libGL.so.1 and takes every gl and
        * glX entry point with dlsym, as a driver-selectable program does; the library is the GL and GLX
@@ -76,6 +82,23 @@ export function installDl(M, { modules = {}, verbose = false } = {}) {
         // extension is absent, as from a libGL without it; none is advertised. Bound under a name of
         // the library's own, so a direct call elsewhere is never rebound by it.
         const has = typeof M.rt[name] === 'function';
+        /*
+         * libGL exports glXGetProcAddress(ARB) even where no GLX environment is installed (SDL 2's GL
+         * is the sdl2gl one): Dear ImGui's gl3w loader dlsyms it from libGL.so.1 and asks it for every
+         * GL 3 entry point. It answers as src/env/glx.js's does: what this environment implements, else NULL.
+         */
+        if (!has && /^glXGetProcAddress(ARB)?$/.test(name)) {
+          const link = `${entry.system}$${name}`;
+          const impl = (p) => {
+            const n = p ? M.mod.cstr(p) : '';
+            if (!/^gl/.test(n) || typeof M.rt[n] !== 'function') return 0;
+            const l = `${entry.system}$${n}`, known = M.mod.funcs.get(l);
+            return (known?.fn ? known : M.mod.bindFunc(l, M.rt[n])).addr;
+          };
+          const f = M.mod.funcs.get(link)?.fn ? M.mod.funcs.get(link) : M.mod.bindFunc(link, impl);
+          lastError = 0;
+          return f.addr;
+        }
         if (/^gl/.test(name) && (has || M.glNames?.has(name))) {
           const link = `${entry.system}$${name}`;
           const impl = has ? M.rt[name] : () => { throw new Error(`gl: ${name} is not implemented`); };
