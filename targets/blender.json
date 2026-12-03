@@ -2,8 +2,9 @@
   "name": "blender",
   "title": "Blender 2.49b (Linux/X11, GHOST over GLX, Python 2.5.6)",
   "dir": "corpus/blender-2.49b",
-  "_bundleOnly": "Blender is 656 units in some forty modules, each with the include path its own CMakeLists.txt gives it, compiled -funsigned-char, and linked with libpython 2.5.6 (signed char, its own defines), zlib, libpng, libjpeg and STLport 4.6.2 (long double of 64 bits). A target cannot say per-module include paths or per-unit char signedness yet, so the program is linked by a builder that can (.oracle/blender/bl-link.mjs, --bundle) and the page runs that bundle. The one unit listed is main, so that the target resolves; it is not the build.",
-  "bundleOnly": "linked by .oracle/blender/bl-link.mjs --bundle, which writes dist/blender.{js,bin}",
+  "_bundleOnly": "Blender is 656 units in some forty modules, each with the include path its own CMakeLists.txt gives it, compiled -funsigned-char, and linked with libpython 2.5.6 (signed char, its own defines), zlib, libpng, libjpeg and STLport 4.6.2 (long double of 64 bits). A target cannot say per-module include paths or per-unit char signedness yet, so the program is linked by `builder` (tools/blender.mjs --bundle writes dist/blender.{js,bin}; tools/site.mjs calls it for an export) and the page runs that bundle. The one unit listed is main, so that the target resolves; it is not the build.",
+  "bundleOnly": "linked by tools/blender.mjs --bundle, which writes dist/blender.{js,bin}",
+  "builder": "tools/blender.mjs",
   "units": {
     "list": [
       "source/creator/creator.c"

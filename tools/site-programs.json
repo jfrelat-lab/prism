@@ -486,6 +486,66 @@
       ]
     },
     {
+      "id": "blender",
+      "thumb": {
+        "page": "its 2.49b interface on a 1280x800 screen, frame 1, drawn headless by tools/blender.mjs --run --shot=1:<png> --screen=1280x800 (site-thumbs.mjs has no GLX host)"
+      },
+      "program": "blender",
+      "machine": "linux",
+      "title": "Blender 2.49b",
+      "author": "Blender Foundation",
+      "year": 2009,
+      "kind": "3D suite",
+      "blurb": "The whole of Blender 2.49b, its interface and its renderer, compiled from source with the Python 2.5 it embeds: model, render with F12, all in the page.",
+      "code": {
+        "license": "GPL-2.0-or-later",
+        "source": "https://download.blender.org/source/"
+      },
+      "licenseFiles": [
+        {
+          "name": "Blender licensing (COPYING)",
+          "path": "corpus/blender-2.49b/COPYING",
+          "for": "code"
+        },
+        {
+          "name": "GPL-2.0",
+          "path": "corpus/blender-2.49b/doc/GPL-license.txt",
+          "for": "code"
+        },
+        {
+          "name": "Python 2.5 licence (PSF)",
+          "path": "corpus/Python-2.5.6/LICENSE",
+          "for": "code"
+        },
+        {
+          "name": "STLport licence (in its README)",
+          "path": "corpus/stlport/STLport-4.6.2/README",
+          "for": "code"
+        },
+        {
+          "name": "libpng licence",
+          "path": "corpus/libpng-1.6.16/LICENSE",
+          "for": "code"
+        },
+        {
+          "name": "libjpeg (IJG) README",
+          "path": "corpus/jpeg-6b/README",
+          "for": "code"
+        },
+        {
+          "name": "zlib README",
+          "path": "corpus/zlib-1.1.3/README",
+          "for": "code"
+        },
+        {
+          "name": "libtiff licence (its headers are read)",
+          "path": "corpus/tiff-3.8.2/COPYRIGHT",
+          "for": "code"
+        }
+      ],
+      "credits": "This software is based in part on the work of the Independent JPEG Group."
+    },
+    {
       "id": "texobj",
       "thumb": {
         "frames": 25

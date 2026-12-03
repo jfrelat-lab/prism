@@ -131,22 +131,48 @@ function treeHash(dir) {
   return h.digest('hex');
 }
 let hits = 0;
-function cachedBundle(target, name, opts) {
-  const key = createHash('sha256').update(JSON.stringify([prismHash(), target, opts]))
-    .update(target.dir ? treeHash(join(ROOT, target.dir)) : '').digest('hex');
+/*
+ * A target its `builder` links (targets/blender.json: a build the target format cannot say yet): the tool
+ * exports writeTargetBundle(dir, name) and TREES, every corpus tree it reads. Those trees and the tool's
+ * own text are in the key, as a target's tree is.
+ */
+const builders = new Map();
+async function builderOf(target) {
+  if (!target.builder) return null;
+  if (!builders.has(target.builder)) builders.set(target.builder, await import(join(ROOT, target.builder)));
+  return builders.get(target.builder);
+}
+/*
+ * A bundle file over the 25 MiB a static host takes goes GZIPPED (<file>.gz, the page inflates it:
+ * web/worker.js), as one file: Blender's emitted JavaScript is 79 MB and 7 MB gzipped. A data file
+ * goes in parts instead (below), because the program reads it whole and unchanged.
+ */
+async function cachedBundle(target, name, opts) {
+  const builder = await builderOf(target);
+  const h = createHash('sha256').update(JSON.stringify([prismHash(), target, opts]))
+    .update(target.dir ? treeHash(join(ROOT, target.dir)) : '');
+  if (builder) {
+    h.update(readFileSync(join(ROOT, target.builder)));
+    for (const t of builder.TREES) h.update(treeHash(join(ROOT, 'corpus', t)));
+  }
+  const key = h.digest('hex');
   const at = (ext) => join(CACHE, `${name}.${ext}`);
   let result = null;
   try { if (readFileSync(at('key'), 'utf8') === key) result = JSON.parse(readFileSync(at('json'), 'utf8')); } catch { /* a miss */ }
   if (result) hits++;
   else {
     mkdirSync(CACHE, { recursive: true });
-    result = writeBundle(target, CACHE, name, opts);
+    result = builder ? builder.writeTargetBundle(CACHE, name) : writeBundle(target, CACHE, name, opts);
     writeFileSync(at('json'), JSON.stringify(result));
     writeFileSync(at('key'), key);
   }
   mkdirSync(join(OUT, 'dist'), { recursive: true });
-  for (const ext of ['js', 'bin']) copyFileSync(at(ext), join(OUT, 'dist', `${name}.${ext}`));
-  return result;
+  const gz = ['js', 'bin'].some((ext) => statSync(at(ext)).size > MAX_FILE);
+  for (const ext of ['js', 'bin']) {
+    if (gz) writeFileSync(join(OUT, 'dist', `${name}.${ext}.gz`), gzipSync(readFileSync(at(ext)), { level: 9 }));
+    else copyFileSync(at(ext), join(OUT, 'dist', `${name}.${ext}`));
+  }
+  return { ...result, gz, trees: builder?.TREES ?? [] };
 }
 
 /** The build of `tname` as a bundle, its static answers and its assembly; once per target. */
@@ -157,13 +183,13 @@ async function bundle(tname, desc) {
   // A file name, not a path: a variant's own name can be "quake/x11".
   const name = tname.replace(/[:/]/g, "-");
   // A descriptor that runs with safepoints needs a bundle built with them, or the page compiles instead.
-  const b = cachedBundle(target, name, { compile: desc.safepoints ? { safepoints: true } : {} });
+  const b = await cachedBundle(target, name, { compile: desc.safepoints ? { safepoints: true } : {} });
   for (const ext of ['js', 'bin']) {
-    const s = statSync(join(OUT, 'dist', `${name}.${ext}`)).size;
-    if (s > MAX_FILE) throw new Error(`dist/${name}.${ext} is ${mb(s)}, over 25 MiB`);
+    const s = statSync(join(OUT, 'dist', `${name}.${ext}${b.gz ? '.gz' : ''}`)).size;
+    if (s > MAX_FILE) throw new Error(`dist/${name}.${ext}${b.gz ? '.gz' : ''} is ${mb(s)}, over 25 MiB`);
     total += s;
   }
-  const answer = await targetAnswer(ROOT, tname, { bundleFor: () => `dist/${name}` });
+  const answer = { ...await targetAnswer(ROOT, tname, { bundleFor: () => `dist/${name}` }), ...(b.gz ? { bundleGz: true } : {}) };
   // A bundle needs no C: the unit list stays (the page counts it) but nothing in it is fetched.
   write(`__static/target/${targetFile(tname)}.json`, JSON.stringify(answer));
   // The assembly the page still translates when the program loads, at its repository path.
@@ -172,8 +198,8 @@ async function bundle(tname, desc) {
   for (const f of asm) total += copy(join(ROOT, f), f);
   // The source trees it was built from: each top directory of corpus/ the build reads anything in --
   // its units, include paths, assembly, generated files (Chromium B.S.U.'s FreeType is a tree of its own).
-  const trees = [...new Set([answer.dir, ...answer.units.filter((u) => u.source === undefined).map((u) => u.file),
-    ...answer.include, ...asm].map((p) => normalize(p).split('/')).filter((s) => s[0] === 'corpus' && s[1]).map((s) => s[1]))];
+  const trees = [...new Set([...[answer.dir, ...answer.units.filter((u) => u.source === undefined).map((u) => u.file),
+    ...answer.include, ...asm].map((p) => normalize(p).split('/')).filter((s) => s[0] === 'corpus' && s[1]).map((s) => s[1]), ...b.trees])];
   const info = { title: answer.title, units: answer.units.length, functions: b.functions, tags: techTags(target, answer, desc), trees };
   targets.set(tname, info);
   return info;
@@ -192,7 +218,7 @@ async function lightBundle(tname, game, desc) {
   const name = answer.bundle.slice('dist/'.length);
   if (!targets.has(name)) {
     const resolved = (await import(join(ROOT, loadTarget(join(ROOT, 'targets', `${tname}.json`)).light.module))).lightFor(game);
-    cachedBundle(resolved, name, { compile: desc.safepoints ? { safepoints: true } : {} });
+    await cachedBundle(resolved, name, { compile: desc.safepoints ? { safepoints: true } : {} });
     for (const ext of ['js', 'bin']) {
       const s = statSync(join(OUT, 'dist', `${name}.${ext}`)).size;
       if (s > MAX_FILE) throw new Error(`dist/${name}.${ext} is ${mb(s)}, over 25 MiB`);
@@ -242,10 +268,14 @@ for (const e of entries) {
   }
 
   // The licences, beside the program: the files the entry names, from the data root or the corpus.
-  const licences = [];
+  const licences = [], taken = new Set();
   for (const l of e.licenseFiles ?? []) {
     const from = l.from === 'data' ? join(GAMES, l.path) : join(ROOT, l.path);
-    const rel = `licenses/${e.id}/${l.path.split('/').pop()}`;
+    // by its name, or by its directory's and its name where two are called the same (zlib's and libjpeg's README)
+    const parts = l.path.split('/');
+    let rel = `licenses/${e.id}/${parts.at(-1)}`;
+    if (taken.has(rel)) rel = `licenses/${e.id}/${parts.at(-2)}-${parts.at(-1)}`;
+    taken.add(rel);
     copy(from, rel);
     licences.push({ name: l.name, href: rel, for: l.for ?? 'code' });
   }

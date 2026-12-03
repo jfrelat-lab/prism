@@ -100,7 +100,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
    * older kind and keeps working unchanged.
    */
   // A static bundle of this build, when the server has a fresh one (tools/bundle.mjs): see stage 2.
-  let bundleAt = null;
+  let bundleAt = null, bundleGz = false;
   const api = endpoints(!!options.site, options.light);
   if (program.target) {
     // `subject` is the first word of the command line that is not a switch: for a target whose
@@ -110,6 +110,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     if (!r.ok) throw new Error(`no target '${program.target}': ${(await r.json()).error ?? r.status}`);
     const t = await r.json();
     bundleAt = options.bundle === "off" ? null : t.bundle ?? null;
+    bundleGz = !!t.bundleGz;
     if (t.lightOf) {
       log(`a light build for '${subject}': ${t.lightOf.units} of ${t.lightOf.of} units -- the makefile's ` +
         `${t.lightOf.archives.join(' + ')} (${t.lightOf.games} games), CPU cores ${t.lightOf.cores.join(' ')}`);
@@ -280,11 +281,23 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   let bundle = null;
   if (bundleAt) {
     try {
-      const m = await import(at(`${bundleAt}.js`));
+      /*
+       * GZIPPED where a file of it was over what a static host takes (tools/site.mjs: Blender's 79 MB of
+       * JavaScript): inflated here and imported from a blob. A host that already sent it with
+       * Content-Encoding: gzip has had the browser inflate it, so the magic number decides, not the name.
+       */
+      const fetchBytes = async (url) => {
+        const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+        if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+        return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      };
+      const gz = bundleGz ? '.gz' : '';
+      const m = gz ? await import(URL.createObjectURL(new Blob([await fetchBytes(at(`${bundleAt}.js.gz`))], { type: 'text/javascript' })))
+        : await import(at(`${bundleAt}.js`));
       const wantSp = !!(program.safepoints || program.compile?.safepoints);
       if (!!m.meta.safepoints !== wantSp) log(`the bundle ${bundleAt} was built ${m.meta.safepoints ? "with" : "without"} safepoints and this program runs ${wantSp ? "with" : "without"}: compiling instead`, "warn");
       else {
-        const image = new Uint8Array(await (await fetch(at(`${bundleAt}.bin`))).arrayBuffer());
+        const image = await fetchBytes(at(`${bundleAt}.bin${gz}`));
         bundle = { meta: m.meta, factory: m.factory, image, about: m.about };
         program = { ...program, units: [], extraUnits: {}, unitInfo: [] };
       }
