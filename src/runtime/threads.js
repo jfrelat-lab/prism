@@ -35,6 +35,8 @@ const RUN = 0,      // the tid allowed to run guest code; -1 once the program ha
       RESP = 3,     // 1 once it has been
       EXIT = 4, EXIT_CODE = 5, EXIT_QUICK = 6,
       NEXT_KEY = 7,
+      LIB = 8,      // PARALLEL: the tid holding the thread lock (the control block and every mutex), 0 when free
+      MBL = 9,      // PARALLEL: the tid holding the mailbox, 0 when free
       KEY_DTORS = 1200, MAX_KEYS = 800;   // a key's destructor, by key, for every thread
 // A thread's slot: SLOT + tid * SLOT_WORDS.
 const SLOT = 64, SLOT_WORDS = 16;
@@ -117,6 +119,54 @@ function mailbox(sab) {
     },
     text, readText,
   };
+}
+
+/*
+ * PARALLEL MODE (opt-in: `parallel: n` to installThreads, n the processors the program is told it has).
+ * Threads run truly at once, each on its own core, and the home thread no longer hands out a token.
+ * What stays serial is what touches shared JavaScript-side state:
+ *   - the control block and the mutexes and condition variables in the program's memory, under one
+ *     lock (LIB): every pthread call holds it, and so does the home thread while it grants a waiting
+ *     thread its mutex or wakes a sleeper. A call that blocks lets it go while it waits.
+ *   - the mailbox, under its own lock (MBL), so that forwarded calls queue up one at a time. The home
+ *     thread serves them only where it waits (a sleep, a join, a lock, a time query), as before.
+ * Nothing holding LIB ever waits for the mailbox, which is what keeps the two from deadlocking: a
+ * worker's pthread_join leaves the reaping to the home thread, and pthread_once runs its routine with
+ * LIB let go. The interleaving is the host's, so a run is no longer reproducible: that is the option.
+ */
+function libLock(S, tid, whileWaiting = null) {
+  let depth = 0;
+  const lock = {
+    acquire() {
+      if (depth) { depth++; return; }
+      for (;;) {
+        const h = Atomics.compareExchange(S, LIB, 0, tid);
+        if (h === 0) { depth = 1; return; }
+        if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
+        whileWaiting?.();
+        Atomics.wait(S, LIB, h, whileWaiting ? 1 : 20);
+      }
+    },
+    tryAcquire() {
+      if (depth) { depth++; return true; }
+      if (Atomics.compareExchange(S, LIB, 0, tid) !== 0) return false;
+      depth = 1; return true;
+    },
+    release() { if (--depth === 0) { Atomics.store(S, LIB, 0); Atomics.notify(S, LIB, 1); } },
+    /* Let it go whatever the depth, for a wait; `reacquire` takes it back at that depth. */
+    releaseAll() { const d = depth; if (d) { depth = 0; Atomics.store(S, LIB, 0); Atomics.notify(S, LIB, 1); } return d; },
+    reacquire(d) { if (d) { lock.acquire(); depth = d; } },
+  };
+  return lock;
+}
+
+/* Every pthread call, holding the thread lock for its duration. */
+function lockedCalls(calls, L) {
+  for (const [name, fn] of Object.entries(calls)) {
+    if (typeof fn !== 'function') continue;
+    calls[name] = (...a) => { L.acquire(); try { return fn(...a); } finally { L.release(); } };
+  }
+  return calls;
 }
 
 /** A va_list reader that remembers its address, so it can be forwarded (see `enc`). */
@@ -266,12 +316,26 @@ function pthreadCalls(M, S, self) {
     pthread_getspecific: (k) => keys.get(k >>> 0) ?? 0,
     pthread_setspecific: (k, v) => { keys.set(k >>> 0, v | 0); return 0; },
     pthread_once: (once, init) => {
+      if (self.lock) {
+        // parallel: 0 never run, 1 running, 2 done; the routine runs with the thread lock let go
+        for (;;) {
+          const v = dv().getInt32(once, true);
+          if (v === 2) return 0;
+          if (v === 0) break;
+          const d = self.lock.releaseAll(); Atomics.wait(S, EVENT, Atomics.load(S, EVENT), 1); self.lock.reacquire(d);
+        }
+        dv().setInt32(once, 1, true);
+        const d = self.lock.releaseAll();
+        try { M.icall(init, []); } finally { self.lock.reacquire(d); }
+        dv().setInt32(once, 2, true);
+        return 0;
+      }
       if (dv().getInt32(once, true) !== 0) return 0;
       dv().setInt32(once, 1, true);
       M.icall(init, []);
       return 0;
     },
-    sched_yield: () => { self.yield(); return 0; },
+    sched_yield: () => { if (!self.lock) self.yield(); return 0; },
     // the calls that SLEEP, for a thread other than the home one (installThreads gives the home thread its own)
     usleep: (us) => { cancelPoint(); new Float64Array(S.buffer)[DEADLINES / 8 + self.tid] = us >>> 0; block(K_SLEEP_REL); cancelPoint(); return 0; },
     sleep: (s) => { cancelPoint(); new Float64Array(S.buffer)[DEADLINES / 8 + self.tid] = (s >>> 0) * 1e6; block(K_SLEEP_REL); cancelPoint(); return 0; },
@@ -313,7 +377,8 @@ export function pthreadBuiltins(T) {
  *
  * `image` is what a thread instantiates: { meta, src } (threadImage in compile.js).
  */
-export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image = M.threadHost?.image ?? null, stackSize = DEFAULT_STACK } = {}) {
+export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image = M.threadHost?.image ?? null, stackSize = DEFAULT_STACK,
+                                     parallel = M.threadHost?.parallel ?? 0 } = {}) {
   // (a host may set M.threadHost = { spawn, image } before the environments install, instead of passing them)
   if (!(M.mod.buffer instanceof SharedArrayBuffer) && spawn) throw new Error('threads: the program must be compiled with shared memory');
   const sched = new SharedArrayBuffer(SCHED_BYTES);
@@ -324,6 +389,8 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
   let live = 0, servicing = false, scheduling = false, rr = HOME;
   const workers = new Map();
   const stdSleep = { usleep: M.rt.usleep, sleep: M.rt.sleep, nanosleep: M.rt.nanosleep };
+  // PARALLEL: the thread lock, serving forwarded calls while the home thread waits for it
+  const L = parallel ? libLock(S, HOME, () => { if (!servicing && Atomics.load(S, REQ)) serve(); }) : null;
 
   const now = () => guestMicros(M);
 
@@ -438,6 +505,66 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
     } finally { scheduling = false; }
   }
 
+  /*
+   * PARALLEL, under the thread lock: account for what the other threads did since the last look --
+   * a failure, an exit(), a detached (or joined-by-a-worker) end to reap, a relative sleep to date --
+   * and let every blocked thread whose wait is over run again.
+   */
+  function settle() {
+    for (let t = 2; t < MAX_THREADS; t++) {
+      const s = slot(t), st = S[s + ST];
+      if (st === FAILED) throw new Trap(`thread ${t}: ${mb.readText()}`);
+      if (st === DONE && S[s + DETACHED]) reap(t);
+      else if (st === BLOCKED && S[s + KIND] === K_SLEEP_REL) { S[s + KIND] = K_SLEEP; D[DEADLINES / 8 + t] = now() + D[DEADLINES / 8 + t]; }
+      if (S[s + ST] === BLOCKED && ready(t)) { Atomics.store(S, s + ST, RUNNING); Atomics.notify(S, s + ST); }
+    }
+    if (S[EXIT]) { const quick = !!S[EXIT_QUICK]; S[EXIT] = 0; throw new ExitCalled(S[EXIT_CODE], quick); }
+  }
+
+  /*
+   * PARALLEL: the home thread blocks. The others are already running; it serves their calls and
+   * settles until its own wait is over. Under the deterministic clock, time passes as it really does
+   * while it waits (the run is not reproducible in this mode anyway), so a sleep ends.
+   */
+  function homeBlockParallel() {
+    if (servicing) throw new Trap('threads: a forwarded call would block the home thread');
+    const held = L.releaseAll();
+    scheduling = true;
+    try {
+      for (;;) {
+        if (Atomics.load(S, REQ)) { serve(); continue; }
+        const ev = Atomics.load(S, EVENT);
+        let busy = false, d = Infinity;
+        L.acquire();
+        try {
+          settle();
+          if (ready(HOME)) { S[slot(HOME) + ST] = RUNNING; return; }
+          for (let u = 2; u < MAX_THREADS; u++) {
+            const s = slot(u), st = S[s + ST];
+            if (st === RUNNING || st === STARTING || st === READY) busy = true;
+            if (st === BLOCKED && (S[s + KIND] === K_SLEEP || (S[s + KIND] === K_COND && S[s + C] < 0))) d = Math.min(d, D[DEADLINES / 8 + u]);
+          }
+          const h = slot(HOME);
+          if (S[h + KIND] === K_SLEEP || (S[h + KIND] === K_COND && S[h + C] < 0)) d = Math.min(d, D[DEADLINES / 8 + HOME]);
+        } finally { L.release(); }
+        if (!busy && d === Infinity) throw new Trap('threads: deadlock -- every thread is waiting and nothing will wake one');
+        if (!busy && !M.realClock) { setGuestMicros(M, Math.max(now(), d)); continue; }
+        const ms = Math.max(0, Math.min((d - now()) / 1000, 20));
+        const t0 = performance.now();
+        Atomics.wait(S, EVENT, ev, ms);
+        if (!M.realClock && d !== Infinity) setGuestMicros(M, Math.min(d, now() + (performance.now() - t0) * 1000));
+      }
+    } finally { scheduling = false; L.reacquire(held); }
+  }
+
+  /* PARALLEL: whenever the home thread asks the time, the calls waiting are served and the waits settled. */
+  function pollParallel() {
+    if (!live || servicing || scheduling) return;
+    if (Atomics.load(S, REQ)) serve();
+    if (!L.tryAcquire()) return;
+    try { settle(); } finally { L.release(); }
+  }
+
   function reap(t) {
     const s = slot(t);
     if (S[s + ST] === FREE) return;
@@ -450,19 +577,27 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
 
   const self = {
     tid: HOME,
-    block: homeBlock,
+    block: parallel ? homeBlockParallel : homeBlock,
     yield: () => poll(),
     reap,
+    lock: L,
   };
   const calls = pthreadCalls(M, S, self);
   delete calls.__keys;
+  if (L) {
+    lockedCalls(calls, L);
+    // an unlock or a signal may end another thread's wait: grant it now rather than at the next poll
+    for (const n of ['pthread_mutex_unlock', 'pthread_cond_signal', 'pthread_cond_broadcast']) {
+      const f = calls[n]; calls[n] = (...a) => { const r = f(...a); pollParallel(); return r; };
+    }
+  }
   // The home thread's sleeps: as before while it is alone; with other threads, a wait they can run in.
   const homeSleep = (us, std) => {
     if (!live) return std();
     D[DEADLINES / 8 + HOME] = now() + us;
     const s = slot(HOME);
     S[s + KIND] = K_SLEEP; S[s + ST] = BLOCKED;
-    homeBlock();
+    self.block();
     return 0;
   };
   calls.usleep = (us) => homeSleep(us >>> 0, () => stdSleep.usleep?.(us) ?? 0);
@@ -487,23 +622,32 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
     S[s + ST] = STARTING; S[s + STACK] = stack;
     S[s + DETACHED] = attr ? (dv.getInt32(attr, true) === 1 ? 1 : 0) : 0;
     live++;
-    workers.set(t, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0,
+    workers.set(t, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0, parallel,
                            stackBase: stack, stackTop: (stack + size - 16) & ~15 }));
     // Wait for it to be loaded, so that when it first runs is the program's doing, not the host's.
     const deadline = performance.now() + 60000;
     while (!Atomics.load(S, s + LOADED)) {
       if (Atomics.load(S, s + ST) === FAILED) throw new Trap(`thread ${t} failed to start: ${mb.readText()}`);
       if (performance.now() > deadline) throw new Trap(`thread ${t}: its worker did not start`);
-      Atomics.wait(S, s + LOADED, 0, 100);
+      if (L && !servicing && Atomics.load(S, REQ)) serve();
+      Atomics.wait(S, s + LOADED, 0, L ? 2 : 100);
     }
-    S[s + ST] = READY;
+    if (L) {
+      // parallel: it starts now, on its own core
+      L.acquire(); try { Atomics.store(S, s + ST, RUNNING); Atomics.notify(S, s + ST); } finally { L.release(); }
+    } else S[s + ST] = READY;
     dv.setUint32(out, t, true);
     return 0;
   };
 
   calls.__prism_thread_reap = (t) => { reap(t >>> 0); };
+  if (parallel) {
+    // the processors the program may plan for (Blender sizes its render threads by it)
+    const sysconf = M.rt.sysconf;
+    calls.sysconf = (name) => (name === 83 || name === 84 ? parallel : sysconf ? sysconf(name) : -1);
+  }
   Object.assign(M.rt, calls);
-  M.pollThreads = poll;
+  M.pollThreads = parallel ? pollParallel : poll;
   const api = {
     sched, calls,
     get live() { return live; },
@@ -549,11 +693,22 @@ const LOCAL = new Set([
  * thread first lets it.
  */
 export function runThread(init, attach) {
-  const { sched, tid, entry, arg, stackBase, stackTop } = init;
+  const { sched, tid, entry, arg, stackBase, stackTop, parallel } = init;
   const S = new Int32Array(sched), mb = mailbox(sched);
   const s = SLOT + tid * SLOT_WORDS;
-  const giveBack = () => { Atomics.store(S, RUN, HOME); Atomics.add(S, EVENT, 1); Atomics.notify(S, EVENT); };
+  const L = parallel ? libLock(S, tid) : null;
+  const nudge = () => { Atomics.add(S, EVENT, 1); Atomics.notify(S, EVENT); };
+  const giveBack = () => { if (!L) Atomics.store(S, RUN, HOME); nudge(); };
   const waitRun = () => {
+    // parallel: run whenever the slot says RUNNING (pthread_create's start, a grant by the home thread)
+    if (L) {
+      for (;;) {
+        const st = Atomics.load(S, s + ST);
+        if (st === RUNNING) return;
+        if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
+        Atomics.wait(S, s + ST, st, 1000);
+      }
+    }
     for (;;) {
       const r = Atomics.load(S, RUN);
       if (r === tid) return;
@@ -563,6 +718,19 @@ export function runThread(init, attach) {
   };
   let M;
   const rpc = (name, args) => {
+    if (L) {
+      // parallel: one forwarded call in the mailbox at a time
+      for (;;) {
+        const h = Atomics.compareExchange(S, MBL, 0, tid);
+        if (h === 0) break;
+        if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
+        Atomics.wait(S, MBL, h, 20);
+      }
+      try { return rpcOwned(name, args); } finally { Atomics.store(S, MBL, 0); Atomics.notify(S, MBL, 1); }
+    }
+    return rpcOwned(name, args);
+  };
+  const rpcOwned = (name, args) => {
     Atomics.store(S, RESP, 0);
     mb.writeCall(name, args);
     Atomics.store(S, REQ, 1);
@@ -591,7 +759,15 @@ export function runThread(init, attach) {
       });
       const rt = Object.create(forward);
       for (const name of LOCAL) if (typeof local[name] === 'function') rt[name] = local[name];
-      const self = {
+      const self = L ? {
+        tid,
+        // the slot already says BLOCKED, under the thread lock: let it go while the home thread decides
+        block: () => { nudge(); const d = L.releaseAll(); try { waitRun(); } finally { L.reacquire(d); } },
+        yield: () => {},
+        // the home thread reaps (it owns the stacks' heap): never a forwarded call under the thread lock
+        reap: (t) => { S[SLOT + t * SLOT_WORDS + DETACHED] = 1; nudge(); },
+        lock: L,
+      } : {
         tid,
         block: () => { giveBack(); waitRun(); },
         yield: () => { S[s + KIND] = K_YIELD; S[s + ST] = BLOCKED; giveBack(); waitRun(); },
@@ -599,6 +775,13 @@ export function runThread(init, attach) {
       };
       const calls = pthreadCalls(M, S, self);
       const keys = calls.__keys; delete calls.__keys;
+      if (L) {
+        lockedCalls(calls, L);
+        // an unlock or a signal may end another thread's wait, which the home thread grants
+        for (const n of ['pthread_mutex_unlock', 'pthread_cond_signal', 'pthread_cond_broadcast']) {
+          const f = calls[n]; calls[n] = (...a) => { const r = f(...a); nudge(); return r; };
+        }
+      }
       Object.assign(rt, calls);
       // select() with no descriptors is a sleep (CPython's time.sleep), and a sleep is this thread's own: forwarded,
       // it would block the home thread. With descriptors it asks about fd 0, which the home thread owns.
@@ -641,7 +824,7 @@ export function runThread(init, attach) {
       if (v && d) M.icall(d, [v]);
     }
     S[s + RESULT] = result;
-    S[s + ST] = DONE;
+    Atomics.store(S, s + ST, DONE);
     giveBack();
   } catch (e) {
     if (e instanceof ThreadKilled) return;

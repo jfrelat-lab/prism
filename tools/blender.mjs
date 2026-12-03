@@ -7,6 +7,8 @@
 //   ... --run --shot=f<n>:<file.png> ...                              the n-th front-buffer flush (f1: the splash)
 //   ... --run --prebuilt=dist ...                                       run dist/blender.{js,bin} rather than build
 //   ... --run --file=<host>:<guest> ...                                 a file in the program's filesystem (a -P script)
+//   ... --run --threads=<n> ...                                         n threads truly at once (threads.js PARALLEL MODE);
+//                                                                       Blender's render then uses n (its auto-detect)
 //
 // Why a builder and not a target: Blender is some forty modules, each compiled with the include path
 // its own CMakeLists.txt gives it, all of them -funsigned-char (Blender's PLATFORM_CFLAGS); it links a
@@ -276,7 +278,7 @@ if (process.argv[1] === SELF) {
       console.error(`built in ${built.seconds.toFixed(0)} s`);
       prog.M.threadHost = { image: threadImage(prog) };
     }
-    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen|prebuilt|file)=/.test(a));
+    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen|prebuilt|file|threads)=/.test(a));
     const [shotN, shotFile] = (arg('shot') ?? '').split(':');
     const screen = arg('screen')?.split('x').map(Number);
     const { nodeSpawn } = await import('./threads-node.mjs');
@@ -302,7 +304,7 @@ if (process.argv[1] === SELF) {
       const [from, to] = f.slice(7).split(':');
       files[to] = new Uint8Array(readFileSync(resolvePath(from)));
     }
-    buildEnv(prog.M, ENV, { stdio: { files, exactPaths: true, cwd: '/root' }, pthread: { spawn: nodeSpawn }, dl: { modules: {} },
+    buildEnv(prog.M, ENV, { stdio: { files, exactPaths: true, cwd: '/root' }, pthread: { spawn: nodeSpawn, parallel: +(arg('threads') ?? 0) }, dl: { modules: {} },
       glx: { onSwap, onFlush }, ...(screen ? { x11: { screen } } : {}) });
     bindLateBuiltins(prog);
     const before = new Set(prog.M.files.store.keys());

@@ -3,7 +3,9 @@
 // the exit status must agree. Every case's output is one the program itself makes independent of the
 // interleaving -- joins, locks, queues -- so a correct run on any schedule prints the same thing.
 //
-//   node tools/gate-threads.mjs [--verbose] [--selftest] [filter]
+//   node tools/gate-threads.mjs [--verbose] [--selftest] [--parallel] [filter]
+//
+// --parallel: the same cases with threads truly at once (threads.js's opt-in PARALLEL MODE, 4 cores).
 //
 // --selftest: the mutation that must turn it red -- the main thread's mutex made a no-op, so its
 // increments race the other threads' across their usleep -- and mutex-counter must then FAIL.
@@ -15,6 +17,7 @@ import { nodeSpawn } from './threads-node.mjs';
 
 const VERBOSE = process.argv.includes('--verbose');
 const SELFTEST = process.argv.includes('--selftest');
+const PARALLEL = process.argv.includes('--parallel') ? 4 : 0;
 const FILTER = SELFTEST ? 'mutex-counter' : process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
 const cases = [];
 const C = (name, src, expect = null) => cases.push({ name, src, expect });
@@ -231,6 +234,24 @@ int main(void)
 }
 `);
 
+// The positive control of --parallel: two threads spin on each other's flag and make no pthread call
+// between create and join, so neither ever hands control back. One at a time, this never ends.
+if (PARALLEL) C('spin-handshake', `
+#include <stdio.h>
+#include <pthread.h>
+static volatile int ping, pong;
+static void *other(void *p) { long n; for (n = 0; n < 5; n++) { while (ping == n) ; pong = n + 1; } return p; }
+int main(void)
+{
+    pthread_t t; long n;
+    pthread_create(&t, NULL, other, NULL);
+    for (n = 0; n < 5; n++) { ping = n + 1; while (pong == n) ; }
+    pthread_join(t, NULL);
+    printf("handshakes: %d %d\\n", ping, pong);
+    return 0;
+}
+`);
+
 const ENVS = ['stdio', 'pthread'];
 let pass = 0, fail = 0;
 for (const k of cases) {
@@ -241,7 +262,7 @@ for (const k of cases) {
     const program = compileProgram([{ file: `${k.name}.c`, source: k.src }], { shared: true, extraBuiltins: envBuiltins(ENVS) });
     if (program.failures.length) throw new Error(`compile: ${program.failures.map((f) => f.message ?? f).join('; ')}`);
     if (program.undefined.length) throw new Error(`undefined: ${program.undefined.map((u) => u.name).join(' ')}`);
-    const env = buildEnv(program.M, ENVS, { pthread: { spawn: nodeSpawn, image: threadImage(program) } });
+    const env = buildEnv(program.M, ENVS, { pthread: { spawn: nodeSpawn, image: threadImage(program), parallel: PARALLEL } });
     if (SELFTEST) program.M.rt.pthread_mutex_lock = program.M.rt.pthread_mutex_unlock = () => 0;
     try {
       const r = program.run([k.name]);

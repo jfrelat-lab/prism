@@ -1914,11 +1914,13 @@ function finish(state) {
  * Options for the worker that are not the program's arguments: ?gl=webgl|soft picks the GL
  * rasteriser (src/env/gl.js), and ?glcheck=0,25,50 runs a GLUT program on a fixed 40 ms step and
  * hands those frames back (window.PRISM_DIAG.glframes), for comparing the page's GL with Mesa's.
+ * ?threads=N (or auto: the machine's cores) runs a threaded program's threads truly at once
+ * (src/runtime/threads.js, PARALLEL MODE): faster, and no longer reproducible run to run.
  */
 let pageOptions = {};
 function applyQuery() {
   const q = new URLSearchParams(location.search);
-  pageOptions = { gl: q.get('gl'), glcheck: q.get('glcheck'), bundle: q.get('bundle') };
+  pageOptions = { gl: q.get('gl'), glcheck: q.get('glcheck'), bundle: q.get('bundle'), threads: q.get('threads') };
   // How a key is named to a program that names keys (src/env/scancodes.js keyNames): by position unless asked.
   let keys = q.get('keys');
   if (keys !== 'typed' && keys !== 'positions') { try { keys = localStorage.getItem('prism.keys'); } catch { keys = null; } }
@@ -1947,7 +1949,7 @@ function publishQuery() {
   q.set('program', entry().variant ? entry().file : entry().program);
   if ($('args').value.trim()) q.set('args', $('args').value.trim());
   if ($('speed').value !== '100') q.set('speed', $('speed').value);
-  for (const k of ['gl', 'glcheck', 'bundle']) if (pageOptions[k]) q.set(k, pageOptions[k]);
+  for (const k of ['gl', 'glcheck', 'bundle', 'threads']) if (pageOptions[k]) q.set(k, pageOptions[k]);
   if ($('keys').value === 'typed') q.set('keys', 'typed');
   if (PLAYER) q.set('player', '1');
   if (EMBED) q.set('embed', '1');

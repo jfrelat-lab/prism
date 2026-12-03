@@ -646,6 +646,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     prog.M.threadHost = {
       image: threadImage(prog, bundle ? { module: new URL(at(`${bundleAt}.js`), self.location.href).href } : {}),
       spawn: (init) => { self.postMessage({ type: 'thread', init }); return null; },
+      // ?threads=N|auto: threads truly at once (PARALLEL MODE), the program told it has N processors
+      parallel: Math.min(32, options.threads === 'auto' ? navigator.hardwareConcurrency || 0 : Math.max(0, +options.threads || 0)),
     };
   }
 
