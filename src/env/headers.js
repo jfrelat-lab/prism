@@ -243,6 +243,8 @@ int getc(FILE *stream);
 int getchar(void);
 char *gets(char *s);
 char *tmpnam(char *s);
+/* glibc's reentrant tmpnam: the caller's buffer or nothing (NULL in, NULL out) */
+char *tmpnam_r(char *s);
 typedef long fpos_t;
 int fgetpos(FILE *stream, fpos_t *pos);
 int fsetpos(FILE *stream, const fpos_t *pos);
@@ -1045,6 +1047,8 @@ int open(const char *name, int flags, ...);
 int fcntl(int fd, int cmd, ...);
 #define F_GETFD 1
 #define F_SETFD 2
+/* close-on-exec: kept by F_SETFD as the flag of a call that never happens -- nothing here execs */
+#define FD_CLOEXEC 1
 #define F_GETFL 3
 #define F_SETFL 4
 #define F_SETLK 6
@@ -2917,6 +2921,8 @@ int shmdt(const void *addr);
 int shmctl(int id, int cmd, struct shmid_ds *buf);
 #endif
 `,
+  // a local socket's address, glibc's i386 layout (110 bytes); there are no sockets to bind it to
+  'sys/un.h': "#ifndef _PRISM_SYS_UN_H\n#define _PRISM_SYS_UN_H\n#include <sys/socket.h>\nstruct sockaddr_un { unsigned short sun_family; char sun_path[108]; };\n#endif\n",
   'sys/socket.h': `
 #ifndef _PRISM_SYS_SOCKET_H
 #define _PRISM_SYS_SOCKET_H
@@ -3092,6 +3098,12 @@ struct count_info { int bytes; int blocks; int ptr; };
 #ifndef _PRISM_PTHREAD_H
 #define _PRISM_PTHREAD_H
 #include <time.h>
+/* the POSIX options a threaded program tests for (glibc's values; it says them in unistd.h, which PRISM's
+   does not, because only a build with the pthread environment has threads -- CPython's thread.c looks
+   here too). The stack size an attribute carries is honoured. */
+#define _POSIX_THREADS 200112L
+#define _POSIX_THREAD_ATTR_STACKSIZE 200112L
+#define PTHREAD_STACK_MIN 16384
 typedef unsigned long pthread_t;
 typedef union { char __size[36]; long __align; } pthread_attr_t;
 typedef union { char __size[24]; long __align; } pthread_mutex_t;
@@ -3129,6 +3141,12 @@ int pthread_attr_destroy(pthread_attr_t *attr);
 int pthread_attr_setdetachstate(pthread_attr_t *attr, int state);
 int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *state);
 int pthread_attr_setstacksize(pthread_attr_t *attr, unsigned int size);
+/* contention scope, glibc's values: every thread here is a worker of its own, a system thread, and like
+   Linux the process scope is refused (ENOTSUP) */
+#define PTHREAD_SCOPE_SYSTEM 0
+#define PTHREAD_SCOPE_PROCESS 1
+int pthread_attr_setscope(pthread_attr_t *attr, int scope);
+int pthread_attr_getscope(const pthread_attr_t *attr, int *scope);
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *attr);
 int pthread_mutex_destroy(pthread_mutex_t *m);
 int pthread_mutex_lock(pthread_mutex_t *m);

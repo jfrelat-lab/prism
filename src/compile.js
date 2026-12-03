@@ -549,7 +549,7 @@ export const BUILTINS = new Map(Object.entries({
   strftime: { ret: U, params: [P, U, P, P] },
   asctime: { ret: P, params: [P] },
   freopen: { ret: P, params: [P, P, P] }, tmpfile: { ret: P, params: [] },
-  tmpnam: { ret: P, params: [P] }, system: { ret: I, params: [P] },
+  tmpnam: { ret: P, params: [P] }, tmpnam_r: { ret: P, params: [P] }, system: { ret: I, params: [P] },
   strtoul: { ret: T.ULONG, params: [P, P, I] },
   abs: { ret: I, params: [I] },
   random: { ret: T.LONG, params: [] },

@@ -192,6 +192,8 @@ function pthreadCalls(M, S, self) {
     pthread_attr_setdetachstate: (attr, st) => { dv().setInt32(attr, st, true); return 0; },
     pthread_attr_getdetachstate: (attr, out) => { dv().setInt32(out, dv().getInt32(attr, true), true); return 0; },
     pthread_attr_setstacksize: (attr, size) => { dv().setInt32(attr + 4, size, true); return 0; },
+    pthread_attr_setscope: (attr, scope) => (scope === 0 ? 0 : scope === 1 ? 95 : 22),
+    pthread_attr_getscope: (attr, sp) => { dv().setInt32(sp, 0, true); return 0; },
     pthread_mutexattr_init: (attr) => { dv().setInt32(attr, NORMAL, true); return 0; },
     pthread_mutexattr_destroy: () => 0,
     pthread_mutexattr_settype: (attr, type) => { if (type < 0 || type > 3) return EINVAL; dv().setInt32(attr, type, true); return 0; },
@@ -292,6 +294,7 @@ export function pthreadBuiltins(T) {
     pthread_setcancelstate: f(I, I, P), pthread_setcanceltype: f(I, I, P),
     pthread_attr_init: f(I, P), pthread_attr_destroy: f(I, P), pthread_attr_setdetachstate: f(I, P, I),
     pthread_attr_getdetachstate: f(I, P, P), pthread_attr_setstacksize: f(I, P, U),
+    pthread_attr_setscope: f(I, P, I), pthread_attr_getscope: f(I, P, P),
     pthread_mutex_init: f(I, P, P), pthread_mutex_destroy: f(I, P), pthread_mutex_lock: f(I, P),
     pthread_mutex_trylock: f(I, P), pthread_mutex_unlock: f(I, P),
     pthread_mutexattr_init: f(I, P), pthread_mutexattr_destroy: f(I, P), pthread_mutexattr_settype: f(I, P, I),
@@ -536,6 +539,8 @@ const LOCAL = new Set([
   'alloca', '__prism_setjmp', 'longjmp', '_longjmp', 'siglongjmp', '__prism_va_next', '__prism_bf_get64', '__prism_bf_set64',
   '__prism_overflow', '__prism_eh_push', '__prism_eh_pop', '__prism_eh_obj', '__prism_eh_is', '__prism_cxx_throw',
   '__prism_cxx_throw_obj', '__prism_cxx_rethrow', '__prism_cxx_rethrow_from', '__builtin_expect',
+  // a libm call's errno (runtime.js mathErrno): a store into the program's memory
+  '__mathErrno', '__setErrno',
 ]);
 
 /**
@@ -595,6 +600,13 @@ export function runThread(init, attach) {
       const calls = pthreadCalls(M, S, self);
       const keys = calls.__keys; delete calls.__keys;
       Object.assign(rt, calls);
+      // select() with no descriptors is a sleep (CPython's time.sleep), and a sleep is this thread's own: forwarded,
+      // it would block the home thread. With descriptors it asks about fd 0, which the home thread owns.
+      rt.select = (n, rd, wr, ex, tv) => {
+        if (rd || wr || ex) return rpc('select', [n, rd, wr, ex, tv]);
+        if (tv) { const d = M.mod.dv, us = d.getInt32(tv, true) * 1e6 + d.getInt32(tv + 4, true); if (us > 0) rt.usleep(Math.min(us, 0xffffffff) >>> 0); }
+        return 0;
+      };
       M.rt = rt;
       M.va = (p) => vaM(M, p);
       // A function pointer this thread's table has no body for -- a library function bound after the

@@ -2426,6 +2426,19 @@ int main(void)
 }
 `);
 
+// strerror's words are glibc's, number for number (it was one fixed string: CPython reported ENOSYS as
+// "No such file or directory"). perror writes to stderr, which this gate cannot compare (see above).
+C('strerror-text', `#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+int main(void)
+{
+    int i;
+    for (i = 0; i < 140; i++) printf("%d %s\\n", i, strerror(i));
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);

@@ -31,6 +31,45 @@ const STD32 = { STDIN: 0x7000_0001, STDOUT: 0x7000_0002, STDERR: 0x7000_0003, FI
  */
 const STD16 = { STDIN: 0x100, STDOUT: 0x102, STDERR: 0x104, FIRST: 5 };
 
+// strerror's words, glibc's for the Linux i386 numbers 0-133 (transcribed from the oracle's strerror); past
+// them, "Unknown error N" as glibc says it
+const ERRNO_TEXT = [
+  'Success', 'Operation not permitted', 'No such file or directory', 'No such process', 'Interrupted system call',
+  'Input/output error', 'No such device or address', 'Argument list too long', 'Exec format error',
+  'Bad file descriptor', 'No child processes', 'Resource temporarily unavailable', 'Cannot allocate memory',
+  'Permission denied', 'Bad address', 'Block device required', 'Device or resource busy', 'File exists',
+  'Invalid cross-device link', 'No such device', 'Not a directory', 'Is a directory', 'Invalid argument',
+  'Too many open files in system', 'Too many open files', 'Inappropriate ioctl for device', 'Text file busy',
+  'File too large', 'No space left on device', 'Illegal seek', 'Read-only file system', 'Too many links',
+  'Broken pipe', 'Numerical argument out of domain', 'Numerical result out of range', 'Resource deadlock avoided',
+  'File name too long', 'No locks available', 'Function not implemented', 'Directory not empty',
+  'Too many levels of symbolic links', 'Unknown error 41', 'No message of desired type', 'Identifier removed',
+  'Channel number out of range', 'Level 2 not synchronized', 'Level 3 halted', 'Level 3 reset',
+  'Link number out of range', 'Protocol driver not attached', 'No CSI structure available', 'Level 2 halted',
+  'Invalid exchange', 'Invalid request descriptor', 'Exchange full', 'No anode', 'Invalid request code',
+  'Invalid slot', 'Unknown error 58', 'Bad font file format', 'Device not a stream', 'No data available',
+  'Timer expired', 'Out of streams resources', 'Machine is not on the network', 'Package not installed',
+  'Object is remote', 'Link has been severed', 'Advertise error', 'Srmount error', 'Communication error on send',
+  'Protocol error', 'Multihop attempted', 'RFS specific error', 'Bad message',
+  'Value too large for defined data type', 'Name not unique on network', 'File descriptor in bad state',
+  'Remote address changed', 'Can not access a needed shared library', 'Accessing a corrupted shared library',
+  '.lib section in a.out corrupted', 'Attempting to link in too many shared libraries',
+  'Cannot exec a shared library directly', 'Invalid or incomplete multibyte or wide character',
+  'Interrupted system call should be restarted', 'Streams pipe error', 'Too many users',
+  'Socket operation on non-socket', 'Destination address required', 'Message too long',
+  'Protocol wrong type for socket', 'Protocol not available', 'Protocol not supported', 'Socket type not supported',
+  'Operation not supported', 'Protocol family not supported', 'Address family not supported by protocol',
+  'Address already in use', 'Cannot assign requested address', 'Network is down', 'Network is unreachable',
+  'Network dropped connection on reset', 'Software caused connection abort', 'Connection reset by peer',
+  'No buffer space available', 'Transport endpoint is already connected', 'Transport endpoint is not connected',
+  'Cannot send after transport endpoint shutdown', 'Too many references: cannot splice', 'Connection timed out',
+  'Connection refused', 'Host is down', 'No route to host', 'Operation already in progress',
+  'Operation now in progress', 'Stale file handle', 'Structure needs cleaning', 'Not a XENIX named type file',
+  'No XENIX semaphores available', 'Is a named type file', 'Remote I/O error', 'Disk quota exceeded',
+  'No medium found', 'Wrong medium type', 'Operation canceled', 'Required key not available', 'Key has expired',
+  'Key has been revoked', 'Key was rejected by service', 'Owner died', 'State not recoverable',
+  'Operation not possible due to RF-kill', 'Memory page has hardware error',
+];
 const SIGNAL_NAMES = { 1: 'Hangup', 2: 'Interrupt', 3: 'Quit', 4: 'Illegal instruction', 5: 'Trace/breakpoint trap', 6: 'Aborted',
   7: 'Bus error', 8: 'Floating point exception', 9: 'Killed', 10: 'User defined signal 1', 11: 'Segmentation fault', 12: 'User defined signal 2',
   13: 'Broken pipe', 14: 'Alarm clock', 15: 'Terminated', 17: 'Child exited', 18: 'Continued', 19: 'Stopped (signal)', 20: 'Stopped',
@@ -352,6 +391,7 @@ export function installStdio(M, {
     return kept.get(s);
   };
 
+  const strerrorText = new Map();
   const api = {
     /*
      * The four modes, each doing what it says. The comment here used to describe them correctly and
@@ -577,8 +617,19 @@ export function installStdio(M, {
       return 0;
     },
 
-    /** There is one errno value worth reporting honestly, and it is "no such file". */
-    strerror: () => M.mod.intern([...enc.encode('No such file or directory'), 0]),
+    // Interned once per number: interning takes from a gap that is finite, and a program may ask often.
+    strerror: (e) => {
+      const n = e | 0;
+      let p = strerrorText.get(n);
+      if (p === undefined) strerrorText.set(n, p = M.mod.intern([...enc.encode(ERRNO_TEXT[n] ?? `Unknown error ${n}`), 0]));
+      return p;
+    },
+    // "s: message" from errno, as glibc writes it; no prefix for a null or empty s
+    perror: (p) => {
+      const sym = M.mod.symbols.get('errno'), e = sym ? M.mod.dv.getInt32(sym.addr, true) : 0;
+      const s = p ? M.mod.cstr(p) : '';
+      M.write(`${s ? `${s}: ` : ''}${ERRNO_TEXT[e] ?? `Unknown error ${e}`}\n`);
+    },
     // a signal's description, glibc's words for the Linux i386 numbers <signal.h> defines
     strsignal: (sig) => M.mod.intern([...enc.encode(SIGNAL_NAMES[sig] ?? `Unknown signal ${sig}`), 0]),
 
@@ -842,13 +893,30 @@ export function installStdio(M, {
    * POSIX `open`/`write`/`close` while everything else in the program uses stdio. Sharing the store
    * is the point: a file written one way is readable the other way.
    */
-  const O_WRONLY = 1, O_CREAT = 0x40, O_TRUNC = 0x200, O_APPEND = 0x400;
+  /*
+   * The flags as POSIX means them, onto the fopen modes that do the same: the access mode is the low
+   * two bits (O_RDWR reads too -- Python's tempfile opens O_RDWR|O_CREAT|O_EXCL, writes, seeks back
+   * and reads); only O_TRUNC truncates, so O_WRONLY|O_CREAT keeps an existing file's bytes; O_EXCL
+   * refuses a file that exists; and without O_CREAT a missing file is ENOENT.
+   */
+  const O_ACCMODE = 3, O_WRONLY = 1, O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_APPEND = 0x400;
   api.open = (namePtr, flags) => {
-    const name = M.mod.cstr(namePtr);
-    const f = flags | 0;
-    const mode = (f & O_APPEND) ? 'ab' : (f & (O_WRONLY | O_CREAT | O_TRUNC)) ? 'wb' : 'rb';
+    const f = flags | 0, acc = f & O_ACCMODE;
+    const exists = find(M.mod.cstr(namePtr)) !== null;
+    if (exists && (f & O_CREAT) && (f & O_EXCL)) { setErrno(17); return -1; }       // EEXIST
+    if (!exists && !(f & O_CREAT)) { setErrno(2); return -1; }                       // ENOENT
+    let mode;
+    if (acc === 0) {
+      // created empty when asked to be, then opened for reading
+      if (!exists) { const fp = api.fopen(namePtr, M.mod.intern([...enc.encode('wb'), 0])); if (!fp) return -1; api.fclose(fp); }
+      mode = 'rb';
+    } else if (f & O_APPEND) mode = 'a+b';
+    else if ((f & O_TRUNC) || !exists) mode = 'w+b';
+    else mode = 'r+b';
     const fp = api.fopen(namePtr, M.mod.intern([...enc.encode(mode), 0]));
-    return fp ? fp : -1;                       // a descriptor IS a FILE* here; nothing else looks
+    if (!fp) return -1;
+    if (acc === O_WRONLY) fileOf(fp).read = false;   // the + above was for the mode, not for reading
+    return fp;                                         // a descriptor IS a FILE* here; nothing else looks
   };
   // getche is getchar that echoes; getwd is getcwd without the size that made it safe.
   api.getche = () => { const c = readChar(); if (c >= 0) M.write(String.fromCharCode(c)); return c; };
@@ -872,17 +940,33 @@ export function installStdio(M, {
       }
       return i;
     }
+    // A descriptor that is not open, or not open for reading, is EBADF -- not the 0 of end of file.
+    const h = fileOf(fd);
+    if (!h || !h.read) { setErrno(9); return -1; }
     return api.fread(dst, 1, n, fd);
   };
 
   /*
-   * select(), for fd 0 only, and never blocking.
+   * select(), for fd 0 only, and never blocking on it.
    *
-   * The timeout is ignored rather than honoured, and that is a real limitation with a real
-   * justification: there is one thread inside the guest, so a wait here would be a deadlock, not a
-   * wait. Every caller so far passes a ZERO timeout — it is a poll, and a poll is answerable.
+   * A timeout with descriptors is ignored rather than honoured: in a program of one thread a wait
+   * for input here would be a deadlock, not a wait, and every caller so far passes a ZERO timeout --
+   * a poll, and a poll is answerable.
+   *
+   * With NO descriptors it is the classic portable sleep, and that is a sleep: CPython's time.sleep
+   * is select(0, NULL, NULL, NULL, &tv). It goes through usleep, so it is whatever usleep is in this
+   * program -- the clock moving on alone, or with the pthread environment a wait the scheduler gives
+   * to other threads (a Python thread sleeping in a no-op loop starves the one it waits for).
    */
-  api.select = (_n, rd, _wr, _ex, _tv) => {
+  api.select = (_n, rd, wr, ex, tv) => {
+    if (!rd && !wr && !ex) {
+      if (tv) {
+        const dv = M.mod.dv;
+        const us = dv.getInt32(tv, true) * 1e6 + dv.getInt32(tv + 4, true);
+        if (us > 0) M.rt.usleep(Math.min(us, 0xffffffff) >>> 0);
+      }
+      return 0;
+    }
     if (!rd) return 0;
     const ready = stdinPending() ? 1 : 0;
     flatShapeOnly('select');
@@ -996,8 +1080,9 @@ export function installStdio(M, {
       const suffix = (mkstempCounter++).toString(36).padStart(6, '0').slice(-6);
       for (let i = 0; i < 6; i++) M.u8[tmplPtr + name.length - 6 + i] = suffix.charCodeAt(i);
       // Reuse fopen rather than a second way of making a file, so a temporary behaves in every
-      // other respect exactly like any other.
-      return api.fopen(tmplPtr, M.mod.intern([0x77, 0x62, 0]));   // "wb"
+      // other respect exactly like any other. Read AND write: POSIX opens it O_RDWR, and Python's
+      // tempfile.TemporaryFile writes, seeks back and reads.
+      return api.fopen(tmplPtr, M.mod.intern([0x77, 0x2b, 0x62, 0]));   // "w+b"
     },
 
     /*
@@ -1180,6 +1265,7 @@ export function installStdio(M, {
       }
       return M.mod.intern([...bytes, 0]);
     },
+    tmpnam_r: (buf) => (buf ? api.tmpnam(buf) : 0),
     system: () => -1,          // no shell; -1 is "the command could not be executed"
 
     setmntent: () => 0,
