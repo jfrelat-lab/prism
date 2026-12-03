@@ -1,0 +1,18 @@
+{
+  "title": "Frotz 2.54 · Zork",
+  "subtitle": "David Griffith and others, 2022 · dfrotz, the plain-text Z-machine, playing Infocom's Zork I (1980)",
+  "target": "frotz",
+  "host": "console",
+  "args": "-m -p -w 80 zork1.z3",
+  "argsHint": "Frotz's own switches, then a story file: zork1.z3, zork2.z3 or zork3.z3. -w sets the width, -m drops the MORE prompts.",
+  "fps": 30,
+  "needsData": {
+    "dir": "zork",
+    "hint": "zork1.z3, zork2.z3, zork3.z3: COMPILED/ of github.com/historicalsource/zork1, zork2, zork3 (MIT, Microsoft 2025)"
+  },
+  "controls": [
+    ["keyboard", "type a command"],
+    ["Enter", "do it"]
+  ],
+  "_why": "A Z-machine interpreter in C, and the stories it was made for: Infocom's own Zork, released as source under the MIT licence in 2025. dfrotz is stdio and nothing else, so a scripted game is an exact oracle: compiled here, it prints the text a native dfrotz prints and writes byte-identical saves."
+}

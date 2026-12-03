@@ -488,7 +488,7 @@
     {
       "id": "blender",
       "thumb": {
-        "page": "its 2.49b interface on a 1280x800 screen, frame 1, drawn headless by tools/blender.mjs --run --shot=1:<png> --screen=1280x800 (site-thumbs.mjs has no GLX host)"
+        "page": "its interface and splash on a 1280x800 screen, drawn headless by tools/blender.mjs --run --prebuilt=dist --shot=f1:<png> --screen=1280x800 (site-thumbs.mjs has no GLX host)"
       },
       "program": "blender",
       "machine": "linux",
@@ -546,6 +546,30 @@
       "credits": "This software is based in part on the work of the Independent JPEG Group."
     },
     {
+      "id": "imgui",
+      "thumb": {
+        "frames": 30
+      },
+      "program": "imgui",
+      "machine": "linux",
+      "title": "Dear ImGui",
+      "author": "Omar Cornut",
+      "year": 2026,
+      "kind": "GUI library demo",
+      "blurb": "The immediate-mode GUI library's demo window, 1.93.1 in C++11 on SDL 2 and OpenGL: every control drawn as g++, SDL 2 and Mesa draw it.",
+      "code": {
+        "license": "MIT",
+        "source": "https://github.com/ocornut/imgui"
+      },
+      "licenseFiles": [
+        {
+          "name": "Dear ImGui licence (MIT)",
+          "path": "corpus/imgui-1.93.1/LICENSE.txt",
+          "for": "code"
+        }
+      ]
+    },
+    {
       "id": "texobj",
       "thumb": {
         "frames": 25
@@ -596,6 +620,46 @@
           "name": "Lua licence (MIT, in lua.h)",
           "path": "corpus/lua/lua.h",
           "for": "code"
+        }
+      ]
+    },
+    {
+      "id": "frotz",
+      "thumb": {
+        "args": [
+          "-m",
+          "-p",
+          "-w",
+          "80",
+          "zork1.z3"
+        ],
+        "shown": "-m -p -w 80 zork1.z3",
+        "stdin": "open mailbox\nread leaflet\n"
+      },
+      "program": "frotz",
+      "machine": "linux",
+      "title": "Zork I, on Frotz",
+      "author": "Infocom (1980); Frotz by David Griffith and others",
+      "year": 1980,
+      "kind": "Interactive fiction",
+      "blurb": "Infocom's Zork I, II and III, released under the MIT licence in 2025, played by Frotz 2.54's plain-text Z-machine compiled from C: the same text and saves as a native build.",
+      "code": {
+        "license": "GPL-2.0-or-later",
+        "source": "https://gitlab.com/DavidGriffith/frotz"
+      },
+      "data": {
+        "license": "MIT (Microsoft, 2025): historicalsource/zork1, zork2, zork3"
+      },
+      "licenseFiles": [
+        {
+          "name": "Frotz licence (GPL-2.0)",
+          "path": "corpus/frotz/frotz-2.54/COPYING",
+          "for": "code"
+        },
+        {
+          "name": "Zork licence (MIT)",
+          "path": "corpus/zork/zork1-master/LICENSE",
+          "for": "data"
         }
       ]
     },

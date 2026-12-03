@@ -48,7 +48,16 @@ for (const e of programs.filter((p) => !p._skip && (p.thumb?.frames || p.thumb?.
      * 80x25 text screen -- the VGA ROM font of assets/, light grey on black (attribute 07), the
      * shell's `$ ` line first as the machine's terminal shows it.
      */
-    const b = buildTarget(loadTarget(join(ROOT, 'targets', `${desc.target}.json`)), { root: ROOT });
+    /*
+     * Its data root, as the page lays it (Frotz's story files), and `thumb.stdin`: what is typed, then end
+     * of file (a game played a few moves in).
+     */
+    const files = {};
+    if (desc.needsData?.dir) for (const f of readdirSync(join(GAMES, desc.needsData.dir))) if (f !== 'PROVENANCE.txt') files[f] = new Uint8Array(readFileSync(join(GAMES, desc.needsData.dir, f)));
+    const typed = new TextEncoder().encode(e.thumb.stdin ?? '');
+    let at = 0;
+    const b = buildTarget(loadTarget(join(ROOT, 'targets', `${desc.target}.json`)), { root: ROOT,
+      envExtra: { stdio: { files, ...(e.thumb.stdin ? { readChar: () => (at < typed.length ? typed[at++] : -1) } : {}) } } });
     const r = b.program.run([desc.target, ...e.thumb.args]);
     const lines = [`$ ${desc.target}${e.thumb.shown ? ` ${e.thumb.shown}` : ''}`, ...String(r.stdout).replace(/\n$/, '').split('\n')].slice(-25);
     const font = readFileSync(join(ROOT, 'assets/vga-rom-8x16.bin'));
@@ -77,11 +86,12 @@ for (const e of programs.filter((p) => !p._skip && (p.thumb?.frames || p.thumb?.
      * An SDL 2 OPENGL program (Neverball): frame N at its SDL_GL_SwapWindow, on a virtual clock, gl.js's
      * software rasteriser, its data read from the root as the page reads it (each file when opened).
      */
-    const files = {}, root = join(GAMES, desc.needsData.dir);
+    // (Dear ImGui reads no data at all)
+    const files = {};
     const walk = (d, pre) => { for (const f of readdirSync(d)) { const p = join(d, f); if (statSync(p).isDirectory()) walk(p, `${pre}${f}/`); else if (f !== 'PROVENANCE.txt') files[pre + f] = () => new Uint8Array(readFileSync(p)); } };
-    walk(root, '');
+    if (desc.needsData?.dir) walk(join(GAMES, desc.needsData.dir), '');
     const b = buildTarget(loadTarget(join(ROOT, 'targets', `${desc.target}.json`)), { root: ROOT,
-      envExtra: { stdio: { files, exactPaths: !!desc.needsData.exactPaths }, sdl2: { clock: virtualClock() } } });
+      envExtra: { stdio: { files, exactPaths: !!desc.needsData?.exactPaths }, sdl2: { clock: virtualClock() } } });
     let n = 0;
     b.env.sdl2gl.onSwap = (gl) => {
       if (++n < frame) return;

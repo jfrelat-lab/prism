@@ -8,32 +8,36 @@ Every change is in the [commit history](https://github.com/jfrelat-lab/prism/com
 ## 2026-12-03
 
 - **Blender 2.49b** on the Linux machine: its interface, its renderer (F12) and the Python 2.5 it embeds, compiled from source.
-- CPython 2.5.6 compiles and runs its own regression tests, threads included.
+- **CPython** 2.5.6 compiles and runs its own regression tests, threads included.
 - OpenGL: logic operations, pixel transfer scale and bias, and menus drawn straight to the screen.
 
 ## 2026-11-30
 
-- Dear ImGui runs on its OpenGL 3 backend as well as its OpenGL 2 one, each control drawn as g++, SDL 2 and Mesa draw it.
+- **Dear ImGui** runs on its OpenGL 3 backend as well as its OpenGL 2 one.
+
+## 2026-11-29
+
+- **Dear ImGui** 1.93.1 builds and runs its demo: every control drawn as g++, SDL 2 and Mesa draw it.
 
 ## 2026-11-28
 
-- Wolfenstein 3-D builds whole from its source, assembly included, and plays (not on this site: its data may not be passed on).
+- **Wolfenstein 3-D** builds whole from its source, assembly included, and plays (not on this site: its data may not be passed on).
 
 ## 2026-11-22
 
-- DOSBox 0.74-3 builds whole and runs DOS programs.
+- **DOSBox** 0.74-3 builds whole and runs DOS programs.
 - A function with gotos keeps its loops: DOSBox runs five times faster.
 - C++ iostreams, on STLport 4.6.2 built from its source.
 
 ## 2026-11-19
 
-- Abuse plays, from its X11 build and from its DOS one.
+- **Abuse** plays, from its X11 build and from its DOS one.
 
 ## 2026-11-18
 
-- Doom 3's demo plays its first level in the page, on WebGL 2.
-- QuickJS runs, and its compiler's output is byte-identical to a native build's.
-- Frotz plays Zork I to III, with saves byte-identical to a native build's.
+- **Doom 3**'s demo plays its first level in the page, on WebGL 2.
+- **QuickJS** runs, and its compiler's output is byte-identical to a native build's.
+- **Frotz** plays Zork I to III, with saves byte-identical to a native build's.
 
 ## 2026-11-17
 
@@ -42,7 +46,7 @@ Every change is in the [commit history](https://github.com/jfrelat-lab/prism/com
 
 ## 2026-11-08
 
-- Direct3D 9 from C and C++: .kkrieger, the 96 KB shooter, draws its textures and its first frames.
+- Direct3D 9 from C and C++: **.kkrieger**, the 96 KB shooter, draws its textures and its first frames.
 
 ## 2026-11-01
 
