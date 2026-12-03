@@ -15,7 +15,7 @@
 //
 // The output holds game data and is never committed (.gitignore). No file it writes is over 25 MiB, the
 // largest a common static host accepts: a bundle over it is refused, a data file over it goes in parts.
-import { readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, existsSync, statSync, readdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, cpSync, existsSync, statSync, lstatSync, readlinkSync, readdirSync, copyFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join, dirname, resolve, normalize } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -124,8 +124,11 @@ function treeHash(dir) {
   const h = createHash('sha256');
   (function walk(d) {
     for (const f of readdirSync(d).sort()) {
-      const p = join(d, f), s = statSync(p);
-      if (s.isDirectory()) walk(p); else h.update(`${p.slice(dir.length)}\0${s.size}\0${s.mtimeMs}\n`);
+      // a link is part of the tree as written, never followed: a package's absolute links (Abuse's
+      // Debian tree points at /usr/lib/games/...) lead nowhere on this machine
+      const p = join(d, f), s = lstatSync(p);
+      if (s.isSymbolicLink()) h.update(`${p.slice(dir.length)}\0->${readlinkSync(p)}\n`);
+      else if (s.isDirectory()) walk(p); else h.update(`${p.slice(dir.length)}\0${s.size}\0${s.mtimeMs}\n`);
     }
   })(dir);
   return h.digest('hex');
