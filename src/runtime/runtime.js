@@ -255,6 +255,20 @@ export function makeMachine(mod = new Module()) {
       else if (r && r.k !== 'void') regs.eax = v | 0;
     },
 
+    /*
+     * The function a pointer designates, for a call the emitted code makes directly: `M.fp(p)(a, b)`.
+     * Hot (Blender's ray tracer calls through pointers in its innermost loop), so no argument array
+     * and no spread; the misses go to fpMiss, which traps or forwards a thread's call home.
+     */
+    fp(p) {
+      return (isFuncPtr(p) && M.funcs[funcIndex(p)]) || M.fpMiss(p);
+    },
+    fpMiss(p) {
+      if (!isFuncPtr(p)) throw new Trap(`call through a non-function pointer 0x${(p >>> 0).toString(16)}`);
+      if (M.icallMissing) return (...args) => M.icallMissing(p, args, 0);
+      throw new Trap(`call through an unbound function pointer (index ${funcIndex(p)})`);
+    },
+
     icall(p, args, packedTail = 0) {
       if (!isFuncPtr(p)) throw new Trap(`call through a non-function pointer 0x${(p >>> 0).toString(16)}`);
       const f = M.funcs[funcIndex(p)];

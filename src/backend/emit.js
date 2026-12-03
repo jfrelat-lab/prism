@@ -3182,8 +3182,9 @@ export class FunctionEmitter {
     if (ft.k === 'ptr' && ft.to.k === 'func') ft = ft.to;
     const args = this.#callArgs(e, ft);
     // Through a VARIADIC pointer type the last argument is the packed tail, which the runtime unpacks
-    // when the function actually called is not variadic (M.icall).
-    return { js: `M.icall(${p.js},[${args.join(',')}]${ft?.variadic ? ',1' : ''})`, type: ft?.ret ?? this.ty.INT };
+    // when the function actually called is not variadic (M.icall). Any other call is direct (M.fp).
+    if (ft?.variadic) return { js: `M.icall(${p.js},[${args.join(',')}],1)`, type: ft?.ret ?? this.ty.INT };
+    return { js: `M.fp(${p.js})(${args.join(',')})`, type: ft?.ret ?? this.ty.INT };
   }
 
   /**
