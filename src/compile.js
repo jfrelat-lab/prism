@@ -55,6 +55,9 @@ export function mergeDefines(target, extra) {
 
 export const TARGET_DEFINES = {
   __i386__: '1', i386: '1', __GNUC__: '4', __GNUC_MINOR__: '9',
+  // gcc's version string, as __GNUC__ above has it -- and saying which compiler this really is
+  // (CPython puts it in sys.version: "[GCC 4.9.0 (PRISM)]").
+  __VERSION__: '"4.9.0 (PRISM)"',
   __STDC__: '1', __STDC_HOSTED__: '1', __CHAR_BIT__: '8', __ILP32__: '1',
   __SIZEOF_SHORT__: '2', __SIZEOF_INT__: '4', __SIZEOF_LONG__: '4', __SIZEOF_LONG_LONG__: '8',
   __SIZEOF_FLOAT__: '4', __SIZEOF_DOUBLE__: '8', __SIZEOF_LONG_DOUBLE__: '12',
@@ -133,6 +136,21 @@ export const BUILTINS = new Map(Object.entries({
   fwrite: { ret: U, params: [P, U, U, P] },
   fseek: { ret: I, params: [P, I, I] },
   ftell: { ret: I, params: [P] },
+  fseeko: { ret: I, params: [P, I, I] }, ftello: { ret: I, params: [P] }, ctermid: { ret: P, params: [P] },
+  flock: { ret: I, params: [I, I] }, ftime: { ret: I, params: [P] },
+  alarm: { ret: U, params: [U] }, nl_langinfo: { ret: P, params: [I] }, pause: { ret: I, params: [] },
+  flockfile: { ret: V, params: [P] }, funlockfile: { ret: V, params: [P] }, ftrylockfile: { ret: I, params: [P] },
+  getc_unlocked: { ret: I, params: [P] }, putc_unlocked: { ret: I, params: [I, P] }, tempnam: { ret: P, params: [P, P] },
+  getppid: { ret: I, params: [] }, getpgrp: { ret: I, params: [] }, getpgid: { ret: I, params: [I] },
+  setpgid: { ret: I, params: [I, I] }, setpgrp: { ret: I, params: [] }, getsid: { ret: I, params: [I] }, setsid: { ret: I, params: [] },
+  getgroups: { ret: I, params: [I, P] }, setgroups: { ret: I, params: [U, P] }, ttyname: { ret: P, params: [I] },
+  tcgetpgrp: { ret: I, params: [I] }, tcsetpgrp: { ret: I, params: [I, I] }, fchdir: { ret: I, params: [I] },
+  chroot: { ret: I, params: [P] }, lchown: { ret: I, params: [P, I, I] }, nice: { ret: I, params: [I] },
+  pathconf: { ret: I, params: [P, I] }, fpathconf: { ret: I, params: [I, I] }, confstr: { ret: U, params: [I, P, U] },
+  killpg: { ret: I, params: [I, I] }, getloadavg: { ret: I, params: [P, I] }, getrusage: { ret: I, params: [I, P] },
+  wait3: { ret: I, params: [P, I, P] }, wait4: { ret: I, params: [I, P, I, P] },
+  statvfs: { ret: I, params: [P, P] }, fstatvfs: { ret: I, params: [I, P] },
+  openpty: { ret: I, params: [P, P, P, P, P] }, forkpty: { ret: I, params: [P, P, P, P] },
   fgetpos: { ret: I, params: [P, P] }, fsetpos: { ret: I, params: [P, P] },
   // <sys/resource.h> (runtime.js): one process, so a priority is granted and a limit is none
   getpriority: { ret: I, params: [I, U] }, setpriority: { ret: I, params: [I, U, I] },

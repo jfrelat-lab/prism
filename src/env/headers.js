@@ -223,6 +223,19 @@ size_t fread(void *dst, size_t size, size_t count, FILE *stream);
 size_t fwrite(const void *src, size_t size, size_t count, FILE *stream);
 int fseek(FILE *stream, long off, int whence);
 long ftell(FILE *stream);
+/* POSIX's off_t forms. off_t is long here (<sys/types.h>), so they are fseek and ftell. */
+int fseeko(FILE *stream, long off, int whence);
+/* One thread, so a stream's lock has nobody to keep out, and the _unlocked forms are the plain ones. */
+void flockfile(FILE *f);
+void funlockfile(FILE *f);
+int ftrylockfile(FILE *f);
+int getc_unlocked(FILE *f);
+int putc_unlocked(int c, FILE *f);
+char *tempnam(const char *dir, const char *pfx);
+long ftello(FILE *stream);
+/* the controlling terminal's name; glibc's size and answer */
+#define L_ctermid 9
+char *ctermid(char *s);
 void rewind(FILE *stream);
 int fgetc(FILE *stream);
 int getc(FILE *stream);
@@ -296,6 +309,8 @@ void abort(void);
 double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
 int system(const char *cmd);
+/* no kernel to have counted a load: unavailable, as glibc answers without /proc */
+int getloadavg(double loadavg[], int nelem);
 char *tmpnam(char *buf);
 /* mkstemp fills the template's trailing XXXXXX and opens it; see src/env/stdio.js for why the
    descriptor it returns is also a usable FILE*. */
@@ -1183,6 +1198,45 @@ int getpagesize(void);
 int readlink(const char *path, char *buf, size_t n);
 int usleep(unsigned int usec);
 unsigned int sleep(unsigned int seconds);
+/* Nothing is ever delivered asynchronously, so an alarm is accepted and never rings. */
+unsigned int alarm(unsigned int seconds);
+/* Never returns without a signal, and none is ever delivered: refused with ENOSYS. */
+int pause(void);
+/*
+ * The one process: pid 1, so its parent is 0 and it leads its own group and session (setsid is
+ * EPERM for a group leader, as POSIX says). It is root, in group 0 only. It has no terminal: isatty
+ * answers no, so ttyname and tc[gs]etpgrp fail with ENOTTY.
+ */
+int getppid(void);
+int getpgrp(void);
+int getpgid(int pid);
+int setpgid(int pid, int pgid);
+int setpgrp(void);
+int getsid(int pid);
+int setsid(void);
+int getgroups(int size, unsigned int list[]);
+int setgroups(size_t size, const unsigned int *list);
+char *ttyname(int fd);
+int tcgetpgrp(int fd);
+int tcsetpgrp(int fd, int pgrp);
+int fchdir(int fd);
+int chroot(const char *path);
+int lchown(const char *path, int owner, int group);
+int nice(int inc);
+/* glibc's names and the answers it gives for its own root directory */
+long pathconf(const char *path, int name);
+long fpathconf(int fd, int name);
+#define _PC_LINK_MAX 0
+#define _PC_MAX_CANON 1
+#define _PC_MAX_INPUT 2
+#define _PC_NAME_MAX 3
+#define _PC_PATH_MAX 4
+#define _PC_PIPE_BUF 5
+#define _PC_CHOWN_RESTRICTED 6
+#define _PC_NO_TRUNC 7
+#define _PC_VDISABLE 8
+size_t confstr(int name, char *buf, size_t len);
+#define _CS_PATH 0
 int isatty(int fd);
 int fsync(int fd);
 int fdatasync(int fd);
@@ -3138,7 +3192,9 @@ typedef __sighandler_t sighandler_t;
 __sighandler_t signal(int sig, __sighandler_t h);
 int raise(int sig);
 int kill(int pid, int sig);
+int killpg(int pgrp, int sig);
 #define SIG_DFL ((__sighandler_t)0)
+#define SIG_ERR ((__sighandler_t)-1)
 #define SIG_IGN ((__sighandler_t)1)
 #define SIGHUP 1
 #define SIGINT 2
@@ -3261,6 +3317,72 @@ int fstatfs(int fd, struct statfs *buf);
 #endif
 `,
   'sys/statfs.h': '#include <sys/vfs.h>\n',
+  // statvfs, glibc i386's layout (72 bytes); it fails with ENOSYS for the reason statfs does.
+  'sys/statvfs.h': `
+#ifndef _PRISM_SYS_STATVFS_H
+#define _PRISM_SYS_STATVFS_H
+struct statvfs {
+    unsigned long f_bsize, f_frsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree, f_favail;
+    unsigned long f_fsid; int __f_unused; unsigned long f_flag, f_namemax; int __f_spare[6];
+};
+#define ST_RDONLY 1
+#define ST_NOSUID 2
+int statvfs(const char *path, struct statvfs *buf);
+int fstatvfs(int fd, struct statvfs *buf);
+#endif
+`,
+  // <langinfo.h>: the C locale's answers. CODESET is glibc's item number, and its value glibc's name for ASCII.
+  'langinfo.h': `
+#ifndef _PRISM_LANGINFO_H
+#define _PRISM_LANGINFO_H
+typedef int nl_item;
+#define CODESET 14
+char *nl_langinfo(nl_item item);
+#endif
+`,
+  // BSD's exit statuses (sysexits.h), the values every system gives them.
+  'sysexits.h': `
+#ifndef _PRISM_SYSEXITS_H
+#define _PRISM_SYSEXITS_H
+#define EX_OK 0
+#define EX__BASE 64
+#define EX_USAGE 64
+#define EX_DATAERR 65
+#define EX_NOINPUT 66
+#define EX_NOUSER 67
+#define EX_NOHOST 68
+#define EX_UNAVAILABLE 69
+#define EX_SOFTWARE 70
+#define EX_OSERR 71
+#define EX_OSFILE 72
+#define EX_CANTCREAT 73
+#define EX_IOERR 74
+#define EX_TEMPFAIL 75
+#define EX_PROTOCOL 76
+#define EX_NOPERM 77
+#define EX_CONFIG 78
+#define EX__MAX 78
+#endif
+`,
+  // glibc's device-number split, for the 32 bits a dev_t has here (makedev(8,1) is 2049, as glibc's).
+  'sys/sysmacros.h': `
+#ifndef _PRISM_SYS_SYSMACROS_H
+#define _PRISM_SYS_SYSMACROS_H
+#define major(d) ((unsigned int)(((d) >> 8) & 0xfff))
+#define minor(d) ((unsigned int)(((d) & 0xff) | (((d) >> 12) & 0xfff00)))
+#define makedev(ma, mi) ((dev_t)((((ma) & 0xfff) << 8) | ((mi) & 0xff) | (((mi) & 0xfff00) << 12)))
+#endif
+`,
+  // Pseudo-terminals: there is no terminal driver to make a pair, so both fail with ENOSYS.
+  'pty.h': `
+#ifndef _PRISM_PTY_H
+#define _PRISM_PTY_H
+#include <sys/types.h>
+struct termios; struct winsize;
+int openpty(int *amaster, int *aslave, char *name, const struct termios *termp, const struct winsize *winp);
+int forkpty(int *amaster, char *name, const struct termios *termp, const struct winsize *winp);
+#endif
+`,
   // Magnetic tape ioctls. There is no tape drive; a program that only includes it (Blender's storage.c) compiles.
   'sys/mtio.h': '#ifndef _PRISM_SYS_MTIO_H\n#define _PRISM_SYS_MTIO_H\n#endif\n',
   // times() counts in sysconf(_SC_CLK_TCK) ticks, 100 a second as on Linux i386.
@@ -3364,13 +3486,15 @@ char *if_indextoname(unsigned int index, char *name);
   // DOSBox's cdrom_ioctl_linux.cpp uses. No /dev/cdrom exists here: its open fails first.
   // glibc i386's values. One process runs here: a priority asked for is granted and changes nothing,
   // a limit reads as none (DOSBox's priority= setting calls setpriority).
-  'sys/resource.h': "#ifndef _PRISM_SYS_RESOURCE_H\n#define _PRISM_SYS_RESOURCE_H\n#define PRIO_MIN (-20)\n#define PRIO_MAX 20\n#define PRIO_PROCESS 0\n#define PRIO_PGRP 1\n#define PRIO_USER 2\ntypedef unsigned long rlim_t;\n#define RLIM_INFINITY ((rlim_t)-1)\nstruct rlimit { rlim_t rlim_cur; rlim_t rlim_max; };\n#define RLIMIT_CPU 0\n#define RLIMIT_FSIZE 1\n#define RLIMIT_DATA 2\n#define RLIMIT_STACK 3\n#define RLIMIT_CORE 4\n#define RLIMIT_NOFILE 7\n#define RLIMIT_AS 9\nint getpriority(int which, unsigned int who);\nint setpriority(int which, unsigned int who, int prio);\nint getrlimit(int resource, struct rlimit *rlim);\nint setrlimit(int resource, const struct rlimit *rlim);\n#endif\n",
+  'sys/resource.h': "#ifndef _PRISM_SYS_RESOURCE_H\n#define _PRISM_SYS_RESOURCE_H\n#define PRIO_MIN (-20)\n#define PRIO_MAX 20\n#define PRIO_PROCESS 0\n#define PRIO_PGRP 1\n#define PRIO_USER 2\ntypedef unsigned long rlim_t;\n#define RLIM_INFINITY ((rlim_t)-1)\nstruct rlimit { rlim_t rlim_cur; rlim_t rlim_max; };\n#define RLIMIT_CPU 0\n#define RLIMIT_FSIZE 1\n#define RLIMIT_DATA 2\n#define RLIMIT_STACK 3\n#define RLIMIT_CORE 4\n#define RLIMIT_NOFILE 7\n#define RLIMIT_AS 9\nint getpriority(int which, unsigned int who);\nint setpriority(int which, unsigned int who, int prio);\nint getrlimit(int resource, struct rlimit *rlim);\nint setrlimit(int resource, const struct rlimit *rlim);\n#include <sys/time.h>\n/* glibc i386's layout, 72 bytes */\nstruct rusage { struct timeval ru_utime, ru_stime; long ru_maxrss, ru_ixrss, ru_idrss, ru_isrss, ru_minflt, ru_majflt, ru_nswap, ru_inblock, ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals, ru_nvcsw, ru_nivcsw; };\n#define RUSAGE_SELF 0\n#define RUSAGE_CHILDREN (-1)\nint getrusage(int who, struct rusage *usage);\n#endif\n",
   'linux/cdrom.h': "#ifndef _PRISM_LINUX_CDROM_H\n#define _PRISM_LINUX_CDROM_H\n#define CD_FRAMESIZE 2048\n#define CD_FRAMESIZE_RAW 2352\n#define CDROM_GET_MCN 0x5311\n#define CDROMREADRAW 0x5314\nstruct cdrom_mcn { unsigned char medium_catalog_number[14]; };\nstruct cdrom_read { int cdread_lba; char *cdread_bufaddr; int cdread_buflen; };\n#endif\n",
   'linux/joystick.h': "#ifndef _PRISM_LINUX_JOYSTICK_H\n#define _PRISM_LINUX_JOYSTICK_H\n/* The kernel's joystick ABI (8-byte event). No /dev/js* exists here, so a program finds no joystick. */\nstruct js_event { unsigned int time; short value; unsigned char type; unsigned char number; };\n#define JS_EVENT_BUTTON 0x01\n#define JS_EVENT_AXIS 0x02\n#define JS_EVENT_INIT 0x80\n#define JSIOCGVERSION 0x80046a01\n#define JSIOCGAXES 0x80016a11\n#define JSIOCGBUTTONS 0x80016a12\n#define JSIOCGNAME(len) (0x80006a13 | ((len) << 16))\n#endif\n",
   'dirent.h': DIRENT,
   'sys/param.h': "#ifndef _PRISM_SYS_PARAM_H\n#define _PRISM_SYS_PARAM_H\n#include <limits.h>\n#ifndef MAXPATHLEN\n#define MAXPATHLEN 4096\n#endif\n#define MAXHOSTNAMELEN 64\n#ifndef MIN\n#define MIN(a,b) (((a)<(b))?(a):(b))\n#define MAX(a,b) (((a)>(b))?(a):(b))\n#endif\n#endif\n",
-  'sys/file.h': "#ifndef _PRISM_SYS_FILE_H\n#define _PRISM_SYS_FILE_H\n#include <fcntl.h>\n#define LOCK_SH 1\n#define LOCK_EX 2\n#define LOCK_NB 4\n#define LOCK_UN 8\n#endif\n",
-  'sys/wait.h': "#ifndef _PRISM_SYS_WAIT_H\n#define _PRISM_SYS_WAIT_H\n/* glibc's encoding of a wait status. There are no child processes: waitpid fails with ECHILD. */\n#define WNOHANG 1\n#define WUNTRACED 2\n#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)\n#define WTERMSIG(s) ((s) & 0x7f)\n#define WSTOPSIG(s) WEXITSTATUS(s)\n#define WIFEXITED(s) (WTERMSIG(s) == 0)\n#define WIFSIGNALED(s) (((signed char)(((s) & 0x7f) + 1) >> 1) > 0)\n#define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)\nint wait(int *status);\nint waitpid(int pid, int *status, int options);\n#endif\n",
+  'sys/file.h': "#ifndef _PRISM_SYS_FILE_H\n#define _PRISM_SYS_FILE_H\n#include <fcntl.h>\n#define LOCK_SH 1\n#define LOCK_EX 2\n#define LOCK_NB 4\n#define LOCK_UN 8\n/* one process, so a lock is never contended: every flock succeeds */\nint flock(int fd, int op);\n#endif\n",
+  // ftime, the old millisecond clock (glibc i386: 12 bytes), read from the same clock gettimeofday reads
+  'sys/timeb.h': "#ifndef _PRISM_SYS_TIMEB_H\n#define _PRISM_SYS_TIMEB_H\n#include <time.h>\nstruct timeb { time_t time; unsigned short millitm; short timezone; short dstflag; };\nint ftime(struct timeb *tp);\n#endif\n",
+  'sys/wait.h': "#ifndef _PRISM_SYS_WAIT_H\n#define _PRISM_SYS_WAIT_H\n/* glibc's encoding of a wait status. There are no child processes: waitpid fails with ECHILD. */\n#define WNOHANG 1\n#define WUNTRACED 2\n#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)\n#define WTERMSIG(s) ((s) & 0x7f)\n#define WSTOPSIG(s) WEXITSTATUS(s)\n#define WIFEXITED(s) (WTERMSIG(s) == 0)\n#define WIFSIGNALED(s) (((signed char)(((s) & 0x7f) + 1) >> 1) > 0)\n#define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)\nint wait(int *status);\nint waitpid(int pid, int *status, int options);\nstruct rusage;\nint wait3(int *status, int options, struct rusage *usage);\nint wait4(int pid, int *status, int options, struct rusage *usage);\n#endif\n",
   'utime.h': "#ifndef _PRISM_UTIME_H\n#define _PRISM_UTIME_H\nstruct utimbuf { long actime; long modtime; };\nint utime(const char *path, const struct utimbuf *times);\n#endif\n",
   'sys/utsname.h': "#ifndef _PRISM_SYS_UTSNAME_H\n#define _PRISM_SYS_UTSNAME_H\n/* glibc's layout: six 65-byte fields. */\nstruct utsname { char sysname[65]; char nodename[65]; char release[65]; char version[65]; char machine[65]; char domainname[65]; };\nint uname(struct utsname *u);\n#endif\n",
   'grp.h': "#ifndef _PRISM_GRP_H\n#define _PRISM_GRP_H\n/* There is no group database: both lookups find nothing. */\nstruct group { char *gr_name; char *gr_passwd; unsigned int gr_gid; char **gr_mem; };\nstruct group *getgrnam(const char *name);\nstruct group *getgrgid(unsigned int gid);\nvoid endgrent(void);\n#endif\n",

@@ -131,7 +131,13 @@ export function installStdio(M, {
       }
       return out.join('/');
     }
-    return p.replace(/\/\.\//g, '/');
+    /*
+     * Consecutive slashes are one, as POSIX resolves them: `lib/python2.5//os.py` is `lib/python2.5/
+     * os.py`. A program joining a component onto a directory that already ends in a slash (CPython's
+     * sys.path entries can) asks for the doubled form; only the basename guess ever answered it, so
+     * with exact paths it named no file.
+     */
+    return p.replace(/\/\.\//g, '/').replace(/\/{2,}/g, '/');
   }
 
   // Open directories. The base keeps a DIR handle clear of a file descriptor's range.
@@ -336,6 +342,16 @@ export function installStdio(M, {
     return M.__tm;
   };
 
+  // A string the library returns and keeps (nl_langinfo, ctermid(NULL)): made once, never freed.
+  const kept = new Map();
+  let tempnamCount = 0;
+  // pathconf's answers: _PC_LINK_MAX .. _PC_VDISABLE, as glibc gives them for its root directory
+  const PATHCONF = { 0: 127, 1: 255, 2: 255, 3: 255, 4: 4096, 5: 4096, 6: 1, 7: 1, 8: 0 };
+  const staticString = (s) => {
+    if (!kept.has(s)) { const p = M.rt.malloc(s.length + 1); for (let i = 0; i < s.length; i++) M.u8[p + i] = s.charCodeAt(i); M.u8[p + s.length] = 0; kept.set(s, p); }
+    return kept.get(s);
+  };
+
   const api = {
     /*
      * The four modes, each doing what it says. The comment here used to describe them correctly and
@@ -454,6 +470,9 @@ export function installStdio(M, {
       return 0;
     },
     ftell: (fp) => { const h = fileOf(fp); return h ? h.pos : -1; },
+    // off_t is long here, so these are fseek and ftell under their POSIX names
+    fseeko: (fp, off, whence) => api.fseek(fp, off, whence),
+    ftello: (fp) => api.ftell(fp),
     // fpos_t is a long here (stdio.h): the position, as ftell and fseek keep it.
     fgetpos: (fp, pos) => { const h = fileOf(fp); if (!h) return -1; M.mod.dv.setInt32(pos, h.pos, true); return 0; },
     fsetpos: (fp, pos) => api.fseek(fp, M.mod.dv.getInt32(pos, true), 0),
@@ -1349,6 +1368,69 @@ export function installStdio(M, {
     sigfillset: (set) => { M.u8.fill(0xff, set, set + 128); return 0; },
     sigaddset: () => 0,
     sigdelset: () => 0,
+    // An alarm is accepted and never rings: nothing is delivered asynchronously. No earlier one is pending.
+    alarm: () => 0,
+    flock: () => 0,
+    ftime: (tp) => {
+      const tv = M.rt.malloc(8);
+      M.rt.gettimeofday(tv, 0);
+      const d = M.mod.dv, sec = d.getInt32(tv, true), usec = d.getInt32(tv + 4, true);
+      M.rt.free(tv);
+      d.setInt32(tp, sec, true); d.setUint16(tp + 4, Math.floor(usec / 1000), true); d.setInt16(tp + 6, 0, true); d.setInt16(tp + 8, 0, true);
+      return 0;
+    },
+    pause: () => { setErrno(38 /* ENOSYS */); return -1; },
+    // One thread: a stream's lock keeps nobody out, and the unlocked forms are the plain ones.
+    flockfile: () => {}, funlockfile: () => {}, ftrylockfile: () => 0,
+    getc_unlocked: (fp) => api.getc(fp),
+    putc_unlocked: (c, fp) => api.putc(c, fp),
+    // tmpnam's names, in the directory asked for (or /tmp) with the prefix asked for; malloc'd, as tempnam's are
+    tempnam: (dir, pfx) => {
+      const name = `${dir ? M.mod.cstr(dir) : '/tmp'}/${pfx ? M.mod.cstr(pfx).slice(0, 5) : ''}${(tempnamCount++).toString(36)}`;
+      const p = M.rt.malloc(name.length + 1);
+      for (let i = 0; i < name.length; i++) M.u8[p + i] = name.charCodeAt(i) & 0xff;
+      M.u8[p + name.length] = 0;
+      return p;
+    },
+    // the one process, pid 1 (see <unistd.h>): parent 0, its own group and session, root in group 0
+    getppid: () => 0, getpgrp: () => 1, getpgid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
+    getsid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
+    setpgid: () => 0, setpgrp: () => 0, setsid: () => (setErrno(1 /* EPERM: already a group leader */), -1),
+    getgroups: (n, list) => { if ((n | 0) === 0) return 1; if ((n | 0) < 1) return (setErrno(22), -1); M.mod.dv.setUint32(list, 0, true); return 1; },
+    setgroups: () => 0,
+    killpg: (pgrp, sig) => ((pgrp | 0) === 0 || (pgrp | 0) === 1 ? api.raise(sig) : (setErrno(3), -1)),
+    // no terminal (isatty says no)
+    ttyname: () => { setErrno(25 /* ENOTTY */); return 0; },
+    tcgetpgrp: () => (setErrno(25), -1), tcsetpgrp: () => (setErrno(25), -1),
+    fchdir: () => (setErrno(38), -1), chroot: () => (setErrno(38), -1),
+    lchown: () => 0,                           // as chown: there is one owner
+    nice: () => 0,
+    // glibc's answers for its root directory; -1 with errno untouched is "no limit" for the rest
+    pathconf: (_p, name) => PATHCONF[name] ?? -1,
+    fpathconf: (_fd, name) => PATHCONF[name] ?? -1,
+    confstr: (name, buf, len) => {
+      if ((name | 0) !== 0) { setErrno(22); return 0; }
+      const v = '/bin:/usr/bin';
+      if (buf && len) { const n = Math.min(v.length, (len >>> 0) - 1); for (let i = 0; i < n; i++) M.u8[buf + i] = v.charCodeAt(i); M.u8[buf + n] = 0; }
+      return v.length + 1;
+    },
+    getloadavg: () => -1,
+    // the time this process has run, all of it user time; nothing else is counted
+    getrusage: (who, usage) => {
+      if ((who | 0) !== 0 && (who | 0) !== -1) { setErrno(22); return -1; }
+      M.u8.fill(0, usage, usage + 72);
+      if ((who | 0) === 0) { const us = M.rt.clock(); M.mod.dv.setInt32(usage, Math.floor(us / 1e6), true); M.mod.dv.setInt32(usage + 4, us % 1e6, true); }
+      return 0;
+    },
+    wait3: () => (setErrno(10), -1), wait4: () => (setErrno(10), -1),
+    statvfs: () => { setErrno(38 /* ENOSYS */); return -1; },
+    fstatvfs: () => { setErrno(38 /* ENOSYS */); return -1; },
+    openpty: () => { setErrno(38 /* ENOSYS */); return -1; },
+    forkpty: () => { setErrno(38 /* ENOSYS */); return -1; },
+    // the C locale: ASCII by glibc's name for it, and nothing for any other item
+    nl_langinfo: (item) => staticString(item === 14 ? 'ANSI_X3.4-1968' : ''),
+    // glibc's answer: the controlling terminal is /dev/tty, into s or a buffer of its own
+    ctermid: (s) => { const t = s || staticString('/dev/tty'); if (s) M.u8.set([...'/dev/tty\0'].map((c) => c.charCodeAt(0)), s); return t; },
     // No disk behind the files, so no capacity to report (<sys/vfs.h>).
     statfs: () => { setErrno(38 /* ENOSYS */); return -1; },
     fstatfs: () => { setErrno(38 /* ENOSYS */); return -1; },
