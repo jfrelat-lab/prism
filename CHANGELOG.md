@@ -10,6 +10,8 @@ Every change is in the [commit history](https://github.com/jfrelat-lab/prism/com
 - **Blender 2.49b** on the Linux machine: its interface, its renderer (F12) and the Python 2.5 it embeds, compiled from source.
 - **CPython** 2.5.6 compiles and runs its own regression tests, threads included.
 - OpenGL: logic operations, pixel transfer scale and bias, and menus drawn straight to the screen.
+- Calls through function pointers are direct: a Blender render takes 20% less time (163 s to 131 s).
+- **Threads can run truly at once**, as an option (`?threads=auto`): the same render in 50 s on six cores.
 
 ## 2026-11-30
 
