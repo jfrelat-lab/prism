@@ -3241,6 +3241,28 @@ int getopt(int argc, char * const argv[], const char *optstring);
 `,
   'sys/stat.h': SYS_STAT,
   'sys/mman.h': SYS_MMAN,
+  /*
+   * statfs, in glibc i386's layout (64 bytes; measured in the oracle container). There is no disk
+   * behind the files, so there is no free space to report: statfs fails with ENOSYS and a caller
+   * says it does not know (Blender's file browser shows no free-space figure).
+   */
+  'sys/vfs.h': `
+#ifndef _PRISM_SYS_VFS_H
+#define _PRISM_SYS_VFS_H
+typedef struct { int __val[2]; } fsid_t;
+struct statfs {
+    long f_type, f_bsize;
+    unsigned long f_blocks, f_bfree, f_bavail, f_files, f_ffree;
+    fsid_t f_fsid;
+    long f_namelen, f_frsize, f_flags, f_spare[4];
+};
+int statfs(const char *path, struct statfs *buf);
+int fstatfs(int fd, struct statfs *buf);
+#endif
+`,
+  'sys/statfs.h': '#include <sys/vfs.h>\n',
+  // Magnetic tape ioctls. There is no tape drive; a program that only includes it (Blender's storage.c) compiles.
+  'sys/mtio.h': '#ifndef _PRISM_SYS_MTIO_H\n#define _PRISM_SYS_MTIO_H\n#endif\n',
   // times() counts in sysconf(_SC_CLK_TCK) ticks, 100 a second as on Linux i386.
   'sys/times.h': `
 #ifndef _PRISM_SYS_TIMES_H

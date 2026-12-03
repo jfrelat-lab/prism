@@ -210,6 +210,8 @@ typedef struct SDL_AudioSpec {
     void *userdata;
 } SDL_AudioSpec;
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
+#define SDL_MIX_MAXVOLUME 128
+void SDL_MixAudio(Uint8 *dst, const Uint8 *src, Uint32 len, int volume);
 
 /* One periodic timer, the old interface: the callback returns the next interval, or 0 to stop. */
 typedef Uint32 (*SDL_TimerCallback)(Uint32 interval);

@@ -1349,6 +1349,9 @@ export function installStdio(M, {
     sigfillset: (set) => { M.u8.fill(0xff, set, set + 128); return 0; },
     sigaddset: () => 0,
     sigdelset: () => 0,
+    // No disk behind the files, so no capacity to report (<sys/vfs.h>).
+    statfs: () => { setErrno(38 /* ENOSYS */); return -1; },
+    fstatfs: () => { setErrno(38 /* ENOSYS */); return -1; },
     sigismember: () => 0,
     // Nothing is ever delivered asynchronously, so there is nothing to hold back: the old mask is empty.
     sigprocmask: (_how, _set, old) => { if (old) M.u8.fill(0, old, old + 128); return 0; },

@@ -939,7 +939,7 @@ export function sdl12Builtins(T) {
     SDL_CDNumDrives: f(I), SDL_CDName: f(P, I), SDL_CDOpen: f(P, I), SDL_CDStatus: f(I, P),
     SDL_CDPlayTracks: f(I, P, I, I, I, I), SDL_CDPlay: f(I, P, I, I), SDL_CDPause: f(I, P), SDL_CDResume: f(I, P),
     SDL_CDStop: f(I, P), SDL_CDEject: f(I, P), SDL_CDClose: f(V, P),
-    SDL_OpenAudio: f(I, P, P),
+    SDL_OpenAudio: f(I, P, P), SDL_MixAudio: f(V, P, P, U, I),
     SDL_CreateMutex: f(P), SDL_DestroyMutex: f(V, P), SDL_mutexP: f(I, P), SDL_mutexV: f(I, P),
     SDL_CreateThread: f(P, P, P), SDL_WaitThread: f(V, P, P), SDL_KillThread: f(V, P), SDL_ThreadID: f(U),
     SDL_CreateSemaphore: f(P, U), SDL_DestroySemaphore: f(V, P), SDL_SemValue: f(U, P), SDL_SemPost: f(I, P), SDL_SemTryWait: f(I, P), SDL_SemWait: f(I, P),

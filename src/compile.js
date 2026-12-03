@@ -423,6 +423,7 @@ export const BUILTINS = new Map(Object.entries({
   sigdelset: { ret: I, params: [P, I] }, sigismember: { ret: I, params: [P, I] },
   sigprocmask: { ret: I, params: [I, P, P] },
   swab: { ret: V, params: [P, P, I] },
+  statfs: { ret: I, params: [P, P] }, fstatfs: { ret: I, params: [I, P] },
   times: { ret: T.LONG, params: [P] },
   getuid: { ret: I, params: [] }, geteuid: { ret: I, params: [] },
   getgid: { ret: I, params: [] }, getegid: { ret: I, params: [] },

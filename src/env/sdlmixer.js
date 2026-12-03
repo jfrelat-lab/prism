@@ -241,10 +241,10 @@ export function mixerApi(M, state, { readRW = null } = {}) {
   const chunkVolume = (c) => M.u8[c + C_VOLUME];
 
   /* SDL_MixAudio for the two formats a device is opened in here. */
-  const mixInto = (dst, src, len, volume) => {
+  const mixInto = (dst, src, len, volume, format = state.format) => {
     if (!volume) return;
     const d = dv(), u8 = M.u8;
-    if ((state.format & 0xff) === 16) {
+    if ((format & 0xff) === 16) {
       for (let n = len >> 1; n > 0; n--, src += 2, dst += 2) {
         const v = d.getInt16(dst, true) + MIX_RULES.scale16(d.getInt16(src, true), volume);
         d.setInt16(dst, v > 32767 ? 32767 : v < -32768 ? -32768 : v, true);
@@ -337,6 +337,11 @@ export function mixerApi(M, state, { readRW = null } = {}) {
   const active = (ch) => ch.playing > 0 || ch.looping > 0;
 
   const api = {
+    /*
+     * SDL_MixAudio itself, for a program that mixes its own buffers (Blender's sequencer audio): in
+     * the open device's format, and AUDIO_S16 when none is open, as SDL 1.2.15's SDL_MixAudio has it.
+     */
+    SDL_MixAudio: (dst, src, len, volume) => mixInto(dst, src, len >>> 0, volume | 0, state.mixBuf ? state.format : 0x8010),
     /*
      * The device is opened as asked: SDL's own drivers take any of these rates and both of these
      * formats without correcting them.
