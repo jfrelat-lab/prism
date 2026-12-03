@@ -37,6 +37,10 @@ const CAP = {
   TEXTURE_2D: 0x0de1, BLEND: 0x0be2, ALPHA_TEST: 0x0bc0, FOG: 0x0b60, SCISSOR_TEST: 0x0c11,
   POLYGON_OFFSET_FILL: 0x8037, CLIP_PLANE0: 0x3000, STENCIL_TEST: 0x0b90,
 };
+/** glLogicOp's sixteen operations (GL 1.1 table 4.5) on a source and a destination value. */
+/** The draw buffers that include the front one: FRONT_LEFT, FRONT_RIGHT, FRONT, LEFT, RIGHT, FRONT_AND_BACK. */
+const FRONT_BUFFERS = new Set([0x0400, 0x0401, 0x0404, 0x0406, 0x0407, 0x0408]);
+const LOGIC_OP = (op, s, d) => [0, s & d, s & ~d, s, ~s & d, d, s ^ d, s | d, ~(s | d), ~(s ^ d), ~d, s | ~d, ~s, ~s | d, ~(s & d), 0xff][op - 0x1500];
 /*
  * The evaluators' maps (GL 1.1 5.1): MAP1_* are 0x0d90.., MAP2_* 0x0db0.., in the same order; each
  * target's components. AUTO_NORMAL is 0x0d80.
@@ -44,7 +48,7 @@ const CAP = {
 const MAP_SIZE = [4, 1, 3, 1, 2, 3, 4, 3, 4];    // COLOR_4, INDEX, NORMAL, TEXTURE_COORD_1..4, VERTEX_3, VERTEX_4
 const MAP_CAPS = [...MAP_SIZE.map((_, k) => 0x0d90 + k), ...MAP_SIZE.map((_, k) => 0x0db0 + k), 0x0d80];
 // What glEnable acts on (the rest are named in CAP): texture generation, colour material.
-const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804]);
+const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804, 0x0bf2]);
 /*
  * glPushAttrib's groups: the fields of the state each saves, and its enables. Texture units 1 and 2,
  * and the ENABLE group's every capability, are glPushAttrib's own (they are not plain fields).
@@ -56,7 +60,7 @@ const ATTRIB_GROUPS = [
   [0x4, { fields: ['lineWidth', 'lineStipple'], caps: [0x0b20, 0x0b24] }],                                       // LINE
   [0x8, { fields: ['cullFace', 'frontFace', 'polyMode', 'polygonOffset'], caps: [0x0b44, 0x0b41, 0x0b42, 0x8037, 0x2a01, 0x2a02] }],  // POLYGON
   [0x10, { fields: ['polyStipple'], caps: [] }],                                                  // POLYGON_STIPPLE
-  [0x20, { fields: ['pixelZoom'], caps: [] }],                                                    // PIXEL_MODE
+  [0x20, { fields: ['pixelZoom', 'pixelTransfer'], caps: [] }],                                                    // PIXEL_MODE
   [0x40, { fields: ['shade', 'material', 'backMaterial', 'sceneAmbient', 'twoSide', 'localViewer', 'lights', 'colourMaterial', 'colourControl'],
     caps: [0x0b50, 0x0b57, 0x4000, 0x4001, 0x4002, 0x4003, 0x4004, 0x4005, 0x4006, 0x4007] }],      // LIGHTING
   [0x80, { fields: ['fog'], caps: [0x0b60] }],                                                    // FOG
@@ -65,7 +69,7 @@ const ATTRIB_GROUPS = [
   [0x400, { fields: ['stencilFunc', 'stencilOp', 'stencilWriteMask', 'clearStencil'], caps: [0x0b90] }],   // STENCIL_BUFFER
   [0x800, { fields: ['viewport', 'depthRange'], caps: [] }],                                      // VIEWPORT
   [0x1000, { fields: ['mode', 'clipPlanes'], caps: [0x0ba1, 0x803a, 0x3000, 0x3001, 0x3002, 0x3003, 0x3004, 0x3005] }],   // TRANSFORM
-  [0x4000, { fields: ['alphaFunc', 'alphaRef', 'blend', 'colorMask', 'clear'], caps: [0x0bc0, 0x0be2, 0x0bd0, 0x0bf2] }],   // COLOR_BUFFER
+  [0x4000, { fields: ['alphaFunc', 'alphaRef', 'blend', 'colorMask', 'clear', 'logicOp', 'drawBuffer'], caps: [0x0bc0, 0x0be2, 0x0bd0, 0x0bf2] }],   // COLOR_BUFFER
   [0x40000, { fields: ['bound', 'bound3D', 'envMode', 'combine', 'texGen', 'activeUnit', 'bound1D'], caps: TEXTURE_CAPS }],   // TEXTURE (units 1, 2: glPushAttrib)
   [0x80000, { fields: ['scissor'], caps: [0x0c11] }],                                             // SCISSOR
   [0x10000, { fields: ['grid1', 'grid2'], caps: MAP_CAPS }],
@@ -334,6 +338,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     texGen: [{ mode: 0x2400, object: [1, 0, 0, 0], eye: [1, 0, 0, 0] }, { mode: 0x2400, object: [0, 1, 0, 0], eye: [0, 1, 0, 0] },
       { mode: 0x2400, object: [0, 0, 0, 0], eye: [0, 0, 0, 0] }, { mode: 0x2400, object: [0, 0, 0, 0], eye: [0, 0, 0, 0] }],   // S T R Q
     unpackAlign: 4, packAlign: 4,
+    // glPixelTransfer (GL 1.1 3.6.3): each RGBA component of an unpacked image times its scale plus its bias
+    pixelTransfer: { scale: [1, 1, 1, 1], bias: [0, 0, 0, 0], depthScale: 1, depthBias: 0 },
+    // glLogicOp's operation, applied in place of blending while GL_COLOR_LOGIC_OP is on (4.1.9)
+    logicOp: 0x1503,
+    // glDrawBuffer and glReadBuffer, a double-buffered window's initial BACK (see glFlush)
+    drawBuffer: 0x0405, readBuffer: 0x0405,
     // GL_UNPACK_ROW_LENGTH, _SKIP_ROWS, _SKIP_PIXELS (GL 1.1 table 3.1): where the client image's rows start.
     unpackRowLength: 0, unpackSkipRows: 0, unpackSkipPixels: 0,
     // The stencil buffer exists only when the window asked for one (glut.js: GLUT_STENCIL); with no
@@ -1247,6 +1257,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (stencil) stencilUpdate(i, s.stencilOp[2]);
     const o = i * 4;
     let o0 = clamp01(c0), o1 = clamp01(c1), o2 = clamp01(c2), o3 = clamp01(c3);
+    if (s.caps.has(0x0bf2)) {
+      // GL_COLOR_LOGIC_OP: the operation on the 8-bit source and destination, blending not applied (4.1.9)
+      const m = s.colorMask, src = [o0, o1, o2, o3];
+      for (let k = 0; k < 4; k++) if (m[k]) s.color[o + k] = LOGIC_OP(s.logicOp, Math.round(src[k] * 255), s.color[o + k]) & 0xff;
+      s.stats.fragments++;
+      return;
+    }
     if (s.caps.has(CAP.BLEND)) {
       const out = [o0, o1, o2, o3];
       const dst = [s.color[o] / 255, s.color[o + 1] / 255, s.color[o + 2] / 255, s.color[o + 3] / 255];
@@ -1745,6 +1762,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       min: textured ? t.min : 0, mag: textured ? t.mag : 0, wrapS: textured ? t.wrapS : 0, wrapT: textured ? t.wrapT : 0,
       multi,
       tex3: textured3 ? s.bound3D : -1, params3: textured3 ? `${t3.min},${t3.mag},${t3.wrapS},${t3.wrapT},${t3.wrapR}` : '',
+      // WebGL has no logical operations: refused by name rather than drawn as a copy
+      logic: s.caps.has(0x0bf2) && s.logicOp !== 0x1503 ? (() => { throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`); })() : '',
       blend: s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
       alpha: s.caps.has(CAP.ALPHA_TEST) ? `${s.alphaFunc},${s.alphaRef}` : '',
       depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
@@ -1826,6 +1845,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       else if (format === FMT.LUMINANCE || format === FMT.INTENSITY) { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = format === FMT.INTENSITY ? u8[p] : 255; }
       else if (format === FMT.ALPHA) { out[o] = out[o + 1] = out[o + 2] = 0; out[o + 3] = u8[p]; }
       else { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = u8[p + 1]; }
+    }
+    /*
+     * The pixel transfer scale and bias, on the components as floats once the image is RGBA (a luminance
+     * image's L is its R, an image with no alpha has alpha 1), clamped and stored rounded to 8 bits as
+     * Mesa's CLAMPED_FLOAT_TO_UBYTE does. A display list keeps the image as it was transferred when the
+     * list was compiled, where GL transfers it as the list runs: no program here depends on the difference.
+     */
+    const { scale, bias } = s.pixelTransfer;
+    if (scale.some((v) => v !== 1) || bias.some((v) => v !== 0)) {
+      for (let i = 0; i < out.length; i++) {
+        const k = i & 3, v = Math.fround(Math.fround(out[i] / 255) * scale[k] + bias[k]);
+        out[i] = Math.round((v > 1 ? 1 : v > 0 ? v : 0) * 255);
+      }
     }
     return out;
   }
@@ -2140,6 +2172,21 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // The alignments and the unpack row length and skips are kept; the other modes (swap, LSB first --
     // 0x0cf0-0x0cf1 -- and the pack row length and skips, 0x0d00-0x0d04) are accepted at their defaults
     // only, as GLU restores them, and refused otherwise.
+    glPixelTransferf: (p, v) => {
+      const T = s.pixelTransfer, at = { 0x0d14: 0, 0x0d18: 1, 0x0d1a: 2, 0x0d1c: 3 }[p], bt = { 0x0d15: 0, 0x0d19: 1, 0x0d1b: 2, 0x0d1d: 3 }[p];
+      v = Math.fround(v);
+      if (at !== undefined) T.scale = T.scale.map((x, k) => (k === at ? v : x));
+      else if (bt !== undefined) T.bias = T.bias.map((x, k) => (k === bt ? v : x));
+      else if (p === 0x0d1e) T.depthScale = v;
+      else if (p === 0x0d1f) T.depthBias = v;
+      // MAP_COLOR, MAP_STENCIL, INDEX_SHIFT and INDEX_OFFSET at their initial values (false, 0) change nothing
+      else if (!((p >= 0x0d10 && p <= 0x0d13) && v === 0)) throw new Error(`gl: glPixelTransfer 0x${p.toString(16)} = ${v}`);
+    },
+    glPixelTransferi: (p, v) => exec.glPixelTransferf(p, v),
+    glLogicOp: (op) => {
+      if (op < 0x1500 || op > 0x150f) throw new Error(`gl: glLogicOp 0x${op.toString(16)}`);
+      s.logicOp = op;
+    },
     glPixelStorei: (p, v) => {
       if (p === 0x0cf5) s.unpackAlign = v;
       else if (p === 0x0d05) s.packAlign = v;
@@ -2646,7 +2693,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (p === 0x0b07 || p === 0x0b04) { const r = s.raster; (p === 0x0b07 ? [r.x, r.y, r.z, 1] : r.colour).forEach((v, k) => dv().setFloat32(out + 4 * k, v, true)); return; }
       if (p === 0x0b08) { dv().setFloat32(out, s.raster.valid ? 1 : 0, true); return; }
       // The widths and sizes: what Mesa 22's llvmpipe answers (asked in the oracle), and the current ones.
-      const range = { 0x0b22: [1, 255], 0x0b23: [0.1], 0x846e: [1, 255], 0x0b12: [1, 255], 0x0b13: [0.1], 0x846d: [1, 255], 0x0b21: [s.lineWidth], 0x0b11: [s.pointSize] }[p];
+      const T = s.pixelTransfer;
+      const range = { 0x0b22: [1, 255], 0x0b23: [0.1], 0x846e: [1, 255], 0x0b12: [1, 255], 0x0b13: [0.1], 0x846d: [1, 255], 0x0b21: [s.lineWidth], 0x0b11: [s.pointSize],
+        // CURRENT_COLOR, SCISSOR_BOX, ZOOM_X/Y, and the pixel transfer scales and biases
+        0x0b00: s.colour, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
+        0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
+        0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias] }[p];
       if (range) { range.forEach((v, k) => dv().setFloat32(out + 4 * k, v, true)); return; }
       const m = p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null;
       if (!m) throw new Error(`gl: glGetFloatv 0x${p.toString(16)}`);
@@ -2654,9 +2706,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     // The same matrices as doubles: Mesa keeps them as floats and widens them.
     glGetDoublev: (p, out) => {
+      if (p === 0x0b70) { s.depthRange.forEach((v, k) => dv().setFloat64(out + 8 * k, v, true)); return; }   // DEPTH_RANGE
       const m = p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null;
       if (!m) throw new Error(`gl: glGetDoublev 0x${p.toString(16)}`);
       for (let k = 0; k < 16; k++) dv().setFloat64(out + 8 * k, Math.fround(m[k]), true);
+    },
+    // A 1D image's texels are a row of its one level: written as glTexSubImage2D writes a 2D one's.
+    glTexSubImage1D: (target, level, x, w, format, type, ptr) => {
+      if (target !== TEX1D) throw new Error(`gl: glTexSubImage1D target 0x${target.toString(16)}`);
+      const t = targetTexture(TEX1D), L = t.levels[level];
+      if (!L) throw new Error(`gl: glTexSubImage1D into level ${level}, which has no image`);
+      L.data.set(toRGBA(format, w, 1, ptr, type), x * 4);
+      written(t, level);
+      t.dirty = true; t.gpuOwned = false; gpuCache = null;
     },
     glTexSubImage2D: (target, level, x, y, w, h, format, type, ptr) => {
       if (isCubeFace(target)) {
@@ -2781,6 +2843,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         // and vertex array bindings (glarb.js), and the version it chooses its GLSL by.
         : p === 0x0be1 || p === 0x80c9 ? [s.blend[0]] : p === 0x0be0 || p === 0x80c8 ? [s.blend[1]] : p === 0x80cb ? [s.blend[2]] : p === 0x80ca ? [s.blend[3]]
         : p === 0x8009 ? [s.blendEq[0]] : p === 0x883d ? [s.blendEq[1]] : p === 0x8b8d ? [glsl.currentId()]
+        // RED/GREEN/BLUE/ALPHA_BITS and DEPTH_BITS: the window glXChooseVisual answers -- 8-bit TrueColor with no
+        // alpha (the WebGL canvas is opaque), and the 24-bit depth a WebGL context has
+        : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [0] : p === 0x0d56 ? [24]
+        // MATRIX_MODE, and LOGIC_OP_MODE
+        : p === 0x0ba0 ? [s.mode] : p === 0x0bf0 ? [s.logicOp] : p === 0x0c01 ? [s.drawBuffer] : p === 0x0c02 ? [s.readBuffer]
+        // AUX_BUFFERS: the window has none; and a capability, asked as an integer, is whether it is on
+        : p === 0x0c00 ? [0] : KNOWN_CAPS.has(p) || (p >= 0x4000 && p < 0x4008) || (p >= 0x3000 && p < 0x3006) ? [s.caps.has(p) ? 1 : 0]
         : p === 0x8894 ? [s.arrayBuffer] : p === 0x8895 ? [s.elementBuffer] : p === 0x88ef || p === 0x88ed ? [0] : p === 0x85b5 ? [arb.vertexArray()]
         : null;
       /*
@@ -2898,9 +2967,18 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (face !== BACK) s.polyMode[0] = mode;
       if (face !== FRONT) s.polyMode[1] = mode;
     },
-    glHint: () => {}, glDrawBuffer: () => {}, glReadBuffer: () => {},
+    /*
+     * ONE colour buffer stands for both: the back buffer a double-buffered window draws, and the front one
+     * it shows. What a draw buffer changes is WHEN the picture is seen: drawn to the front, it is seen at
+     * glFlush/glFinish rather than at the next swap -- Blender 2.49 draws its menus and button highlights
+     * there, and with no swap to follow, nothing it drew showed (onFrontFlush, the window system's).
+     */
+    glHint: () => {},
+    glDrawBuffer: (m) => { s.drawBuffer = m; },
+    glReadBuffer: (m) => { s.readBuffer = m; },
     ...fboApi,
-    glFinish: () => {}, glFlush: () => {},
+    glFinish: () => { if (FRONT_BUFFERS.has(s.drawBuffer)) gl.onFrontFlush?.(); },
+    glFlush: () => { if (FRONT_BUFFERS.has(s.drawBuffer)) gl.onFrontFlush?.(); },
   });
   // OpenGL 1.5's names for ARB_vertex_buffer_object's entry points, as a 1.5 driver exports both
   for (const n of ['GenBuffers', 'BindBuffer', 'BufferData', 'BufferSubData', 'DeleteBuffers', 'IsBuffer']) api[`gl${n}`] ??= api[`gl${n}ARB`];
@@ -2915,6 +2993,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       return out;
     },
     onFrame,
+    /** The window system's: called when the program flushes what it drew to the FRONT buffer (glFlush, glFinish). */
+    onFrontFlush: null,
     get backend() { return webgl ? 'webgl' : 'soft'; },
     /** The WebGL frame as an ImageBitmap (makeWebGL's present); null on the software rasteriser. */
     present() { recoverIfLost(); return webgl ? webgl.present() : null; },
@@ -3909,7 +3989,7 @@ export function glBuiltins(T) {
     glEvalCoord1fv: f(V, P), glEvalCoord1dv: f(V, P), glEvalCoord2fv: f(V, P), glEvalCoord2dv: f(V, P),
     glEvalPoint1: f(V, I), glEvalPoint2: f(V, I, I), glEvalMesh1: f(V, U, I, I), glEvalMesh2: f(V, U, I, I, I, I), glRecti: f(V, I, I, I, I), glRects: f(V, T.SHORT, T.SHORT, T.SHORT, T.SHORT), glRectd: f(V, D, D, D, D),
     glRectfv: f(V, P, P), glRectiv: f(V, P, P), glRectsv: f(V, P, P), glRectdv: f(V, P, P), glLightf: f(V, U, U, F), glMaterialf: f(V, U, U, F),
-    glColorMaterial: f(V, U, U), glPixelStorei: f(V, U, I), glTexGeni: f(V, U, U, I), glTexGenf: f(V, U, U, F), glPrioritizeTextures: f(V, I, P, P), glTexGenfv: f(V, U, U, P), glNormalPointer: f(V, U, I, P),
+    glColorMaterial: f(V, U, U), glPixelStorei: f(V, U, I), glPixelTransferf: f(V, U, F), glPixelTransferi: f(V, U, I), glLogicOp: f(V, U), glTexSubImage1D: f(V, U, I, I, I, U, U, P), glTexGeni: f(V, U, U, I), glTexGenf: f(V, U, U, F), glPrioritizeTextures: f(V, I, P, P), glTexGenfv: f(V, U, U, P), glNormalPointer: f(V, U, I, P),
     glGetBooleanv: f(V, U, P), glGetTexLevelParameteriv: f(V, U, I, U, P), glGetTexLevelParameterfv: f(V, U, I, U, P),
     glLightfv: f(V, U, U, P), glMaterialfv: f(V, U, U, P),
     glLightModelfv: f(V, U, P), glLightModelf: f(V, U, F), glLightModeli: f(V, U, I), glIsTexture: f(U, U),

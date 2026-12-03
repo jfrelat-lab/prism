@@ -11,9 +11,11 @@
 // refuse, because a program that called them after that answer would be relying on something no X
 // server here offers.
 
-export function installGlx(M, { frames = null, onFrame = null, onSwap = null } = {}) {
+export function installGlx(M, { frames = null, onFrame = null, onSwap = null, onFlush = null } = {}) {
   const gl = M.gl;
   if (!gl) throw new Error('glx: needs the gl environment');
+  // What was drawn to the front buffer and flushed is on the screen too, with no swap (gl.js glFlush).
+  if (onFlush) gl.onFrontFlush = () => onFlush(gl);
   const want = frames ? new Set(frames) : null;
   const last = frames ? Math.max(...frames) : Infinity;
   const s = { swaps: 0, window: { w: 640, h: 480 }, current: false };
