@@ -19,4 +19,8 @@ export function nodeSpawn(init) {
 
 // After the module has finished evaluating, not during it: the thread blocks for its whole life, and a
 // worker terminated inside an unfinished (async) module evaluation aborts Node (a V8 check).
-if (!isMainThread && workerData?.sched) setImmediate(() => runThread(workerData, attachThread));
+// A static bundle's thread imports the bundle's module for its code, as web/thread.js does in the page.
+if (!isMainThread && workerData?.sched) setImmediate(async () => {
+  if (workerData.module) workerData.factory = (await import(workerData.module)).factory;
+  setImmediate(() => runThread(workerData, attachThread));
+});

@@ -4,6 +4,9 @@
 //   node --max-old-space-size=8192 --stack-size=7000 tools/blender.mjs --run [blender args...]
 //        e.g. --run -b /root/B.blend -o /root/render_ -F PNG -f 1     renders the startup scene, headless
 //   ... --run --shot=<n>:<file.png> [--screen=WxH] [blender args]     the UI's frame n as a PNG, then stops
+//   ... --run --shot=f<n>:<file.png> ...                              the n-th front-buffer flush (f1: the splash)
+//   ... --run --prebuilt=dist ...                                       run dist/blender.{js,bin} rather than build
+//   ... --run --file=<host>:<guest> ...                                 a file in the program's filesystem (a -P script)
 //
 // Why a builder and not a target: Blender is some forty modules, each compiled with the include path
 // its own CMakeLists.txt gives it, all of them -funsigned-char (Blender's PLATFORM_CFLAGS); it links a
@@ -255,16 +258,35 @@ if (process.argv[1] === SELF) {
   }
   const at = process.argv.indexOf('--run');
   if (at >= 0) {
-    const { prog, seconds } = buildBlender();
-    console.error(`built in ${seconds.toFixed(0)} s`);
-    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen)=/.test(a));
+    /*
+     * --prebuilt=<dir>: the program of <dir>/blender.{js,bin} (a --bundle), not a build -- seconds, not a
+     * minute and a half. Its threads import that module, as the page's do.
+     */
+    let prog;
+    if (arg('prebuilt')) {
+      const { readBundle } = await import('./bundle.mjs');
+      const { loadSnapshot } = await import('../src/compile.js');
+      const { pathToFileURL } = await import('node:url');
+      const dir = resolvePath(arg('prebuilt'));
+      prog = loadSnapshot((await readBundle(dir, 'blender')).snapshot, { shared: true });
+      prog.M.threadHost = { image: threadImage(prog, { module: pathToFileURL(join(dir, 'blender.js')).href }) };
+    } else {
+      const built = buildBlender();
+      prog = built.prog;
+      console.error(`built in ${built.seconds.toFixed(0)} s`);
+      prog.M.threadHost = { image: threadImage(prog) };
+    }
+    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen|prebuilt|file)=/.test(a));
     const [shotN, shotFile] = (arg('shot') ?? '').split(':');
     const screen = arg('screen')?.split('x').map(Number);
     const { nodeSpawn } = await import('./threads-node.mjs');
     const { writeRgbPng } = await import('./png.mjs');
-    prog.M.threadHost = { image: threadImage(prog) };
+    // --shot=f<n>: the n-th flush of the FRONT buffer instead of the n-th swap -- the splash, like the menus, is
+    // drawn there and never swapped
+    let flushes = 0;
+    const onFlush = (gl) => { if (shotFile && shotN === `f${++flushes}`) onSwap(shotN, gl); };
     const onSwap = (n, gl) => {
-      if (!shotFile || n !== +shotN) return;
+      if (!shotFile || String(n) !== shotN) return;
       const W = gl.state.width, H = gl.state.height, px = gl.readPixels(), bgrx = new Uint8Array(W * H * 4);
       for (let i = 0; i < W * H; i++) { bgrx[4 * i] = px[4 * i + 2]; bgrx[4 * i + 1] = px[4 * i + 1]; bgrx[4 * i + 2] = px[4 * i]; }
       writeRgbPng(resolvePath(shotFile), { bytes: bgrx, width: W, height: H });   // png.mjs takes B,G,R,X
@@ -275,8 +297,13 @@ if (process.argv[1] === SELF) {
     const bc = read(join(ROOT, 'source/blender/src/B.blend.c'));
     files['/root/B.blend'] = new Uint8Array(bc.slice(bc.indexOf('{') + 1, bc.lastIndexOf('}')).split(',').map((s) => s.trim()).filter(Boolean).map(Number));
     for (const f of ['splash.blend', 'preview.blend']) files[`/root/${f}`] = new Uint8Array(readFileSync(join(ROOT, 'release/datafiles', f)));
+    // --file=<host path>:<guest path>, as often as needed: a script for -P, a .blend to open
+    for (const f of process.argv.filter((x) => x.startsWith('--file='))) {
+      const [from, to] = f.slice(7).split(':');
+      files[to] = new Uint8Array(readFileSync(resolvePath(from)));
+    }
     buildEnv(prog.M, ENV, { stdio: { files, exactPaths: true, cwd: '/root' }, pthread: { spawn: nodeSpawn }, dl: { modules: {} },
-      glx: { onSwap }, ...(screen ? { x11: { screen } } : {}) });
+      glx: { onSwap, onFlush }, ...(screen ? { x11: { screen } } : {}) });
     bindLateBuiltins(prog);
     const before = new Set(prog.M.files.store.keys());
     let r;
@@ -286,8 +313,8 @@ if (process.argv[1] === SELF) {
     }
     process.stdout.write(r.stdout ?? '');
     console.error(`exit ${r.code}`);
-    // what the run wrote, under ./blender-out/
-    for (const [k, v] of prog.M.files.store) if (!before.has(k)) {
+    // what the run wrote, under ./blender-out/ (not the .pyc files Python caches beside its library)
+    for (const [k, v] of prog.M.files.store) if (!before.has(k) && !k.includes('python2.5/')) {
       const bytes = v.data ?? v;
       mkdirSync('blender-out', { recursive: true });
       writeFileSync(join('blender-out', k.replace(/\//g, '_')), bytes);
