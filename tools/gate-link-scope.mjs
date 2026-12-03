@@ -28,10 +28,12 @@ int main(void)
 // No file-scope declaration of `text` anywhere: only the block's `extern` can find it.
 
 let bad = 0;
-for (const model of ['i386', 'dos16m']) {
+// Both unit orders: the user of `shared` may come before its definer.
+for (const [model, order] of [['i386', 'ab'], ['dos16m', 'ab'], ['i386', 'ba']]) {
   let got;
   try {
-    const p = compileProgram([{ file: 'a.c', source: UNIT_A }, { file: 'b.c', source: UNIT_B }], {
+    const units = [{ file: 'a.c', source: UNIT_A }, { file: 'b.c', source: UNIT_B }];
+    const p = compileProgram(order === 'ab' ? units : units.reverse(), {
       resolve: builtinHeaderResolver({}), memory: 8 << 20, model,
       externData: [{ name: 'res', bytes: Uint8Array.from([65, 66, 0]), size: 3, far: false, publics: [{ name: 'text', offset: 0 }] }],
     });
@@ -40,7 +42,22 @@ for (const model of ['i386', 'dos16m']) {
   const want = '42 5 6566';
   const ok = got === want;
   if (!ok) bad++;
-  console.log(`${ok ? '  ok ' : ' BAD '} ${model.padEnd(7)} own static function over a foreign array; block extern to C and to an object file: ${got}`);
+  console.log(`${ok ? '  ok ' : ' BAD '} ${model.padEnd(7)} ${order} own static function over a foreign array; block extern to C and to an object file: ${got}`);
+}
+/*
+ * A block-scope extern that NOTHING defines is what a file-scope one is: an address and a line in the
+ * report, not an error. Blender's gpu_draw.c, compiled alone, reads `extern Material defmaterial;`
+ * declared in its body; it used to fail as an undeclared identifier.
+ */
+{
+  let got;
+  try {
+    const p = compileProgram([{ file: 'c.c', source: 'int f(void) { { extern int nowhere; return nowhere; } }\n' }], { collect: true });
+    got = JSON.stringify({ failures: (p.failures ?? []).length, undefinedVars: (p.undefinedVars ?? []).map((v) => v.name) });
+  } catch (e) { got = `threw: ${e.message.split('\n')[0]}`; }
+  const want = '{"failures":0,"undefinedVars":["nowhere"]}';
+  if (got !== want) bad++;
+  console.log(`${got === want ? '  ok ' : ' BAD '} i386    a block extern nothing defines is reported, not refused: ${got}`);
 }
 console.log(bad ? `\n${bad} WRONG` : '\neach name means the object C says it means.');
 process.exit(bad ? 1 : 0);

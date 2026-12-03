@@ -8,8 +8,12 @@
 // block); what src/env/gl.js does not implement is unresolved and throws, naming itself, if called.
 import { GLEW_H } from './glew-h.js';
 
-export const GL_H = `#ifndef _PRISM_GL_H
+export const GL_H = `#if !defined(_PRISM_GL_H) && !defined(__gl_h_)
 #define _PRISM_GL_H
+/* Mesa's guard as well: GLEW's glew.h defines __gl_h_ and __GL_H__ to stand for gl.h, so the <GL/glu.h> it
+   includes finds gl.h already there (Blender 2.49's extern/glew). */
+#define __gl_h_
+#define __GL_H__
 typedef unsigned int GLenum;
 typedef unsigned char GLboolean;
 typedef unsigned int GLbitfield;
@@ -1256,8 +1260,9 @@ void gluTessVertex(GLUtesselator *tess, GLdouble *location, GLvoid *data);
 `;
 
 /* <GL/glext.h>: what a program finds beyond GL 1.1's own header. The one extension PRISM advertises. */
-export const GLEXT_H = `#ifndef _PRISM_GLEXT_H
+export const GLEXT_H = `#if !defined(_PRISM_GLEXT_H) && !defined(__glext_h_)
 #define _PRISM_GLEXT_H
+#define __glext_h_
 #define GL_GLEXT_VERSION 6
 #ifndef GL_EXT_compiled_vertex_array
 #define GL_EXT_compiled_vertex_array 1
@@ -1864,8 +1869,10 @@ const char *glXGetClientString(Display *dpy, int name);
 int glXQueryVersion(Display *dpy, int *major, int *minor);
 typedef void (*__GLXextFuncPtr)(void);
 __GLXextFuncPtr glXGetProcAddressARB(const unsigned char *procName);
+#define GLX_USE_GL 1
 #define GLX_RGBA 4
 #define GLX_DOUBLEBUFFER 5
+#define GLX_STEREO 6
 #define GLX_RED_SIZE 8
 #define GLX_GREEN_SIZE 9
 #define GLX_BLUE_SIZE 10
@@ -1921,5 +1928,6 @@ export const GLX_HEADERS = {
   'GL/glx.h': GLX_H,
   'X11/extensions/xf86vmode.h': XF86VMODE_H,
   'X11/extensions/xf86dga.h': XF86DGA_H,
-  'X11/cursorfont.h': '#ifndef _PRISM_CURSORFONT_H\n#define _PRISM_CURSORFONT_H\n#endif\n',
+  // X's cursor font: glyph n's mask is glyph n+1, so every shape is even.
+  'X11/cursorfont.h': '#ifndef _PRISM_CURSORFONT_H\n#define _PRISM_CURSORFONT_H\n#define XC_num_glyphs 154\n#define XC_X_cursor 0\n#define XC_arrow 2\n#define XC_based_arrow_down 4\n#define XC_based_arrow_up 6\n#define XC_boat 8\n#define XC_bogosity 10\n#define XC_bottom_left_corner 12\n#define XC_bottom_right_corner 14\n#define XC_bottom_side 16\n#define XC_bottom_tee 18\n#define XC_box_spiral 20\n#define XC_center_ptr 22\n#define XC_circle 24\n#define XC_clock 26\n#define XC_coffee_mug 28\n#define XC_cross 30\n#define XC_cross_reverse 32\n#define XC_crosshair 34\n#define XC_diamond_cross 36\n#define XC_dot 38\n#define XC_dotbox 40\n#define XC_double_arrow 42\n#define XC_draft_large 44\n#define XC_draft_small 46\n#define XC_draped_box 48\n#define XC_exchange 50\n#define XC_fleur 52\n#define XC_gobbler 54\n#define XC_gumby 56\n#define XC_hand1 58\n#define XC_hand2 60\n#define XC_heart 62\n#define XC_icon 64\n#define XC_iron_cross 66\n#define XC_left_ptr 68\n#define XC_left_side 70\n#define XC_left_tee 72\n#define XC_leftbutton 74\n#define XC_ll_angle 76\n#define XC_lr_angle 78\n#define XC_man 80\n#define XC_middlebutton 82\n#define XC_mouse 84\n#define XC_pencil 86\n#define XC_pirate 88\n#define XC_plus 90\n#define XC_question_arrow 92\n#define XC_right_ptr 94\n#define XC_right_side 96\n#define XC_right_tee 98\n#define XC_rightbutton 100\n#define XC_rtl_logo 102\n#define XC_sailboat 104\n#define XC_sb_down_arrow 106\n#define XC_sb_h_double_arrow 108\n#define XC_sb_left_arrow 110\n#define XC_sb_right_arrow 112\n#define XC_sb_up_arrow 114\n#define XC_sb_v_double_arrow 116\n#define XC_shuttle 118\n#define XC_sizing 120\n#define XC_spider 122\n#define XC_spraycan 124\n#define XC_star 126\n#define XC_target 128\n#define XC_tcross 130\n#define XC_top_left_arrow 132\n#define XC_top_left_corner 134\n#define XC_top_right_corner 136\n#define XC_top_side 138\n#define XC_top_tee 140\n#define XC_trek 142\n#define XC_ul_angle 144\n#define XC_umbrella 146\n#define XC_ur_angle 148\n#define XC_watch 150\n#define XC_xterm 152\n#endif\n',
 };

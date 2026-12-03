@@ -112,6 +112,7 @@ typedef struct { int __count; unsigned int __value; } mbstate_t;
 #define WEOF ((wint_t)-1)
 size_t wcslen(const wchar_t *s);
 wchar_t *wcscpy(wchar_t *d, const wchar_t *s);
+wchar_t *wcscat(wchar_t *d, const wchar_t *s);
 wchar_t *wcsncpy(wchar_t *d, const wchar_t *s, size_t n);
 int wcscmp(const wchar_t *a, const wchar_t *b);
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n);
@@ -1186,6 +1187,9 @@ int isatty(int fd);
 int fsync(int fd);
 int fdatasync(int fd);
 long sysconf(int name);
+/* XSI: swaps each pair of bytes; n odd leaves the last byte alone. */
+void swab(const void *from, void *to, ssize_t n);
+#define _SC_CLK_TCK 2
 #define _SC_PAGESIZE 30
 #define _SC_PAGE_SIZE 30
 #define _SC_NPROCESSORS_CONF 83
@@ -1333,6 +1337,10 @@ typedef unsigned char u_char;
 typedef unsigned short u_short;
 typedef unsigned int u_int;
 typedef unsigned long u_long;
+/* glibc's System V names (__USE_MISC, gcc's default): GLEW's glxew.h writes uint */
+typedef unsigned short ushort;
+typedef unsigned int uint;
+typedef unsigned long ulong;
 #define FD_SETSIZE 1024
 typedef struct { unsigned long fds_bits[FD_SETSIZE / 32]; } fd_set;
 /*
@@ -1454,6 +1462,8 @@ const SYS_MMAN = `
 #define MAP_SHARED  1
 #define MAP_PRIVATE 2
 #define MAP_ANONYMOUS 0x20
+/* glibc's older spelling, the one BSD code writes. */
+#define MAP_ANON MAP_ANONYMOUS
 /* MAP_FILE is 0 on Linux -- a mapping is file-backed unless MAP_ANONYMOUS says otherwise. Quake's
    snd_linux.c writes MAP_FILE|MAP_SHARED when it mmaps /dev/dsp, which is how it went missing. */
 #define MAP_FILE 0
@@ -1517,6 +1527,8 @@ const XLIB = `
  * The struct layouts here and the offsets in x11.js are one thing written twice. Changing either
  * without the other is a silent bug, which is why both say so.
  */
+/* X.h's resource id, the type every one below is (GLEW's glxew.h declares GLXDrawable as an XID) */
+typedef unsigned long XID;
 typedef struct _XDisplay Display;
 typedef unsigned long Window;
 typedef unsigned long Drawable;
@@ -1659,6 +1671,18 @@ typedef struct {
     union { char b[20]; short s[10]; long l[5]; } data;
 } XClientMessageEvent;
 
+/* Focus, selections and properties (Xlib's i386 layouts): the clipboard protocol, which Blender's GHOST speaks. */
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window; int mode; int detail; } XFocusChangeEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window owner, requestor; Atom selection, target, property; Time time; } XSelectionRequestEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window requestor; Atom selection, target, property; Time time; } XSelectionEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window; Atom selection; Time time; } XSelectionClearEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window; Atom atom; Time time; int state; } XPropertyEvent;
+
 /* The fields every event begins with (Xlib's i386 layout): XANY_WINDOW in x11.js is its window. */
 typedef struct { int type; unsigned long serial; Bool send_event; Display *display; Window window; } XAnyEvent;
 typedef union _XEvent {
@@ -1671,12 +1695,44 @@ typedef union _XEvent {
     XConfigureEvent xconfigure;
     XCreateWindowEvent xcreatewindow;
     XClientMessageEvent xclient;
+    XFocusChangeEvent xfocus;
+    XSelectionRequestEvent xselectionrequest;
+    XSelectionEvent xselection;
+    XSelectionClearEvent xselectionclear;
+    XPropertyEvent xproperty;
     long pad[24];
 } XEvent;
 
 #define None 0L
 #define True 1
 #define False 0
+#define PropModeReplace 0
+#define PropModePrepend 1
+#define PropModeAppend 2
+/* XPropertyEvent.state */
+#define PropertyNewValue 0
+#define PropertyDelete 1
+#define RevertToNone 0
+#define RevertToPointerRoot 1
+#define RevertToParent 2
+#define PointerRoot 1L
+int XConvertSelection(Display *d, Atom selection, Atom target, Atom property, Window requestor, Time time);
+int XSetSelectionOwner(Display *d, Atom selection, Window owner, Time time);
+Window XGetSelectionOwner(Display *d, Atom selection);
+int XGetWindowProperty(Display *d, Window w, Atom property, long offset, long length, Bool del, Atom req_type,
+                       Atom *actual_type, int *actual_format, unsigned long *nitems, unsigned long *bytes_after,
+                       unsigned char **prop);
+int XDeleteProperty(Display *d, Window w, Atom property);
+Status XSendEvent(Display *d, Window w, Bool propagate, long event_mask, union _XEvent *event);
+Status XFetchName(Display *d, Window w, char **name);
+int XGetInputFocus(Display *d, Window *focus, int *revert_to);
+int XSetInputFocus(Display *d, Window focus, int revert_to, Time time);
+int XLowerWindow(Display *d, Window w);
+int XQueryKeymap(Display *d, char keys[32]);
+Cursor XCreateFontCursor(Display *d, unsigned int shape);
+int XFreeCursor(Display *d, Cursor c);
+/* a function here, not Xutil's macro through the image's own function table, which this XImage has not */
+int XPutPixel(XImage *img, int x, int y, unsigned long pixel);
 #define GXclear 0x0
 #define GXcopy 0x3
 #define Button1Mask (1<<8)
@@ -1717,6 +1773,16 @@ typedef union _XEvent {
 #define ConfigureNotify 22
 #define ClientMessage 33
 #define MappingNotify 34
+/* the rest of X.h's event types */
+#define CirculateNotify 26
+#define CirculateRequest 27
+#define PropertyNotify 28
+#define SelectionClear 29
+#define SelectionRequest 30
+#define SelectionNotify 31
+#define ColormapNotify 32
+#define GenericEvent 35
+#define LASTEvent 36
 #define ConfigureRequest 23
 #define GravityNotify 24
 #define ResizeRequest 25
@@ -1856,6 +1922,9 @@ typedef struct {
     Bool override_redirect;
     Screen *screen;
 } XWindowAttributes;
+#define IsUnmapped 0
+#define IsUnviewable 1
+#define IsViewable 2
 Status XGetWindowAttributes(Display *d, Window w, XWindowAttributes *attrs);
 Status XGetGeometry(Display *d, Drawable dr, Window *root, int *x, int *y, unsigned int *width,
                     unsigned int *height, unsigned int *border, unsigned int *depth);
@@ -2015,6 +2084,8 @@ XWMHints *XAllocWMHints(void);
 XSizeHints *XAllocSizeHints(void);
 void XSetWMNormalHints(Display *d, Window w, XSizeHints *hints);
 XClassHint *XAllocClassHint(void);
+int XSetClassHint(Display *d, Window w, XClassHint *hint);
+int XSetWMHints(Display *d, Window w, XWMHints *hints);
 void XSetWMProperties(Display *d, Window w, XTextProperty *name, XTextProperty *icon,
                       char **argv, int argc, XSizeHints *normal, XWMHints *wm, XClassHint *cls);
 Status XSetWMProtocols(Display *d, Window w, Atom *protocols, int count);
@@ -2150,6 +2221,67 @@ const XATOM = `
 #define XA_WM_ZOOM_HINTS  ((Atom) 42)
 #define XA_WM_CLASS       ((Atom) 67)
 #define XA_WM_TRANSIENT_FOR ((Atom) 68)
+#endif
+`;
+
+/*
+ * The X Input extension (libXi) -- tablets and other extra devices -- declared so a program compiles
+ * and REFUSED at run time, as MIT-SHM is: XGetExtensionVersion answers NoSuchExtension and a program
+ * goes on with the core pointer. Blender's GHOST reads a tablet's pressure through it. The layouts
+ * are libXi's, so code that walks a device list it was never given still compiles to the right
+ * offsets.
+ */
+const XINPUT = `#ifndef _PRISM_XINPUT_H
+#define _PRISM_XINPUT_H
+#include <X11/Xlib.h>
+#define INAME "XInputExtension"
+#define NoSuchExtension 1
+#define KeyClass 0
+#define ButtonClass 1
+#define ValuatorClass 2
+#define FeedbackClass 3
+#define ProximityClass 4
+#define FocusClass 5
+#define OtherClass 6
+#define _deviceKeyPress 0
+#define _deviceKeyRelease 1
+#define _deviceButtonPress 0
+#define _deviceButtonRelease 1
+#define _deviceMotionNotify 0
+#define _proximityIn 0
+#define _proximityOut 1
+typedef unsigned long XEventClass;
+typedef struct { int present; short major_version; short minor_version; } XExtensionVersion;
+typedef struct _XAnyClassinfo { XID c_class; int length; } XAnyClassInfo, *XAnyClassPtr;
+typedef struct _XAxisInfo { int resolution; int min_value; int max_value; } XAxisInfo, *XAxisInfoPtr;
+typedef struct _XValuatorInfo { XID c_class; int length; unsigned char num_axes; unsigned char mode;
+    unsigned long motion_buffer; XAxisInfoPtr axes; } XValuatorInfo, *XValuatorInfoPtr;
+typedef struct _XDeviceInfo { XID id; Atom type; char *name; int num_classes; int use;
+    XAnyClassPtr inputclassinfo; } XDeviceInfo, *XDeviceInfoPtr;
+typedef struct { unsigned char input_class; unsigned char event_type_base; } XInputClassInfo;
+typedef struct { XID device_id; int num_classes; XInputClassInfo *classes; } XDevice;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display; Window window;
+    XID deviceid; Window root; Window subwindow; Time time; int x, y; int x_root; int y_root;
+    unsigned int state; char is_hint; Bool same_screen; unsigned int device_state;
+    unsigned char axes_count; unsigned char first_axis; int axis_data[6]; } XDeviceMotionEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display; Window window;
+    XID deviceid; Window root; Window subwindow; Time time; int x, y; int x_root; int y_root;
+    unsigned int state; Bool same_screen; unsigned int device_state;
+    unsigned char axes_count; unsigned char first_axis; int axis_data[6]; } XProximityNotifyEvent;
+#define FindTypeAndClass(d,type,_class,classid,offset) \\
+    { int _i; XInputClassInfo *_ip; type = 0; _class = 0; \\
+      for (_i=0, _ip= ((XDevice *) d)->classes; _i< ((XDevice *) d)->num_classes; _i++, _ip++) \\
+        if (_ip->input_class == classid) { type = _ip->event_type_base + offset; \\
+          _class = ((XDevice *) d)->device_id << 8 | type; } }
+#define DeviceMotionNotify(d,type,_class) FindTypeAndClass(d, type, _class, ValuatorClass, _deviceMotionNotify)
+#define ProximityIn(d,type,_class) FindTypeAndClass(d, type, _class, ProximityClass, _proximityIn)
+#define ProximityOut(d,type,_class) FindTypeAndClass(d, type, _class, ProximityClass, _proximityOut)
+XExtensionVersion *XGetExtensionVersion(Display *d, const char *name);
+XDeviceInfo *XListInputDevices(Display *d, int *ndevices);
+void XFreeDeviceList(XDeviceInfo *list);
+XDevice *XOpenDevice(Display *d, XID id);
+int XCloseDevice(Display *d, XDevice *dev);
+int XSelectExtensionEvent(Display *d, Window w, XEventClass *classes, int count);
 #endif
 `;
 
@@ -2297,6 +2429,92 @@ const KEYSYMDEF = `
 #define XK_percent 0x0025
 #define XK_twosuperior 0x00b2
 #endif
+/* the printable range, which X numbers as ASCII */
+#define XK_quotedbl 0x0022
+#define XK_apostrophe 0x0027
+#define XK_plus 0x002b
+#define XK_comma 0x002c
+#define XK_period 0x002e
+#define XK_slash 0x002f
+#define XK_0 0x0030
+#define XK_1 0x0031
+#define XK_2 0x0032
+#define XK_3 0x0033
+#define XK_4 0x0034
+#define XK_5 0x0035
+#define XK_6 0x0036
+#define XK_7 0x0037
+#define XK_8 0x0038
+#define XK_9 0x0039
+#define XK_colon 0x003a
+#define XK_semicolon 0x003b
+#define XK_less 0x003c
+#define XK_greater 0x003e
+#define XK_question 0x003f
+#define XK_A 0x0041
+#define XK_B 0x0042
+#define XK_C 0x0043
+#define XK_D 0x0044
+#define XK_E 0x0045
+#define XK_F 0x0046
+#define XK_G 0x0047
+#define XK_H 0x0048
+#define XK_I 0x0049
+#define XK_J 0x004a
+#define XK_K 0x004b
+#define XK_L 0x004c
+#define XK_M 0x004d
+#define XK_N 0x004e
+#define XK_O 0x004f
+#define XK_P 0x0050
+#define XK_Q 0x0051
+#define XK_R 0x0052
+#define XK_S 0x0053
+#define XK_T 0x0054
+#define XK_U 0x0055
+#define XK_V 0x0056
+#define XK_W 0x0057
+#define XK_X 0x0058
+#define XK_Y 0x0059
+#define XK_Z 0x005a
+#define XK_bracketleft 0x005b
+#define XK_backslash 0x005c
+#define XK_bracketright 0x005d
+#define XK_underscore 0x005f
+#define XK_a 0x0061
+#define XK_b 0x0062
+#define XK_c 0x0063
+#define XK_d 0x0064
+#define XK_e 0x0065
+#define XK_f 0x0066
+#define XK_g 0x0067
+#define XK_h 0x0068
+#define XK_i 0x0069
+#define XK_j 0x006a
+#define XK_k 0x006b
+#define XK_l 0x006c
+#define XK_m 0x006d
+#define XK_n 0x006e
+#define XK_o 0x006f
+#define XK_p 0x0070
+#define XK_q 0x0071
+#define XK_r 0x0072
+#define XK_s 0x0073
+#define XK_t 0x0074
+#define XK_u 0x0075
+#define XK_v 0x0076
+#define XK_w 0x0077
+#define XK_x 0x0078
+#define XK_y 0x0079
+#define XK_z 0x007a
+#define XK_braceleft 0x007b
+#define XK_bar 0x007c
+#define XK_braceright 0x007d
+#define XK_quoteright 0x0027
+#define XK_quoteleft 0x0060
+#define XK_Linefeed 0xff0a
+#define XK_Scroll_Lock 0xff14
+#define XK_KP_5 0xffb5
 `;
 
 /*
@@ -2320,7 +2538,7 @@ const CXX_NAMES = {
   'setjmp.h': 'jmp_buf longjmp',
   'stdarg.h': 'va_list',
   // what PRISM's wchar.h, wctype.h and locale.h declare of C95's and C90's lists, no more
-  'wchar.h': 'mbstate_t wint_t size_t wcslen wcscpy wcsncpy wcscmp wcsncmp mbrtowc wcrtomb mbrlen mbsinit btowc wctob wcsxfrm wcschr wmemcpy wmemmove wmemset wmemcmp wmemchr',
+  'wchar.h': 'mbstate_t wint_t size_t wcslen wcscpy wcscat wcsncpy wcscmp wcsncmp mbrtowc wcrtomb mbrlen mbsinit btowc wctob wcsxfrm wcschr wmemcpy wmemmove wmemset wmemcmp wmemchr',
   'wctype.h': 'wint_t iswprint iswspace',
   'locale.h': 'lconv setlocale localeconv',
   // errno is a variable here, not glibc's macro: STLport's <cerrno> then says using ::errno in std
@@ -2600,11 +2818,14 @@ Bool XkbLibraryVersion(int *major, int *minor);
 Bool XkbQueryExtension(Display *dpy, int *opcode, int *event, int *error, int *major, int *minor);
 Status XkbGetState(Display *dpy, unsigned int device, XkbStatePtr state);
 KeySym XkbKeycodeToKeysym(Display *dpy, KeyCode kc, int group, int level);
+Bool XkbSetDetectableAutoRepeat(Display *dpy, Bool detectable, Bool *supported);
 #endif
 `,
   'X11/Xatom.h': XATOM,
   'X11/keysym.h': KEYSYMDEF,
   'X11/extensions/XShm.h': XSHM,
+  'X11/extensions/XInput.h': XINPUT,
+  'X11/extensions/XI.h': XINPUT,
   'values.h': `
 #define MAXINT 2147483647
 #define MININT (-2147483647-1)
@@ -2706,6 +2927,8 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
   'netinet/in.h': `
 #ifndef _PRISM_NETINET_IN_H
 #define _PRISM_NETINET_IN_H
+/* glibc's reaches size_t through <sys/socket.h>; a unit may include this first. */
+#include <stddef.h>
 struct in_addr { unsigned int s_addr; };
 struct sockaddr_in { unsigned short sin_family; unsigned short sin_port; struct in_addr sin_addr; char sin_zero[8]; };
 int gethostname(char *name, size_t len);
@@ -2991,6 +3214,13 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old);
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);
+int sigdelset(sigset_t *set, int sig);
+int sigismember(const sigset_t *set, int sig);
+/* No signal is ever delivered asynchronously, so a mask has nothing to hold back. */
+#define SIG_BLOCK 0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+int sigprocmask(int how, const sigset_t *set, sigset_t *old);
 #endif
 `,
   'ctype.h': CTYPE,
@@ -3011,6 +3241,30 @@ int getopt(int argc, char * const argv[], const char *optstring);
 `,
   'sys/stat.h': SYS_STAT,
   'sys/mman.h': SYS_MMAN,
+  // times() counts in sysconf(_SC_CLK_TCK) ticks, 100 a second as on Linux i386.
+  'sys/times.h': `
+#ifndef _PRISM_SYS_TIMES_H
+#define _PRISM_SYS_TIMES_H
+#include <time.h>
+struct tms { clock_t tms_utime; clock_t tms_stime; clock_t tms_cutime; clock_t tms_cstime; };
+clock_t times(struct tms *buf);
+#endif
+`,
+  /*
+   * fnmatch's DECLARATIONS; its definition is C, in src/env/fnmatch.js, supplied by the `fnmatch`
+   * environment as getopt's is. glibc's flag values, which are not BSD's (PATHNAME and NOESCAPE
+   * trade places).
+   */
+  'fnmatch.h': `
+#ifndef _PRISM_FNMATCH_H
+#define _PRISM_FNMATCH_H
+#define FNM_PATHNAME 1
+#define FNM_NOESCAPE 2
+#define FNM_PERIOD 4
+#define FNM_NOMATCH 1
+int fnmatch(const char *pattern, const char *string, int flags);
+#endif
+`,
   'sys/ioctl.h': SYS_IOCTL,
   /* POSIX's home for select and fd_set, which PRISM keeps in <sys/types.h> and <sys/time.h> as glibc reaches them */
   'sys/select.h': '#include <sys/types.h>\n#include <sys/time.h>\n',

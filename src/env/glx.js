@@ -55,7 +55,14 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null } =
       const link = `libGL.so$${name}`, known = M.mod.funcs.get(link);
       return (known?.fn ? known : M.mod.bindFunc(link, M.rt[name])).addr;
     },
-    glXChooseVisual: () => {
+    glXChooseVisual: (_d, _screen, attribs) => {
+      // The one visual there is has no stereo pair, so a list asking for one is matched by nothing.
+      // GLX_USE_GL, GLX_RGBA, GLX_DOUBLEBUFFER and GLX_STEREO stand alone; every other name has a value.
+      for (let p = attribs; p && dv().getInt32(p, true) !== 0;) {
+        const name = dv().getInt32(p, true);
+        if (name === 6) return 0;
+        p += name === 1 || name === 4 || name === 5 ? 4 : 8;
+      }
       const vi = M.rt.malloc(40);                    // XVisualInfo, i386: 40 bytes, depth at 12
       for (let k = 0; k < 40; k += 4) dv().setInt32(vi + k, 0, true);
       dv().setInt32(vi + 12, 24, true);             // depth

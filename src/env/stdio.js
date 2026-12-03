@@ -1217,7 +1217,7 @@ export function installStdio(M, {
     fsync: () => 0,
     fdatasync: () => 0,
     // Answered by name: the page, one processor, and EINVAL for a name this host has no answer to.
-    sysconf: (name) => (name === 30 ? 4096 : name === 83 || name === 84 ? 1 : name === 85 || name === 86 ? Math.floor(M.u8.length / 4096) : (setErrno(22), -1)),
+    sysconf: (name) => (name === 30 ? 4096 : name === 2 ? 100 : name === 83 || name === 84 ? 1 : name === 85 || name === 86 ? Math.floor(M.u8.length / 4096) : (setErrno(22), -1)),
     // No terminal: isatty() says 0, and these fail the way they do on a descriptor that is not one.
     tcgetattr: () => (setErrno(25), -1),
     tcsetattr: () => (setErrno(25), -1),
@@ -1348,6 +1348,20 @@ export function installStdio(M, {
     sigemptyset: (set) => { M.u8.fill(0, set, set + 128); return 0; },
     sigfillset: (set) => { M.u8.fill(0xff, set, set + 128); return 0; },
     sigaddset: () => 0,
+    sigdelset: () => 0,
+    sigismember: () => 0,
+    // Nothing is ever delivered asynchronously, so there is nothing to hold back: the old mask is empty.
+    sigprocmask: (_how, _set, old) => { if (old) M.u8.fill(0, old, old + 128); return 0; },
+    swab: (from, to, n) => {
+      const b = M.u8.slice(from, from + (n & ~1));
+      for (let i = 0; i + 1 < b.length; i += 2) { M.u8[to + i] = b[i + 1]; M.u8[to + i + 1] = b[i]; }
+    },
+    // Elapsed time in clock ticks (100 a second), all of it charged to the user: there is one process.
+    times: (buf) => {
+      const t = Math.floor(M.rt.clock() / 10000) >>> 0;
+      if (buf) { M.mod.dv.setInt32(buf, t, true); M.u8.fill(0, buf + 4, buf + 16); }
+      return t;
+    },
 
     getuid: () => 0, geteuid: () => 0, getgid: () => 0, getegid: () => 0,
     setuid: () => 0, seteuid: () => 0, setgid: () => 0, setegid: () => 0,

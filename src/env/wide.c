@@ -31,6 +31,12 @@ wchar_t *wcscpy(wchar_t *d, const wchar_t *s)
     return r;
 }
 
+wchar_t *wcscat(wchar_t *d, const wchar_t *s)
+{
+    wcscpy(d + wcslen(d), s);
+    return d;
+}
+
 /* Pads to n and does NOT terminate beyond it, which is str[n]cpy's whole trap and is deliberate. */
 wchar_t *wcsncpy(wchar_t *d, const wchar_t *s, size_t n)
 {

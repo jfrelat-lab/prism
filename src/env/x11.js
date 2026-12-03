@@ -83,7 +83,10 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
                   pointer: { x: 0, y: 0 }, buttons: 0,
                   // The top-level window's geometry, and the WM protocols it asked for (WM_DELETE_WINDOW).
                   win: { x: 0, y: 0, w: 0, h: 0 }, protocols: [],
-                  dgaMouse: false };         // XF86DGADirectMouse: motion is reported as deltas
+                  dgaMouse: false,
+                  // selection owners by atom, and the window XSetInputFocus named (PointerRoot until one is)
+                  selections: new Map(), focus: 1,
+                  keysDown: new Set() };    // keycodes pressed and not yet released, for XQueryKeymap         // XF86DGADirectMouse: motion is reported as deltas
 
   /*
    * An event queue, because a real X server sends events a client waits for. Doom maps its window and
@@ -110,6 +113,62 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XRootWindow: () => WINDOW,
     XCreateColormap: () => COLORMAP,
     XCreatePixmapCursor: () => 0,
+    // A font cursor is named by its glyph; there is no pointer image to change, so the id is all it is.
+    XCreateFontCursor: (_d, shape) => (shape | 0) + 1,
+    XFreeCursor: () => 0,
+    /*
+     * SELECTIONS. This client is the only one, so a selection is owned by it or by nobody: a request
+     * for one nobody owns is answered at once with a SelectionNotify whose property is None, which
+     * is the protocol's "no conversion" and what a client waiting on the clipboard loops for.
+     */
+    XSetSelectionOwner: (_d, sel, owner) => { state.selections.set(sel >>> 0, owner >>> 0); return 1; },
+    XGetSelectionOwner: (_d, sel) => state.selections.get(sel >>> 0) ?? 0,
+    XConvertSelection: (_d, sel, target, _prop, requestor) => {
+      events.push({ type: 31, requestor: requestor >>> 0, selection: sel >>> 0, target: target >>> 0 });
+      return 1;
+    },
+    // No property is ever stored (XChangeProperty keeps nothing), so every read finds none.
+    XGetWindowProperty: (_d, _w, _p, _o, _l, _del, _t, type, format, nitems, after, prop) => {
+      for (const p of [type, format, nitems, after, prop]) if (p) dv().setInt32(p, 0, true);
+      return 0;
+    },
+    XDeleteProperty: () => 0,
+    // There is no other client to deliver to: an event sent anywhere is accepted and goes nowhere.
+    XSendEvent: () => 1,
+    XFetchName: (_d, _w, name) => {
+      if (!name) return 0;
+      const n = state.windowName, t = n ? M.rt.malloc(n.length + 1) : 0;   // XFree releases it
+      if (t) { for (let i = 0; i < n.length; i++) M.u8[t + i] = n.charCodeAt(i) & 0xff; M.u8[t + n.length] = 0; }
+      dv().setUint32(name, t, true);
+      return t ? 1 : 0;
+    },
+    XGetInputFocus: (_d, focus, revert) => {
+      if (focus) dv().setUint32(focus, state.focus, true);
+      if (revert) dv().setInt32(revert, 1 /* RevertToPointerRoot */, true);
+      return 1;
+    },
+    XSetInputFocus: (_d, w) => { state.focus = w >>> 0; return 1; },
+    XLowerWindow: () => 0,
+    // The keys held now, one bit per keycode.
+    XQueryKeymap: (_d, out) => {
+      M.u8.fill(0, out, out + 32);
+      for (let k = 8; k < 256; k++) if (state.keysDown.has(k)) M.u8[out + (k >> 3)] |= 1 << (k & 7);
+      return 1;
+    },
+    XKeysymToKeycode: (_d, sym) => {
+      const want = sym >>> 0, lower = want >= 0x41 && want <= 0x5a ? want + 32 : want;
+      for (let k = 1; k < 256; k++) { const s = keys.sym(k) || keysymFor(k); if (s === want || s === lower) return k; }
+      return 0;
+    },
+    // Into the image's own data, at its own depth -- 32 or 8 bits a pixel, as XCreateImage made it.
+    XPutPixel: (img, x, y, pixel) => {
+      const data = dv().getUint32(img + IMG_DATA, true);
+      if (!data) return 0;
+      const bpl = dv().getInt32(img + IMG_BYTES_PER_LINE, true), bpp = dv().getInt32(img + IMG_BITS_PER_PIXEL, true);
+      const at = data + y * bpl + x * (bpp >> 3);
+      if (bpp === 32) dv().setUint32(at, pixel >>> 0, true); else M.u8[at] = pixel & 0xff;
+      return 1;
+    },
     XDefineCursor: () => 0,
     XGrabPointer: () => 0,
     XUngrabPointer: () => 0,
@@ -168,6 +227,9 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XAllocWMHints: () => M.rt.calloc(1, 40),
     XAllocSizeHints: () => M.rt.calloc(1, 80),
     XAllocClassHint: () => M.rt.calloc(1, 8),
+    // Hints for a window manager there is not.
+    XSetClassHint: () => 1,
+    XSetWMHints: () => 1,
     XFree: (p) => { if (p) M.rt.free(p); return 1; },
     // The cut buffer: empty, as on a display nobody has copied anything to.
     XFetchBytes: (_d, n) => { if (n) dv().setInt32(n, 0, true); return 0; },
@@ -446,6 +508,13 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * with a server that does not exist.
      */
     XShmQueryExtension: () => 0,       // "no extension" — the answer that selects the XImage path
+    // The X Input extension is refused the same way: NoSuchExtension, and no devices beyond the core pointer.
+    XGetExtensionVersion: () => 1,     // NoSuchExtension, which <X11/extensions/XInput.h> defines as (XExtensionVersion *)1
+    XListInputDevices: (_d, n) => { if (n) M.mod.dv.setInt32(n, 0, true); return 0; },
+    XFreeDeviceList: () => {},
+    XOpenDevice: () => 0,
+    XCloseDevice: () => 0,
+    XSelectExtensionEvent: () => 0,
     XShmGetEventBase: () => 0,
     XShmCreateImage: () => 0,
     /*
@@ -579,6 +648,15 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
         for (const [k, o] of [['x', 24], ['y', 28], ['w', 32], ['h', 36]]) dv().setInt32(ev + o, state.win[k], true);
         return 0;
       }
+      if (e.type === 31) {                              // SelectionNotify: refused, property None
+        dv().setInt32(ev, 31, true);
+        dv().setUint32(ev + 16, e.requestor, true);
+        dv().setUint32(ev + 20, e.selection, true);
+        dv().setUint32(ev + 24, e.target, true);
+        dv().setUint32(ev + 28, 0, true);
+        dv().setUint32(ev + 32, 0, true);
+        return 0;
+      }
       if (e.type === 33) {                              // ClientMessage: WM_PROTOCOLS / WM_DELETE_WINDOW
         dv().setInt32(ev, 33, true);
         dv().setUint32(ev + 20, M.rt.XInternAtom(0, scratchString('WM_PROTOCOLS')), true);
@@ -589,6 +667,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       dv().setInt32(ev, e.down ? 2 : 3, true);          // KeyPress / KeyRelease
       dv().setInt32(ev + XKEY_KEYCODE, e.scan, true);
       keys.note(e.scan, e.ascii ?? 0, e.down);
+      if (e.down) state.keysDown.add(e.scan); else state.keysDown.delete(e.scan);
       return 0;
     },
     XKeycodeToKeysym: (_dpy, code) => keys.sym(code | 0) || keysymFor(code | 0),
@@ -625,6 +704,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     // XKB: the library is version 1.0 and the server has no such extension, which a client takes in its stride
     XkbLibraryVersion: (major, minor) => { if (major) M.mod.dv.setInt32(major, 1, true); if (minor) M.mod.dv.setInt32(minor, 0, true); return 1; },
     XkbQueryExtension: () => 0,
+    // Only asked once XkbQueryExtension said yes, which it never does here: not supported.
+    XkbSetDetectableAutoRepeat: (_d, _on, supported) => { if (supported) M.mod.dv.setInt32(supported, 0, true); return 0; },
     XkbGetState: (_dpy, _dev, st) => { if (st) for (let k = 0; k < 18; k++) M.u8[st + k] = 0; return 0; },
     XkbKeycodeToKeysym: (_dpy, code) => keys.sym(code & 255) || keysymFor(code & 255),
 

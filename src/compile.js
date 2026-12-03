@@ -282,9 +282,22 @@ export const BUILTINS = new Map(Object.entries({
   _XGetRequest: { ret: P, params: [P, U, U] }, _XReply: { ret: I, params: [P, P, I, I] }, _XRead: { ret: V, params: [P, P, I] },
   _XEatData: { ret: V, params: [P, U] }, _XSetLastRequestRead: { ret: U, params: [P, P] },
   XkbLibraryVersion: { ret: I, params: [P, P] }, XkbQueryExtension: { ret: I, params: [P, P, P, P, P, P] },
-  XkbGetState: { ret: I, params: [P, U, P] }, XkbKeycodeToKeysym: { ret: U, params: [P, U, I, I] },
+  XkbGetState: { ret: I, params: [P, U, P] }, XkbSetDetectableAutoRepeat: { ret: I, params: [P, I, P] }, XkbKeycodeToKeysym: { ret: U, params: [P, U, I, I] },
   XLookupString: { ret: I, params: [P, P, I, P, P] },
   XShmQueryExtension: { ret: I, params: [P] },
+  XSetClassHint: { ret: I, params: [P, U, P] }, XSetWMHints: { ret: I, params: [P, U, P] },
+  XConvertSelection: { ret: I, params: [P, U, U, U, U, U] }, XSetSelectionOwner: { ret: I, params: [P, U, U, U] },
+  XGetSelectionOwner: { ret: U, params: [P, U] },
+  XGetWindowProperty: { ret: I, params: [P, U, U, I, I, I, U, P, P, P, P, P] },
+  XDeleteProperty: { ret: I, params: [P, U, U] }, XSendEvent: { ret: I, params: [P, U, I, I, P] },
+  XFetchName: { ret: I, params: [P, U, P] }, XGetInputFocus: { ret: I, params: [P, P, P] },
+  XSetInputFocus: { ret: I, params: [P, U, I, U] }, XLowerWindow: { ret: I, params: [P, U] },
+  XQueryKeymap: { ret: I, params: [P, P] }, XCreateFontCursor: { ret: U, params: [P, U] },
+  XFreeCursor: { ret: I, params: [P, U] }, XPutPixel: { ret: I, params: [P, I, I, U] },
+  XKeysymToKeycode: { ret: U, params: [P, U] },
+  XGetExtensionVersion: { ret: P, params: [P, P] }, XListInputDevices: { ret: P, params: [P, P] },
+  XFreeDeviceList: { ret: V, params: [P] }, XOpenDevice: { ret: P, params: [P, U] },
+  XCloseDevice: { ret: I, params: [P, P] }, XSelectExtensionEvent: { ret: I, params: [P, U, P, I] },
   XShmGetEventBase: { ret: I, params: [P] },
   XShmCreateImage: { ret: P, params: [P, P, U, I, P, P, U, U] },
   XShmAttach: { ret: I, params: [P, P] },
@@ -407,6 +420,10 @@ export const BUILTINS = new Map(Object.entries({
   sigaction: { ret: I, params: [I, P, P] },
   sigemptyset: { ret: I, params: [P] }, sigfillset: { ret: I, params: [P] },
   sigaddset: { ret: I, params: [P, I] },
+  sigdelset: { ret: I, params: [P, I] }, sigismember: { ret: I, params: [P, I] },
+  sigprocmask: { ret: I, params: [I, P, P] },
+  swab: { ret: V, params: [P, P, I] },
+  times: { ret: T.LONG, params: [P] },
   getuid: { ret: I, params: [] }, geteuid: { ret: I, params: [] },
   getgid: { ret: I, params: [] }, getegid: { ret: I, params: [] },
   setuid: { ret: I, params: [I] }, seteuid: { ret: I, params: [I] },
@@ -1071,6 +1088,17 @@ function leave(M, status) {
   return status;
 }
 
+/** Every block-scope `extern` object declaration in a function body, appended to `out`. */
+function collectBlockExterns(node, out) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) collectBlockExterns(x, out); return; }
+  if (node.n === 'vardecl') {
+    if (node.storage === 'extern' && !node.init && node.type?.k !== 'func') out.push(node);
+    return;
+  }
+  for (const k in node) if (k !== 'type') collectBlockExterns(node[k], out);
+}
+
 /**
  * The composite type of an incomplete array definition: the first declaration of the same name in
  * the unit that gives a length, or the definition as it stands (a zero-length object, which is what
@@ -1429,6 +1457,13 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       const target = p.globals.get(d.alias) ?? seen.globals.get(d.alias);
       if (target) p.globals.set(d.name, { addr: target.addr, type: d.type });
     }
+    /*
+     * An `extern` declared INSIDE a function names the same object a file-scope one would, and it is
+     * just as often all the unit has: Blender 2.49b's gpu_draw.c writes `extern Material defmaterial;`
+     * in the body that reads it, and the object lives in material.c. Bound only to what the unit or
+     * the module already held, the name was undeclared whenever the definer was another unit.
+     */
+    for (const d of p.unit.decls) if (d.n === 'func' && d.body) collectBlockExterns(d.body, (p.externDecls ??= []));
     for (const d of p.externDecls ?? []) {
       if (d.type?.k === 'func' || p.globals.has(d.name)) continue;
       const shared = seen.globals.get(d.name);
