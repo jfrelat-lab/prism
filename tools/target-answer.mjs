@@ -53,6 +53,8 @@ export async function targetAnswer(ROOT, name, { subject = '', bundleFor = () =>
     lightOf: resolved.lightOf ?? null,
     bundle: bundleFor(resolved.lightOf ? `${resolved.name}-${resolved.lightOf.archives[0]}` : resolved.name),
     args: resolved.args ?? null,
+    // Built outside the target format (its reason), so served only as a bundle: the page never compiles it.
+    bundleOnly: resolved.bundleOnly ?? null,
     // A variant's frame-rate cap, when its renderer is not the one the descriptor was paced for.
     fps: resolved.fps ?? null,
     modules: Object.fromEntries(Object.entries(resolved.modules ?? {})

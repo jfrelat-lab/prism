@@ -59,7 +59,7 @@ const X_BUTTON_MASK = [0, 1 << 8, 1 << 9, 1 << 10];
  * host uses). A game on the shelf leaves it off and fills the screen.
  */
 export function installX11(M, { publish = null, keyboard = null, mouse = null, onFrame = null, keys = keyNames(),
-                                font = null, windowed = false, onTitle = null } = {}) {
+                                font = null, windowed = false, onTitle = null, screen = [640, 480] } = {}) {
   let peeked = null, errorHandler = 0;
   // Events a client put back (XPutBackEvent), the last one first: 96 bytes each, as given.
   const putBack = [];
@@ -84,6 +84,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
                   // The top-level window's geometry, and the WM protocols it asked for (WM_DELETE_WINDOW).
                   win: { x: 0, y: 0, w: 0, h: 0 }, protocols: [],
                   dgaMouse: false,
+                  // the events the client selected, on any of its windows (XSelectInput, XCreateWindow's event_mask)
+                  eventMask: 0,
                   // selection owners by atom, and the window XSetInputFocus named (PointerRoot until one is)
                   selections: new Map(), focus: 1,
                   keysDown: new Set() };    // keycodes pressed and not yet released, for XQueryKeymap         // XF86DGADirectMouse: motion is reported as deltas
@@ -193,7 +195,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       state.pointer.y = y | 0;
       return 0;
     },
-    XSelectInput: () => 0,
+    XSelectInput: (_d, _w, mask) => { state.eventMask |= mask; return 0; },
     XStoreName: (_d, _w, name) => { if (name) setTitle(M.mod.cstr(name)); return 0; },
 
     /*
@@ -212,10 +214,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return state.atoms.get(name);
     },
     XChangeProperty: () => 0,
-    /* One fixed display, and the same one the DisplayWidth macro reports: 640x480. */
+    /* One display, of the size the host installed (`screen`), by either spelling: the DisplayWidth macro is XDisplayWidth. */
     ScreenOfDisplay: () => 1,
-    WidthOfScreen: () => 640,
-    HeightOfScreen: () => 480,
+    WidthOfScreen: () => screen[0],
+    HeightOfScreen: () => screen[1],
+    XDisplayWidth: () => screen[0],
+    XDisplayHeight: () => screen[1],
     XSetWMProtocols: (_d, _w, atoms, n) => {
       state.protocols = Array.from({ length: n | 0 }, (_, i) => dv().getUint32(atoms + i * 4, true));
       return 1;
@@ -248,7 +252,17 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XSetWindowColormap: () => 0,
     XAutoRepeatOn: () => 0,
     XAutoRepeatOff: () => 0,
-    XMapWindow: (_d, w) => { draw.map(w); events.push({ type: 12 /* Expose */, count: 0 }); return 0; },
+    /*
+     * Mapped, the window is exposed and -- the window manager giving the new top-level the focus, as every
+     * desktop does -- focused: a FocusIn to a client that selected FocusChangeMask. Blender's GHOST takes
+     * it as the window's activation, and until then ignores the pointer (ghostwinlay.c: win->active).
+     */
+    XMapWindow: (_d, w) => {
+      draw.map(w);
+      events.push({ type: 12 /* Expose */, count: 0 });
+      if (state.eventMask & (1 << 21)) events.push({ type: 9 /* FocusIn */ });
+      return 0;
+    },
     /*
      * The one window's geometry, as XCreateWindow set it: depth 8 on the PseudoColor visual, mapped
      * (map_state IsViewable), the root being the window itself as XRootWindow says.
@@ -412,8 +426,11 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * pixels when something draws into it) and its place, for a page that frames it. XCreateWindow's
      * background is XSetWindowAttributes.background_pixel when CWBackPixel says it was set.
      */
-    XCreateWindow: (_d, _parent, x, y, w, h, _border, _depth, _class, _visual, mask, attrs) =>
-      makeWindow(x, y, w, h, attrs && (mask & (1 << 1)) ? dv().getUint32(attrs + 4, true) : 0),
+    XCreateWindow: (_d, _parent, x, y, w, h, _border, _depth, _class, _visual, mask, attrs) => {
+      // CWEventMask: XSetWindowAttributes.event_mask, at 40 on i386
+      if (attrs && (mask & (1 << 11))) state.eventMask |= dv().getInt32(attrs + 40, true);
+      return makeWindow(x, y, w, h, attrs && (mask & (1 << 1)) ? dv().getUint32(attrs + 4, true) : 0);
+    },
     // The convenience form: a window with a border and a background, the same one window here.
     XCreateSimpleWindow: (_d, _parent, x, y, w, h, _bw, _border, background) => makeWindow(x, y, w, h, background),
 
@@ -626,6 +643,10 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
         }
         dv().setInt32(ev + XEV_X, state.pointer.x, true);
         dv().setInt32(ev + XEV_Y, state.pointer.y, true);
+        // ...and on the root window, which is the same place here (XQueryPointer says so too): Blender's
+        // GHOST builds its cursor events from x_root and y_root alone.
+        dv().setInt32(ev + XEV_X_ROOT, state.pointer.x, true);
+        dv().setInt32(ev + XEV_Y_ROOT, state.pointer.y, true);
         dv().setInt32(ev + XEV_STATE, m.state, true);
         if (m.button) dv().setInt32(ev + XEV_BUTTON, m.button, true);
         return 0;
@@ -640,6 +661,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
         dv().setInt32(ev + XEXPOSE_COUNT, 0, true);
         dv().setInt32(ev + XEXPOSE_WIDTH, state.win.w, true);
         dv().setInt32(ev + XEXPOSE_HEIGHT, state.win.h, true);
+        return 0;
+      }
+      if (e.type === 9) {                               // FocusIn: mode NotifyNormal, detail NotifyNonlinear
+        dv().setInt32(ev, 9, true);
+        dv().setInt32(ev + 20, 0, true);
+        dv().setInt32(ev + 24, 3, true);
         return 0;
       }
       if (e.type === 22) {                              // ConfigureNotify, after a drag
@@ -778,6 +805,16 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     if (!mouse) return null;
     // A button change first: a click that arrived with a movement must not be delayed behind it.
     const changed = pendingButtonChange();
+    /*
+     * ...except where the page reports a POSITION and the pointer is not yet where the click is: a server
+     * sends the MotionNotify that brings the pointer there before the ButtonPress, and a client that takes
+     * the place of a click from its last motion (Blender) clicked where the pointer had been.
+     */
+    if (changed && pointerMoved()) {
+      const at = mouse.position();
+      state.pointer.x = at.x; state.pointer.y = at.y;
+      return { type: 6, button: 0, state: stateMask(state.buttons) };                 // MotionNotify
+    }
     if (changed) {
       const bit = changed & -changed;             // lowest differing bit, one event at a time
       const at = mouse.position?.();               // a click lands where the visible pointer is

@@ -227,6 +227,8 @@ export const BUILTINS = new Map(Object.entries({
   XFreeFont: { ret: I, params: [P, P] },
   ScreenOfDisplay: { ret: P, params: [P, I] },
   WidthOfScreen: { ret: I, params: [P] },
+  XDisplayWidth: { ret: I, params: [P, I] },
+  XDisplayHeight: { ret: I, params: [P, I] },
   HeightOfScreen: { ret: I, params: [P] },
   XSetWindowColormap: { ret: I, params: [P, U, U] },
   XAutoRepeatOn: { ret: I, params: [P] },
@@ -1166,7 +1168,10 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   const parsed = [];
   for (const u of units) {
     /*
-     * Per-unit defines, layered over the program's.
+     * Per-unit defines, layered over the program's -- and a per-unit `signedChar` and `longDouble`,
+     * as gcc's -funsigned-char is a per-file flag: Blender builds its own units with it, and links a
+     * libpython and a libpng built without. A char is a char in size either way, so the units still
+     * agree; a long double is the C++ side's alone (STLport's, as targets/dosbox.json has it).
      *
      * A makefile compiles some files differently -- Heretic's own compiles `i_ibm.c` with a
      * different option line from every other file -- so one `defines` for a whole program is not
@@ -1176,12 +1181,12 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     const pp = new Preprocessor({
       ppSizeof,
       lenientPaste,
-      defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, signedChar), ...longDoubleDefines(longDouble) }),
+      defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, u.signedChar ?? signedChar), ...longDoubleDefines(u.longDouble ?? longDouble) }),
         defines), u.defines ?? {}),
       resolve: resolver,
     });
     const tokens = unitTokens(pp, u.source, u.file, cxx);
-    const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar, enums, longDouble });
+    const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
     // The module is part of a static's identity: ET builds game/bg_sscript.c into cgame AND qagame,
     // and one tag per path let cgame's calls reach qagame's copy (and its syscall table).
     parsed.push({ ...u, unit, scope, tag: u.module ? `${u.module}_${tagOf(u.file)}` : tagOf(u.file) });
@@ -1517,7 +1522,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       safepoints,
       directCalls,
       model,              // this ctx carried neither, so every target's emitter typed for i386
-      signedChar,
+      signedChar: p.signedChar ?? signedChar,
       floatToInt,
       x87Precision,
       argOrder,

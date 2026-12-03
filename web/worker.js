@@ -32,6 +32,8 @@ import { installX11 } from '../src/env/x11.js';
 import { keyNames } from '../src/env/scancodes.js';
 import { installGL } from '../src/env/gl.js';
 import { installGlx } from '../src/env/glx.js';
+import { installGlu } from '../src/env/glu.js';
+import { installSDL12 } from '../src/env/sdl12.js';
 import { installThreads } from '../src/runtime/threads.js';
 import { installFxMesa } from '../src/env/fxmesa.js';
 import { installDsp } from '../src/env/dsp.js';
@@ -170,6 +172,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       title: program.title ?? t.title,
       // The resolved variant's host wins: the descriptor names a GAME, the variant a PLATFORM.
       host: t.host ?? program.host,
+      bundleOnly: t.bundleOnly ?? null,
       // ...and its frame-rate cap: quake2:gl draws at 115-120 fps unpaced where the descriptor's 30 was
       // set for the software renderer.
       fps: t.fps ?? program.fps,
@@ -291,6 +294,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   // except a program that brings its own sources (Live C's, with no tree), whose environment units
   // the export does ship under src/.
   const ownSources = !program.root && Object.keys(program.extraUnits ?? {}).length > 0;
+  // A target only a builder outside targets/ can link (its units need what a target cannot say yet) runs from its bundle or not at all.
+  if (program.bundleOnly && !bundle) throw new Error(`${program.target}: this build runs only from its bundle (dist/${program.target}.js), and there is no fresh one: ${program.bundleOnly}`);
   if (options.site && !bundle && !ownSources) throw new Error(`this site has no runnable build of ${program.target ?? program.title}`);
   /*
    * With a bundle, no C is fetched: neither the include trees nor the units outside the root, which
@@ -824,15 +829,27 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     if (envNames(program.env).includes('pthread')) installThreads(prog.M);
     if (envNames(program.env).includes('dl')) installDl(prog.M, { modules: program.sonames ?? {} });
     if (envNames(program.env).includes('dsp')) installDsp(prog.M, { publish: { ctrl, audio } });
+    // A GL client that POINTS (Blender) rather than captures the mouse: as the x11 host does for Abuse.
+    if (program.pointer === 'visible') mouse.want(1);
     installX11(prog.M, {
       keys: keyNames(options.keys),
       keyboard: { pending: () => keyboard.pending(), next: () => keyboard.nextEvent() },
       mouse,
+      // the display's size, which a client that sizes its window to the screen reads (Blender's GHOST)
+      ...(program.screen ? { screen: program.screen } : {}),
     });
     const backend = options.gl === 'soft' || typeof OffscreenCanvas === 'undefined' ? 'soft' : 'webgl';
     // the extensions the target names for its GL (Doom 3 asks for the ARB programs among them)
     const glOptions = Array.isArray(program.env) ? {} : (program.env?.gl ?? {});
     installGL(prog.M, { backend, onLost: glLost, extensions: glOptions.extensions ?? [] });
+    // GLU over that GL, for a program that names it (Blender: gluProject, gluPickMatrix, its quadrics)
+    if (envNames(program.env).includes('glu')) installGlu(prog.M);
+    /*
+     * SDL 1.2 beside X, for a program that takes only its sound from it: Blender opens SDL's audio to play
+     * a sequence (seqaudio.c, from Alt+A). Its device is a silent one here -- nothing is wired to the page's
+     * audio yet -- so playback runs and is not heard.
+     */
+    if (envNames(program.env).includes('sdl12')) installSDL12(prog.M);
     const publish = glPublisher('GLX', prog);
     installGlx(prog.M, {
       onSwap: (_n, gl) => {
@@ -840,12 +857,17 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
         reader.endFrame();
         pace();
       },
+      // the front buffer flushed (Blender's menus): shown, but not a frame of the program's to pace
+      onFlush: (gl) => publish(gl),
     });
     // The program's own assembly, as for the DOS host: Quake III's Sys_SnapVector is snapvector.nasm.
     if (asmSources.length) {
       const bound = installAsm(prog, { sources: asmSources, symbols: prog.globalAddrs ?? {}, machine: null });
       log(`assembly translated and bound: ${bound.map((b) => b.name).join(' ')}`);
     }
+    // The slots of library functions whose ADDRESS the program took, now that X11, GL and GLX exist:
+    // Blender's GLEW keeps glXGetProcAddressARB in a pointer (the Quakes reach theirs through dlsym).
+    bindLateBuiltins(prog);
   } else if (platform === 'quake') {
     installQuake(prog.M, {
       publish: { ctrl },

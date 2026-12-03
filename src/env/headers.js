@@ -1896,14 +1896,17 @@ int XPutPixel(XImage *img, int x, int y, unsigned long pixel);
 #define AllocAll 1
 #define DefaultScreen(d) XDefaultScreen(d)
 #define RootWindow(d,s) XRootWindow(d,s)
-#define DisplayWidth(d,s) 640
-#define DisplayHeight(d,s) 480
+int XDisplayWidth(Display *d, int screen);
+int XDisplayHeight(Display *d, int screen);
+#define DisplayWidth(d,s) XDisplayWidth(d,s)
+#define DisplayHeight(d,s) XDisplayHeight(d,s)
 
 /*
  * The SCREEN, asked for the same numbers by the other spelling: Quake's Linux driver writes
  * DisplayWidth(dpy, screen) and its SUN driver writes WidthOfScreen(ScreenOfDisplay(dpy, screen)).
- * Both must answer the same thing, so the macros above and these agree on 640x480 -- one fixed
- * display, chosen once, rather than two.
+ * Both answer the one display the environment was installed with (x11.js, option screen: 640x480 unless
+ * a host asks for another) -- read at run time, as Xlib's macros read the Display, because Blender
+ * sizes its window to the screen and a page can offer more than 640x480.
  */
 typedef struct _XScreen Screen;
 Screen *ScreenOfDisplay(Display *d, int screen);

@@ -72,6 +72,7 @@
         { "program": "imgui", "name": "Dear ImGui", "file": "example_sdl2_opengl2", "date": "Nov 26  2026" },
         { "program": "imgui", "variant": "gl3", "name": "Dear ImGui GL3", "file": "example_sdl2_opengl3", "date": "Nov 30  2026" },
         { "program": "gears", "file": "gears", "date": "Sep 30  2026" },
+        { "program": "blender", "file": "blender", "date": "Sep  1  2009" },
         { "program": "tuxracer", "file": "tuxracer", "date": "Jan  2  2001" },
         { "program": "chromium-bsu", "file": "chromium-bsu", "date": "Sep  6  2016" },
         { "program": "cube", "file": "cube_client", "date": "Aug 29  2005" },

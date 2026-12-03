@@ -9,7 +9,9 @@
 // There is NO external reference here: DGA 1 is gone from every X server one could run today. What
 // this holds is the contract as XF86DGA(3) states it and as the three games read it -- a
 // MotionNotify under XF86DGADirectMouse carries the motion in x/y and in x_root/y_root -- against a
-// scripted host mouse, with the same script in position mode on either side of it.
+// scripted host mouse, with the same script in position mode on either side of it. In position
+// mode x_root/y_root equal x/y: the one window is the root (XRootWindow), as on a server whose
+// top-level sits at the screen's origin.
 //
 //   node tools/gate-dga-mouse.mjs
 import { join, dirname } from 'node:path';
@@ -42,8 +44,8 @@ function run({ dga = true } = {}) {
 }
 
 const WANT = `DGA 1.0
-position motion x 105 y 77 root 0 0
-position motion x 107 y 84 root 0 0
+position motion x 105 y 77 root 105 77
+position motion x 107 y 84 root 107 84
 direct mouse: 1
 dga motion x -4 y 1 root -4 1
 dga press 1
@@ -51,7 +53,7 @@ dga motion x 6 y 6 root 6 6
 dga release 1
 dga motion x 1 y -2 root 1 -2
 off: 1
-position motion x 110 y 87 root 0 0
+position motion x 110 y 87 root 110 87
 `;
 
 let bad = 0;
