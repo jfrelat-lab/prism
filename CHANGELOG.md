@@ -11,7 +11,7 @@ Every change is in the [commit history](https://github.com/jfrelat-lab/prism/com
 - **CPython** 2.5.6 compiles and runs its own regression tests, threads included.
 - OpenGL: logic operations, pixel transfer scale and bias, and menus drawn straight to the screen.
 - Calls through function pointers are direct: a Blender render takes 20% less time (163 s to 131 s).
-- **Threads can run truly at once**, as an option (`?threads=auto`): the same render in 50 s on six cores.
+- **Threads can run truly at once**, as an option (`?threads=auto`), and a thread that ends hands its worker to the next one: the same render in 35 s on six cores, 97 s without the option.
 
 ## 2026-11-30
 

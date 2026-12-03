@@ -46,6 +46,15 @@ const ST = 0, KIND = 1, A = 2, B = 3, C = 4, LOADED = 5, CANCEL = 6, RESULT = 7,
 const FREE = 0, STARTING = 1, READY = 2, BLOCKED = 3, RUNNING = 4, DONE = 5, FAILED = 6;
 // What a blocked thread waits for
 const K_SLEEP_REL = 1, K_SLEEP = 2, K_MUTEX = 3, K_COND = 4, K_JOIN = 5, K_YIELD = 6;
+/*
+ * THE POOL. A worker whose thread has ended is not let go: it parks on a seat of its own, and the next
+ * pthread_create hands it the new thread rather than starting a worker -- which would instantiate the
+ * whole program again (1.5 s for Blender's 79 MB module, the home thread waiting). A seat: its state,
+ * then the thread it is given (tid, start routine, argument, stack).
+ */
+const POOL = 2304, SEAT_WORDS = 8,   // words 2304..2815: after the deadlines (bytes 8192..8703), before the mailbox
+      P_TID = 1, P_ENTRY = 2, P_ARG = 3, P_BASE = 4, P_TOP = 5;
+const SEAT_BUSY = 0, SEAT_IDLE = 1, SEAT_GIVEN = 2;
 // Byte offsets: deadlines (f64 per tid), the mailbox.
 const DEADLINES = 8192, MAILBOX = 16384, MB_NAME = MAILBOX + 16, MB_TAGS = MAILBOX + 512, MB_VALS = MAILBOX + 8192,
       MB_TEXT = MAILBOX + 40960, MB_END = MAILBOX + 65536, MAX_TOKENS = 2048;
@@ -136,11 +145,12 @@ function mailbox(sab) {
  */
 function libLock(S, tid, whileWaiting = null) {
   let depth = 0;
+  const me = typeof tid === 'function' ? tid : () => tid;   // a pooled worker's thread changes
   const lock = {
     acquire() {
       if (depth) { depth++; return; }
       for (;;) {
-        const h = Atomics.compareExchange(S, LIB, 0, tid);
+        const h = Atomics.compareExchange(S, LIB, 0, me());
         if (h === 0) { depth = 1; return; }
         if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
         whileWaiting?.();
@@ -149,7 +159,7 @@ function libLock(S, tid, whileWaiting = null) {
     },
     tryAcquire() {
       if (depth) { depth++; return true; }
-      if (Atomics.compareExchange(S, LIB, 0, tid) !== 0) return false;
+      if (Atomics.compareExchange(S, LIB, 0, me()) !== 0) return false;
       depth = 1; return true;
     },
     release() { if (--depth === 0) { Atomics.store(S, LIB, 0); Atomics.notify(S, LIB, 1); } },
@@ -387,7 +397,8 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
   const slot = (t) => SLOT + t * SLOT_WORDS;
   S[slot(HOME) + ST] = RUNNING;
   let live = 0, servicing = false, scheduling = false, rr = HOME;
-  const workers = new Map();
+  const workers = new Map();   // by seat (THE POOL)
+  let seats = 0;
   const stdSleep = { usleep: M.rt.usleep, sleep: M.rt.sleep, nanosleep: M.rt.nanosleep };
   // PARALLEL: the thread lock, serving forwarded calls while the home thread waits for it
   const L = parallel ? libLock(S, HOME, () => { if (!servicing && Atomics.load(S, REQ)) serve(); }) : null;
@@ -571,7 +582,6 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
     const stack = S[s + STACK];
     if (stack) M.rt.free(stack);
     S.fill(0, s, s + SLOT_WORDS);
-    workers.delete(t);
     live--;
   }
 
@@ -622,8 +632,22 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
     S[s + ST] = STARTING; S[s + STACK] = stack;
     S[s + DETACHED] = attr ? (dv.getInt32(attr, true) === 1 ? 1 : 0) : 0;
     live++;
-    workers.set(t, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0, parallel,
-                           stackBase: stack, stackTop: (stack + size - 16) & ~15 }));
+    const top = (stack + size - 16) & ~15;
+    let seat = -1;
+    for (let k = 0; k < seats; k++) if (Atomics.load(S, POOL + k * SEAT_WORDS) === SEAT_IDLE) { seat = k; break; }
+    if (seat >= 0) {
+      // a parked worker takes it: already loaded
+      const p = POOL + seat * SEAT_WORDS;
+      S[p + P_TID] = t; S[p + P_ENTRY] = fn | 0; S[p + P_ARG] = arg | 0; S[p + P_BASE] = stack; S[p + P_TOP] = top;
+      S[s + LOADED] = 1;
+      Atomics.store(S, p, SEAT_GIVEN);
+      Atomics.notify(S, p);
+    } else {
+      if (seats >= MAX_THREADS) { live--; M.rt.free(stack); S.fill(0, s, s + SLOT_WORDS); return EAGAIN; }
+      seat = seats++;
+      workers.set(seat, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0, parallel, seat,
+                                stackBase: stack, stackTop: top }));
+    }
     // Wait for it to be loaded, so that when it first runs is the program's doing, not the host's.
     const deadline = performance.now() + 60000;
     while (!Atomics.load(S, s + LOADED)) {
@@ -690,38 +714,41 @@ const LOCAL = new Set([
 /**
  * A thread's worker: instantiate the program over the shared image (attach, from compile.js), make
  * every library call but the LOCAL ones a forwarder, and run the thread's start routine when the home
- * thread first lets it.
+ * thread first lets it. Then it parks on its seat (THE POOL) and runs the next thread it is given, on
+ * the same instance: only the thread's own state changes -- its tid, its stack, its keys.
  */
 export function runThread(init, attach) {
-  const { sched, tid, entry, arg, stackBase, stackTop, parallel } = init;
+  const { sched, parallel, seat = -1 } = init;
   const S = new Int32Array(sched), mb = mailbox(sched);
-  const s = SLOT + tid * SLOT_WORDS;
-  const L = parallel ? libLock(S, tid) : null;
+  // the thread this worker runs now
+  const cur = { tid: init.tid, s: SLOT + init.tid * SLOT_WORDS, entry: init.entry, arg: init.arg,
+                stackBase: init.stackBase, stackTop: init.stackTop };
+  const L = parallel ? libLock(S, () => cur.tid) : null;
   const nudge = () => { Atomics.add(S, EVENT, 1); Atomics.notify(S, EVENT); };
   const giveBack = () => { if (!L) Atomics.store(S, RUN, HOME); nudge(); };
   const waitRun = () => {
     // parallel: run whenever the slot says RUNNING (pthread_create's start, a grant by the home thread)
     if (L) {
       for (;;) {
-        const st = Atomics.load(S, s + ST);
+        const st = Atomics.load(S, cur.s + ST);
         if (st === RUNNING) return;
         if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
-        Atomics.wait(S, s + ST, st, 1000);
+        Atomics.wait(S, cur.s + ST, st, 1000);
       }
     }
     for (;;) {
       const r = Atomics.load(S, RUN);
-      if (r === tid) return;
+      if (r === cur.tid) return;
       if (r < 0) throw new ThreadKilled();
       Atomics.wait(S, RUN, r, 1000);
     }
   };
-  let M;
+  let M, self = null;
   const rpc = (name, args) => {
     if (L) {
       // parallel: one forwarded call in the mailbox at a time
       for (;;) {
-        const h = Atomics.compareExchange(S, MBL, 0, tid);
+        const h = Atomics.compareExchange(S, MBL, 0, cur.tid);
         if (h === 0) break;
         if (Atomics.load(S, RUN) < 0) throw new ThreadKilled();
         Atomics.wait(S, MBL, h, 20);
@@ -745,6 +772,15 @@ export function runThread(init, attach) {
     if (r.kind === 2) throw new Trap(r.text);
     return r.value;
   };
+  /* The machine takes on the current thread: its stack, its tid, fresh thread-specific values. */
+  const become = () => {
+    self.tid = cur.tid;
+    M.thread.tid = cur.tid;
+    M.thread.keys.clear();
+    M.sp = cur.stackTop;
+    M.mod.stackLimit = cur.stackBase;
+    M.spBudget = 1e9;
+  };
   try {
     const prepare = (machine) => {
       M = machine;
@@ -759,8 +795,8 @@ export function runThread(init, attach) {
       });
       const rt = Object.create(forward);
       for (const name of LOCAL) if (typeof local[name] === 'function') rt[name] = local[name];
-      const self = L ? {
-        tid,
+      self = L ? {
+        tid: cur.tid,
         // the slot already says BLOCKED, under the thread lock: let it go while the home thread decides
         block: () => { nudge(); const d = L.releaseAll(); try { waitRun(); } finally { L.reacquire(d); } },
         yield: () => {},
@@ -768,9 +804,9 @@ export function runThread(init, attach) {
         reap: (t) => { S[SLOT + t * SLOT_WORDS + DETACHED] = 1; nudge(); },
         lock: L,
       } : {
-        tid,
+        tid: cur.tid,
         block: () => { giveBack(); waitRun(); },
-        yield: () => { S[s + KIND] = K_YIELD; S[s + ST] = BLOCKED; giveBack(); waitRun(); },
+        yield: () => { S[cur.s + KIND] = K_YIELD; S[cur.s + ST] = BLOCKED; giveBack(); waitRun(); },
         reap: (t) => rpc('__prism_thread_reap', [t]),
       };
       const calls = pthreadCalls(M, S, self);
@@ -797,44 +833,63 @@ export function runThread(init, attach) {
       M.icallMissing = (p, a, packed) => rpc('__prism_icall', [p, a, packed]);
       M.spBudget = 1e9;
       M.sp_ = () => { M.spBudget = 1e9; };
-      M.sp = stackTop;
-      M.mod.stackLimit = stackBase;
-      M.thread = { tid, keys };
+      M.thread = { tid: cur.tid, keys };
+      become();
     };
     attach(init, prepare);
   } catch (e) {
     mb.text(`could not instantiate the program: ${e?.stack ?? e}`);
-    Atomics.store(S, s + ST, FAILED);
-    Atomics.store(S, s + LOADED, 1);
-    Atomics.notify(S, s + LOADED);
+    Atomics.store(S, cur.s + ST, FAILED);
+    Atomics.store(S, cur.s + LOADED, 1);
+    Atomics.notify(S, cur.s + LOADED);
     return;
   }
-  Atomics.store(S, s + LOADED, 1);
-  Atomics.notify(S, s + LOADED);
-  let result = 0;
-  try {
-    waitRun();
-    if (!isFuncPtr(entry)) throw new Trap(`pthread_create: the start routine 0x${(entry >>> 0).toString(16)} is not a function`);
-    const f = M.funcs[funcIndex(entry)];
-    if (!f) throw new Trap('pthread_create: the start routine has no body');
-    try { result = f(arg) | 0; } catch (e) { if (e instanceof ThreadExit) result = e.value; else throw e; }
-    // thread-specific values with a destructor, as a thread's exit runs them
-    for (const [k, v] of M.thread.keys) {
-      const d = S[KEY_DTORS + k];
-      if (v && d) M.icall(d, [v]);
+  Atomics.store(S, cur.s + LOADED, 1);
+  Atomics.notify(S, cur.s + LOADED);
+  for (;;) {
+    const s = cur.s;
+    let result = 0;
+    try {
+      waitRun();
+      if (!isFuncPtr(cur.entry)) throw new Trap(`pthread_create: the start routine 0x${(cur.entry >>> 0).toString(16)} is not a function`);
+      const f = M.funcs[funcIndex(cur.entry)];
+      if (!f) throw new Trap('pthread_create: the start routine has no body');
+      try { result = f(cur.arg) | 0; } catch (e) { if (e instanceof ThreadExit) result = e.value; else throw e; }
+      // thread-specific values with a destructor, as a thread's exit runs them
+      for (const [k, v] of M.thread.keys) {
+        const d = S[KEY_DTORS + k];
+        if (v && d) M.icall(d, [v]);
+      }
+      // free for the next thread BEFORE this one is seen to end, so that a pthread_create right after
+      // a join finds it (what it is given is only read once parked, below)
+      if (seat >= 0) Atomics.store(S, POOL + seat * SEAT_WORDS, SEAT_IDLE);
+      S[s + RESULT] = result;
+      Atomics.store(S, s + ST, DONE);
+      giveBack();
+    } catch (e) {
+      if (e instanceof ThreadKilled) return;
+      if (e instanceof ExitCalled) {
+        S[EXIT_CODE] = e.code; S[EXIT_QUICK] = e.quick ? 1 : 0; S[EXIT] = 1;
+        S[s + ST] = DONE;
+      } else {
+        mb.text(e?.stack ?? String(e));
+        S[s + ST] = FAILED;
+      }
+      giveBack();
+      return;
     }
-    S[s + RESULT] = result;
-    Atomics.store(S, s + ST, DONE);
-    giveBack();
-  } catch (e) {
-    if (e instanceof ThreadKilled) return;
-    if (e instanceof ExitCalled) {
-      S[EXIT_CODE] = e.code; S[EXIT_QUICK] = e.quick ? 1 : 0; S[EXIT] = 1;
-      S[s + ST] = DONE;
-    } else {
-      mb.text(e?.stack ?? String(e));
-      S[s + ST] = FAILED;
+    // THE POOL: park until the home thread gives this seat another thread, or the program ends
+    if (seat < 0) return;
+    const p = POOL + seat * SEAT_WORDS;
+    for (;;) {
+      const st = Atomics.load(S, p);
+      if (st === SEAT_GIVEN) break;
+      if (Atomics.load(S, RUN) < 0) return;
+      Atomics.wait(S, p, st, 1000);
     }
-    giveBack();
+    cur.tid = S[p + P_TID]; cur.s = SLOT + cur.tid * SLOT_WORDS;
+    cur.entry = S[p + P_ENTRY]; cur.arg = S[p + P_ARG]; cur.stackBase = S[p + P_BASE]; cur.stackTop = S[p + P_TOP];
+    Atomics.store(S, p, SEAT_BUSY);
+    become();
   }
 }

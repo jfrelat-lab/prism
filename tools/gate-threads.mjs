@@ -20,7 +20,7 @@ const SELFTEST = process.argv.includes('--selftest');
 const PARALLEL = process.argv.includes('--parallel') ? 4 : 0;
 const FILTER = SELFTEST ? 'mutex-counter' : process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
 const cases = [];
-const C = (name, src, expect = null) => cases.push({ name, src, expect });
+const C = (name, src, expect = null, opts = {}) => cases.push({ name, src, expect, ...opts });
 
 C('create-join-result', `
 #include <stdio.h>
@@ -252,6 +252,37 @@ int main(void)
 }
 `);
 
+// THE POOL (threads.js): twenty threads, two at a time, run on two workers -- each one with its own
+// stack and its own thread-specific values, none left over from the thread the worker ran before.
+C('pool-reuse', `
+#include <stdio.h>
+#include <pthread.h>
+static pthread_key_t key;
+static void *work(void *p)
+{
+    long n = (long)p, i, sum = 0; volatile long deep[256];
+    if (pthread_getspecific(key) != NULL) return (void *)-1;
+    pthread_setspecific(key, p);
+    for (i = 0; i < 256; i++) deep[i] = n * i;
+    for (i = 0; i < 256; i++) sum += deep[i];
+    return (void *)(sum + (long)pthread_getspecific(key));
+}
+int main(void)
+{
+    pthread_t a, b; void *ra, *rb; long r, total = 0;
+    pthread_key_create(&key, NULL);
+    for (r = 0; r < 10; r++) {
+        pthread_create(&a, NULL, work, (void *)(2 * r + 1));
+        pthread_create(&b, NULL, work, (void *)(2 * r + 2));
+        pthread_join(a, &ra); pthread_join(b, &rb);
+        if ((long)ra < 0 || (long)rb < 0) printf("round %ld: a value left over\\n", r);
+        total += (long)ra + (long)rb;
+    }
+    printf("total %ld\\n", total);
+    return 0;
+}
+`, null, { maxWorkers: 2 });
+
 const ENVS = ['stdio', 'pthread'];
 let pass = 0, fail = 0;
 for (const k of cases) {
@@ -267,6 +298,9 @@ for (const k of cases) {
     try {
       const r = program.run([k.name]);
       got = { code: r.code, stdout: r.stdout };
+      // the pool's own check: how many workers the program's threads took
+      const n = env.pthread.workers.size;
+      if (k.maxWorkers && n > k.maxWorkers) got.error = `${n} workers started, at most ${k.maxWorkers} expected (the pool reused none)`;
     } finally { env.pthread.shutdown(); }
   } catch (e) { got = { code: -1, stdout: '', error: e?.stack ?? String(e) }; }
   const ok = !got.error && got.code === want.code && got.stdout === want.stdout;
