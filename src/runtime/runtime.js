@@ -1741,7 +1741,7 @@ function makeLibc(M) {
     asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh,
     // To nearest, ties to even: the default rounding mode, and the only one (PRISM has no fesetround).
     rint: (x) => roundTiesEven(x), nearbyint: (x) => roundTiesEven(x),
-    remainder: (x, y) => x - roundTiesEven(x / y) * y,
+    remainder,
     fma: (x, y, z) => x * y + z,
     floorf: (x) => Math.fround(Math.floor(x)), ceilf: (x) => Math.fround(Math.ceil(x)),
     // Ties to even; out of range or NaN is the x86 "integer indefinite" 0x80000000, as cvtss2si gives.
@@ -1749,8 +1749,7 @@ function makeLibc(M) {
     fabsf: (x) => Math.fround(Math.abs(x)),
     fmodf: (x, y) => Math.fround(x % y),
     modff: (x, ip) => { const i = Number.isFinite(x) ? Math.trunc(x) : x; M.mod.dv.setFloat32(ip, i, true); return Math.fround(Number.isFinite(x) ? x - i : (Number.isNaN(x) ? x : 0 * x)); },
-    ldexp: (x, e) => x * Math.pow(2, e | 0),
-    ldexpf: (x, e) => Math.fround(x * Math.pow(2, e | 0)),
+    ldexp: (x, e) => scalbn(x, e), ldexpf: (x, e) => Math.fround(scalbn(x, e)),
     frexp: (x, ep) => {
       if (x === 0 || !Number.isFinite(x)) { if (ep) M.storeInt(ep, 0); return x; }
       const e = Math.ceil(Math.log2(Math.abs(x)));
@@ -1762,8 +1761,89 @@ function makeLibc(M) {
       return m;
     },
     fmod: (a, b) => a % b,
+    __mathErrno: (r, a, b, under) => mathErrno(lib, r, a, b, under),
   };
+  // Every libm entry that can set errno, wrapped once here: this is what a call through a function
+  // pointer reaches (CPython's math module passes sqrt and the rest to one math_1), and the only
+  // path for the functions the emitter does not inline. Both paths reach the rule through
+  // lib.__mathErrno, the one seam (tools/gate-libm-errno.mjs takes it out as its control).
+  for (const name of MATH_ERRNO) {
+    const f = lib[name];
+    if (!f) continue;
+    const under = MATH_UNDERFLOWS.has(name) ? 1 : 0;
+    lib[name] = under
+      ? (a, b) => { const r = f(a, b); return r - r === 0 && r !== 0 ? r : lib.__mathErrno(r, a, b, 1); }
+      : (a, b) => { const r = f(a, b); return r - r === 0 ? r : lib.__mathErrno(r, a, b, 0); };
+  }
   return lib;
+}
+
+/*
+ * errno after a libm call, as glibc sets it. Measured, not read from a manual: a probe called each
+ * of these functions on 18 argument classes (zeros, +-1, subnormal, 710, -746, +-1e308, the
+ * infinities, NaN; every pair for the two-argument ones) in the i386 oracle, and this rule
+ * reproduces glibc's errno on all 2178 calls:
+ *  - a NaN out of non-NaN arguments is a domain error, EDOM (sqrt(-1), log(-1), sin(inf), fmod(x, 0));
+ *  - an infinity out of finite arguments is a pole or an overflow, ERANGE (log(0), exp(710));
+ *  - for the functions that can underflow, a ZERO out of a finite nonzero first argument is ERANGE
+ *    (exp(-746), pow(2, -1e308)). A subnormal result is not: glibc reports only the total loss.
+ * CPython's math module depends on it -- sqrt(-1) raises ValueError because errno is EDOM.
+ */
+const MATH_ERRNO = [
+  'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'exp2', 'expm1', 'log', 'log10',
+  'log2', 'log1p', 'pow', 'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh', 'hypot', 'fmod',
+  'remainder', 'ldexp',
+  'sqrtf', 'sinf', 'cosf', 'tanf', 'asinf', 'acosf', 'atanf', 'atan2f', 'expf', 'logf', 'log10f',
+  'log2f', 'powf', 'sinhf', 'coshf', 'tanhf', 'fmodf', 'ldexpf',
+];
+const MATH_UNDERFLOWS = new Set(['exp', 'exp2', 'pow', 'atan2', 'ldexp', 'expf', 'powf', 'atan2f', 'ldexpf']);
+function mathErrno(lib, r, a, b, under) {
+  const finite = (x) => x - x === 0;
+  if (r !== r) { if (a === a && b === b) lib.__setErrno(33); }
+  else if (!finite(r)) { if (finite(a) && (b === undefined || finite(b))) lib.__setErrno(34); }
+  else if (under && r === 0 && a !== 0 && finite(a) && (b === undefined || finite(b))) lib.__setErrno(34);
+  return r;
+}
+
+/*
+ * ldexp, as musl's scalbn: scaling in at most three steps of 2^+-1023, so neither an intermediate
+ * power of two (2^1100 is infinity, and 0 * infinity NaN) nor an intermediate product can overflow
+ * or underflow on the way. The last multiply is the only one that rounds.
+ */
+function scalbn(x, n) {
+  n |= 0;
+  let y = x;
+  if (n > 1023) {
+    y *= 2 ** 1023; n -= 1023;
+    if (n > 1023) { y *= 2 ** 1023; n -= 1023; if (n > 1023) n = 1023; }
+  } else if (n < -1022) {
+    // 2^-1022 * 2^53: not straight to 2^-1022, which would round twice in the subnormal range.
+    y *= 2 ** -969; n += 969;
+    if (n < -1022) { y *= 2 ** -969; n += 969; if (n < -1022) n = -1022; }
+  }
+  return y * 2 ** n;
+}
+
+/*
+ * remainder, as fdlibm's e_remainder.c: reduce with fmod by 2|y| (exact), then step down by |y| at
+ * most twice. x - rint(x / y) * y is wrong twice over: x / y overflows for a tiny y, and for an
+ * infinite y it is x - 0 * inf, NaN, where the answer is x.
+ */
+function remainder(x, y) {
+  if (y === 0 || !Number.isFinite(x) || Number.isNaN(y)) return NaN;
+  if (!Number.isFinite(y)) return x;
+  const sx = x < 0 || Object.is(x, -0);
+  let p = Math.abs(y);
+  if (p <= 2 ** 1023) x %= p + p;
+  x = Math.abs(x);
+  if (x === p) return sx ? -0 : 0;
+  if (p < 2 ** -1021) {
+    if (x + x > p) { x -= p; if (x + x >= p) x -= p; }
+  } else {
+    const half = 0.5 * p;
+    if (x > half) { x -= p; if (x >= half) x -= p; }
+  }
+  return sx ? -x : x;
 }
 
 /**

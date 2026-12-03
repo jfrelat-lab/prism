@@ -376,6 +376,28 @@ const MATH_DIRECT_F = {
   atan2f: 'atan2', expf: 'exp', logf: 'log', log10f: 'log10', log2f: 'log2', floorf: 'floor',
   ceilf: 'ceil', fabsf: 'abs', truncf: 'trunc', cbrtf: 'cbrt',
 };
+/*
+ * The direct calls that can set errno (runtime.js mathErrno has the rule) go through one small
+ * `const` helper each, defined once at the head of the emitted module: TurboFan inlines a constant
+ * closure where it cannot inline `M.rt.x`, so the common case stays the bare Math intrinsic plus one
+ * finiteness test, and only a NaN, an infinity or (for the functions that underflow) a zero takes
+ * the slow path. floor, ceil, fabs, trunc and cbrt never set errno and stay bare.
+ */
+const NO_ERRNO = new Set(['floor', 'ceil', 'abs', 'trunc', 'cbrt']);
+const UNDERFLOWS = new Set(['exp', 'atan2']);
+const mathHelper = (name, call, arity, under) => {
+  const ps = arity === 2 ? 'a,b' : 'a';
+  const ok = under ? 'r-r===0&&r!==0' : 'r-r===0';
+  return `const $m_${name}=(${ps})=>{const r=${call};return ${ok}?r:M.rt.__mathErrno(r,a,${arity === 2 ? 'b' : 'undefined'},${under ? 1 : 0});};`;
+};
+export const MATH_HEAD = [
+  ...Object.entries(MATH_DIRECT).filter(([, m]) => !NO_ERRNO.has(m))
+    .map(([c, m]) => mathHelper(c, `Math.${m}(${m === 'atan2' ? 'a,b' : 'a'})`, m === 'atan2' ? 2 : 1, UNDERFLOWS.has(m))),
+  ...Object.entries(MATH_DIRECT_F).filter(([, m]) => !NO_ERRNO.has(m))
+    .map(([c, m]) => mathHelper(c, `Math.fround(Math.${m}(${m === 'atan2' ? 'a,b' : 'a'}))`, m === 'atan2' ? 2 : 1, UNDERFLOWS.has(m))),
+  // JavaScript's % on numbers IS C's fmod (truncated, the dividend's sign, NaN and infinity alike).
+  mathHelper('fmod', 'a%b', 2, false), mathHelper('fmodf', 'Math.fround(a%b)', 2, false),
+].join('\n') + '\n';
 const fitInt = (ty, js, t) => (T.isInteger(t) && !is64(t) && t.size === 2 ? coerce(ty, js, t, t) : js);
 
 // ---------------------------------------------------------------- the function emitter
@@ -3082,14 +3104,15 @@ export class FunctionEmitter {
         const ret = (declared && declared.k === 'ptr' && rt.ret?.k === 'ptr') ? declared : rt.ret;
         // fsqrt is rounded by the precision control as fadd is (SDM 8.1.5.2); fsin and the rest are not.
         if (this.ty.x87pc && impl === 'sqrt') return { js: `M.pcSqrt(${args.join(',')})`, type: ret };
-        if (Object.hasOwn(MATH_DIRECT, impl)) return { js: `Math.${MATH_DIRECT[impl]}(${args.join(',')})`, type: ret };
-        if (Object.hasOwn(MATH_DIRECT_F, impl)) return { js: `Math.fround(Math.${MATH_DIRECT_F[impl]}(${args.join(',')}))`, type: ret };
-        // JavaScript's % on numbers IS C's fmod (truncated, the dividend's sign, NaN and infinity
-        // alike), which is all the runtime's fmod does.
-        if ((impl === 'fmod' || impl === 'fmodf') && args.length === 2) {
-          const r = `((${args[0]})%(${args[1]}))`;
-          return { js: impl === 'fmodf' ? `Math.fround(${r})` : r, type: ret };
+        if (Object.hasOwn(MATH_DIRECT, impl)) {
+          const m = MATH_DIRECT[impl];
+          return { js: NO_ERRNO.has(m) ? `Math.${m}(${args.join(',')})` : `$m_${impl}(${args.join(',')})`, type: ret };
         }
+        if (Object.hasOwn(MATH_DIRECT_F, impl)) {
+          const m = MATH_DIRECT_F[impl];
+          return { js: NO_ERRNO.has(m) ? `Math.fround(Math.${m}(${args.join(',')}))` : `$m_${impl}(${args.join(',')})`, type: ret };
+        }
+        if ((impl === 'fmod' || impl === 'fmodf') && args.length === 2) return { js: `$m_${impl}(${args.join(',')})`, type: ret };
         return { js: `M.rt.${impl}(${args.join(',')})`, type: ret };
       }
       if (f) {

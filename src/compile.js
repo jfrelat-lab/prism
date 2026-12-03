@@ -8,7 +8,7 @@ import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
-import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow } from './backend/emit.js';
+import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD } from './backend/emit.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
 import { HEADERS } from './env/headers.js';
 import { allegroBuiltins } from './env/allegro.js';
@@ -1032,7 +1032,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
 
   finalizeHeap(M);
 
-  const src = `"use strict";\nreturn function(M,F,D){\n${pieces.join('\n')}\n` +
+  const src = `"use strict";\nreturn function(M,F,D){\n${MATH_HEAD}${pieces.join('\n')}\n` +
     // The KEY is the C name; the value is the JavaScript identifier, which differs whenever the C
     // name is a JS reserved word (`in`, `new`, `class`…).
     `${moduleEpilogue(emitted)}};`;
@@ -1611,7 +1611,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     'const _w16=(a,v)=>{if(_iw(a)){M.win.w8(a,v&255);M.win.w8(a+1,(v>>>8)&255);}else D.setUint16(a,v&65535,1);};',
     'const _w32=(a,v)=>{if(_iw(a)){for(let k=0;k<4;k++)M.win.w8(a+k,(v>>>(8*k))&255);}else D.setInt32(a,v,1);};',
   ].join('\n') + '\n' : '';
-  const head = `"use strict";\nreturn function(M,F,D${paged ? ',xr,xw' : ''}){\n` + WIN;
+  const head = `"use strict";\nreturn function(M,F,D${paged ? ',xr,xw' : ''}){\n` + WIN + MATH_HEAD;
   const src = head + pieces.join('\n') + '\n' + moduleEpilogue(emitted) + '};';
   /*
    * Which stretch of `src` each unit's functions occupy: [file, start, end] runs, in order. Units are
