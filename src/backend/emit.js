@@ -915,7 +915,17 @@ export class FunctionEmitter {
      */
     const js = `_v_${this.#uniq(d.name)}`;
     this.locals.set(d.name, { kind: 'var', js, type: d.type });
-    const init = d.init ? this.#rvalCoerced(d.init.expr, d.type) : (is64(d.type) ? '0n' : '0');
+    /*
+     * A scalar's initialiser may be "optionally enclosed in braces" (C89 3.5.7), as the slot path
+     * (#initDynamic) already allowed: Blender writes `PyGILState_STATE gilstate = {0};`. `{}` is zero.
+     */
+    let e = d.init?.expr;
+    if (d.init?.items) {
+      const v = d.init.items[0]?.value;
+      if (d.init.items.length > 1 || v?.items) unsup('a scalar initialised by more than one braced value');
+      e = v?.expr;
+    }
+    const init = e ? this.#rvalCoerced(e, d.type) : (is64(d.type) ? '0n' : '0');
     this.out.push(`var ${js}=${init};`);
   }
 

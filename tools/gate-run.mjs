@@ -2408,6 +2408,24 @@ int main(void) {
 }
 `);
 
+// A scalar local whose initialiser is in braces (C89 3.5.7: "optionally enclosed in braces"). Blender's
+// Draw.c writes `PyGILState_STATE gilstate = {0};`; the slot path took it, a plain local crashed the emitter.
+C('scalar-initialiser-in-braces', `#include <stdio.h>
+typedef enum { OFF, ON } state;
+int main(void)
+{
+    state s = {ON};
+    int i = {41};
+    double d = {2.5};
+    char *p = {0};
+    long long q = {-3};
+    int *ip = {&i};
+    unsigned char c = {300};
+    printf("%d %d %g %d %lld %d %d\\n", (int)s, i + 1, d, p == 0, q, *ip, c);
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);
