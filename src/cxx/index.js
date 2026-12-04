@@ -125,7 +125,13 @@ export const cxxDefines = (cxx) => (cxxStd11(cxx) ? { __cplusplus: '201103L' } :
 
 export function cxxToC(tokens, { file = 'unit.cpp', builtins = null, compiler = 'gcc', std11 = false } = {}) {
   // PRISM's own headers are C headers: their declarations have C linkage, as if in extern "C".
-  const unit = parseCxx(tokens, { cLinkage: (t) => !!t?.loc?.file?.startsWith('<'), gcc3: compiler === 'gcc3' || compiler === 'gcc2', altTokens: compiler !== 'msvc', std11 });
+  /*
+   * `and`, `or`, `not`... are operators in standard C++, but not to every compiler a program was
+   * written for: Visual C++ never, g++ 2.7 only under -foperator-names, Watcom C++ 10 never. Abuse's
+   * gamma.c, built by both of the last two, names three variables `or`, `og`, `ob`.
+   */
+  const altTokens = !['msvc', 'gcc2', 'watcom'].includes(compiler);
+  const unit = parseCxx(tokens, { cLinkage: (t) => !!t?.loc?.file?.startsWith('<'), gcc3: compiler === 'gcc3' || compiler === 'gcc2', altTokens, std11 });
   const c = lowerCxx(unit, { tag: file, builtins, msvc: compiler === 'msvc', gcc2: compiler === 'gcc2' || compiler === 'watcom', std11 });
   // The unit's `#pragma aux` routines, for the C front end: they name the function as the source does,
   // and compile.js finds its C name (the mangled one) when no C function bears it.

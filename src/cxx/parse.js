@@ -758,7 +758,11 @@ class CxxParser {
         if (depth === 0 && stmt.length) {
           this.typeNameIn(stmt, scope, true);
           const k = stmt.findIndex((x) => x.k === ID && ['struct', 'class', 'union'].includes(x.v));
-          defined = k >= 0 && stmt[k + 1]?.k === ID ? stmt[k + 1].v : null;
+          // Only a brace that opens the CLASS's body: right after its name, or after a base list. The
+          // brace of `class linked_node *first() {...}` (Abuse's linked.hpp) opens a function body, and
+          // taking it for a definition made the next `int unlink(linked_node *p);` hide the class.
+          const opensClass = k >= 0 && stmt[k + 1]?.k === ID && (stmt.length === k + 2 || (stmt[k + 2]?.k === PUNCT && stmt[k + 2].v === ':'));
+          defined = opensClass ? stmt[k + 1].v : null;
         }
         depth++;
         continue;

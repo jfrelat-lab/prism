@@ -2551,6 +2551,22 @@ if (!FILTER) {
     ['...refused as g++ would', out(IMPLICIT, 'unit.cpp').startsWith('refused')],
     ['Watcom\'s __interrupt and __far stand inside a declarator\'s parentheses', out(FARPTR, 'unit.cpp', { compiler: 'watcom' }) === 'h'],
   );
+  // Abuse's gamma.c names variables `or`, `og`, `ob`: an identifier to g++ 2.7 (operator only under
+  // -foperator-names) and to Watcom C++ 10, an operator to g++ today.
+  const ORNAME = '#include <stdio.h>\nint main() { unsigned char or = 7, og = 1; printf("%d\\n", or + og); return 0; }\n';
+  // Abuse's linked.hpp: a member function returning `class linked_node *` WITH a body, then a member
+  // that names linked_node. Looking the class over ahead took that body's brace for a definition of
+  // linked_node, and the next member's mention for `struct ansi {...} ansi;`, hiding the type.
+  const ELAB = '#include <stdio.h>\nclass linked_node { public: int v; };\n'
+    + 'class linked_list { linked_node *fn; public: class linked_node *first() { return fn; } int unlink(linked_node *p); };\n'
+    + 'int linked_list::unlink(linked_node *p) { fn = p; return p->v; }\n'
+    + 'int main() { linked_list l; linked_node n; n.v = 9; printf("%d\\n", l.unlink(&n) + (l.first() == &n)); return 0; }\n';
+  option.push(
+    ['gcc2: `or` is an identifier, as to g++ 2.7', out(ORNAME, 'unit.cpp', GCC2) === '8'],
+    ['watcom: the same', out(ORNAME, 'unit.cpp', { compiler: 'watcom' }) === '8'],
+    ['...and an operator to g++, which refuses it as a name', out(ORNAME, 'unit.cpp').startsWith('refused')],
+    ['a member function returning `class X *` with a body leaves X a type', out(ELAB, 'unit.cpp') === '10'],
+  );
   // compileProgram, not compile(): the one-unit path resolves no #pragma aux at all, C or C++.
   const auxRun = (() => {
     try {
