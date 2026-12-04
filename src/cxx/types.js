@@ -155,8 +155,14 @@ export function cDecl(t, name = '') {
   }
 }
 /** A parameter as C passes it: an array decays, a function becomes a pointer to it. */
+/*
+ * An array's element as the array's cv sees it: a const typedef'd array (PLIB's `const sgVec3`) is
+ * an array of const elements ([dcl.array]), so it decays, and adjusts as a parameter, to a pointer
+ * to const.
+ */
+export const elemOf = (a) => (a.c ? cst(a.of) : a.of);
 export function paramType(p) {
-  if (p.k === 'array') return ptr(p.of);
+  if (p.k === 'array') return ptr(elemOf(p));
   if (p.k === 'func') return ptr(p);
   return p;
 }

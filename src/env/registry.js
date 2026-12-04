@@ -62,6 +62,7 @@ import { GLU_C } from './glu-c.js';
 import { installGlu, gluBuiltins } from './glu.js';
 import { installZlib, zlibBuiltins, ZLIB_H } from './zlib.js';
 import { GL_HEADERS, GLX_HEADERS } from './headers-gl.js';
+import { installOpenAL, openalBuiltins } from './openal-sdl12.js';
 import { installGlx, glxBuiltins } from './glx.js';
 import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
 import { installWgl, wglBuiltins } from './wgl.js';
@@ -177,6 +178,11 @@ export const ENV = {
    * program's own business -- Doom 3's Linux client links openal/stubs.cpp, its own empty al* functions.
    */
   openal: { install: () => ({}), headers: OPENAL_HEADERS },
+  /*
+   * ...and OpenAL 1.1 itself, its sources mixed on SDL 1.2's device (src/env/openal-sdl12.js):
+   * SuperTuxKart's sound.
+   */
+  'openal-sdl12': { needs: ['openal', 'sdl12'], install: (M) => installOpenAL(M), builtins: openalBuiltins(T) },
   pthread: { needs: ['stdio'], install: (M, _c, o) => installThreads(M, o), builtins: pthreadBuiltins(T) },
   /*
    * The VGA ROM font, for a platform layer that has to RASTERISE text rather than hand it to a
@@ -327,7 +333,8 @@ export function envVars(spec) {
  * map's multiWrite and vgaplanar's check: refuse, and say which two.
  */
 export function envHeaders(spec) {
-  const names = Array.isArray(spec) ? spec : Object.keys(spec ?? {});
+  // With what each needs, as buildEnv installs it: glx's <GL/glx.h> is the gl environment's.
+  const names = withNeeds(Array.isArray(spec) ? spec : Object.keys(spec ?? {}));
   const out = {}, from = new Map();
   for (const n of names) {
     for (const [file, text] of Object.entries(ENV[n]?.headers ?? {})) {

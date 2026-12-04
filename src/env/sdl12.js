@@ -123,7 +123,7 @@ for (let scan = 1; scan < SCAN_CHARS.length; scan++) {
 /** The SDLKey this shim reports for a scan code (set 1, `extended` the 0xE0 prefix): the table above, as SDL_PollEvent reads it. */
 export const sdl12KeySym = (scan, extended) => (extended ? SDLK.extended : SDLK.plain)[scan] ?? SDLK.plain[scan] ?? 0;
 
-import { mixerApi, mixerBuiltins, MIXER_STATE, pumpMixer } from './sdlmixer.js';
+import { mixerApi, mixerBuiltins, MIXER_STATE, pumpMixer, parseWav } from './sdlmixer.js';
 import { freeRunningClock } from './clock.js';
 import { pngToSurface } from './sdl2-image.js';
 import { format } from '../runtime/runtime.js';
@@ -635,6 +635,29 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     },
     SDL_SaveBMP_RW: (_s, rw, freedst) => { if (freedst && rw) readRW(rw); state.setError('SDL_SaveBMP: no files are written here'); return -1; },
     SDL_RWclose: (rw) => { readRW(rw); return 0; },
+    /*
+     * SDL_LoadWAV_RW as SDL_wave.c has it for PCM (the ADPCM decoders are not here, and parseWav
+     * names the encoding it refuses): the spec zeroed, then freq, format, channels and 4096 samples;
+     * the samples in a block of the program's heap, which SDL_FreeWAV gives back.
+     */
+    SDL_LoadWAV_RW: (rw, freesrc, spec, bufp, lenp) => {
+      const bytes = freesrc ? readRW(rw) : (rwFiles.get(rw) ?? null);
+      if (!bytes) { state.setError('Couldn\'t read the data source'); return 0; }
+      const wav = parseWav(bytes);
+      if (wav.error) { state.setError(wav.error); return 0; }
+      const d = dv();
+      M.u8.fill(0, spec, spec + A_BYTES);
+      d.setInt32(spec + A_FREQ, wav.rate, true);
+      d.setUint16(spec + A_FORMAT, wav.format, true);
+      d.setUint8(spec + A_CHANNELS, wav.channels);
+      d.setUint16(spec + A_SAMPLES, 4096, true);
+      const p = M.rt.malloc(Math.max(wav.data.length, 1));
+      M.u8.set(wav.data, p);
+      d.setUint32(bufp, p, true);
+      d.setUint32(lenp, wav.data.length, true);
+      return spec;
+    },
+    SDL_FreeWAV: (p) => { M.rt.free(p); },
     SDL_WM_GrabInput: (mode) => { if ((mode | 0) >= 0) state.grab = mode | 0; return state.grab ?? 0; },
 
     // ---- the periodic timer: fired by pump(), at the points where the program yields to SDL ----
@@ -740,6 +763,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * which share scan code 72 -- the game binds the arrows and the keypad to different players, so
      * losing that flag would silently merge two players' controls.
      */
+    /* SDL_PushEvent: onto the end of the one queue, as its bytes; 0 for success, as SDL 1.2 has it. */
+    SDL_PushEvent: (ev) => { queue.push({ type: M.u8[ev], raw: M.u8.slice(ev, ev + E_SIZE) }); return 0; },
     SDL_PollEvent: (ev) => {
       state.pump();
       gatherMouse();
@@ -747,6 +772,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (queue.length) {
         if (!ev) return 1;
         const m = queue.shift();
+        // An event the program pushed comes back as the bytes it pushed.
+        if (m.raw) { M.u8.set(m.raw, ev); return 1; }
         M.u8.fill(0, ev, ev + E_SIZE);
         d.setUint8(ev + E_TYPE, m.type);
         if (m.type === SDL_MOUSEMOTION) {
@@ -1077,7 +1104,7 @@ export function sdl12Builtins(T) {
     SDL_Delay: f(V, U),
     SDL_GetTicks: f(U),
     SDL_SetError: { ret: V, params: [P], variadic: true },
-    SDL_RWFromFile: f(P, P, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P), prism_IMG_LoadPNG: f(P, P, I),
+    SDL_RWFromFile: f(P, P, P), SDL_LoadWAV_RW: f(P, P, I, P, P, P), SDL_FreeWAV: f(V, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P), prism_IMG_LoadPNG: f(P, P, I),
 
     SDL_SetVideoMode: f(P, I, I, I, U),
     SDL_GetVideoSurface: f(P),
@@ -1118,7 +1145,7 @@ export function sdl12Builtins(T) {
     SDL_WM_SetIcon: f(V, P, P),
     SDL_WM_ToggleFullScreen: f(I, P),
 
-    SDL_PollEvent: f(I, P),
+    SDL_PollEvent: f(I, P), SDL_PushEvent: f(I, P),
     SDL_WaitEvent: f(I, P),
     SDL_EnableUNICODE: f(I, I),
     SDL_EnableKeyRepeat: f(I, I, I),

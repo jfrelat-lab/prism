@@ -131,6 +131,7 @@ int main(void)
 
     /* What Chocolate Doom 2.3.0 asked for: the format converter its sound effects go through, the
        cursor it hides, the focus it checks, SDL_net's packet, the mixer's post channel. */
+    SZ(SDL_UserEvent); OFF(SDL_UserEvent, code); OFF(SDL_UserEvent, data1); OFF(SDL_UserEvent, data2); OFF(SDL_Event, user.data2); SZ(SDL_Event);
     SZ(SDL_AudioCVT); OFF(SDL_AudioCVT, needed); OFF(SDL_AudioCVT, src_format); OFF(SDL_AudioCVT, dst_format);
     OFF(SDL_AudioCVT, rate_incr); OFF(SDL_AudioCVT, buf); OFF(SDL_AudioCVT, len); OFF(SDL_AudioCVT, len_cvt);
     OFF(SDL_AudioCVT, len_mult); OFF(SDL_AudioCVT, len_ratio); OFF(SDL_AudioCVT, filters); OFF(SDL_AudioCVT, filter_index);

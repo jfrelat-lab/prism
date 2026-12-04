@@ -220,6 +220,9 @@ typedef struct SDL_AudioSpec {
     void (*callback)(void *userdata, Uint8 *stream, int len);
     void *userdata;
 } SDL_AudioSpec;
+SDL_AudioSpec *SDL_LoadWAV_RW(SDL_RWops *src, int freesrc, SDL_AudioSpec *spec, Uint8 **audio_buf, Uint32 *audio_len);
+#define SDL_LoadWAV(file, spec, audio_buf, audio_len) SDL_LoadWAV_RW(SDL_RWFromFile(file, "rb"), 1, spec, audio_buf, audio_len)
+void SDL_FreeWAV(Uint8 *audio_buf);
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
 /* A conversion between two formats, as SDL 1.2 builds it: a list of filters that each change the
    buffer in place and call the next. The filter pointers are PRISM-side markers, not callable C. */
@@ -644,6 +647,13 @@ typedef struct SDL_QuitEvent {
     Uint8 type;
 } SDL_QuitEvent;
 
+typedef struct SDL_UserEvent {
+    Uint8 type;
+    int code;
+    void *data1;
+    void *data2;
+} SDL_UserEvent;
+
 typedef struct SDL_ResizeEvent {
     Uint8 type;
     int w;
@@ -664,9 +674,11 @@ typedef union SDL_Event {
     SDL_ResizeEvent resize;
     SDL_ExposeEvent expose;
     SDL_QuitEvent quit;
+    SDL_UserEvent user;
 } SDL_Event;
 
 int SDL_PollEvent(SDL_Event *event);
+int SDL_PushEvent(SDL_Event *event);
 #define SDL_EVENTMASK(X) (1 << (X))
 #define SDL_ACTIVEEVENTMASK SDL_EVENTMASK(SDL_ACTIVEEVENT)
 #define SDL_KEYDOWNMASK SDL_EVENTMASK(SDL_KEYDOWN)
@@ -799,6 +811,10 @@ export const SDL12_HEADERS = {
   'SDL_endian.h': SDL_ENDIAN_12,
   // Older programs include it by this name; in SDL 1.2 it only includes SDL_endian.h.
   'SDL_byteorder.h': '#include "SDL_endian.h"\n',
+  // SDL 1.2.15's SDL_types.h is a compatibility name: all it does is include SDL_stdinc.h.
+  'SDL_types.h': '#include "SDL_stdinc.h"\n',
+  'SDL/SDL_types.h': '#include "SDL_stdinc.h"\n',
+  'SDL/SDL_endian.h': '#include "SDL_endian.h"\n',
   'SDL_mutex.h': SDL_MUTEX_12,
   'SDL_thread.h': SDL_THREAD_12,
   // SDL 1.2 declares the CD-ROM in its own header, which SDL.h includes: here SDL.h holds it.

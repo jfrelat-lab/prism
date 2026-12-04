@@ -1151,6 +1151,30 @@ int endmntent(FILE *stream);
  * placeholder: it is what a program in setlocale(LC_ALL, "C") is entitled to read, and Lua reads
  * exactly one field of it (lconv->decimal_point, to know how to print a number).
  */
+/* GNU gettext's interface, which glibc carries itself (no -lintl on Linux). */
+const LIBINTL_H = `
+#ifndef _PRISM_LIBINTL_H
+#define _PRISM_LIBINTL_H
+/* glibc's libintl.h includes <locale.h>: programs get LC_MESSAGES from it. */
+#include <locale.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+char *gettext(const char *msgid);
+char *dgettext(const char *domainname, const char *msgid);
+char *dcgettext(const char *domainname, const char *msgid, int category);
+char *ngettext(const char *msgid1, const char *msgid2, unsigned long n);
+char *dngettext(const char *domainname, const char *msgid1, const char *msgid2, unsigned long n);
+char *dcngettext(const char *domainname, const char *msgid1, const char *msgid2, unsigned long n, int category);
+char *textdomain(const char *domainname);
+char *bindtextdomain(const char *domainname, const char *dirname);
+char *bind_textdomain_codeset(const char *domainname, const char *codeset);
+#ifdef __cplusplus
+}
+#endif
+#endif
+`;
+
 const LOCALE_H = `
 #ifndef _PRISM_LOCALE_H
 #define _PRISM_LOCALE_H
@@ -1160,6 +1184,7 @@ const LOCALE_H = `
 #define LC_MONETARY 4
 #define LC_NUMERIC  1
 #define LC_TIME     2
+#define LC_MESSAGES 5
 struct lconv {
     char *decimal_point, *thousands_sep, *grouping;
     char *int_curr_symbol, *currency_symbol, *mon_decimal_point, *mon_thousands_sep;
@@ -3495,6 +3520,7 @@ int fnmatch(const char *pattern, const char *string, int flags);
   'sys/ioctl.h': SYS_IOCTL,
   'sys/io.h': SYS_IO,
   'linux/kd.h': LINUX_KD,
+  'libintl.h': LIBINTL_H,
   /* POSIX's home for select and fd_set, which PRISM keeps in <sys/types.h> and <sys/time.h> as glibc reaches them */
   'sys/select.h': '#include <sys/types.h>\n#include <sys/time.h>\n',
   'netinet/tcp.h': '#ifndef _PRISM_NETINET_TCP_H\n#define _PRISM_NETINET_TCP_H\n#define TCP_NODELAY 1\n#define TCP_MAXSEG 2\n#endif\n',
@@ -3573,7 +3599,7 @@ char *if_indextoname(unsigned int index, char *name);
   // a limit reads as none (DOSBox's priority= setting calls setpriority).
   'sys/resource.h': "#ifndef _PRISM_SYS_RESOURCE_H\n#define _PRISM_SYS_RESOURCE_H\n#define PRIO_MIN (-20)\n#define PRIO_MAX 20\n#define PRIO_PROCESS 0\n#define PRIO_PGRP 1\n#define PRIO_USER 2\ntypedef unsigned long rlim_t;\n#define RLIM_INFINITY ((rlim_t)-1)\nstruct rlimit { rlim_t rlim_cur; rlim_t rlim_max; };\n#define RLIMIT_CPU 0\n#define RLIMIT_FSIZE 1\n#define RLIMIT_DATA 2\n#define RLIMIT_STACK 3\n#define RLIMIT_CORE 4\n#define RLIMIT_NOFILE 7\n#define RLIMIT_AS 9\nint getpriority(int which, unsigned int who);\nint setpriority(int which, unsigned int who, int prio);\nint getrlimit(int resource, struct rlimit *rlim);\nint setrlimit(int resource, const struct rlimit *rlim);\n#include <sys/time.h>\n/* glibc i386's layout, 72 bytes */\nstruct rusage { struct timeval ru_utime, ru_stime; long ru_maxrss, ru_ixrss, ru_idrss, ru_isrss, ru_minflt, ru_majflt, ru_nswap, ru_inblock, ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals, ru_nvcsw, ru_nivcsw; };\n#define RUSAGE_SELF 0\n#define RUSAGE_CHILDREN (-1)\nint getrusage(int who, struct rusage *usage);\n#endif\n",
   'linux/cdrom.h': "#ifndef _PRISM_LINUX_CDROM_H\n#define _PRISM_LINUX_CDROM_H\n#define CD_FRAMESIZE 2048\n#define CD_FRAMESIZE_RAW 2352\n#define CDROM_GET_MCN 0x5311\n#define CDROMREADRAW 0x5314\nstruct cdrom_mcn { unsigned char medium_catalog_number[14]; };\nstruct cdrom_read { int cdread_lba; char *cdread_bufaddr; int cdread_buflen; };\n#endif\n",
-  'linux/joystick.h': "#ifndef _PRISM_LINUX_JOYSTICK_H\n#define _PRISM_LINUX_JOYSTICK_H\n/* The kernel's joystick ABI (8-byte event). No /dev/js* exists here, so a program finds no joystick. */\nstruct js_event { unsigned int time; short value; unsigned char type; unsigned char number; };\n#define JS_EVENT_BUTTON 0x01\n#define JS_EVENT_AXIS 0x02\n#define JS_EVENT_INIT 0x80\n#define JSIOCGVERSION 0x80046a01\n#define JSIOCGAXES 0x80016a11\n#define JSIOCGBUTTONS 0x80016a12\n#define JSIOCGNAME(len) (0x80006a13 | ((len) << 16))\n#endif\n",
+  'linux/joystick.h': "#ifndef _PRISM_LINUX_JOYSTICK_H\n#define _PRISM_LINUX_JOYSTICK_H\n/* The kernel's joystick ABI (8-byte event). No /dev/js* exists here, so a program finds no joystick. */\nstruct js_event { unsigned int time; short value; unsigned char type; unsigned char number; };\n#define JS_EVENT_BUTTON 0x01\n#define JS_EVENT_AXIS 0x02\n#define JS_VERSION 0x020100\n#define JS_EVENT_INIT 0x80\n#define JSIOCGVERSION 0x80046a01\n#define JSIOCGAXES 0x80016a11\n#define JSIOCGBUTTONS 0x80016a12\n#define JSIOCGNAME(len) (0x80006a13 | ((len) << 16))\nstruct js_corr { int coef[8]; short prec; unsigned short type; };\n#define JS_CORR_NONE 0x00\n#define JS_CORR_BROKEN 0x01\n#define JSIOCSCORR 0x40246a21\n#define JSIOCGCORR 0x80246a22\n#endif\n",
   'dirent.h': DIRENT,
   'endian.h': "#ifndef _PRISM_ENDIAN_H\n#define _PRISM_ENDIAN_H\n#define __LITTLE_ENDIAN 1234\n#define __BIG_ENDIAN 4321\n#define __PDP_ENDIAN 3412\n#define __BYTE_ORDER __LITTLE_ENDIAN\n#define __FLOAT_WORD_ORDER __BYTE_ORDER\n#define LITTLE_ENDIAN __LITTLE_ENDIAN\n#define BIG_ENDIAN __BIG_ENDIAN\n#define PDP_ENDIAN __PDP_ENDIAN\n#define BYTE_ORDER __BYTE_ORDER\n#endif\n",
   'sys/param.h': "#ifndef _PRISM_SYS_PARAM_H\n#define _PRISM_SYS_PARAM_H\n#include <limits.h>\n#ifndef MAXPATHLEN\n#define MAXPATHLEN 4096\n#endif\n#define MAXHOSTNAMELEN 64\n#ifndef MIN\n#define MIN(a,b) (((a)<(b))?(a):(b))\n#define MAX(a,b) (((a)>(b))?(a):(b))\n#endif\n#endif\n",

@@ -18,7 +18,7 @@
 
 import { writeIndexedPng, writeRgbPng } from './png.mjs';
 import { readdirSync, existsSync, readFileSync, writeFileSync, statSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
 import { virtualClock, sleepingClock } from '../src/env/clock.js';
@@ -496,12 +496,29 @@ if (program.M.vga) {
  * The target already says which library it was built against, and one env of the two is all a build
  * can name; that is the answer, and it needs no guessing.
  */
+/*
+ * An OPENGL program never flips: its frame ends at the buffer swap (SDL 1.2's SDL_GL_SwapBuffers, SDL 2's
+ * SDL_GL_SwapWindow), and --png writes the GL framebuffer at the last one.
+ */
+const glSwap = (gl) => {
+  frames++;
+  tapKeys();
+  if (!frameCap || frames < frameCap) return;
+  if (pngPath) {
+    const W = gl.state.width, H = gl.state.height, px = gl.readPixels(), bgrx = new Uint8Array(W * H * 4);
+    for (let i = 0; i < W * H; i++) { bgrx[4 * i] = px[4 * i + 2]; bgrx[4 * i + 1] = px[4 * i + 1]; bgrx[4 * i + 2] = px[4 * i]; }
+    writeRgbPng(pngPath, { bytes: bgrx, width: W, height: H });
+    console.log(`  frame ${frames} -> ${pngPath}`);
+  }
+  throw new Error('__frames_done');
+};
 if (target.host === 'sdl') {
   program.M.sdl.state.onPresent = () => {
     frames++;
     tapKeys();
     if (frameCap && frames >= frameCap) throw new Error('__frames_done');
   };
+  program.M.sdl.state.onSwap = glSwap;
   /*
    * And the key door for this host. The shim reads one event per SDL_PollEvent and wants a scan
    * code plus the 0xE0 flag -- the arrows and the keypad share code 72, and this game gives them to
@@ -534,20 +551,7 @@ if (target.host === 'sdl') {
    * onSwap). Counting only SDL_RenderPresent left --frames unreachable for Dear ImGui's example, which then ran on
    * for ever. --png writes the GL framebuffer at the last frame.
    */
-  if (env.sdl2gl) {
-    env.sdl2gl.onSwap = (gl) => {
-      frames++;
-      tapKeys();
-      if (!frameCap || frames < frameCap) return;
-      if (pngPath) {
-        const W = gl.state.width, H = gl.state.height, px = gl.readPixels(), bgrx = new Uint8Array(W * H * 4);
-        for (let i = 0; i < W * H; i++) { bgrx[4 * i] = px[4 * i + 2]; bgrx[4 * i + 1] = px[4 * i + 1]; bgrx[4 * i + 2] = px[4 * i]; }
-        writeRgbPng(pngPath, { bytes: bgrx, width: W, height: H });
-        console.log(`  frame ${frames} -> ${pngPath}`);
-      }
-      throw new Error('__frames_done');
-    };
-  }
+  if (env.sdl2gl) env.sdl2gl.onSwap = glSwap;
 }
 if ((frameCap || pngPath) && dibBase && program.F.BitBlt) {
   const inner = program.F.BitBlt;
@@ -735,6 +739,11 @@ if (scripted && program.M.watcomHost) {
     return b;
   };
 }
+/*
+ * --hook=<module>: a diagnostic of one's own, its default export called with the program before it
+ * runs -- to wrap functions or watch memory without a copy of everything above.
+ */
+if (opt('hook')) (await import(resolvePath(opt('hook')))).default(program, { target, args });
 const runT0 = performance.now();
 try {
   const { code } = program.run([target.name, ...args]);
@@ -874,9 +883,10 @@ if (mgl) {
    * for an 8-bit surface and wrote every pixel of it. The palette is the shim's own copy, kept in
    * the 0..255 form SDL_SetColors hands over rather than the DAC's six bits.
    */
-  const { width: w, height: h, pixels, palette, depth = 8 } = program.M.sdl.state;
-  console.log(`\nframes ${frames} · display ${w}x${h} · SDL 1.2, ${depth}-bit` + fpsNote());
-  if (pngPath && w > 0 && h > 0 && depth !== 8) {
+  const { width: w, height: h, pixels, palette, depth = 8, opengl } = program.M.sdl.state;
+  console.log(`\nframes ${frames} · display ${w}x${h} · SDL 1.2, ${opengl ? 'OpenGL' : `${depth}-bit`}` + fpsNote());
+  // An OpenGL display has no surface pixels: its picture is the framebuffer glSwap wrote.
+  if (opengl) { /* written at the last swap */ } else if (pngPath && w > 0 && h > 0 && depth !== 8) {
     /*
      * A direct-colour display, in the masks the shim gives a depth the program names none for
      * (src/env/sdl12.js DEFAULT_MASKS): 5-6-5 at 16 bits, 5-5-5 at 15, R,G,B,A bytes at 32. ScummVM

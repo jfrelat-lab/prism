@@ -660,11 +660,11 @@ class CxxParser {
       name = q.parts[q.parts.length - 1].name;
     }
     if (!owner && this.isIdent()) name = this.ident();
-    // A class named as a function already is (`struct stat` after `stat()`) is reached by its tag only.
+    // A class named as a function or a variable already is (`struct stat` after `stat()`) is reached by its tag only.
     // `struct X x;` naming a class already known declares nothing: only a definition, a first mention, or
     // `class X;` alone, which declares X here even past an outer X (Queen's `class Graphics;`).
     const defines = this.isP('{') || this.isP(':') || (this.isP('<') && this.isTemplate(name));
-    if (name && !owner && !this.isTemplate(name) && this.scope.names.get(name) !== 'func' && (defines || this.isP(';') || !this.scope.find(name))) {
+    if (name && !owner && !this.isTemplate(name) && this.scope.names.get(name) !== 'func' && this.scope.names.get(name) !== 'var' && (defines || this.isP(';') || !this.scope.find(name))) {
       // A first mention anywhere else -- `class GenMaterial *Material;` as a member, which .kkrieger's
       // geneffect.hpp relies on for genoverlay.hpp -- declares the class in the nearest enclosing
       // namespace or block, not in the class it is mentioned in ([basic.scope.pdecl]).
@@ -865,7 +865,9 @@ class CxxParser {
         // ...and over the class its own declaration defines: DOSBox's device_CON has `struct ansi { ... } ansi;`.
         const ownName = specs.type?.k === 'class' ? specs.type.name : specs.type?.k === 'named' && specs.type.qname.parts.length === 1 ? specs.type.qname.parts[0].name : null;
         const ownClass = ownName === d.name.parts[0].name;
-        if (member ? (ownClass || !this.scope.names.has(d.name.parts[0].name)) : (k === 'type' || k === 'template')) this.scope.set(d.name.parts[0].name, 'var');
+        // A variable first named here is recorded as one: a class of its name defined after it (<time.h>'s
+        // `long timezone`, then <sys/time.h>'s `struct timezone`) is reached by its tag only.
+        if (member ? (ownClass || !this.scope.names.has(d.name.parts[0].name)) : (k === 'type' || k === 'template' || !k)) this.scope.set(d.name.parts[0].name, 'var');
       }
       if (specs.storage === 'typedef' && d.name) {
         const tname = d.name.parts[d.name.parts.length - 1].name;

@@ -2982,6 +2982,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   });
   // OpenGL 1.5's names for ARB_vertex_buffer_object's entry points, as a 1.5 driver exports both
   for (const n of ['GenBuffers', 'BindBuffer', 'BufferData', 'BufferSubData', 'DeleteBuffers', 'IsBuffer']) api[`gl${n}`] ??= api[`gl${n}ARB`];
+  /*
+   * libGL's own: the context current on this thread, whichever window system made it (glXMakeCurrent,
+   * or SDL_SetVideoMode with SDL_OPENGL) -- both size the framebuffer through resize(). PLIB's ssg asks
+   * before it touches GL (glIsValidContext).
+   */
+  api.glXGetCurrentContext = () => (s.win ? 1 : 0);
   Object.assign(M.rt, api);
 
   const gl = {
@@ -4028,6 +4034,6 @@ export function glBuiltins(T) {
     glRenderMode: f(I, U), glSelectBuffer: f(V, I, P), glFeedbackBuffer: f(V, I, U, P),
     glInitNames: f(V), glLoadName: f(V, U), glPushName: f(V, U), glPopName: f(V), glPassThrough: f(V, F),
     glGenLists: f(U, I), glNewList: f(V, U, U), glEndList: f(V), glCallList: f(V, U), glDeleteLists: f(V, U, I), glIsList: f(T.UCHAR, U),
-    glGetString: f(P, U), glFinish: f(V), glFlush: f(V),
+    glGetString: f(P, U), glFinish: f(V), glFlush: f(V), glXGetCurrentContext: f(P),
   };
 }

@@ -96,6 +96,12 @@ export function installStdio(M, {
 } = {}) {
   const u8 = () => M.u8;
   const enc = new TextEncoder();
+  // gettext's domain state. Its answers are interned once per distinct string: the static area is small.
+  const intlStrings = new Map();
+  const intl = {
+    domain: 'messages', dirs: new Map(), codesets: new Map(),
+    str: (t) => { let p = intlStrings.get(t); if (p === undefined) intlStrings.set(t, p = M.mod.intern([...enc.encode(t), 0])); return p; },
+  };
   /*
    * THE CURRENT DIRECTORY, as a key prefix of the store ('' is its root). chdir was a no-op and getcwd
    * said "/", so a relative name was looked up from the root -- and found by the "ends with" match
@@ -1483,6 +1489,27 @@ export function installStdio(M, {
     // the one process, pid 1 (see <unistd.h>): parent 0, its own group and session, root in group 0
     getppid: () => 0, getpgrp: () => 1, getpgid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
     getsid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
+    /*
+     * GNU gettext as glibc answers it in the only locale here, "C": every message is its own msgid
+     * (glibc never opens a catalogue for C), and the domain calls keep and return what they were given.
+     */
+    gettext: (id) => id, dgettext: (_d, id) => id, dcgettext: (_d, id) => id,
+    ngettext: (one, many, n) => ((n >>> 0) === 1 ? one : many), dngettext: (_d, one, many, n) => ((n >>> 0) === 1 ? one : many),
+    dcngettext: (_d, one, many, n) => ((n >>> 0) === 1 ? one : many),
+    textdomain: (dom) => {
+      if (dom && M.u8[dom]) intl.domain = M.cstr(dom);
+      return intl.str(intl.domain);
+    },
+    bindtextdomain: (dom, dir) => {
+      const d = M.cstr(dom);
+      if (dir) intl.dirs.set(d, M.cstr(dir));
+      return intl.str(intl.dirs.get(d) ?? '/usr/share/locale');
+    },
+    bind_textdomain_codeset: (dom, cs) => {
+      const d = M.cstr(dom);
+      if (cs) intl.codesets.set(d, M.cstr(cs));
+      return intl.codesets.has(d) ? intl.str(intl.codesets.get(d)) : 0;
+    },
     // Port I/O (sys/io.h): granted to root, and no card answers on the bus.
     ioperm: () => 0, iopl: () => 0,
     inb: () => 0xff, inw: () => 0xffff, inl: () => 0xffffffff,

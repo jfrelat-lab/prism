@@ -55,6 +55,186 @@ int main() {
 }
 `);
 
+// A friend defined in its class names the class's nested types and statics unqualified: its names
+// are looked up from in the class, though it is a function of the namespace (SuperTuxKart's
+// RaceManager compares its nested KartStatus with one).
+C('friend-names-nested-type', `
+#include <stdio.h>
+class Race {
+public:
+    struct Status { int score; Status(int s) : score(s) {} };
+    enum { BONUS = 7 };
+    friend bool operator<(const Status &a, const Status &b) { return a.score + BONUS < b.score; }
+    friend int bonus(const Status &s, int k = BONUS) { return s.score * k; }
+};
+int main() {
+    Race::Status a(3), b(9), c(12);
+    printf("%d %d %d %d\\n", a < b, b < c, bonus(a), bonus(b, 2));
+    return 0;
+}
+`);
+
+// A parameter declared `const V3` (a typedef'd array) is a pointer to const float: a const float *
+// argument is accepted, and the overload on it is chosen by that constness.
+C('const-typedef-array-param', `
+#include <stdio.h>
+typedef float V3[3];
+inline void copy3(V3 dst, const V3 src) { dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; }
+static int which(float *) { return 1; }
+static int which(const float *) { return 2; }
+struct S { float c[3]; const float *center() const { return c; } };
+int main() {
+    S s = { { 1, 2, 3 } };
+    V3 v; copy3(v, s.center());
+    const V3 k = { 4, 5, 6 };
+    printf("%g %g %g %d %d\\n", v[0], v[1], v[2], which(v), which(k));
+    return 0;
+}
+`);
+
+// An assignment is an lvalue: a reference binds to an element assigned (`push_back(a[i] = new T)`),
+// to a scalar assigned, and a compound assignment applies to it.
+C('assignment-is-an-lvalue', `
+#include <stdio.h>
+struct S { int v; S(int x) : v(x) {} };
+static int seen(S *const &p) { return p->v; }
+static int bump(int &r) { return ++r; }
+int main() {
+    S *arr[2];
+    int a = seen(arr[0] = new S(4));
+    int x = 0, y;
+    int b = bump(y = x + 7);
+    (x = 3) += 2;
+    printf("%d %d %d %d %d\\n", a, arr[0]->v, b, y, x);
+    return 0;
+}
+`);
+
+// `(T)x` and static_cast<T>(x) to a class from a non-class value are T(x): one temporary, built by
+// the constructor and destroyed once (STLport's string freed its buffer twice through a bitwise copy).
+C('cast-to-class-builds-one-temporary', `
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+static int made, gone;
+struct Str {
+    char *p;
+    Str(const char *s) : p(strdup(s)) { made++; }
+    Str(const Str &o) : p(strdup(o.p)) { made++; }
+    ~Str() { gone++; p[0] = '#'; free(p); }
+    Str &operator=(const Str &o) { char *q = strdup(o.p); free(p); p = q; return *this; }
+};
+static Str cat(const Str &a, const Str &b) {
+    char buf[64]; strcpy(buf, a.p); strcat(buf, b.p); return Str(buf);
+}
+static int len(const Str &s) { return (int)strlen(s.p); }
+int main() {
+    const char *n = "zip";
+    Str s("");
+    s = cat(s, (Str)n);
+    int a = len((Str)n) + len(static_cast<Str>("bowl"));
+    printf("%s %d made=%d gone=%d\\n", s.p, a, made, gone);
+    return 0;
+}
+`);
+
+// A variable and a class of one name (<time.h>'s `long timezone` and `struct timezone`): the
+// elaborated name finds the class however it is redeclared, so the two prototypes are one function.
+C('tag-beside-variable', `
+#include <stdio.h>
+extern long zone;
+long zone = 5;
+struct zone;
+int when(struct zone *z);
+struct zone { int minutes; };
+int when(struct zone *z);
+int when(struct zone *z) { return z ? z->minutes : -1; }
+int main() { struct zone z = { 60 }; printf("%d %d %ld\\n", when(&z), when(0), zone); return 0; }
+`);
+
+// `new V3` of a typedef'd array is new float[3]: a pointer to the element, one per slot, and a class
+// element's constructor runs for each.
+C('new-typedef-array', `
+#include <stdio.h>
+typedef float V3[3];
+struct P { int v; P() : v(9) {} };
+typedef P P2[2];
+int main() {
+    float *f = new V3;
+    f[0] = 1; f[1] = 2; f[2] = 3;
+    P *p = new P2;
+    printf("%g %d %d %d\\n", f[0] + f[1] + f[2], p[0].v, p[1].v, (int)sizeof(V3));
+    delete[] f; delete[] p;
+    return 0;
+}
+`);
+
+// `new (where) T[n]` builds n objects at that address with the default constructor, and no count
+// in front: the first object is at `where` itself.
+C('placement-new-array', `
+#include <stdio.h>
+#include <stdlib.h>
+#include <new>
+struct H { int a, b; H() : a(7), b(-1) {} };
+int main() {
+    void *mem = malloc(sizeof(H) * 4);
+    H *h = new (mem) H[4];
+    for (int i = 0; i < 4; i++) h[i].b = i;
+    printf("%d %d %d %d\\n", (void *)h == mem, h[0].a, h[3].a, h[3].b);
+    free(mem);
+    return 0;
+}
+`);
+
+// A reference to an array binds only an array of its bound: float[3] picks the float (&)[3]
+// overload, float[4] the other, and a non-template beats the template that matches as well.
+C('array-ref-overload-by-bound', `
+#include <stdio.h>
+typedef float V3[3]; typedef float V4[4];
+struct L {
+    template<class T> int get(const char *, T &) const { return 0; }
+    int get(const char *, V4 &) const { return 4; }
+    int get(const char *, V3 &) const { return 3; }
+};
+int main() { L l; float a[3]; float b[4]; float c; printf("%d %d %d\\n", l.get("x", a), l.get("x", b), l.get("x", c)); return 0; }
+`);
+
+// A class caught by value with no name: matched by type, a derived object by its base, in order.
+C('catch-class-by-value-unnamed', `
+#include <stdio.h>
+struct Err { int code; Err(int c) : code(c) {} };
+struct Late : Err { Late() : Err(7) {} };
+struct Other { };
+static int step = 0;
+static void fail(int how) { step++; if (how == 1) throw Err(3); if (how == 2) throw Late(); if (how == 3) throw Other(); }
+int main() {
+    for (int how = 0; how < 4; how++) {
+        try { fail(how); printf("ok%d ", how); }
+        catch (Other) { printf("other%d ", how); }
+        catch (Err) { printf("err%d ", how); }
+    }
+    printf("%d\\n", step);
+    return 0;
+}
+`);
+
+// A pointer converts to void* and to bool, both conversions, but the one to bool is the worse
+// ([over.ics.rank]): print(p) is print(const void*), as `cout << p` is.
+C('pointer-to-bool-ranks-last', `
+#include <stdio.h>
+struct Node { int v; };
+static const char *print(bool b) { return b ? "bool:true" : "bool:false"; }
+static const char *print(const void *p) { return p ? "void*:set" : "void*:null"; }
+static int pick(bool) { return 1; }
+static int pick(const void *) { return 2; }
+int main() {
+    Node n = { 3 };
+    Node *p = &n, *q = 0;
+    printf("%s %s %d %d\\n", print(p), print(q), pick(p), pick(true));
+    return 0;
+}
+`);
+
 // The order: bases before members before the body; destruction the reverse; a block's objects die
 // at its brace, last first; a return runs every destructor on its way out.
 C('lifetime-order', `

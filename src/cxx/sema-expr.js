@@ -31,6 +31,12 @@ const EXACT = 0, QUAL = 0.01, PROMO = 1, CONV = 2, USER = 3, ELLIPSIS = 4;
  * dispatches on iterator categories. Each base crossed costs HOP, below QUAL.
  */
 const HOP = 0.001;
+/*
+ * A pointer (or member pointer) made bool is a conversion, but the worse one: [over.ics.rank]/4.1,
+ * "a conversion that does not convert a pointer to bool is better than one that does". So
+ * `cout << p` takes operator<<(const void*), not operator<<(bool) (SuperTuxKart's ssg_help.cpp).
+ */
+const PTR_BOOL = 0.1;
 const CMP = new Set(['==', '!=', '<', '>', '<=', '>=']);
 
 export const exprMethods = {
@@ -370,7 +376,7 @@ export const exprMethods = {
 
   // ---------------------------------------------------------------- conversions
   decay(e) {
-    if (e.t.k === 'array') return { ...e, c: e.c, t: T.ptr(e.t.of), lv: false, addr: undefined };
+    if (e.t.k === 'array') return { ...e, c: e.c, t: T.ptr(T.elemOf(e.t)), lv: false, addr: undefined };
     if (e.t.k === 'func') return { ...e, t: T.ptr(e.t), lv: false, addr: undefined };
     return e;
   },
@@ -438,7 +444,7 @@ export const exprMethods = {
       }
       return null;
     }
-    if (V.k === 'prim' && V.name === 'bool' && (F.k === 'ptr' || F.k === 'memptr')) return { rank: CONV, gen: () => `(${from.c} != 0)` };
+    if (V.k === 'prim' && V.name === 'bool' && (F.k === 'ptr' || F.k === 'memptr')) return { rank: CONV + PTR_BOOL, gen: () => `(${from.c} != 0)` };
     if (V.k === 'memptr') {
       if (e.zero) return { rank: CONV, gen: () => `((${this.ct(T.uncst(V))})0)` };
       if (F.k !== 'memptr' || !T.same(F.to, V.to)) return null;
@@ -535,7 +541,10 @@ export const exprMethods = {
           }
         } else if ((e.lv || e.addr) && T.same(e.t, U, { top: false }) && !(e.t.c && !U.c) && e.t.k !== 'array') {
           return { rank: EXACT + (U.c && !e.t.c ? QUAL : 0), refQual: U.c && !e.t.c ? QUAL : 0, gen: () => this.addrOf(e, cx) };
-        } else if ((e.lv || e.addr) && e.t.k === 'array' && U.k === 'array' && T.same(e.t.of, U.of, { top: false })) {
+        } else if ((e.lv || e.addr) && e.t.k === 'array' && U.k === 'array' && T.same(e.t.of, U.of, { top: false })
+          // ...and of its bound: a float[3] does not bind to a float (&)[4] (SuperTuxKart's Lisp::get
+          // overloads on sgVec3& and sgVec4&). An unknown bound on either side is not compared.
+          && (e.t.n == null || U.n == null || e.t.n === U.n)) {
           return { rank: EXACT, gen: () => `(&${e.c})` };
         }
       }
@@ -1022,7 +1031,7 @@ export const exprMethods = {
         if (!n.e) return { c: '__prism_cxx_rethrow()', t: T.VOID };
         const x = this.expr(n.e, cx);
         let t = x.t.k === 'ref' ? x.t.to : x.t;
-        if (t.k === 'array') t = T.ptr(t.of);
+        if (t.k === 'array') t = T.ptr(T.elemOf(t));
         else if (t.k === 'func') t = T.ptr(t);
         t = T.uncst(t);
         /*
@@ -1600,10 +1609,14 @@ export const exprMethods = {
    * left side has no side effects -- a name, a member reached from one, a pointer read through one --
    * the address is the assignment's, then &a: Cube's `return p ? p : (p = new pool());`. Where it has
    * an address of its own (a reference a call returned: `players[cn] = newdynent()`), that address
-   * is taken once into a temporary and the assignment goes through it.
+   * is taken once into a temporary and the assignment goes through it -- and so is that of an element
+   * (`a[i] = x`), whose address C takes as `&a[i]`.
    */
   assigned(a, op, v, cx) {
     const simple = /^\(*\*?\(*[A-Za-z_$][\w$]*\)*((\.|->)[A-Za-z_$][\w$]*\)*)*$/.test(a.c);
+    // An element or any other C lvalue but a bit-field has the address C gives it, taken once:
+    // STK's `si->push_back(m_stick_infos[i] = new StickInfo(i))` binds a reference to the element.
+    if (!simple && !a.addr && !a.bits && cx.fn) a = { ...a, addr: `&(${a.c})` };
     if (simple || !a.addr || !cx.fn) {
       const c = `(${a.c} ${op} ${v})`;
       return simple ? { c, t: a.t, lv: true, addr: `(${c}, &${a.c})` } : { c, t: a.t, lv: true };
@@ -1624,6 +1637,14 @@ export const exprMethods = {
     }
     const V = T.uncst(to);
     if (V.k === 'void') return { c: `((void)${e.funcs && !e.c ? '0' : e.c})`, t: T.VOID, lv: false };
+    /*
+     * To a class from a value that is not one, `(std::string)name` or static_cast<T>(x), is T(x)
+     * ([expr.cast]/4, [expr.static.cast]/4): ONE temporary, built by the constructor. Through
+     * convert() it was built, then copied bit for bit into a second temporary, and both were
+     * destroyed -- STLport's string freed its buffer twice and SuperTuxKart's node allocator handed
+     * one block to two strings.
+     */
+    if (V.k === 'class' && e.t.k !== 'class') return this.classTemp(V, [e], cx, node);
     const v = this.convert(e, V, cx, { explicit: true });
     // C's NULL is ((void *)0): still a null pointer constant here, though void * converts to nothing in C++.
     if (v) return { c: v.gen(), t: V, lv: false, zero: !!e.zero && V.k === 'ptr' && V.to.k === 'void' };
@@ -1778,6 +1799,10 @@ export const exprMethods = {
       if (args.length !== 1) this.fail(`${T.show(t)}(...) takes one value`, n);
       return this.castExpr(t, args[0], cx, n);
     }
+    return this.classTemp(t, args, cx, n);
+  },
+  /** `T(args)` of a class: a temporary built by the constructor the arguments pick. */
+  classTemp(t, args, cx, n) {
     const pick = this.pickCtor(t.cls, args, cx, n);
     if (pick.copy) return { c: this.copyOf(pick.copy, t.cls, cx), t, lv: false };
     const name = this.temp(cx, t);
@@ -1792,7 +1817,15 @@ export const exprMethods = {
   },
 
   newExpr(n, cx) {
-    const t = T.uncst(this.declType(n.type.specs, n.type.derivs, cx.env, n));
+    let t = T.uncst(this.declType(n.type.specs, n.type.derivs, cx.env, n));
+    /*
+     * A typedef'd array named alone, `new sgVec3` (PLIB), is new float[3] (5.3.4/5): an array new
+     * whose result points to the element, deleted with delete[].
+     */
+    let fixed = null;
+    if (!n.count && t.k === 'array' && t.n != null) { fixed = t.n; t = T.uncst(t.of); }
+    const counted = n.count || fixed != null;
+    const countOf = () => (fixed != null ? String(fixed) : this.coerce(this.expr(n.count, cx), T.UINT, cx, n));
     const pt = T.ptr(t);
     this.needMalloc();
     if (cx.constOnly) cx.dynamic = true;
@@ -1802,15 +1835,26 @@ export const exprMethods = {
      * a row, made by the same helper as `new Area[n * MAX]` -- the count kept in front -- and handed
      * back as a pointer to the arrays. delete[] goes back through the helper (deleteExpr).
      */
-    if (n.place && n.count) this.fail('placement new of an array', n);
+    /*
+     * `new (where) T[n]` (Bullet's btAxisSweep3 handles): the n objects are built at that address. The
+     * <new> operator new[](size_t, void *) is the Itanium ABI's reserved placement form, so no count is
+     * kept in front and delete[] is never applied to the result.
+     */
+    if (n.place && counted) {
+      if (n.place.length !== 1 || t.k === 'array') this.fail('placement new of an array', n);
+      const count = countOf();
+      const at = this.coerce(this.expr(n.place[0], cx), T.ptr(T.VOID), cx, n);
+      if (!cls || !this.defaultCtor(cls, n)) return { c: `((${this.ct(pt)})(${at}))`, t: pt, lv: false };
+      return { c: `${this.arrayHelper(cls, 'place')}(${at}, ${count})`, t: pt, lv: false };
+    }
     const inner = t.k === 'array' ? this.isClassy(t) : null;
-    if (inner && n.count && (this.defaultCtor(inner, n) || this.dtorOf(inner))) {
-      const count = this.coerce(this.expr(n.count, cx), T.UINT, cx, n);
+    if (inner && counted && (this.defaultCtor(inner, n) || this.dtorOf(inner))) {
+      const count = countOf();
       const per = `(sizeof(${this.ct(t)}) / sizeof(${this.ct({ k: 'class', cls: inner })}))`;
       return { c: `((${this.ct(pt)})${this.arrayHelper(inner, 'new')}((${count}) * ${per}))`, t: pt, lv: false };
     }
-    if (n.count) {
-      const count = this.coerce(this.expr(n.count, cx), T.UINT, cx, n);
+    if (counted) {
+      const count = countOf();
       const ctor = cls ? this.defaultCtor(cls, n) : null, dtor = cls ? this.dtorOf(cls) : null;
       if (!ctor && !dtor) return { c: `((${this.ct(pt)})malloc(${count} * sizeof(${this.ct(t)})))`, t: pt, lv: false };
       return { c: `${this.arrayHelper(cls, 'new')}(${count})`, t: pt, lv: false };
@@ -1887,7 +1931,7 @@ export const exprMethods = {
   },
   /** new T[n] and delete[] for a class that is constructed or destroyed: the count is kept in front. */
   arrayHelper(cls, which) {
-    const nw = `__newarr_${cls.cname}`, dl = `__delarr_${cls.cname}`;
+    const nw = `__newarr_${cls.cname}`, dl = `__delarr_${cls.cname}`, pl = `__placearr_${cls.cname}`;
     if (!cls.arrayHelpers) {
       cls.arrayHelpers = true;
       const ctor = this.defaultCtor(cls), dtor = this.dtorOf(cls);
@@ -1905,15 +1949,17 @@ export const exprMethods = {
       const extra = made.e;
       const after = [].concat(made.after ?? []).filter(Boolean).join(' ');
       const temps = fn.temps.length ? `  ${fn.temps.join(' ')}\n` : '';
-      this.out.protos.push(`static ${st} *${nw}(unsigned int n);`, `static void ${dl}(${st} *p);`);
+      this.out.protos.push(`static ${st} *${nw}(unsigned int n);`, `static void ${dl}(${st} *p);`, `static ${st} *${pl}(void *at, unsigned int n);`);
       this.out.bodies.push(
         `static ${st} *${nw}(unsigned int n) {\n  unsigned int *h = (unsigned int *)malloc(8 + n * sizeof(${st}));\n  ${st} *p = (${st} *)(h + 2);\n  unsigned int i;\n${temps}  h[0] = n;\n`
+        + `${ctor ? `  for (i = 0; i < n; i++) { ${ctor.cname}(${['&p[i]', ...extra].join(', ')}); ${after} }\n` : ''}  return p;\n}`,
+        `static ${st} *${pl}(void *at, unsigned int n) {\n  ${st} *p = (${st} *)at;\n  unsigned int i;\n${temps}`
         + `${ctor ? `  for (i = 0; i < n; i++) { ${ctor.cname}(${['&p[i]', ...extra].join(', ')}); ${after} }\n` : ''}  return p;\n}`,
         `static void ${dl}(${st} *p) {\n  unsigned int *h, i;\n  if (!p) return;\n  h = (unsigned int *)p - 2;\n`
         + `${dtor ? `  for (i = h[0]; i > 0; i--) ${dtor.cname}(&p[i - 1]);\n` : ''}  free((void *)h);\n}`,
       );
     }
-    return which === 'new' ? nw : dl;
+    return which === 'new' ? nw : which === 'place' ? pl : dl;
   },
 
 };

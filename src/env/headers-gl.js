@@ -1832,11 +1832,6 @@ int glutGameModeGet(GLenum mode);
  * freeglut's headers name the same API (its extensions aside), and code written on Windows spells
  * the directory `gl/`: Rosetta Code's rotating cube includes <gl/freeglut.h>.
  */
-export const GL_HEADERS = {
-  'GL/gl.h': GL_H, 'GL/glu.h': GLU_H, 'GL/glut.h': GLUT_H, 'GL/glext.h': GLEXT_H, 'GL/glew.h': GLEW_H,
-  'GL/freeglut.h': GLUT_H, 'GL/freeglut_std.h': GLUT_H,
-  'gl/gl.h': GL_H, 'gl/glu.h': GLU_H, 'gl/glut.h': GLUT_H, 'gl/freeglut.h': GLUT_H,
-};
 
 /*
  * GLX, for an X client that draws with GL. GLX_ values are GLX 1.x's and are held to Mesa's
@@ -1884,6 +1879,7 @@ GLXContext glXCreateContext(Display *dpy, XVisualInfo *vis, GLXContext share, Bo
 Bool glXMakeCurrent(Display *dpy, GLXDrawable drawable, GLXContext ctx);
 void glXSwapBuffers(Display *dpy, GLXDrawable drawable);
 void glXDestroyContext(Display *dpy, GLXContext ctx);
+GLXContext glXGetCurrentContext(void);
 #endif
 `;
 const XF86VMODE_H = `#ifndef _PRISM_XF86VMODE_H
@@ -1924,8 +1920,18 @@ Bool XF86DGAQueryVersion(Display *dpy, int *major, int *minor);
 Status XF86DGADirectVideo(Display *dpy, int screen, int enable);
 #endif
 `;
-export const GLX_HEADERS = {
+export const GL_HEADERS = {
+  /*
+   * <GL/glx.h> ships with libGL, not with the window system: an SDL 1.2 program has it too, and PLIB's
+   * ssg asks glXGetCurrentContext() whether SDL made a context (gl.js answers it). The glx environment
+   * implements the rest.
+   */
   'GL/glx.h': GLX_H,
+  'GL/gl.h': GL_H, 'GL/glu.h': GLU_H, 'GL/glut.h': GLUT_H, 'GL/glext.h': GLEXT_H, 'GL/glew.h': GLEW_H,
+  'GL/freeglut.h': GLUT_H, 'GL/freeglut_std.h': GLUT_H,
+  'gl/gl.h': GL_H, 'gl/glu.h': GLU_H, 'gl/glut.h': GLUT_H, 'gl/freeglut.h': GLUT_H,
+};
+export const GLX_HEADERS = {
   'X11/extensions/xf86vmode.h': XF86VMODE_H,
   'X11/extensions/xf86dga.h': XF86DGA_H,
   // X's cursor font: glyph n's mask is glyph n+1, so every shape is even.

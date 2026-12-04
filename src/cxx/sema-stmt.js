@@ -278,7 +278,7 @@ export const stmtMethods = {
        * handlers are tried in order -- the type rule in the runtime, catch (...) taking anything --
        * the last resort rethrowing to the next try out. Not done: destructors of the objects between
        * the throw and the handler (longjmp passes them by), the thrown class object's own destructor,
-       * a class object caught by value, a goto out of a try block.
+       * a NAMED class object caught by value, a goto out of a try block.
        */
       case 'try': {
         const buf = `__prism_eh${cx.fn.ntry = (cx.fn.ntry ?? 0) + 1}`;
@@ -289,7 +289,12 @@ export const stmtMethods = {
           if (!h.param) return `if (1) ${this.block(h.body, cx)}`;
           const t = T.uncst(this.declType(h.param.specs, h.param.decl.derivs, cx.env, h));
           // By reference (Doom 3: `catch( idException &e )`): bound to the thrown object itself, wherever it lives.
-          if (t.k === 'class') this.fail('catching a class object by value is not supported yet', h);
+          /*
+           * By value with no name (SuperTuxKart: `catch(std::runtime_error)`): matched by its type,
+           * and the copy the handler never names is one C++03 15.3/17 lets the handler skip. A named
+           * class object by value still needs its copy, which is not done yet.
+           */
+          if (t.k === 'class' && h.param.decl.name) this.fail('catching a named class object by value is not supported yet', h);
           const ct = t.k === 'ref' ? T.uncst(t.to) : t;
           const name = h.param.decl.name ? this.lastName(h.param.decl.name) : null;
           const scope = new Scope(cx.env.scope);
@@ -473,7 +478,7 @@ export const stmtMethods = {
       let bt;
       if (r.t.k === 'array') {
         if (r.t.n == null) this.fail('a range-based for over an array of unknown size', n);
-        bt = T.ptr(r.t.of);
+        bt = T.ptr(T.elemOf(r.t));
         lines.push(`${this.ct(bt, B)} = ${r.c};`, `${this.ct(bt, E)} = ${B} + ${r.t.n};`);
       } else if (r.t.k === 'class') {
         if (!r.lv && !r.addr) this.fail('a range-based for over a class temporary', n);

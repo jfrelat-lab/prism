@@ -157,7 +157,9 @@ export class Sema {
       case 'fwdclass': {
         // `template <typename T> struct Hash;`: a class template whose specialisations come first.
         if (it.template) { if (env.scope.get(it.name)?.k !== 'template') this.declareTemplate(it, env); return null; }
-        if (!env.scope.get(it.name)) env.scope.set(it.name, { k: 'type', type: { k: 'class', cls: this.newClass(it.name, it.key, it, env) } });
+        const held = env.scope.get(it.name)?.k;
+        const key = held === 'funcs' || held === 'var' ? `struct ${it.name}` : it.name;
+        if (!env.scope.get(key)) env.scope.set(key, { k: 'type', type: { k: 'class', cls: this.newClass(it.name, it.key, it, env) } });
         return null;
       }
       case 'typedef': {
@@ -405,7 +407,8 @@ export class Sema {
     let s = env.scope;
     while (s.cls && s.parent) s = s.parent;
     const cls = this.newClass(name, key, node, { ...env, scope: s, cls: null });
-    s.set(name, { k: 'type', type: { k: 'class', cls } });
+    const held = s.get(name)?.k;
+    s.set(held === 'funcs' || held === 'var' ? `struct ${name}` : name, { k: 'type', type: { k: 'class', cls } });
     return { k: 'class', cls };
   }
 
@@ -663,8 +666,12 @@ export class Sema {
 
   declareClass(it, env, { cls = null, bind = env.bind } = {}) {
     if (!cls) {
-      // A class whose name a function already has (`struct stat` and `stat()`) is named by its tag only.
-      const hidden = it.name && env.scope.get(it.name)?.k === 'funcs';
+      /*
+       * A class whose name a function or a variable already has (`struct stat` and `stat()`,
+       * <time.h>'s `struct timezone` and `long timezone`) is named by its tag only.
+       */
+      const held = it.name ? env.scope.get(it.name)?.k : null;
+      const hidden = held === 'funcs' || held === 'var';
       const key = hidden ? `struct ${it.name}` : it.name;
       const prior = key ? env.scope.get(key) : null;
       cls = prior?.k === 'type' && prior.type.k === 'class' && !prior.type.cls.complete ? prior.type.cls : this.newClass(it.name, it.key, it, env);
@@ -1058,7 +1065,7 @@ export class Sema {
     const ds = [...derivs];
     let a = argT;
     if (ds.length && ds[ds.length - 1].k === 'ref') ds.pop();
-    else { if (a.k === 'array') a = T.ptr(a.of); else if (a.k === 'func') a = T.ptr(a); a = T.uncst(a); }
+    else { if (a.k === 'array') a = T.ptr(T.elemOf(a)); else if (a.k === 'func') a = T.ptr(a); a = T.uncst(a); }
     while (ds.length) {
       const d = ds.pop();
       if (d.k === 'memptr') {
@@ -1240,12 +1247,16 @@ export class Sema {
     const raw = this.lastName(m.decl.name);
     const part = m.decl.name.parts[m.decl.name.parts.length - 1];
     if (m.specs.friend) {
-      // A friend is a function of the enclosing namespace, declared (or defined) from in here.
+      // A friend is a function of the enclosing namespace, declared (or defined) from in here. Its
+      // NAMES are looked up from in here too ([basic.lookup.unqual]/9): SuperTuxKart's RaceManager
+      // declares `friend bool operator<(const KartStatus&, const KartStatus&)` on a nested class.
+      // That scope gives no `this`, so it is the class's scope with no class.
       let home = cls.scope.parent;
       while (home.cls && home.parent) home = home.parent;
       const outer = { scope: home, cls: null, bind: cenv.bind };
-      const f = this.declareFunction(m, outer, { name: raw });
-      if (def) this.attachBody(f, def, { scope: home, cls: null, bind: cenv.bind });
+      const lexical = { scope: cenv.scope, cls: null, bind: cenv.bind };
+      const f = this.declareFunction(m, outer, { name: raw, typeEnv: lexical });
+      if (def) this.attachBody(f, def, lexical);
       return f;
     }
     const isCtor = raw === cls.node.name || raw === cls.template?.name;
@@ -1298,11 +1309,11 @@ export class Sema {
   }
 
   /** A function declared at namespace scope (or a friend): added to its overload set. */
-  declareFunction(it, env, { name = null } = {}) {
+  declareFunction(it, env, { name = null, typeEnv = env } = {}) {
     name = name ?? this.lastName(it.decl.name);
     const part = it.decl.name.parts[it.decl.name.parts.length - 1];
     if (part.conv) this.fail('a conversion function outside a class', it);
-    const type = this.declType(it.specs, it.decl.derivs, env, it);
+    const type = this.declType(it.specs, it.decl.derivs, typeEnv, it);
     const cLink = !!it.cLink || name === 'main';
     let set = env.scope.get(name);
     // A function named as a class is: the class stays reachable by its tag.
@@ -1312,14 +1323,14 @@ export class Sema {
     if (!f) {
       const fd = it.decl.derivs[it.decl.derivs.length - 1];
       f = {
-        k: 'func', name, display: name, cls: null, type, isStatic: true, cLink, node: it, params: this.paramInfo(fd, env),
+        k: 'func', name, display: name, cls: null, type, isStatic: true, cLink, node: it, params: this.paramInfo(fd, typeEnv),
         inline: !!it.specs.inline, fileStatic: it.specs.storage === 'static' || !!nsOf(env.scope)?.internal,
       };
       f.cname = cLink ? name : this.mangleName(name, null, type, null, nsOf(env.scope));
       if (set) set.list.push(f); else env.scope.set(name, { k: 'funcs', name, list: [f] });
     } else {
       const fd = it.decl.derivs[it.decl.derivs.length - 1];
-      fd.params.forEach((p, i) => { if (p.def && !f.params[i].def) { f.params[i].def = p.def; f.params[i].env = env; } });
+      fd.params.forEach((p, i) => { if (p.def && !f.params[i].def) { f.params[i].def = p.def; f.params[i].env = typeEnv; } });
       if (it.specs.inline) f.inline = true;
     }
     return f;
@@ -1424,6 +1435,8 @@ export class Sema {
     // A namespace's variable is named after it in C, as its functions are (Itanium's _ZN...E).
     const ns = nsOf(env.scope);
     const cname = ns && !cLink ? `_ZN${ns.cname.length}${ns.cname}${name.length}${name}E` : name;
+    // A variable named as a class is: the class stays reachable by its tag, as beside a function.
+    if (prior?.k === 'type' && prior.type.k === 'class') env.scope.set(`struct ${name}`, prior);
     const ent = prior?.k === 'var' ? prior : env.scope.set(name, { k: 'var', name, type, cname, global: true, cLink });
     if (prior?.k === 'var' && prior.type.k === 'array' && prior.type.n == null) prior.type = type;
     ent.storage = ns?.internal && it.specs.storage !== 'extern' ? 'static' : it.specs.storage;

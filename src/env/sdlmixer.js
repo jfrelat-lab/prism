@@ -310,6 +310,8 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     // The music first, "must be done before the channels are added": a program's own hook
     // (Mix_HookMusic) is called whether or not music is playing; the built-in one has none to mix.
     if (state.musicHook) M.icall(state.musicHook, [state.musicHookArg, stream, len]);
+    // Sources mixed by another library on this device: OpenAL's (openal-sdl12.js).
+    for (const mixer of state.extraMix ?? []) mixer(stream, len);
     for (const ch of channels()) {
       if (ch.paused || !ch.chunk) continue;
       let index = 0, volume = 0;
