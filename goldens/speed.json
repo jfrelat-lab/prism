@@ -24,9 +24,9 @@
    "nativeMs": 265
   },
   "binarytrees": {
-   "ratio": 0.86,
-   "prismMs": 692,
-   "nativeMs": 807
+   "ratio": 0.68,
+   "prismMs": 517,
+   "nativeMs": 763
   },
   "fasta": {
    "ratio": 7.47,

@@ -15,8 +15,9 @@
 // shipped the builder's home directory in every public bundle. Control: a compile.js whose tags keep
 // the path must show it.
 //
-// Not held yet, and printed as such: M.rt, the libc object (500+ entries), is in dictionary mode at
-// every commit checked; making it fast is the next step of internal/PERF-IR-ROADMAP.md phase 0.
+// And M.rt, the libc object (500+ entries, added one by one, so a dictionary), is fast once run()
+// starts: run() swaps in a spread copy (runtime.js fastRuntime). Control: a compile.js whose run()
+// skips the swap must leave it slow.
 //
 //   node tools/gate-shapes.mjs            (re-runs itself under --allow-natives-syntax)
 import { spawnSync } from 'node:child_process';
@@ -54,8 +55,26 @@ for (const name of ['lua', 'jumpnbump-sdl', 'keendreams']) {
   check(fast(M), `M of ${name} (${loadTarget(file).env?.join(', ') ?? 'default env'}) is a fast object`);
 }
 {
-  const p = compile('int main(void) { return 0; }');
-  console.log(`note M.rt is ${fast(p.M.rt) ? 'fast' : 'in dictionary mode (known, not yet held)'}`);
+  const p = compile('#include <stdlib.h>\nint main(void) { free(malloc(8)); return 0; }');
+  p.run();
+  check(fast(p.M.rt), `M.rt (${Object.keys(p.M.rt).length} services) is a fast object once run() has started`);
+}
+// Control: run() without the swap.
+{
+  const src = join(ROOT, 'src', 'compile.js');
+  const mutant = join(ROOT, 'src', '.gate-shapes-mutant-rt.js');
+  const s0 = readFileSync(src, 'utf8');
+  const m = s0.replace('    fastRuntime(M);\n', '');
+  if (m === s0) check(false, 'control: could not remove the M.rt swap from run() (the source changed?)');
+  else {
+    writeFileSync(mutant, m);
+    try {
+      const { compile: c2 } = await import(pathToFileURL(mutant).href);
+      const p = c2('int main(void) { return 0; }');
+      p.run();
+      check(!fast(p.M.rt), 'control: without the swap in run(), M.rt stays in dictionary mode and this gate sees it');
+    } finally { rmSync(mutant, { force: true }); }
+  }
 }
 
 // Control: the getter back in the literal, in a copy next to the original so its imports resolve.

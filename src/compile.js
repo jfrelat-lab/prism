@@ -7,7 +7,7 @@ import { cxxToC, cxxDefines, cxxStd11, MSVC_DEFINES, cxxCompiler, unitLanguage, 
 import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
-import { makeMachine, finalizeHeap, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
+import { makeMachine, finalizeHeap, fastRuntime, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
 import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD } from './backend/emit.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
 import { HEADERS } from './env/headers.js';
@@ -1906,6 +1906,7 @@ function makeRunner(M, F, mod, model = 'i386') {
     ptrs.forEach((p, i) => M.storePtr(vec + i * w, p));
     M.storePtr(vec + ptrs.length * w, 0);
     finalizeHeap(M);
+    fastRuntime(M);
     try {
       const code = main.length === 0 ? main() : main(ptrs.length, vec);
       const status = leave(M, code | 0);

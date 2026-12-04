@@ -372,6 +372,21 @@ export function makeMachine(mod = new Module()) {
  * static pointer after this line has already decided where the heap begins. Without the gap those
  * bytes landed inside memory malloc had handed out.
  */
+/*
+ * M.rt in V8's FAST mode. It is the libc and every environment's services, 500 and more properties
+ * added one by one, which V8 keeps as a dictionary -- so each `M.rt.malloc(...)` the emitted code makes
+ * was a hash lookup (binarytrees 576 -> 475 ms made fast). A SPREAD copy is fast and stays so when a
+ * property is later added or replaced. Measured in node 22: Object.assign({}, rt) is not reliably
+ * fast (it depends on what ran before), and the prototype trick (Bluebird's toFastProperties) no
+ * longer works. So run() swaps in a copy once every environment has installed. Code that
+ * kept the old object (src/env/glu.js's `rt`) only calls through it, and its functions are the same.
+ */
+export function fastRuntime(M) {
+  const rt = M.rt;
+  if (Object.getPrototypeOf(rt) !== Object.prototype || Object.getOwnPropertyNames(rt).length !== Object.keys(rt).length) return rt;
+  return (M.rt = { ...rt });
+}
+
 export function finalizeHeap(M) {
   // Room for every string a shim may intern while running. From the model, because on a 64K
   // address space a 64K gap would BE the address space.
