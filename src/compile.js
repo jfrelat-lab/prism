@@ -1063,7 +1063,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   installStdio(M);
   installPIT(installPorts(M), M);
 
-  return { M, F, src, mod, run: makeRunner(M, F, mod, model) };
+  return { M, F, src, mod, run: makeRunner(M, F, mod, model, src) };
 }
 
 
@@ -1704,7 +1704,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   // Where each of the main module's globals lives: what an assembly file's `extern` names resolve to.
   const globalAddrs = Object.fromEntries([...perModule.get(MAIN).globals].map(([n, g]) => [n, g.addr]));
   return { M, F, src, srcUnits, mod, failures, duplicates, undefined: undefined_, undefinedVars,
-           externPlaced, funcTypes, globalAddrs, run: makeRunner(M, F, mod, model),
+           externPlaced, funcTypes, globalAddrs, run: makeRunner(M, F, mod, model, src),
            // What a static bundle needs beyond the above to be loaded again (snapshotProgram).
            link: { emitted, builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: safepoints === 'lean' ? 'lean' : !!safepoints } };
 }
@@ -1806,7 +1806,7 @@ export function loadSnapshot({ meta, image, src = null, factory = null }, { shar
   installPIT(installPorts(M), M);
   return { M, F, src, mod, failures: [], duplicates: [], undefined: [], undefinedVars: [],
            externPlaced: new Map(meta.externPlaced ?? []), funcTypes: new Map(meta.externFuncTypes ?? []),
-           safepoints: meta.safepoints, run: makeRunner(M, F, mod, meta.model), bundled: true,
+           safepoints: meta.safepoints, run: makeRunner(M, F, mod, meta.model, src), bundled: true,
            threadLink: { emitted: meta.emitted, builtinRefs: meta.builtinRefs, paged: !!meta.paged } };
 }
 
@@ -1881,7 +1881,7 @@ function commonDir(files) {
 const tagOf = (file) => file.replace(/\.[cC]$/, '').replace(/[^A-Za-z0-9_]/g, '_');
 
 /** The entry point, shared by compile() and compileProgram(). */
-function makeRunner(M, F, mod, model = 'i386') {
+function makeRunner(M, F, mod, model = 'i386', src = '') {
   return function run(argv = ['prog']) {
     /*
      * A 16-BIT MODEL RUNS, since the pieces that execute a whole program are sized by it: argv here,
@@ -1906,7 +1906,7 @@ function makeRunner(M, F, mod, model = 'i386') {
     ptrs.forEach((p, i) => M.storePtr(vec + i * w, p));
     M.storePtr(vec + ptrs.length * w, 0);
     finalizeHeap(M);
-    fastRuntime(M);
+    fastRuntime(M, src);
     try {
       const code = main.length === 0 ? main() : main(ptrs.length, vec);
       const status = leave(M, code | 0);

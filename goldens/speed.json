@@ -9,9 +9,9 @@
    "nativeMs": 240
   },
   "nbody": {
-   "ratio": 1.6,
-   "prismMs": 520,
-   "nativeMs": 325
+   "ratio": 1.38,
+   "prismMs": 459,
+   "nativeMs": 333
   },
   "spectralnorm": {
    "ratio": 2.74,
@@ -24,14 +24,19 @@
    "nativeMs": 265
   },
   "binarytrees": {
-   "ratio": 0.68,
-   "prismMs": 517,
-   "nativeMs": 763
+   "ratio": 0.66,
+   "prismMs": 654,
+   "nativeMs": 993
   },
   "fasta": {
    "ratio": 7.47,
    "prismMs": 2468,
    "nativeMs": 331
+  },
+  "z80": {
+   "ratio": 2.41,
+   "prismMs": 388,
+   "nativeMs": 161
   }
  }
 }

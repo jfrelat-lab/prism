@@ -38,6 +38,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const { compile } = await import('../src/compile.js');
 const tagSafe = (p) => p.replace(/[^A-Za-z0-9_]/g, '_');
 const { loadTarget, buildTarget } = await import('../src/target.js');
+const { fastRuntime } = await import('../src/runtime/runtime.js');
+// A target lists its environments, or maps each one to its options.
+const envLabel = (env) => (Array.isArray(env) ? env : Object.keys(env ?? {})).join(', ') || 'default env';
 
 {
   const p = compile('int main(void) { return 0; }');
@@ -45,14 +48,26 @@ const { loadTarget, buildTarget } = await import('../src/target.js');
   p.run();
   check(fast(p.M), 'M after run() is still a fast object');
 }
-for (const name of ['lua', 'jumpnbump-sdl', 'keendreams']) {
+// lua (posix), jumpnbump-sdl (SDL 1.2), keendreams (16-bit DOS, EGA window), jumpnbump (DOS, PAGED memory),
+// quake2:win32 (Win32), and two runtimes past V8's 1020-property limit: quake2:win32gl and neverball (SDL 2, GL).
+for (const spec of ['lua', 'jumpnbump-sdl', 'keendreams', 'jumpnbump', 'quake2:win32', 'quake2:win32gl', 'neverball']) {
+  const [name, variant] = spec.split(':');
   const file = join(ROOT, 'targets', `${name}.json`);
-  if (!existsSync(file)) { console.log(`SKIP ${name}: no target`); continue; }
-  let M;
-  try { M = buildTarget(loadTarget(file), { root: ROOT }).program.M; } catch (e) { console.log(`SKIP ${name}: ${e.message.split('\n')[0]}`); continue; }
+  if (!existsSync(file)) { console.log(`SKIP ${spec}: no target`); continue; }
+  let M, src;
+  try { ({ M, src } = buildTarget(loadTarget(file, variant ?? null), { root: ROOT }).program); } catch (e) { console.log(`SKIP ${spec}: ${e.message.split('\n')[0]}`); continue; }
+  // The objects the emitted code reads on hot paths besides M: the EGA window, the memory map.
+  if (M.win) check(fast(M.win), `M.win of ${spec} (its device window) is a fast object`);
+  if (M.memmap) check(fast(M.memmap), `M.memmap of ${spec} (paged memory) is a fast object`);
+  // M.rt as run() leaves it (runtime.js fastRuntime), however many services the environments bring.
+  const services = Object.keys(M.rt).length;
+  fastRuntime(M, src);
+  check(fast(M.rt), `M.rt of ${spec} (${services} services${services > 1000 ? `, ${Object.keys(M.rt).length} named by its code copied over the rest` : ''}) is fast once run() starts`);
+  // Control for the split: past the descriptor limit, copying every service gives a dictionary again.
+  if (services > 1000) check(!fast({ ...Object.getPrototypeOf(M.rt) }), `control: copying all ${services} services of ${spec} as own properties gives a dictionary object, and this gate sees it`);
   const leaked = [...M.mod.funcs.keys()].filter(k => k.includes(tagSafe(ROOT)));
-  check(leaked.length === 0, `no function name of ${name} holds the build directory${leaked.length ? ` (${leaked.length}, e.g. ${leaked[0]})` : ''}`);
-  check(fast(M), `M of ${name} (${loadTarget(file).env?.join(', ') ?? 'default env'}) is a fast object`);
+  check(leaked.length === 0, `no function name of ${spec} holds the build directory${leaked.length ? ` (${leaked.length}, e.g. ${leaked[0]})` : ''}`);
+  check(fast(M), `M of ${spec} (${envLabel(loadTarget(file, variant ?? null).env)}) is a fast object`);
 }
 {
   const p = compile('#include <stdlib.h>\nint main(void) { free(malloc(8)); return 0; }');
@@ -64,7 +79,7 @@ for (const name of ['lua', 'jumpnbump-sdl', 'keendreams']) {
   const src = join(ROOT, 'src', 'compile.js');
   const mutant = join(ROOT, 'src', '.gate-shapes-mutant-rt.js');
   const s0 = readFileSync(src, 'utf8');
-  const m = s0.replace('    fastRuntime(M);\n', '');
+  const m = s0.replace('    fastRuntime(M, src);\n', '');
   if (m === s0) check(false, 'control: could not remove the M.rt swap from run() (the source changed?)');
   else {
     writeFileSync(mutant, m);

@@ -31,6 +31,10 @@ const MAME = join(ROOT, 'corpus', 'mame05');
 const Z80DIR = join(MAME, 'src', 'Z80');
 const STEPS = +(process.argv.find(a => a.startsWith('--steps='))?.slice(8) ?? 2_000_000);
 const romDir = process.argv.find(a => a.startsWith('--roms='))?.slice(7);
+const JSON_OUT = process.argv.includes('--json');
+// --skip-gcc: no oracle container (the i386 gcc leg is a floor anyway); native clang and PRISM still run.
+const SKIP_GCC = process.argv.includes('--skip-gcc');
+if (JSON_OUT) console.log = () => {};
 
 if (!romDir && !process.argv.includes('--synthetic')) {
   console.error('usage: node tools/bench.mjs --roms=<dir with pacman.6e .6f .6h .6j> [--steps=N]\n' +
@@ -116,6 +120,8 @@ static double now_ms(void)
 #endif
 
 unsigned char RAM[0x20000];
+/* Z80IO.h declares it extern and MAME's driver layer defines it; this harness is that layer. */
+unsigned (*opcode_decode)(dword A) = 0;
 int Z80_IRQ = Z80_IGNORE_INT;
 static int IntVector = 0xff;
 
@@ -172,17 +178,20 @@ for (const f of readdirSync(Z80DIR)) {
   if (/\.(c|h)$/i.test(f)) writeFileSync(join(work, f), readFileSync(join(Z80DIR, f)));
 }
 
-console.log(version().split('\n')[0]);
+if (!SKIP_GCC) console.log(version().split('\n')[0]);
 console.log(`workload: MAME's Z80 core, Pac-Man ROM, ${STEPS.toLocaleString('en')} instructions\n`);
 
 // --- gcc, at -O2 (what a real build uses)
+let gccMs = 0, gccOut = '(not run)';
+if (!SKIP_GCC) {
 console.log('gcc -O2 …');
 const g = sh('cd bench && gcc -std=gnu89 -w -O2 -DLSB_FIRST -DBENCH_REALTIME -I. ' +
   '-o benchref bench.c Z80.c 2>&1 && ./benchref', { timeout: 1800000 });
-const gccMs = Math.round(+(g.stdout.match(/elapsed ([\d.]+)/)?.[1] ?? 0));
-const gccOut = g.stdout.match(/steps .*/)?.[0] ?? '(no output)';
+gccMs = Math.round(+(g.stdout.match(/elapsed ([\d.]+)/)?.[1] ?? 0));
+gccOut = g.stdout.match(/steps .*/)?.[0] ?? '(no output)';
 if (!gccMs) { console.error(`gcc side failed:\n${g.stdout}`); process.exit(1); }
 console.log(`  ${gccOut}\n  ${gccMs} ms → ${(STEPS / gccMs / 1000).toFixed(2)} M instr/s`);
+}
 
 // --- a NATIVE reference on this host's own CPU.
 //
@@ -231,15 +240,16 @@ function resolver(name) {
   return std === undefined ? null : { path: `<${name}>`, text: std };
 }
 
-console.log(`\nPRISM tier-0${process.argv.includes('--direct-calls') ? ' (direct calls)' : ''} …`);
+const directCalls = !process.argv.includes('--no-direct-calls');
+console.log(`\nPRISM tier-0${directCalls ? '' : ' (calls through the table)'} …`);
 const t0 = performance.now();
 const prog = compileProgram([
   { file: join(work, 'bench.c'), source: BENCH_C },
   { file: join(Z80DIR, 'Z80.c'), source: readFileSync(join(Z80DIR, 'Z80.c'), 'latin1') },
 ], {
   defines: { LSB_FIRST: '1' }, resolve: resolver, memory: 64 * 1024 * 1024,
-  // --direct-calls: the dispatch experiment. See docs/TESTING.md; off by default.
-  directCalls: process.argv.includes('--direct-calls'),
+  // compileProgram's own default since it became one; --no-direct-calls measures the table dispatch.
+  directCalls,
 });
 const compileMs = performance.now() - t0;
 installStdio(prog.M, { files: { 'z80rom.bin': rom } });
@@ -254,14 +264,14 @@ console.log(`  compile ${compileMs.toFixed(0)} ms · run ${runMs.toFixed(0)} ms 
 
 // --- the verdict
 console.log('');
-if (ourOut !== gccOut) {
+if (gccMs && ourOut !== gccOut) {
   console.log(`⚠ the two builds did NOT do the same work — the ratio below is meaningless:`);
   console.log(`   gcc:   ${gccOut}`);
   console.log(`   prism: ${ourOut}`);
 } else {
   console.log(`same checksum, so both did identical work.`);
 }
-console.log(`vs the containerised gcc -O2 (i386 EMULATED — a floor, not a reference): ` +
+if (gccMs) console.log(`vs the containerised gcc -O2 (i386 EMULATED — a floor, not a reference): ` +
   `${(runMs / gccMs).toFixed(2)}×`);
 if (nativeMs) {
   const ratio = runMs / nativeMs;
@@ -273,3 +283,7 @@ if (nativeMs) {
   }
 }
 console.log(`emitted JavaScript: ${(prog.src.length / 1024).toFixed(0)} KB`);
+if (JSON_OUT) process.stdout.write(`${JSON.stringify({ steps: STEPS, workload: romDir ? 'pacman' : 'synthetic', directCalls,
+  prism: { compileMs: Math.round(compileMs), runMs: Math.round(runMs), out: ourOut },
+  native: nativeMs ? { runMs: Math.round(nativeMs), out: nativeOut } : null, gcc: gccMs ? { runMs: gccMs, out: gccOut } : null,
+  ratio: nativeMs ? +(runMs / nativeMs).toFixed(2) : null })}\n`);

@@ -381,11 +381,22 @@ export function makeMachine(mod = new Module()) {
  * longer works. So run() swaps in a copy once every environment has installed. Code that
  * kept the old object (src/env/glu.js's `rt`) only calls through it, and its functions are the same.
  */
-export function fastRuntime(M) {
+export function fastRuntime(M, src = '') {
   const rt = M.rt;
   if (Object.getPrototypeOf(rt) !== Object.prototype || Object.getOwnPropertyNames(rt).length !== Object.keys(rt).length) return rt;
-  return (M.rt = { ...rt });
+  const names = Object.keys(rt);
+  if (names.length <= RT_FAST_LIMIT) return (M.rt = { ...rt });
+  /*
+   * Past ~1020 properties V8 keeps no object fast (kMaxNumberOfDescriptors): an OpenGL program's
+   * runtime has 1050 to 1270 services. Then only what the emitted code NAMES (`M.rt.x` in its source)
+   * is copied into a fast object, whose prototype is the whole runtime -- so a service only an
+   * environment calls, or one added later, is still found, through the slower lookup.
+   */
+  const hot = {};
+  for (const m of src.matchAll(/M\.rt\.([A-Za-z_$][\w$]*)/g)) if (Object.hasOwn(rt, m[1])) hot[m[1]] = rt[m[1]];
+  return (M.rt = Object.setPrototypeOf({ ...hot }, rt));
 }
+const RT_FAST_LIMIT = 1000;
 
 export function finalizeHeap(M) {
   // Room for every string a shim may intern while running. From the model, because on a 64K
