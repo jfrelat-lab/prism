@@ -1,7 +1,7 @@
 // gate-msvcasm.mjs — Visual C++ inline assembly (src/asm/msvc.js), in two halves.
 //
-// A. THE INSTRUCTIONS, against Unicorn. Random 32-bit snippets -- the integer ALU with CF/ZF/SF/OF at
-//    the three widths, shifts by a constant and by cl, imul in its three forms, lea and scaled
+// A. THE INSTRUCTIONS, against Unicorn. Random 32-bit snippets -- the integer ALU (adc and sbb
+//    included) with CF/ZF/SF/OF at the three widths, shifts and rotates by a constant and by cl, bswap, imul in its three forms, lea and scaled
 //    addresses, movzx/movsx, push/pop, forward conditional jumps, and every MMX instruction the
 //    translator knows, with register and memory sources, shifts past the lane width, and the integer
 //    MMX instructions SSE added -- are rendered twice from one description: as an __asm block inside
@@ -138,7 +138,10 @@ function snippet(seed) {
         const c = r.int(2) ? imm(n) : (out.push(L('mov', reg('cl'), imm(n))), reg('cl'));
         set(L(op, d, reg(pickReg(4)), c), 'czsp', n === 1 ? '' : 'o');
         if (n === 1) define('o');
-      } else if (shape === 4) { out.push(L('push', imm(r.val(0xffffffff))), L('pop', reg(pickReg(4)))); }
+      } else if (shape === 4) {
+        if (r.int(2)) out.push(L('push', imm(r.val(0xffffffff))), L('pop', reg(pickReg(4))));
+        else out.push(L('bswap', reg(pickReg(4))));
+      }
       else if (shape === 5) { set(L('sahf'), 'czsp'); }
       else {
         const op = r.pick(['movsb', 'movsd', 'stosb', 'stosd']), n = r.int(17);
@@ -153,23 +156,25 @@ function snippet(seed) {
       continue;
     }
     if (kind < 16) {
-      const op = r.pick(['add', 'sub', 'cmp', 'and', 'or', 'xor', 'test', 'adc']);
+      const op = r.pick(['add', 'sub', 'cmp', 'and', 'or', 'xor', 'test', 'adc', 'sbb']);
       const shape = r.int(5);
       const d = shape === 3 || shape === 4 ? mem(dataDisp(size), size) : reg(pickReg(size));
       const s = shape === 0 || shape === 4 ? imm(r.val(MASKW[size])) : shape === 2 ? mem(dataDisp(size), size) : reg(pickReg(size));
-      if (op === 'adc' && undef.has('c')) continue;
+      if ((op === 'adc' || op === 'sbb') && undef.has('c')) continue;
       set(L(op, d, s), 'czsop');
     } else if (kind < 22) {
       const op = r.pick(['inc', 'dec', 'neg', 'not']);
       const d = r.int(3) ? reg(pickReg(size)) : mem(dataDisp(size), size);
       set(L(op, d), op === 'not' ? '' : op === 'neg' ? 'czsop' : 'zsop');
     } else if (kind < 30) {
-      const op = r.pick(['shl', 'shr', 'sar']);
+      const op = r.pick(['shl', 'shr', 'sar', 'rol', 'ror']);
       const bits = size * 8;
       const n = 1 + r.int(bits - 1);
       const d = r.int(3) ? reg(pickReg(size, ['cl', 'cx', 'ecx'])) : mem(dataDisp(size), size);
-      if (r.int(3)) set(L(op, d, imm(n)), 'czsp', n === 1 ? '' : 'o');
-      else { out.push(L('mov', reg('cl'), imm(n))); set(L(op, d, reg('cl')), 'czsp', n === 1 ? '' : 'o'); }
+      // A rotate writes CF (and OF for a count of one) and leaves ZF, SF and PF as they were.
+      const written = op[0] === 'r' ? 'c' : 'czsp';
+      if (r.int(3)) set(L(op, d, imm(n)), written, n === 1 ? '' : 'o');
+      else { out.push(L('mov', reg('cl'), imm(n))); set(L(op, d, reg('cl')), written, n === 1 ? '' : 'o'); }
       if (n === 1) define('o');
     } else if (kind < 36) {
       const shape = r.int(3);
@@ -516,22 +521,22 @@ function edgeGrid() {
   const out = [];
   for (const [w, d, s] of [[4, 'eax', 'ecx'], [2, 'ax', 'cx'], [1, 'al', 'cl']]) {
     const vals = [...new Set(EDGE.map((v) => (v & MASKW[w]) >>> 0))];
-    for (const op of ['add', 'sub', 'cmp', 'and', 'or', 'xor', 'test', 'adc']) {
+    for (const op of ['add', 'sub', 'cmp', 'and', 'or', 'xor', 'test', 'adc', 'sbb']) {
       for (const a of vals) for (const b of vals) {
-        const pre = op === 'adc' ? [L(a & 1 ? 'stc' : 'clc')] : [];
+        const pre = op === 'adc' || op === 'sbb' ? [L(a & 1 ? 'stc' : 'clc')] : [];
         out.push([L('mov', reg('eax'), imm(a)), L('mov', reg('ecx'), imm(b)), ...pre, L(op, reg(d), reg(s))]);
       }
     }
     for (const op of ['inc', 'dec', 'neg']) {
       for (const a of vals) for (const cf of ['clc', 'stc']) out.push([L('mov', reg('eax'), imm(a)), L(cf), L(op, reg(d))]);
     }
-    for (const op of ['shl', 'shr', 'sar']) {
+    for (const op of ['shl', 'shr', 'sar', 'rol', 'ror']) {
       for (const a of vals) for (const n of [1, 2, w * 8 - 1]) {
         out.push([L('mov', reg('eax'), imm(a)), L('clc'), L('add', reg('edx'), reg('edx')), L(op, reg(d), imm(n))]);
       }
     }
   }
-  return out.map((lines) => ({ lines, skip: lines.at(-1).m.match(/^s[ha][lr] .*,0x(?!1$)/) ? ['o'] : [] }));
+  return out.map((lines) => ({ lines, skip: lines.at(-1).m.match(/^(s[ha][lr]|ro[lr]) .*,0x(?!1$)/) ? ['o'] : [] }));
 }
 
 /**
@@ -911,12 +916,15 @@ int x_method(void) { K k; k.v = 21; return k.get(); }
 const REFUSE = [
   ['ebp', 'int f(void) { __asm { mov eax, [ebp+8] } }', /ebp/],
   ['call', 'void g(void); void f(void) { __asm { call g } }', /call/],
-  ['int', 'void f(void) { __asm { int 3 } }', /int/],
+  ['int', 'void f(void) { __asm { int 3 } }', /int' outside a Watcom/],
+  // Ports and the interrupt flag are a DOS routine's (a Watcom #pragma aux), never a Win32 block's.
+  ['out', 'void f(void) { __asm { out dx, al } }', /out' outside a Watcom/],
+  ['cli', 'void f(void) { __asm { cli } }', /cli' outside a Watcom/],
   ['an x87 instruction outside the subset', 'float x; void f(void) { __asm { fld x \n fxtract } }', /fxtract/],
   ['a string instruction that compares', 'void f(void) { __asm { rep scasb } }', /scasb/],
   ['an unknown label', 'void f(void) { __asm { jmp nowhere } }', /nowhere/],
   ['an unsized operand', 'struct S { int a, b; } s; void f(void) { __asm { inc [s] } }', /size/],
-  ['an unknown instruction', 'void f(void) { __asm { bswap eax } }', /bswap/],
+  ['an unknown instruction', 'void f(void) { __asm { cpuid } }', /cpuid/],
   ['a model that is not flat', 'void f(void) { __asm { nop } }', /flat/, { model: 'dos16m' }],
 ];
 

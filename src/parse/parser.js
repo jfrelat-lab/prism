@@ -12,6 +12,8 @@ import { ID, NUM, STR, CHR, PUNCT, EOF, tok } from '../cpp/token.js';
 import * as T from '../sema/types.js';
 import { charValue } from '../cpp/expr.js';
 import { literalUnits } from '../util/charset.js';
+import { tokenize } from '../cpp/lexer.js';
+import { compileAux, AuxError } from '../asm/pragma-aux.js';
 
 export class ParseError extends Error {
   constructor(msg, tok) {
@@ -121,6 +123,9 @@ export class Parser {
     this.pack = pack;
     this.aux = new Map();
     this.packStack = [];
+    // Definitions a `#pragma aux` stands for (#auxFunction), handed to the translation unit after it.
+    this.pendingDecls = [];
+    this.subOpts = { file, model, signedChar, enums, longDouble, c89 };
   }
 
   // ---------------------------------------------------------------- token helpers
@@ -158,7 +163,7 @@ export class Parser {
       if (this.eatP(';')) continue;                       // stray semicolon, GNU-tolerated
       if (this.eatKw('__extension__')) continue;
       if (this.isKw('asm') || this.isKw('__asm__') || this.isKw('__asm')) { decls.push(this.#topLevelAsm()); continue; }
-      if (this.isP('#')) { this.#pragma(); continue; }
+      if (this.isP('#')) { this.#pragma(); decls.push(...this.pendingDecls.splice(0)); continue; }
       decls.push(...this.#declarationOrFunction());
     }
     return { n: 'unit', decls, aux: [...this.aux.values()] };
@@ -200,7 +205,41 @@ export class Parser {
      */
     if (words[0]?.v === 'pragma' && words[1]?.v === 'aux' && words[2]?.k === ID) {
       const aux = this.#auxPragma(words);
-      if (aux) this.aux.set(aux.name, aux);
+      if (!aux) return;
+      const prior = this.scope.lookup(aux.name);
+      /*
+       * C++ lowered to C declares the function under its MANGLED name (Abuse's `void cli();` is
+       * _Z3cliv here): src/compile.js finds it by that, so nothing is declared or synthesised.
+       */
+      const mangled = `_Z${aux.name.length}${aux.name}`;
+      if (!prior) {
+        for (let s = this.scope; s; s = s.parent) {
+          for (const k of s.ordinary.keys()) if (k.startsWith(mangled) && /^[A-Za-z]/.test(k.slice(mangled.length))) { this.aux.set(aux.name, aux); return; }
+        }
+      }
+      /*
+       * Two translators. src/asm/pragma-aux.js turns a routine it covers into plain JS over locals --
+       * FixedMul is Heretic's hottest call, and stays that -- and is resolved at link time
+       * (src/compile.js). What it refuses becomes a C function over src/asm/msvc.js (#auxFunction):
+       * every instruction with its flags, at the cost of a register file per call.
+       */
+      let simple = true;
+      try { compileAux(aux, '_probe'); } catch (e) { if (!(e instanceof AuxError)) throw e; simple = false; }
+      if (simple) {
+        if (!prior) {
+          // Undeclared, as Build's PRAGMAS.H leaves them: Watcom's implicit declaration, unprototyped.
+          const type = { k: 'func', ret: this.ty.LONG, params: [], variadic: false, oldStyle: true, size: 1, align: 1 };
+          this.scope.declare(aux.name, { kind: 'func', type });
+          this.pendingDecls.push({ n: 'vardecl', name: aux.name, type, storage: null, init: null, alias: null });
+        }
+        this.aux.set(aux.name, aux);
+        return;
+      }
+      const decls = !prior ? this.#auxFunction(aux, null)
+        : prior.kind === 'func' && prior.type?.k === 'func' && !prior.type.oldStyle && prior.type.params.length === aux.parm.length
+          ? this.#auxFunction(aux, prior.type) : null;
+      if (decls) { this.pendingDecls.push(...decls); return; }
+      this.aux.set(aux.name, aux);
       return;
     }
     const text = words.map(t => t.v).join('');
@@ -235,13 +274,65 @@ export class Parser {
       const regs = [];
       for (let k = at + 1; k < words.length; k++) {
         const v = String(words[k].v).toLowerCase();
-        if (v === 'exact' || v === '[' || v === ']') continue;
+        // Attributes of the section, not registers: `parm nomemory [eax]`, `modify exact [eax]` (Build's PRAGMAS.H).
+        if (v === 'exact' || v === 'nomemory' || v === '[' || v === ']') continue;
         if (/^e?(ax|bx|cx|dx|si|di|bp)$/.test(v)) { regs.push(v.length === 2 ? 'e' + v : v); continue; }
-        if (['parm', 'value', 'modify', 'nomemory'].includes(v)) break;
+        if (['parm', 'value', 'modify'].includes(v)) break;
       }
       return regs;
     };
     return { name, insns, parm: section('parm') ?? [], value: (section('value') ?? [])[0] ?? null };
+  }
+
+  /**
+   * An aux pragma for a name NOTHING has declared, as Watcom reads it: the pragma is the function.
+   * The Build engine's PRAGMAS.H defines 184 routines this way (mulscale, divscale, clearbuf, ...)
+   * and Duke Nukem 3D calls them with no prototype in sight.
+   *
+   * It becomes a C function whose body is the pragma's instructions as a Visual C++ `__asm` block --
+   * the same Intel syntax, flat 32-bit -- so src/asm/msvc.js translates it, with its flags, its
+   * labels as gotos and its refusals. The arguments are loaded into the `parm` registers first, and
+   * the result is EAX when the asm runs off the end, which `value [reg]` moves there.
+   *
+   *   - STATIC, because the header defines it in every unit that includes it, as Watcom inlines it
+   *     into every unit.
+   *   - UNPROTOTYPED (old-style parameters), because Watcom checks no argument against a register:
+   *     clearbuf's first is a pointer and the routine reads it as EDI.
+   */
+  #auxFunction(aux, declared) {
+    const params = aux.parm.map((_, k) => `_aux${k}`);
+    const lines = [
+      // A prototype's narrow parameter is widened into its register as the caller's conversion would.
+      ...aux.parm.map((r, k) => {
+        const t = declared?.params[k]?.type;
+        return !t || t.size === 4 || !t.size ? `mov ${r}, ${params[k]}` : `${t.signed ? 'movsx' : 'movzx'} ${r}, ${params[k]}`;
+      }),
+      ...aux.insns,
+      ...(aux.value && aux.value !== 'eax' ? [`mov eax, ${aux.value}`] : []),
+    ];
+    const src = `static long ${aux.name}(${params.join(', ')})\n` +
+      params.map((p) => `long ${p};\n`).join('') +
+      `{\n__asm {\n${lines.join('\n')}\n}\n}\n`;
+    const { tokens, errors } = tokenize(src, { file: `<#pragma aux ${aux.name}>` });
+    if (errors.length) throw new ParseError(`#pragma aux ${aux.name}: ${errors[0]}`, this.peek());
+    // The block may reach the machine -- ports, interrupts, the interrupt flag -- as a DOS routine does.
+    const machine = (decls) => {
+      for (const d of decls) if (d.n === 'func') for (const s of d.body.items) if (s.n === 'asmmsvc') s.machine = true;
+      return decls;
+    };
+    if (!declared) return machine(new Parser(tokens, { ...this.subOpts, scope: this.scope }).parseTranslationUnit().decls);
+    /*
+     * DECLARED FIRST -- the Apogee Sound System's DPMI.H prototypes DPMI_GetDOSMemory and then gives
+     * its pragma; Heretic's DOOMDEF.H does the same for FixedMul. The definition then takes the
+     * prototype's own type, parsed under an inner scope so the K&R stand-in never replaces the
+     * prototype the rest of the unit calls through. It is WEAK, being in a header every unit
+     * includes: the copies are one routine, and a C body the program ships for the name wins.
+     */
+    const decls = machine(new Parser(tokens, { ...this.subOpts, scope: new T.Scope(this.scope) }).parseTranslationUnit().decls);
+    const fn = decls.find((x) => x.n === 'func');
+    fn.type = { ...declared, params: declared.params.map((p, k) => ({ ...p, name: params[k] })) };
+    fn.storage = null;
+    return [{ n: 'vardecl', name: aux.name, type: declared, storage: null, init: null, alias: null, weak: true }, fn];
   }
 
   /**
@@ -578,6 +669,14 @@ export class Parser {
       if (v === 'interrupt' && sawTypeSpec && (this.peek(1).k === ID || this.isP('*', 1) || parenDecl)) {
         this.i++; cv.interrupt = true; continue;
       }
+      /*
+       * And with no type at all, the int left implicit: `interrupt stereohandler1()` (Ken Silverman's
+       * ENGINE.C). An identifier then `(` after it can only be a function declarator, since a
+       * declaration named interrupt would need an operator or a `;` there instead.
+       */
+      if (v === 'interrupt' && !sawTypeSpec && this.peek(1).k === ID && this.isP('(', 2)) {
+        this.i++; cv.interrupt = true; continue;
+      }
       if (this.#funcspec(v)) { this.i++; inlineFn = true; continue; }
       if (v === '__extension__') { this.i++; continue; }
       /*
@@ -897,7 +996,7 @@ export class Parser {
       if (SEG_MODEL.has(v) && this.isP('*', 1)) { segModel = SEG_MODEL.get(v); this.i++; continue; }
       if (sized && this.isP('*', 1) && FAR_NEAR.has(v)) { ptrQual = FAR_NEAR.get(v); this.i++; continue; }
       if (sized && FAR_NEAR.get(v) === 'far' && this.peek(1).k === ID) { objFar = true; this.i++; continue; }
-      if (WATCOM_QUALS.has(v) || this.#bareModelKeyword()) { this.i++; continue; }
+      if (WATCOM_QUALS.has(v) || this.#bareModelKeyword() || this.#bareInterruptPtr(0)) { this.i++; continue; }
       break;
     }
 
@@ -1071,6 +1170,16 @@ export class Parser {
     return next.k === ID && !this.#kw(next.v) && !this.scope.isTypedef(next.v);
   }
 
+  /*
+   * Watcom's bare `interrupt` inside a declarator, before the pointer it describes: AudioLib's PAS16.C
+   * declares `static void ( interrupt far *PAS_OldInt )( void );`. Only before `*` or `far *`, where
+   * an identifier named interrupt could not stand.
+   */
+  #bareInterruptPtr(at) {
+    if (this.peek(at).k !== ID || this.peek(at).v !== 'interrupt') return false;
+    return this.isP('*', at + 1) || (this.peek(at + 1).k === ID && FAR_NEAR.has(this.peek(at + 1).v) && this.isP('*', at + 2));
+  }
+
   #parenIsParamList() {
     if (this.isP(')', 1)) return true;                       // `f()`
     if (this.isP('...', 1)) return true;
@@ -1084,6 +1193,7 @@ export class Parser {
      */
     if (WATCOM_QUALS.has(t.v)) return false;
     if (BARE_MODEL.has(t.v) && this.isP('*', 2)) return false;   // `(far *fp)()`
+    if (this.#bareInterruptPtr(1)) return false;                   // `( interrupt far *PAS_OldInt )( void )`
     if (this.#kw(t.v)) return true;                      // a type specifier starts a param list
     return this.scope.isTypedef(t.v);
   }

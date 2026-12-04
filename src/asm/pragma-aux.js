@@ -20,6 +20,12 @@
 // a renderer, which is the hardest kind of bug to find. Roadmap P5.2 is the general path, and its
 // oracle is an x86-to-JS recompiler, which already exists.
 //
+// SINCE DUKE NUKEM 3D it is the FAST path, not the only one: the Build engine's PRAGMAS.H has 184
+// routines and its sound library's DPMI.H more, with adc, jns, rep stosd, in/out. What this file
+// refuses, src/parse/parser.js (#auxFunction) turns into a C function around an `__asm` block for
+// src/asm/msvc.js, which knows the flags. What it accepts stays here, as plain JS over locals:
+// FixedMul is Heretic's hottest call. tools/gate-pragma-aux.mjs holds both.
+//
 // The three routines are also this file's own oracle: all three were transcribed BY HAND before it
 // existed, so what it emits can be checked against code that is known to work.
 
@@ -110,7 +116,9 @@ function emitInsn(text, ctx) {
     case 'shrd': {
       const [d, src, n] = args.map(a => String(a).toLowerCase());
       const k = imm(n);
-      if (!isReg32(d) || !isReg32(src) || k === null) throw new AuxError(`unsupported shrd: '${s}'`);
+      if (!isReg32(d) || !isReg32(src) || (k === null && n !== 'cl')) throw new AuxError(`unsupported shrd: '${s}'`);
+      // By cl, the count is ECX mod 32, and a count of zero leaves d as it was.
+      if (k === null) return `{ const _c = ecx & 31; if (_c) ${d} = (((${d} >>> _c) | (${src} << (32 - _c))) | 0); }`;
       return `${d} = (((${d} >>> ${k}) | (${src} << ${32 - k})) | 0);`;
     }
 
@@ -118,7 +126,9 @@ function emitInsn(text, ctx) {
     case 'shld': {
       const [d, src, n] = args.map(a => String(a).toLowerCase());
       const k = imm(n);
-      if (!isReg32(d) || !isReg32(src) || k === null) throw new AuxError(`unsupported shld: '${s}'`);
+      if (!isReg32(d) || !isReg32(src) || (k === null && n !== 'cl')) throw new AuxError(`unsupported shld: '${s}'`);
+      // By cl, the count is ECX mod 32, and a count of zero leaves d as it was.
+      if (k === null) return `{ const _c = ecx & 31; if (_c) ${d} = (((${d} << _c) | (${src} >>> (32 - _c))) | 0); }`;
       return `${d} = (((${d} << ${k}) | (${src} >>> ${32 - k})) | 0);`;
     }
 
@@ -189,7 +199,8 @@ export function compileAux(aux, link) {
       const at = (aux.parm ?? []).indexOf(r);
       return `let ${r} = ${at >= 0 ? `_a${at} | 0` : '0'};`;
     }).join(' ');
-  const ret = aux.value ? `return ${aux.value} | 0;` : 'return 0;';
+  // With no `value`, Watcom reads an int result from EAX: Build's `scale` says nothing and returns it.
+  const ret = `return ${aux.value ?? 'eax'} | 0;`;
 
   if (!ctx.jumps.size) {
     return `function ${link}(${params.join(',')}){\n  ${init} let zf = false;\n  ` +

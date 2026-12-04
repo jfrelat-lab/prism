@@ -290,10 +290,12 @@ if (asmNames.size) {
 if (program.undefined?.length) {
   console.log(`  ${program.undefined.length} symbols declared and called but NEVER DEFINED ` +
     `(they fail when called):`);
-  for (const u of program.undefined.slice(0, 20)) {
+  // --undefined=all lists every one, for a census.
+  const shown = opt('undefined') === 'all' ? Infinity : 20;
+  for (const u of program.undefined.slice(0, shown)) {
     console.log(`    ${u.name.padEnd(32)} called from ${u.units.join(' ')}`);
   }
-  if (program.undefined.length > 20) console.log(`    … and ${program.undefined.length - 20} more`);
+  if (program.undefined.length > shown) console.log(`    … and ${program.undefined.length - shown} more`);
 }
 /*
  * VARIABLES declared and never defined, which is a different thing from a missing function and is

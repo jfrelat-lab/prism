@@ -337,6 +337,19 @@ int atoi(const char *s);
 /* itoa is not ISO C. DJGPP and MSVC both declare it here, and Jump n Bump formats its scores
    with it -- so a program that calls it is not doing anything unusual for its compiler. */
 char *itoa(int value, char *buffer, int radix);
+#ifdef __WATCOMC__
+/* Watcom's stdlib.h: ltoa (long is int in its flat model) and, for C, the min and max macros, which
+   Duke Nukem 3D's GAME.C calls 73 times and never defines. */
+static __inline__ char *ltoa(long value, char *buffer, int radix) { return itoa((int)value, buffer, radix); }
+#ifndef __cplusplus
+#ifndef max
+#define max(a,b) (((a) > (b)) ? (a) : (b))
+#endif
+#ifndef min
+#define min(a,b) (((a) < (b)) ? (a) : (b))
+#endif
+#endif
+#endif
 void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
 void *bsearch(const void *key, const void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
 int putenv(char *s);

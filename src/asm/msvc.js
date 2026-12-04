@@ -68,12 +68,15 @@ const CC = {
   jp: '$e.pf', jpe: '$e.pf', jnp: '!$e.pf', jpo: '!$e.pf',
   jecxz: '($e.ecx===0)',
 };
-const ALU = new Set(['add', 'sub', 'and', 'or', 'xor', 'cmp', 'test', 'adc']);
+const ALU = new Set(['add', 'sub', 'and', 'or', 'xor', 'cmp', 'test', 'adc', 'sbb']);
 const KNOWN = new Set([...ALU, ...MMX_BINARY, ...MMX_SHIFT, 'mov', 'movzx', 'movsx', 'lea', 'inc', 'dec', 'neg', 'not',
   'shl', 'sal', 'shr', 'sar', 'imul', 'push', 'pop', 'xchg', 'cdq', 'nop', 'jmp', 'clc', 'stc', 'cmc',
   'movq', 'movd', 'movntq', 'emms', 'pshufw', 'pinsrw', 'pextrw', 'pmovmskb', ...Object.keys(CC),
   'mul', 'div', 'idiv', 'shld', 'shrd', 'cwde', 'cbw', 'cwd', 'sahf', 'lahf', 'rdtsc',
-  'movsb', 'movsw', 'movsd', 'stosb', 'stosw', 'stosd']);
+  'movsb', 'movsw', 'movsd', 'stosb', 'stosw', 'stosd', 'rol', 'ror', 'bswap',
+  // The machine's own, for Watcom's #pragma aux routines on DOS (src/parse/parser.js #auxFunction).
+  'in', 'out', 'int', 'cli', 'sti', 'cld']);
+const MACHINE = new Set(['in', 'out', 'int', 'cli', 'sti']);
 /** The x87 instructions this file translates. */
 const X87 = new Set(['fld', 'fild', 'fst', 'fstp', 'fist', 'fistp', 'fadd', 'faddp', 'fiadd', 'fsub', 'fsubp',
   'fisub', 'fsubr', 'fsubrp', 'fisubr', 'fmul', 'fmulp', 'fimul', 'fdiv', 'fdivp', 'fidiv', 'fdivr', 'fdivrp',
@@ -89,6 +92,11 @@ function number(v) {
   let m = /^0x([0-9a-f]+)$/.exec(t) ?? /^([0-9][0-9a-f]*)h$/.exec(t);
   if (m) return parseInt(m[1], 16);
   if (/^[0-9]+$/.test(t)) return parseInt(t, 10);
+  // MASM's radix suffixes: d decimal (Watcom pragmas write `mov ax, 11d`), b binary.
+  m = /^([0-9]+)d$/.exec(t);
+  if (m) return parseInt(m[1], 10);
+  m = /^([01]+)b$/.exec(t);
+  if (m) return parseInt(m[1], 2);
   return fail(`the number '${v}'`);
 }
 
@@ -211,7 +219,6 @@ export function parseLine(toks) {
     }
     const op = lc(toks[0]);
     if (!op) fail(`'${toks[0]?.v}' where an instruction was expected`);
-    if (op === 'int') fail(op);
     if (op === 'call') {
       const o = splitOperands(toks.slice(1)).map(operand);
       if (o.length !== 1 || !((o[0].kind === 'reg' && o[0].size === 4) || (o[0].kind === 'mem' && !o[0].bare))) fail('call to other than a pointer in a register or in memory');
@@ -303,7 +310,7 @@ export function lowerMsvcAsm(body, { INT }) {
           continue;
         }
         for (const o of ins.ops) if (o.sym) names.add(o.sym);
-        items.push({ n: 'asmins', ins: { isa: 'msvc', ...ins } });
+        items.push({ n: 'asmins', ins: { isa: 'msvc', ...ins, ...(node.machine ? { machine: true } : {}) } });
       }
     }
     return { n: 'block', items, asm: true };
@@ -438,6 +445,9 @@ function emit(ins, op, ops, env) {
     return fail(`a ${o.kind} operand as an MMX source`);
   };
   const need = (n) => { if (ops.length !== n) fail(`${op} with ${ops.length} operands`); };
+  // Win32 code owns no port, no interrupt and no interrupt flag: only a Watcom #pragma aux routine
+  // (src/parse/parser.js #auxFunction, which marks its block `machine`) reaches the machine.
+  if (MACHINE.has(op) && !ins.machine) fail(`the instruction '${op}' outside a Watcom #pragma aux routine`);
   const mm = (o) => { if (o.kind !== 'mm') fail(`${op} wants an MMX register, not a ${o.kind} operand`); return o.n; };
 
   if (X87.has(op)) return emitX87(op, ops, env, { addr, memSize, rd, wr, need });
@@ -583,7 +593,7 @@ function emit(ins, op, ops, env) {
         : `${env.store('$e.edi', z, z === 4 ? '$e.eax' : `($e.eax&${MASK[z]})`)};$e.edi=($e.edi+${z})|0;`;
       return ins.rep ? `while($e.ecx!==0){${one}$e.ecx=($e.ecx-1)|0;}` : one;
     }
-    case 'add': case 'sub': case 'cmp': case 'and': case 'or': case 'xor': case 'test': case 'adc': {
+    case 'add': case 'sub': case 'cmp': case 'and': case 'or': case 'xor': case 'test': case 'adc': case 'sbb': {
       need(2);
       const w = width(ops[0], ops[1]);
       const mask = MASK[w];
@@ -592,12 +602,14 @@ function emit(ins, op, ops, env) {
       switch (op) {
         case 'add': r = '$u+$v'; fl = flagsJs('add', '$u', '$v', '$t', w); break;
         case 'adc': r = '$u+$v+$e.cf'; fl = flagsJs('add', '$u', '$v', '$t', w); break;
+        // The borrow is read before the flags overwrite it, and CF is a borrow out of v+CF, not of v.
+        case 'sbb': r = '$u-$v-$w'; fl = flagsJs('sub', '$u', '$v', '$t', w) + '$e.cf=$u<$v+$w?1:0;'; break;
         case 'sub': case 'cmp': r = '$u-$v'; fl = flagsJs('sub', '$u', '$v', '$t', w); break;
         case 'and': case 'test': r = '($u&$v)>>>0'; fl = flagsJs('logic', '$u', '$v', '$t', w); break;
         case 'or': r = '($u|$v)>>>0'; fl = flagsJs('logic', '$u', '$v', '$t', w); break;
         case 'xor': r = '($u^$v)>>>0'; fl = flagsJs('logic', '$u', '$v', '$t', w); break;
       }
-      const body = `${a}${b}$t=${r};${fl}`;
+      const body = `${op === 'sbb' ? '$w=$e.cf;' : ''}${a}${b}$t=${r};${fl}`;
       return op === 'cmp' || op === 'test' ? body : body + wr(ops[0], `$t&${mask}`, w);
     }
     case 'inc': case 'dec': {
@@ -614,6 +626,49 @@ function emit(ins, op, ops, env) {
       const w = width(ops[0], null), mask = MASK[w];
       return `$u=0;$v=${rd(ops[0], w)};$t=$u-$v;${flagsJs('sub', '$u', '$v', '$t', w)}$e.cf=$v!==0?1:0;` + wr(ops[0], `$t&${mask}`, w);
     }
+    case 'rol': case 'ror': {
+      need(2);
+      const w = width(ops[0], null), bits = w * 8, mask = MASK[w];
+      const c = ops[1].kind === 'imm' ? String(ops[1].value & 31)
+        : ops[1].kind === 'reg' && ops[1].reg === 'cl' ? '($e.ecx&31)' : fail(`${op} by something other than an immediate or cl`);
+      // The count is masked to 5 bits and THEN taken modulo the width; a masked count of zero changes
+      // nothing. CF is the bit that went round: the result's low bit for rol, its high bit for ror. OF
+      // is defined for a count of one only.
+      const r = op === 'rol' ? `(($u<<$v)|($u>>>(${bits}-$v)))&${mask}` : `(($u>>>$v)|($u<<(${bits}-$v)))&${mask}`;
+      const hi = `(($t>>>${bits - 1})&1)`;
+      const flags = op === 'rol' ? `$e.cf=$t&1;if($w===1)$e.of=${hi}^$e.cf;` : `$e.cf=${hi};if($w===1)$e.of=${hi}^(($t>>>${bits - 2})&1);`;
+      return `$u=${rd(ops[0], w)};$w=${c};$v=$w%${bits};if($w){$t=(${r})>>>0;${flags}${wr(ops[0], '$t', w)}}`;
+    }
+    case 'bswap': {
+      need(1);
+      if (ops[0].kind !== 'reg' || ops[0].size !== 4) fail('bswap of other than a 32-bit register');
+      const R = `$e.${ops[0].reg}`;
+      return `${R}=((${R}<<24)|((${R}&0xff00)<<8)|((${R}>>>8)&0xff00)|(${R}>>>24))|0;`;
+    }
+    /*
+     * The machine's own instructions, which only Watcom's #pragma aux routines bring here: a DOS
+     * program's port I/O goes to the environment's port seam (src/env/ports.js), its interrupt flag
+     * to _disable/_enable, its software interrupts to the same __asmInt a compiled pragma reaches
+     * (src/env/watcom.js). An environment without one is refused at the call, by name.
+     */
+    case 'in': case 'out': {
+      need(2);
+      const [data, port] = op === 'in' ? ops : [ops[1], ops[0]];
+      if (data.kind !== 'reg' || !['al', 'ax', 'eax'].includes(data.reg)) fail(`${op} through ${data.reg ?? 'memory'}`);
+      const p = port.kind === 'imm' ? String(port.value & 0xff) : port.kind === 'reg' && port.reg === 'dx' ? '($e.edx&65535)' : fail(`${op} at a port other than an immediate or dx`);
+      const m = '(M.machine??(()=>{throw new Error("in/out with no port seam")})())';
+      return op === 'in' ? wrReg(data.reg, `${m}.read(${p},${data.size})`) : `${m}.write(${p},${data.size},${rdReg(data.reg)});`;
+    }
+    case 'int': {
+      need(1);
+      if (ops[0].kind !== 'imm') fail('int of other than an immediate');
+      return `{const _r=(M.rt.__asmInt??(()=>{throw new Error("int ${ops[0].value & 255} with no __asmInt")}))(${ops[0].value & 255},{eax:$e.eax,ebx:$e.ebx,ecx:$e.ecx,edx:$e.edx,esi:$e.esi,edi:$e.edi});`
+        + '$e.eax=_r.eax|0;$e.ebx=_r.ebx|0;$e.ecx=_r.ecx|0;$e.edx=_r.edx|0;$e.esi=_r.esi|0;$e.edi=_r.edi|0;$e.zf=_r.zf?1:0;$e.cf=_r.cf?1:0;}';
+    }
+    case 'cli': return 'M.rt._disable?.();';
+    case 'sti': return 'M.rt._enable?.();';
+    // DF is clear throughout (the string instructions above run upward, and std is refused).
+    case 'cld': return '';
     case 'not': {
       need(1);
       const w = width(ops[0], null);

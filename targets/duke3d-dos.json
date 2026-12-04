@@ -1,0 +1,31 @@
+{
+  "name": "duke3d-dos",
+  "title": "DUKE NUKEM 3D 1.5 for DOS (3D Realms, 1996; Watcom C / DOS4GW), from 3D Realms' 2003 source release",
+  "dir": "corpus/duke3d-1.5",
+  "fetch": "duke3dsource.zip (3D Realms, April 2003, GPL), archived at https://web.archive.org/web/20151130230650id_/ftp://ftp.3drealms.com/source/duke3dsource.zip (sha256 09ab111d...a7038): its source/ and testdata/ into corpus/duke3d-1.5, its BuildEngine.zip's SRC.ZIP into buildengine/src, its AudioLib.zip into audiolib-zip",
+  "_doc": "The DOS game as 3D Realms released it: source/MAKEFILE builds game, actors, gamedef, global, menues, player, premap, sector, sounds, rts, config and animlib with wcc386 and links them with ENGINE.OBJ, CACHE1D.OBJ, MMULTI.OBJ and A.OBJ (the Build engine, as objects), AUDIO_WF.LIB (Jim Dose's Apogee Sound System), MACT386.LIB (keyboard, control, script and file libraries, shipped only as a library) and BUTWCD4.LIB. The release ships the engine's and the sound library's SOURCE too (BuildEngine.zip, AudioLib.zip), which is what PRISM compiles in place of their objects.",
+  "_engine": "NOT YET FAITHFUL. The release ships the engine Duke 1.5 linked as OBJECTS (source/ENGINE.OBJ, A.OBJ, CACHE1D.OBJ, MMULTI.OBJ, 1996) and Ken Silverman's engine SOURCE as a later version: its BUILD.H says MAXTILES 9216 where Duke's says 6144, so the two halves disagree on the layout of the engine's arrays. This target compiles that later source as a census; the faithful build runs the shipped objects.",
+  "_units": "source/MAKEFILE's twelve objects; the engine's three C objects from Ken Silverman's release (buildengine/src/MAKEFILE: engine, cache1d; mmulti as Duke links it); AudioLib's AUDIO.MAK object_files that are C (gmtimbre is its timbre_file).",
+  "units": {
+    "list": [
+      "source/GAME.C", "source/ACTORS.C", "source/GAMEDEF.C", "source/GLOBAL.C", "source/MENUES.C", "source/PLAYER.C",
+      "source/PREMAP.C", "source/SECTOR.C", "source/SOUNDS.C", "source/RTS.C", "source/CONFIG.C", "source/ANIMLIB.C",
+      "buildengine/src/ENGINE.C", "buildengine/src/CACHE1D.C", "buildengine/src/MMULTI.C",
+      "audiolib-zip/audiolib/SOURCE/GMTIMBRE.C", "audiolib-zip/audiolib/SOURCE/AL_MIDI.C", "audiolib-zip/audiolib/SOURCE/AWE32.C",
+      "audiolib-zip/audiolib/SOURCE/BLASTER.C", "audiolib-zip/audiolib/SOURCE/DEBUGIO.C", "audiolib-zip/audiolib/SOURCE/DMA.C",
+      "audiolib-zip/audiolib/SOURCE/DPMI.C", "audiolib-zip/audiolib/SOURCE/FX_MAN.C", "audiolib-zip/audiolib/SOURCE/GUS.C",
+      "audiolib-zip/audiolib/SOURCE/GUSMIDI.C", "audiolib-zip/audiolib/SOURCE/GUSWAVE.C", "audiolib-zip/audiolib/SOURCE/IRQ.C",
+      "audiolib-zip/audiolib/SOURCE/LL_MAN.C", "audiolib-zip/audiolib/SOURCE/MIDI.C", "audiolib-zip/audiolib/SOURCE/MPU401.C",
+      "audiolib-zip/audiolib/SOURCE/MULTIVOC.C", "audiolib-zip/audiolib/SOURCE/MUSIC.C", "audiolib-zip/audiolib/SOURCE/PAS16.C",
+      "audiolib-zip/audiolib/SOURCE/PITCH.C", "audiolib-zip/audiolib/SOURCE/SNDSCAPE.C", "audiolib-zip/audiolib/SOURCE/SNDSRC.C",
+      "audiolib-zip/audiolib/SOURCE/TASK_MAN.C", "audiolib-zip/audiolib/SOURCE/USER.C"
+    ]
+  },
+  "include": ["source", "source/mact"],
+  "_defines": "Watcom's own identity macros for a 32-bit DOS build, as for Heretic.",
+  "defines": { "__WATCOMC__": "1000", "__386__": "1", "__DOS__": "1" },
+  "caseInsensitive": true,
+  "_compile": "C89, as Watcom C 10 compiles it: GAME.C calls FindDistance2D, testcallback and others with no declaration in sight, which C89 makes an implicit `int f()`.",
+  "compile": { "memory": 128, "c89": true, "collect": true, "safepoints": true },
+  "env": ["stdio", "crtstatus", "vgadac", "kbd8042", "pit", "pcirq", "watcom"]
+}
