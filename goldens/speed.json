@@ -1,0 +1,37 @@
+{
+ "_about": "tools/gate-speed.mjs: PRISM run time over clang -O2 on the same host, best of 3; a ratchet (only lowered without --write=reset).",
+ "host": "arm64",
+ "node": "v22.23.4",
+ "ratios": {
+  "fannkuchredux": {
+   "ratio": 1.41,
+   "prismMs": 338,
+   "nativeMs": 240
+  },
+  "nbody": {
+   "ratio": 1.6,
+   "prismMs": 520,
+   "nativeMs": 325
+  },
+  "spectralnorm": {
+   "ratio": 2.74,
+   "prismMs": 636,
+   "nativeMs": 232
+  },
+  "mandelbrot": {
+   "ratio": 1.11,
+   "prismMs": 294,
+   "nativeMs": 265
+  },
+  "binarytrees": {
+   "ratio": 0.86,
+   "prismMs": 692,
+   "nativeMs": 807
+  },
+  "fasta": {
+   "ratio": 7.47,
+   "prismMs": 2468,
+   "nativeMs": 331
+  }
+ }
+}
