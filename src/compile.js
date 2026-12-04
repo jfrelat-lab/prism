@@ -1170,6 +1170,22 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
 
   // Parse every unit first: pass 1 must see all declarations before any body is emitted.
   const parsed = [];
+  /*
+   * A static's tag never holds an ABSOLUTE path: the build machine's directory would otherwise land
+   * in every mangled static name of the emitted program -- the builder's home directory, shipped in
+   * each public bundle. Absolute paths are taken relative to the directory they all share (the
+   * environment's own units come relative already); a tag that would then collide keeps more path.
+   */
+  const absRoot = commonDir(units.map(u => u.file).filter(p => typeof p === 'string' && p.startsWith('/')));
+  const tagPath = (file) => (typeof file === 'string' && file.startsWith('/') ? file.slice(absRoot.length) : file);
+  {
+    const seen = new Map();
+    for (const u of units) {
+      const t = `${u.module ?? ''}|${tagOf(tagPath(u.file))}`;
+      if (seen.has(t) && seen.get(t) !== u.file) throw new CompileError(`two units would share the static tag of '${tagPath(u.file)}'`);
+      seen.set(t, u.file);
+    }
+  }
   for (const u of units) {
     /*
      * Per-unit defines, layered over the program's -- and a per-unit `signedChar` and `longDouble`,
@@ -1193,7 +1209,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
     // The module is part of a static's identity: ET builds game/bg_sscript.c into cgame AND qagame,
     // and one tag per path let cgame's calls reach qagame's copy (and its syscall table).
-    parsed.push({ ...u, unit, scope, tag: u.module ? `${u.module}_${tagOf(u.file)}` : tagOf(u.file) });
+    parsed.push({ ...u, unit, scope, tag: u.module ? `${u.module}_${tagOf(tagPath(u.file))}` : tagOf(tagPath(u.file)) });
   }
 
   /*
@@ -1847,6 +1863,15 @@ function overlay(shared, own) {
   const m = new Map(shared);
   for (const [k, v] of own) m.set(k, v);
   return m;
+}
+
+/** The longest directory prefix (with its slash) of every path, or '' when they share none. */
+function commonDir(files) {
+  if (!files.length || files.some(f => typeof f !== 'string')) return '';
+  let p = files[0].slice(0, files[0].lastIndexOf('/') + 1);
+  // p.length - 2 skips p's own trailing slash; a lone '/' has no parent, so it ends at ''.
+  for (const f of files) while (p && !f.startsWith(p)) p = p.length < 2 ? '' : p.slice(0, p.lastIndexOf('/', p.length - 2) + 1);
+  return p;
 }
 
 /** A JS-identifier-safe tag, so src/pacman/driver.c and src/pengo/driver.c do not collide. */

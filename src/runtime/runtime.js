@@ -84,6 +84,15 @@ function tmIsI386(M, what) {
   if (m !== 'i386') throw new Error(`${what}: its fields are laid out for i386 and this is ${m}`);
 }
 
+/*
+ * ACCESSORS LIVE HERE, NOT IN M's LITERAL: an object literal with a getter is created in V8's
+ * dictionary mode, and then every M.sp, M.fp and M.rt the emitted code reads is a hash lookup. One
+ * `get x86()` in the literal made MAME's Z80 core 3.4x slower for a month (tools/gate-shapes.mjs).
+ */
+const MACHINE_PROTO = {
+  get x86() { return this._x86 ??= makeX86(); },
+};
+
 export function makeMachine(mod = new Module()) {
   // A function's declared type by its table index, rebuilt when the table grows.
   let typeByIndex = null;
@@ -95,6 +104,7 @@ export function makeMachine(mod = new Module()) {
     return typeByIndex[i];
   };
   const M = {
+    __proto__: MACHINE_PROTO,
     mod,
     u8: mod.u8,
     dv: mod.dv,
@@ -105,7 +115,8 @@ export function makeMachine(mod = new Module()) {
     randState: 1,            // see rt.rand — deterministic on purpose
     cpu: { if: 1 },          // the interrupt flag, one for the machine (env/pcirq.js delivers against it)
     // The MMX registers Visual C++ inline assembly runs on: the machine's, not a function's (src/asm/msvc-rt.js).
-    get x86() { return this._x86 ??= makeX86(); },
+    // Made on first use, by MACHINE_PROTO's getter; null until then, which is what pc24() reads.
+    _x86: null,
     // A floating value to an integer of 32 bits or fewer under compile({ floatToInt: 'fist' }) (Visual
     // C++ /QIfist): a fistp of eight bytes by the x87 rounding control, of which the int keeps the low
     // dword -- 0 for the integer indefinite, the 0x8000000000000000 that an out-of-range or NaN value
