@@ -4126,7 +4126,13 @@ export function collectAddressTaken(node, out) {
     let e = node.expr;
     // `&a`, `&a.b`, `&a[i]` all pin `a` in memory -- and so does `&(memptr)a`, the address of a cast
     // lvalue (Wolf3D's MM_GetPtr (&(memptr)temp,size) on a local).
-    while (e && (e.n === 'member' || e.n === 'index' || e.n === 'cast')) e = e.n === 'cast' ? e.expr : e.base;
+    // But through a POINTER the walk stops: `&p[i]` and `&p->f` use p's value, not p's address, and
+    // pinning p put it -- and, by the cdecl rule below, every parameter beside it -- in memory
+    // (nbody's advance() spilled all three for `&(bodies[i])`).
+    while (e && (e.n === 'member' || e.n === 'index' || e.n === 'cast')) {
+      if ((e.n === 'member' && e.arrow) || (e.n === 'index' && e.base?.type?.k === 'ptr')) { e = null; break; }
+      e = e.n === 'cast' ? e.expr : e.base;
+    }
     if (e?.n === 'ident') out.add(e.name);
   }
   // A cast ASSIGNED THROUGH -- `(unsigned)i = x`, `((int)u)++` -- reinterprets the object's bytes,
