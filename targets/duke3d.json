@@ -1,0 +1,30 @@
+{
+  "name": "duke3d",
+  "title": "DUKE NUKEM 3D (3D Realms, 1996; Ken Silverman's Build engine) as Chocolate Duke3D: C on SDL 1.2 and SDL_mixer",
+  "dir": "corpus/chocolate_duke3D",
+  "fetch": "git clone https://github.com/fabiensanglard/chocolate_duke3D corpus/chocolate_duke3D (1cfa190); data: the 1.3d shareware, https://archive.org/download/3dduke13/3dduke13.zip (sha1 72b83273...eb3), its DN3DSW13.SHR is a PKZIP self-extractor: unzip it into the data directory (DUKE3D.GRP sha1 a58bdbfa...806)",
+  "_doc": "3D Realms' 2003 GPL release of the game and Ken Silverman's Build engine, joined and ported to SDL by Fabien Sanglard after icculus.org: the engine's A.ASM is Ken's own C (draw.c), the Apogee Sound System's software mixer is compiled (Game/src/audiolib), its card drivers are not.",
+  "_units": "Makefile.am, Engine/src/Makefile.am, Game/src/Makefile.am (premap.c is built at -O0 there for a gcc optimisation crash; PRISM has no such flag), Game/src/audiolib/Makefile.am, Game/src/midi/Makefile.am. Less audiolib/usrhooks.c: it defines only USRHOOKS_GetMem and USRHOOKS_FreeMem, which sounds.c in libGame.a (linked first) already defines, so the linker never pulls it out of libaudio.a.",
+  "units": {
+    "list": [
+      "Engine/src/cache.c", "Engine/src/display.c", "Engine/src/draw.c", "Engine/src/dummy_multi.c",
+      "Engine/src/engine.c", "Engine/src/filesystem.c", "Engine/src/fixedPoint_math.c", "Engine/src/mmulti.c",
+      "Engine/src/network.c", "Engine/src/tiles.c",
+      "Game/src/actors.c", "Game/src/animlib.c", "Game/src/config.c", "Game/src/console.c", "Game/src/control.c",
+      "Game/src/cvar_defs.c", "Game/src/cvars.c", "Game/src/dummy_audiolib.c", "Game/src/game.c",
+      "Game/src/gamedef.c", "Game/src/global.c", "Game/src/keyboard.c", "Game/src/menues.c", "Game/src/player.c",
+      "Game/src/rts.c", "Game/src/scriplib.c", "Game/src/sector.c", "Game/src/sounds.c", "Game/src/premap.c",
+      "Game/src/audiolib/fx_man.c", "Game/src/audiolib/dsl.c", "Game/src/audiolib/ll_man.c",
+      "Game/src/audiolib/multivoc.c", "Game/src/audiolib/mv_mix.c", "Game/src/audiolib/mvreverb.c",
+      "Game/src/audiolib/nodpmi.c", "Game/src/audiolib/pitch.c", "Game/src/audiolib/user.c",
+      "Game/src/midi/sdl_midi.c"
+    ]
+  },
+  "include": ["Engine/src", "Game/src"],
+  "_defines": "configure.ac's CFLAGS (-DPLATFORM_UNIX) on Linux, the platform it was ported to.",
+  "defines": { "__linux__": "1", "PLATFORM_UNIX": "1" },
+  "env": ["stdio", "tz", "environ", "getopt", "sdl12"],
+  "host": "sdl",
+  "_compile": "Safepoints, because the game waits for its sound in loops that call nothing (newgame: while(Sound[globalskillsound].lock>=200);) and only SDL's audio thread ends them: the sdl12 environment does that thread's work at the safepoints.",
+  "compile": { "memory": 128, "collect": true, "safepoints": true }
+}

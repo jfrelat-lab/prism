@@ -56,6 +56,10 @@ int Mix_HaltChannel(int channel);
 int Mix_AllocateChannels(int numchans);
 int Mix_ReserveChannels(int num);
 int Mix_SetPanning(int channel, Uint8 left, Uint8 right);
+typedef void (*Mix_EffectFunc_t)(int chan, void *stream, int len, void *udata);
+typedef void (*Mix_EffectDone_t)(int chan, void *udata);
+int Mix_RegisterEffect(int chan, Mix_EffectFunc_t f, Mix_EffectDone_t d, void *arg);
+Mix_Chunk *Mix_QuickLoad_RAW(Uint8 *mem, Uint32 len);
 int Mix_Playing(int channel);
 Mix_Music *Mix_LoadMUS(const char *file);
 Mix_Music *Mix_LoadMUS_RW(struct SDL_RWops *src, int freesrc);
@@ -68,6 +72,7 @@ void Mix_PauseMusic(void);
 void Mix_ResumeMusic(void);
 int Mix_FadeOutMusic(int ms);
 int Mix_PlayingMusic(void);
+int Mix_PausedMusic(void);
 int Mix_SetMusicCMD(const char *command);
 #endif
 `,
@@ -259,19 +264,27 @@ export function mixerApi(M, state, { readRW = null } = {}) {
 
   /*
    * A channel's effects over the samples about to be mixed (Mix_DoEffects): the samples are copied
-   * and the copy changed. The one effect here is Mix_SetPanning's, effect_position.c's
-   * _Eff_position_s16lsb for a 16-bit stereo device: each sample times left_f (or right_f) times
-   * distance_f, in float, then cast to Sint16.
+   * and the copy changed. Mix_SetPanning's is effect_position.c's _Eff_position_s16lsb for a 16-bit
+   * stereo device: each sample times left_f (or right_f) times distance_f, in float, then cast to
+   * Sint16. Then the program's own (Mix_RegisterEffect), in the order registered, each handed the
+   * copy as it stands: Chocolate Duke3D writes its whole software mix into channel 0's this way.
    */
   let effectBuf = 0, effectLen = 0;
   const withEffects = (ch, src, len) => {
-    if (!ch.pan || state.outChannels !== 2 || (state.format & 0xff) !== 16) return src;
+    const pan = ch.pan && state.outChannels === 2 && (state.format & 0xff) === 16;
+    if (!pan && !ch.effects?.length) return src;
     if (effectLen < len) { if (effectBuf) M.rt.free(effectBuf); effectBuf = M.rt.malloc(len); effectLen = len; }
-    const d = dv(), { left, right, distance } = ch.pan;
-    for (let i = 0; i + 4 <= len; i += 4) {
-      const l = d.getInt16(src + i, true), r = d.getInt16(src + i + 2, true);
-      d.setInt16(effectBuf + i, Math.trunc(Math.fround(Math.fround(l * left) * distance)), true);
-      d.setInt16(effectBuf + i + 2, Math.trunc(Math.fround(Math.fround(r * right) * distance)), true);
+    if (pan) {
+      const d = dv(), { left, right, distance } = ch.pan;
+      for (let i = 0; i + 4 <= len; i += 4) {
+        const l = d.getInt16(src + i, true), r = d.getInt16(src + i + 2, true);
+        d.setInt16(effectBuf + i, Math.trunc(Math.fround(Math.fround(l * left) * distance)), true);
+        d.setInt16(effectBuf + i + 2, Math.trunc(Math.fround(Math.fround(r * right) * distance)), true);
+      }
+    } else M.u8.copyWithin(effectBuf, src, src + len);
+    if (ch.effects?.length) {
+      const chan = channels().indexOf(ch);
+      for (const e of ch.effects) M.icall(e.f, [chan, effectBuf, len, e.arg]);
     }
     return effectBuf;
   };
@@ -296,7 +309,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
         mixInto(stream + index, withEffects(ch, ch.samples, mixable), mixable, volume);
         ch.samples += mixable; ch.playing -= mixable; index += mixable;
         // Done playing: SDL_mixer removes the channel's effects (_Mix_channel_done_playing).
-        if (!ch.playing && !ch.looping) ch.pan = null;
+        if (!ch.playing && !ch.looping) { ch.pan = null; dropEffects(ch); }
       }
       const abuf = dv().getUint32(ch.chunk + C_ABUF, true), alen = dv().getUint32(ch.chunk + C_ALEN, true);
       while (ch.looping && index < len && alen > 0) {
@@ -332,7 +345,14 @@ export function mixerApi(M, state, { readRW = null } = {}) {
 
   const halt = (ch) => { ch.playing = 0; ch.looping = 0; };
   // ...and halting one, or starting another chunk on it, is done playing too.
-  const done = (ch) => { halt(ch); ch.pan = null; };
+  const done = (ch) => { halt(ch); ch.pan = null; dropEffects(ch); };
+  // _Mix_remove_all_effects: each effect's done callback, then the list is empty.
+  const dropEffects = (ch) => {
+    if (!ch.effects?.length) return;
+    const chan = channels().indexOf(ch), effects = ch.effects;
+    ch.effects = null;
+    for (const e of effects) if (e.d) M.icall(e.d, [chan, e.arg]);
+  };
   const newChannel = () => ({ chunk: 0, samples: 0, playing: 0, looping: 0, volume: MIX_MAX_VOLUME, paused: false, pan: null });
   const active = (ch) => ch.playing > 0 || ch.looping > 0;
 
@@ -348,6 +368,13 @@ export function mixerApi(M, state, { readRW = null } = {}) {
      */
     Mix_OpenAudio: (freq, format, nch, chunk) => {
       format &= 0xffff;
+      // Already open: SDL_mixer 1.2.12 counts the opening and returns, the device and its channels as
+      // they were, when the format and the channels match (Chocolate Duke3D opens it for its effects,
+      // then again for its music); otherwise it closes every opening and opens anew.
+      if (state.audioOpen && state.mixerDevice) {
+        if (format === state.format && (nch | 0) === state.outChannels) { state.opened++; return 0; }
+        while (state.audioOpen) api.Mix_CloseAudio();
+      }
       if (format !== AUDIO_U8 && format !== AUDIO_S16LSB) { setError(`Unsupported audio format 0x${format.toString(16)}`); return -1; }
       if ((nch | 0) !== 1 && (nch | 0) !== 2) { setError(`Unsupported number of audio channels: ${nch | 0}`); return -1; }
       const frames = Math.max(chunk | 0, 1);
@@ -359,10 +386,13 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       state.channels = null;
       state.audioOpen = true;
       state.mixerDevice = true;
+      state.opened = 1;
       if (state.onAudioOpen) state.onAudioOpen(state);
       return 0;
     },
     Mix_CloseAudio: () => {
+      // ...and closes it on the last of those openings only.
+      if (state.audioOpen && state.mixerDevice && state.opened > 1) { state.opened--; return; }
       state.audioOpen = false;
       if (state.onAudioOpen) state.onAudioOpen(state);
     },
@@ -371,7 +401,8 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (freq) d.setInt32(freq, state.freq, true);
       if (fmt) d.setUint16(fmt, state.format, true);
       if (ch) d.setInt32(ch, state.outChannels, true);
-      return state.audioOpen ? 1 : 0;
+      // The number of openings, as SDL_mixer returns it (0 when closed).
+      return state.audioOpen ? (state.mixerDevice ? state.opened : 1) : 0;
     },
     Mix_GetError: () => {
       if (errorAt) M.rt.free(errorAt);
@@ -381,6 +412,24 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       return errorAt;
     },
     Mix_SetPostMix: (fn, arg) => { state.postMix = fn | 0; state.postMixArg = arg | 0; },
+    /* Appended to the channel's list; a NULL function or a channel out of range is refused, as effect_position's caller sees it. */
+    Mix_RegisterEffect: (chan, fn, doneFn, arg) => {
+      const ch = channels()[chan | 0];
+      if (!ch) { setError('Invalid channel number'); return 0; }
+      if (!fn) { setError('NULL effect callback'); return 0; }
+      (ch.effects ??= []).push({ f: fn | 0, d: doneFn | 0, arg: arg | 0 });
+      return 1;
+    },
+    /* A chunk over the caller's own samples, already in the device's format: not copied, not freed with the chunk. */
+    Mix_QuickLoad_RAW: (mem, len) => {
+      if (!state.audioOpen) { setError('Audio device hasn\'t been opened'); return 0; }
+      const chunk = M.rt.malloc(C_SIZE), d = dv();
+      d.setInt32(chunk + C_ALLOCATED, 0, true);
+      d.setUint32(chunk + C_ABUF, mem >>> 0, true);
+      d.setUint32(chunk + C_ALEN, len >>> 0, true);
+      d.setUint32(chunk + C_VOLUME, MIX_MAX_VOLUME, true);
+      return chunk;
+    },
 
     // ---- sound effects ---------------------------------------------------------------------
     Mix_LoadWAV_RW: (rw, _freesrc) => {
@@ -507,6 +556,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     Mix_HaltMusic: () => { state.musicPlaying = false; return 0; },
     // No music is ever playing here (Mix_LoadMUS fails), so there is nothing to pause or resume.
     Mix_PauseMusic: () => {}, Mix_ResumeMusic: () => {},
+    Mix_PausedMusic: () => 0,
     Mix_FadeOutMusic: () => { state.musicPlaying = false; return 1; },
     Mix_VolumeMusic: (v) => {
       const was = state.musicVolume;
@@ -529,7 +579,7 @@ export function pumpMixer(M, state, buffer, bytes) {
 export const MIXER_STATE = {
   postMix: 0, postMixArg: 0, audioOpen: false, musicPlaying: false, musicVolume: 128,
   freq: 44100, format: AUDIO_S16LSB, outChannels: 2, chunkFrames: 0, mixBuf: 0, mixBytes: 0,
-  mixT0: 0, buffersMixed: 0, channels: null, mixError: '', onAudio: null, onAudioOpen: null,
+  mixT0: 0, buffersMixed: 0, channels: null, mixError: '', onAudio: null, onAudioOpen: null, opened: 0,
 };
 
 export function mixerBuiltins(T) {
@@ -541,6 +591,7 @@ export function mixerBuiltins(T) {
     Mix_QuerySpec: f(I, P, P, P),
     Mix_GetError: f(P),
     Mix_SetPostMix: f(V, P, P),
+    Mix_RegisterEffect: f(I, I, P, P, P), Mix_QuickLoad_RAW: f(P, P, T.UINT),
     Mix_LoadWAV_RW: f(P, P, I),
     Mix_FreeChunk: f(V, P),
     Mix_VolumeChunk: f(I, P, I),
@@ -551,7 +602,7 @@ export function mixerBuiltins(T) {
     Mix_LoadMUS: f(P, P), Mix_LoadMUS_RW: f(P, P, I), Mix_FadeOutGroup: f(I, I, I),
     Mix_FreeMusic: f(V, P),
     Mix_PlayMusic: f(I, P, I),
-    Mix_PlayingMusic: f(I),
+    Mix_PlayingMusic: f(I), Mix_PausedMusic: f(I),
     Mix_HaltMusic: f(I), Mix_PauseMusic: f(V), Mix_ResumeMusic: f(V),
     Mix_FadeOutMusic: f(I, I),
     Mix_VolumeMusic: f(I, I),

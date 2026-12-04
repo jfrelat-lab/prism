@@ -16,7 +16,8 @@ import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
-import { virtualClock } from '../src/env/clock.js';
+import { virtualClock, freeRunningClock } from '../src/env/clock.js';
+import { checkLeash } from '../src/runtime/runtime.js';
 import { FILTER, MIX_RULES } from '../src/env/sdlmixer.js';
 import { up, sh, SCRATCH } from './oracle.mjs';
 
@@ -33,9 +34,11 @@ const reference = (device) => sh(`cd /work/sdlmix && SDL_AUDIODRIVER=dummy ./mix
 
 // --- PRISM: the same source on its own SDL 1.2 and SDL_mixer, with a clock that only moves when
 //     the program waits, so the run is the same run every time
+let patchRt = null;   // a control's change to the library, applied to each build (see controls)
 function prism(device) {
   const target = { name: 'sdl-mixer', dir: 'tests/sdl', units: { list: ['mixer.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } };
   const { program } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files: {} }, sdl12: { clock: virtualClock() } } });
+  if (patchRt) patchRt(program.M.rt);
   const r = program.run(['mixer', ...device]);
   return `${r.stdout}(exit ${r.code})\n`;
 }
@@ -85,6 +88,15 @@ const controls = [
     c.len *= 2;
   })],
   ['8 bits widened without the sign change', () => swap(FILTER, 'sign', () => {})],
+  // The calls Chocolate Duke3D found, each undone as the shim had them before.
+  ['a second Mix_OpenAudio that opens the device anew', () => {
+    patchRt = (rt) => { const open = rt.Mix_OpenAudio, close = rt.Mix_CloseAudio; rt.Mix_OpenAudio = (...a) => { while (rt.Mix_QuerySpec(0, 0, 0)) close(); return open(...a); }; };
+    return () => { patchRt = null; };
+  }],
+  ['an effect registered and never run', () => {
+    patchRt = (rt) => { rt.Mix_RegisterEffect = (chan, fn) => (chan === 3 && fn ? 1 : 0); };
+    return () => { patchRt = null; };
+  }],
 ];
 for (const [name, apply] of controls) {
   const undo = apply();
@@ -99,6 +111,29 @@ for (const [name, apply] of controls) {
   // A control that threw on every device was not run, and proves nothing about the comparison.
   report(told > 0 && ran > 0, `control: ${name}`, ran ? `told apart on ${told} of ${DEVICES.length} devices` : 'could not be run');
 }
+
+/*
+ * A WAIT FOR THE SOUND THAT CALLS NOTHING (tests/sdl/spin.c, Chocolate Duke3D's newgame()): only the
+ * audio thread can end it, and here that thread's work is done at the safepoints. Built with them,
+ * on a clock that is real time (a virtual one moves only when read, and this loop does not read it),
+ * and on a leash, because the control is a loop that never ends.
+ */
+copyFileSync(join(ROOT, 'tests', 'sdl', 'spin.c'), join(SCRATCH, 'sdlmix', 'spin.c'));
+const spinBuilt = sh('cd /work/sdlmix && gcc -O1 -o spin spin.c -I/usr/include/SDL -lSDL_mixer -lSDL 2>&1');
+const spinRef = spinBuilt.code === 0 ? sh('cd /work/sdlmix && SDL_AUDIODRIVER=dummy timeout 20 ./spin; echo "(exit $?)"').stdout : `the reference did not build: ${spinBuilt.stdout}`;
+function spin(withoutPump = false) {
+  const target = { name: 'sdl-spin', dir: 'tests/sdl', units: { list: ['spin.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16, safepoints: true } };
+  const { program } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files: {} }, sdl12: { clock: freeRunningClock() } } });
+  const M = program.M;
+  if (withoutPump) M.sp_ = () => { M.spBudget = 1 << 20; checkLeash(M); };
+  M.leashDeadline = performance.now() + 5000;
+  try { const r = program.run(['spin']); return `${r.stdout}(exit ${r.code})\n`; } catch (e) { return `threw: ${e.message.split('\n')[0]}`; }
+}
+report(spinRef.includes('the wait ended') && spinRef.includes('(exit 0)'), 'a wait for the sound ends on real SDL, by its audio thread', JSON.stringify(spinRef.split('\n')[0]));
+const spun = spin();
+report(spun === spinRef, 'and here, by the safepoints', JSON.stringify(spun.split('\n')[0]));
+const unpumped = spin(true);
+report(unpumped !== spinRef, 'control: safepoints that leave the audio alone', JSON.stringify(unpumped.split('\n')[0]));
 
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log('\nSound effects are mixed as SDL_mixer 1.2 mixes them.');

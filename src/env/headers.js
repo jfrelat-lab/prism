@@ -288,6 +288,9 @@ char *getenv(const char *name);
 
 double atof(const char *s);
 #ifdef __linux__
+/* glibc's <stdlib.h> includes <sys/types.h> (__USE_MISC, on by default), and that <endian.h>: Chocolate
+   Duke3D's global.c includes only <stdlib.h> before declaring int32_t functions under BYTE_ORDER. */
+#include <sys/types.h>
 /* glibc's (__USE_MISC): digits of a double into a caller's buffer, as ecvt and fcvt without their static one */
 #include <stddef.h>
 int ecvt_r(double value, int ndigit, int *decpt, int *sign, char *buf, size_t len);
@@ -1074,6 +1077,9 @@ const DIRENT = `
 #ifndef _PRISM_DIRENT_H
 #define _PRISM_DIRENT_H
 struct dirent { char d_name[256]; unsigned char d_type; };
+/* glibc's: no d_namlen field, so the name's length is measured. */
+#define _D_EXACT_NAMLEN(d) (strlen((d)->d_name))
+#define _D_ALLOC_NAMLEN(d) (sizeof (d)->d_name)
 #define DT_UNKNOWN 0
 #define DT_FIFO 1
 #define DT_CHR 2
@@ -1357,6 +1363,9 @@ const SYS_TYPES = `
 #ifndef _PRISM_SYS_TYPES_H
 #define _PRISM_SYS_TYPES_H
 #include <stddef.h>
+#ifdef __linux__
+#include <endian.h>
+#endif
 /*
  * i386 System V widths. off_t is 32-bit here rather than the 64-bit largefile variant, because that
  * is what a 1990s i386 build saw and PRISM targets that ABI; a program wanting large files would
@@ -1497,6 +1506,10 @@ struct stat {
 #define S_IRUSR 0400
 #define S_IWUSR 0200
 #define S_IXUSR 0100
+/* glibc's old BSD names for them (__USE_MISC). */
+#define S_IREAD S_IRUSR
+#define S_IWRITE S_IWUSR
+#define S_IEXEC S_IXUSR
 #define S_IRWXU 0700
 int stat(const char *path, struct stat *st);
 int fstat(int fd, struct stat *st);
@@ -2945,6 +2958,10 @@ int setsockopt(int fd, int level, int name, const void *val, unsigned int len);
 int getsockopt(int fd, int level, int name, void *val, unsigned int *len);
 int getpeername(int fd, struct sockaddr *addr, unsigned int *len);
 int getsockname(int fd, struct sockaddr *addr, unsigned int *len);
+int shutdown(int fd, int how);
+#define SHUT_RD 0
+#define SHUT_WR 1
+#define SHUT_RDWR 2
 /* Scatter/gather sends, as glibc lays out struct msghdr on i386 (ENet's unix.c uses them). */
 #include <sys/uio.h>
 struct msghdr { void *msg_name; unsigned int msg_namelen; struct iovec *msg_iov; size_t msg_iovlen;
@@ -2984,6 +3001,7 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #endif
 #define IPPROTO_UDP 17
 #define IPPROTO_IP 0
+#define SOL_IP 0
 #define SO_BROADCAST 6
 #endif
 `,
@@ -2999,6 +3017,8 @@ unsigned short htons(unsigned short v);
 unsigned short ntohs(unsigned short v);
 unsigned int htonl(unsigned int v);
 unsigned int ntohl(unsigned int v);
+/* glibc's <bits/in.h>: the IPPROTO_IP option asking for extended error reports. */
+#define IP_RECVERR 11
 #define INADDR_ANY 0
 #define INADDR_BROADCAST 0xffffffff
 #define INADDR_NONE 0xffffffff
@@ -3511,6 +3531,7 @@ char *if_indextoname(unsigned int index, char *name);
   'linux/cdrom.h': "#ifndef _PRISM_LINUX_CDROM_H\n#define _PRISM_LINUX_CDROM_H\n#define CD_FRAMESIZE 2048\n#define CD_FRAMESIZE_RAW 2352\n#define CDROM_GET_MCN 0x5311\n#define CDROMREADRAW 0x5314\nstruct cdrom_mcn { unsigned char medium_catalog_number[14]; };\nstruct cdrom_read { int cdread_lba; char *cdread_bufaddr; int cdread_buflen; };\n#endif\n",
   'linux/joystick.h': "#ifndef _PRISM_LINUX_JOYSTICK_H\n#define _PRISM_LINUX_JOYSTICK_H\n/* The kernel's joystick ABI (8-byte event). No /dev/js* exists here, so a program finds no joystick. */\nstruct js_event { unsigned int time; short value; unsigned char type; unsigned char number; };\n#define JS_EVENT_BUTTON 0x01\n#define JS_EVENT_AXIS 0x02\n#define JS_EVENT_INIT 0x80\n#define JSIOCGVERSION 0x80046a01\n#define JSIOCGAXES 0x80016a11\n#define JSIOCGBUTTONS 0x80016a12\n#define JSIOCGNAME(len) (0x80006a13 | ((len) << 16))\n#endif\n",
   'dirent.h': DIRENT,
+  'endian.h': "#ifndef _PRISM_ENDIAN_H\n#define _PRISM_ENDIAN_H\n#define __LITTLE_ENDIAN 1234\n#define __BIG_ENDIAN 4321\n#define __PDP_ENDIAN 3412\n#define __BYTE_ORDER __LITTLE_ENDIAN\n#define __FLOAT_WORD_ORDER __BYTE_ORDER\n#define LITTLE_ENDIAN __LITTLE_ENDIAN\n#define BIG_ENDIAN __BIG_ENDIAN\n#define PDP_ENDIAN __PDP_ENDIAN\n#define BYTE_ORDER __BYTE_ORDER\n#endif\n",
   'sys/param.h': "#ifndef _PRISM_SYS_PARAM_H\n#define _PRISM_SYS_PARAM_H\n#include <limits.h>\n#ifndef MAXPATHLEN\n#define MAXPATHLEN 4096\n#endif\n#define MAXHOSTNAMELEN 64\n#ifndef MIN\n#define MIN(a,b) (((a)<(b))?(a):(b))\n#define MAX(a,b) (((a)>(b))?(a):(b))\n#endif\n#endif\n",
   'sys/file.h': "#ifndef _PRISM_SYS_FILE_H\n#define _PRISM_SYS_FILE_H\n#include <fcntl.h>\n#define LOCK_SH 1\n#define LOCK_EX 2\n#define LOCK_NB 4\n#define LOCK_UN 8\n/* one process, so a lock is never contended: every flock succeeds */\nint flock(int fd, int op);\n#endif\n",
   // ftime, the old millisecond clock (glibc i386: 12 bytes), read from the same clock gettimeofday reads

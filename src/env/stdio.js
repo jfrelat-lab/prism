@@ -1208,6 +1208,8 @@ export function installStdio(M, {
     sendmsg: () => -1,
     recvmsg: () => -1,
     setsockopt: () => 0,
+    // Nothing was ever connected, so there is nothing to shut down: a socket says so (ENOTCONN), anything else is not one (ENOTSOCK).
+    shutdown: (fd) => (setErrno(handles.get(fd)?.socket ? 107 : 88), -1),
     gethostbyname: () => 0,
     // The reentrant lookups find nothing either: no result, HOST_NOT_FOUND.
     gethostbyname_r: (_n, _r, _b, _l, result, herr) => { if (result) M.mod.dv.setUint32(result, 0, true); if (herr) M.mod.dv.setInt32(herr, 1, true); return 0; },

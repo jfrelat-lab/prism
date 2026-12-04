@@ -17,6 +17,12 @@
  * start in the same buffer; the capture is trimmed of the silence before and after, and what is
  * printed is its length, a checksum of every byte, and samples from along it.
  *
+ * A fourth sound is the program's own samples, given as they are (Mix_QuickLoad_RAW) on channel 3,
+ * where an effect (Mix_RegisterEffect) sees each piece before it is mixed and changes it: a checksum
+ * of what it saw, and its done callback when the chunk ends, are printed; what it changed is in the
+ * capture. The device is also opened a second time, as Chocolate Duke3D does for its music, and
+ * closed once: Mix_QuerySpec answers with the number of openings each time.
+ *
  * The waveforms are integer ramps, not sines: nothing here depends on libm. Their peaks are odd and
  * add up past 32767, so the stream has samples that only clipping explains and halvings that only
  * one rounding explains.
@@ -35,6 +41,18 @@ static void post(void *udata, Uint8 *stream, int len) {
   (void)udata;
   if (capturedLen + len <= CAPACITY) { memcpy(captured + capturedLen, stream, len); capturedLen += len; }
 }
+
+static unsigned seen = 2166136261u;
+static int seenBytes, effectDone;
+static void effect(int chan, void *stream, int len, void *udata) {
+  Uint8 *s = (Uint8 *)stream;
+  int i;
+  (void)udata;
+  if (chan != 3) return;
+  for (i = 0; i < len; i++) { seen = (seen ^ s[i]) * 16777619u; s[i] ^= 0x10; }
+  seenBytes += len;
+}
+static void effectEnded(int chan, void *udata) { (void)udata; effectDone += 1 + 10 * chan; }
 
 static void le32(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); fputc((v >> 16) & 255, f); fputc((v >> 24) & 255, f); }
 static void le16(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); }
@@ -63,13 +81,17 @@ int main(int argc, char **argv) {
   int frame = (bits / 8) * out, silence = bits == 8 ? 0x80 : 0;
   int freq = 0, channels = 0, i, first, last, v[4];
   Uint16 format = 0;
-  Mix_Chunk *a, *b, *c;
+  Mix_Chunk *a, *b, *c, *raw;
+  static Uint8 rawBytes[2000 * 4];
   unsigned sum = 2166136261u;
 
   if (SDL_Init(SDL_INIT_AUDIO) < 0) { printf("SDL_Init failed\n"); return 1; }
   if (Mix_OpenAudio(rate, bits == 8 ? AUDIO_U8 : AUDIO_S16LSB, out, 1024) < 0) { printf("Mix_OpenAudio failed\n"); return 1; }
   Mix_QuerySpec(&freq, &format, &channels);
   printf("device %d Hz, format %x, %d channels\n", freq, format, channels);
+  v[0] = Mix_OpenAudio(rate, bits == 8 ? AUDIO_U8 : AUDIO_S16LSB, out, 512);
+  v[1] = Mix_QuerySpec(&freq, &format, &channels);
+  printf("opened again: %d, openings %d, device %d Hz, format %x, %d channels\n", v[0], v[1], freq, format, channels);
 
   writeWav("a.wav", 44100, 2, 16, 9000, 100, 21001);
   writeWav("b.wav", 22050, 1, 8, 3000, 37, 9000);
@@ -82,17 +104,29 @@ int main(int argc, char **argv) {
   /* One call per statement: the order of evaluation of arguments is not the compiler's to promise. */
   v[0] = Mix_VolumeChunk(b, 64); v[1] = Mix_Volume(2, 96); v[2] = Mix_VolumeChunk(b, -1); v[3] = Mix_Volume(2, -1);
   printf("volumes %d %d %d %d\n", v[0], v[1], v[2], v[3]);
+  /* 2000 frames in the device's own format, a ramp in each channel. */
+  for (i = 0; i < 2000 * out; i++) {
+    int r = (i * 53) % 4001 - 2000;
+    if (bits == 16) { rawBytes[2 * i] = (Uint8)(r & 255); rawBytes[2 * i + 1] = (Uint8)((r >> 8) & 255); }
+    else rawBytes[i] = (Uint8)((r >> 4) + 128);
+  }
+  raw = Mix_QuickLoad_RAW(rawBytes, 2000 * frame);
+  v[0] = Mix_RegisterEffect(99, effect, effectEnded, NULL);
+  v[1] = Mix_RegisterEffect(3, NULL, effectEnded, NULL);
+  v[2] = Mix_RegisterEffect(3, effect, effectEnded, NULL);
+  printf("raw %u bytes; effects registered %d %d %d\n", (unsigned)raw->alen, v[0], v[1], v[2]);
   Mix_SetPostMix(post, NULL);
   SDL_LockAudio();
-  v[0] = Mix_PlayChannel(0, a, 0); v[1] = Mix_PlayChannel(1, b, 1); v[2] = Mix_PlayChannel(-1, c, 0);
+  v[0] = Mix_PlayChannel(0, a, 0); v[1] = Mix_PlayChannel(1, b, 1); v[2] = Mix_PlayChannel(-1, c, 0); v[3] = Mix_PlayChannel(3, raw, 0);
   SDL_UnlockAudio();
-  printf("channels %d %d %d, playing %d\n", v[0], v[1], v[2], Mix_Playing(-1));
+  printf("channels %d %d %d %d, playing %d\n", v[0], v[1], v[2], v[3], Mix_Playing(-1));
   for (i = 0; i < 400 && Mix_Playing(-1); i++) SDL_Delay(10);
   SDL_Delay(120);
   SDL_LockAudio();
   Mix_SetPostMix(NULL, NULL);
   SDL_UnlockAudio();
   printf("still playing %d\n", Mix_Playing(-1));
+  printf("the effect saw %d bytes, checksum %08x; done %d\n", seenBytes, seen, effectDone);
 
   for (first = 0; first < capturedLen && captured[first] == silence; first++) {}
   first -= first % frame;                                     /* whole frames */
@@ -111,8 +145,11 @@ int main(int argc, char **argv) {
   }
 
   Mix_HaltChannel(-1);
-  Mix_FreeChunk(a); Mix_FreeChunk(b); Mix_FreeChunk(c);
+  Mix_FreeChunk(a); Mix_FreeChunk(b); Mix_FreeChunk(c); Mix_FreeChunk(raw);
   Mix_CloseAudio();
+  printf("closed once: openings %d\n", Mix_QuerySpec(&freq, &format, &channels));
+  Mix_CloseAudio();
+  printf("closed twice: openings %d\n", Mix_QuerySpec(&freq, &format, &channels));
   SDL_Quit();
   return 0;
 }

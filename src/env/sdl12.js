@@ -68,6 +68,8 @@ const SDL_PRESSED = 1, SDL_RELEASED = 0;
 /* The modifier each modifier key holds, by its symbol (SDL_keysym.h). */
 const KMOD_OF = { 304: 0x0001, 303: 0x0002, 306: 0x0040, 305: 0x0080, 308: 0x0100, 307: 0x0200, 310: 0x0400, 309: 0x0800 };
 const SDL_OPENGL = 0x00000002;
+/* Back edges between two of the audio thread's turns at the safepoints: well under a millisecond of a loop. */
+const AUDIO_EDGES = 1 << 16;
 
 /* SDL_PixelFormat's loss and shift bytes, between the depth bytes and the masks. */
 const F_RLOSS = 6, F_RSHIFT = 10;
@@ -354,6 +356,47 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return p;
     },
     prism_IMG_LoadPNG: (p, len) => imageSurface(M.u8.slice(p, p + len), 'the image'),
+    /* Read from the program's memory as it stands now: SDL reads it in place, and nothing writes it while a load runs. */
+    SDL_RWFromMem: (mem, size) => {
+      if (!mem || (size | 0) < 0) { state.setError('SDL_RWFromMem(): invalid memory'); return 0; }
+      const rw = M.rt.malloc(4);
+      rwFiles.set(rw, M.u8.slice(mem, mem + (size | 0)));
+      return rw;
+    },
+    /*
+     * SDL_bmp.c's SDL_LoadBMP_RW for the uncompressed files (BI_RGB) of 8, 24 and 32 bits: an 8-bit
+     * surface with the file's palette (BGR0 entries, biClrUsed of them, or 256), or a surface whose
+     * masks are the file's byte order (B, G, R from the low byte up); rows bottom-up unless the
+     * height is negative, each padded to four bytes. The rest fail with SDL's own messages.
+     */
+    SDL_LoadBMP_RW: (rw, _freesrc) => {
+      const b = rw ? readRW(rw) : null;
+      if (!b) { state.setError('Couldn\'t read the data source'); return 0; }
+      if (b.length < 54 || b[0] !== 0x42 || b[1] !== 0x4d) { state.setError('File is not a Windows BMP file'); return 0; }
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      const off = v.getUint32(10, true), hsize = v.getUint32(14, true);
+      const w = v.getInt32(18, true), hRaw = v.getInt32(22, true), bpp = v.getUint16(28, true);
+      const comp = v.getUint32(30, true), used = v.getUint32(46, true);
+      if (comp !== 0 || ![8, 24, 32].includes(bpp)) { state.setError('Compressed BMP files not supported'); return 0; }
+      const h = Math.abs(hRaw), topDown = hRaw < 0, d = dv();
+      const s = bpp === 8 ? makeSurface(w, h, 8) : makeSurface(w, h, bpp, { masks: [0xff0000, 0x00ff00, 0x0000ff, 0] });
+      if (bpp === 8) {
+        const pal = d.getUint32(surfaceFormat(s) + F_PALETTE, true), colors = d.getUint32(pal + P_COLORS, true);
+        const n = used || 256;
+        d.setInt32(pal + P_NCOLORS, n, true);
+        for (let i = 0; i < n; i++) {
+          const at = 14 + hsize + 4 * i;
+          M.u8[colors + COLOR_SIZE * i] = b[at + 2]; M.u8[colors + COLOR_SIZE * i + 1] = b[at + 1]; M.u8[colors + COLOR_SIZE * i + 2] = b[at];
+        }
+      }
+      const rowBytes = w * (bpp >> 3), stride = (rowBytes + 3) & ~3;
+      const pixels = surfacePixels(s), pitch = d.getUint16(s + S_PITCH, true);
+      for (let y = 0; y < h; y++) {
+        const src = off + (topDown ? y : h - 1 - y) * stride;
+        M.u8.set(b.subarray(src, src + rowBytes), pixels + y * pitch);
+      }
+      return s;
+    },
 
     // ---- video -----------------------------------------------------------------------------
     SDL_SetVideoMode: (w, h, depth, flags) => {
@@ -620,6 +663,14 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_EnableUNICODE: () => 0,
     SDL_EnableKeyRepeat: () => 0,
     SDL_GetModState: () => state.mods,
+    SDL_SetModState: (mods) => { state.mods = mods & 0xffff; },
+    /* SDL 1.2.15, the version the headers here declare. */
+    SDL_Linked_Version: () => {
+      if (!state.linkedVersion) { state.linkedVersion = M.rt.malloc(3); M.u8.set([1, 2, 15], state.linkedVersion); }
+      return state.linkedVersion;
+    },
+    /* (SDL_Rect **)-1: any size, as SDL answers for a window; the page has no list of display modes to offer. */
+    SDL_ListModes: () => -1,
     // SDL 1.2's key state array, one byte per SDLKey up to SDLK_LAST, kept as the events go by.
     SDL_GetKeyState: (numkeys) => {
       if (!state.keyArray) { state.keyArray = M.rt.malloc(SDLK_LAST); M.u8.fill(0, state.keyArray, state.keyArray + SDLK_LAST); }
@@ -865,6 +916,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     try { pumpAll(); } finally { pumping = false; }
   };
   const pumpAll = () => {
+    if (state.audioOpen && M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES;
     mixerPump();
     // SDL_AddTimer's timers, each as SDL_SetTimer's below, its parameter passed; removed by
     // SDL_RemoveTimer or by returning 0.
@@ -887,6 +939,28 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     }
     // A program that stalled longer than 64 periods catches up from now, not from the past.
     if (state.timer === t && now >= t.next) t.next = now + t.interval;
+  };
+
+  /*
+   * AND AT THE SAFEPOINTS THEMSELVES, once a device is open: a program may wait for its sound in a
+   * loop that yields to nothing. Chocolate Duke3D's newgame() spins on
+   * `while(Sound[globalskillsound].lock>=200);` until the mixer's callback, on SDL's audio thread,
+   * says the skill sound has ended -- with no call in the loop, so the pump points above never come.
+   * A loop's back edge is the one thing such a wait has; with the budget lowered while audio is
+   * open (pumpAll), the audio thread's work is done every AUDIO_EDGES of them. Nothing here without
+   * a build that has safepoints, where M.sp_ is never called.
+   */
+  // From the moment a device opens, not from the program's next call into SDL: a wait may come first.
+  for (const name of ['Mix_OpenAudio', 'SDL_OpenAudio']) {
+    const open = api[name];
+    if (open) api[name] = (...a) => { const r = open(...a); if (state.audioOpen && M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES; return r; };
+  }
+  const sp = M.sp_;
+  M.sp_ = (...a) => {
+    sp(...a);
+    if (!state.audioOpen) return;
+    state.pump();
+    if (M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES;
   };
 
   Object.assign(M.rt, api);
@@ -912,7 +986,7 @@ export function sdl12Builtins(T) {
     SDL_Delay: f(V, U),
     SDL_GetTicks: f(U),
     SDL_SetError: { ret: V, params: [P], variadic: true },
-    SDL_RWFromFile: f(P, P, P), prism_RW_bytes: f(P, P, P), prism_IMG_LoadPNG: f(P, P, I),
+    SDL_RWFromFile: f(P, P, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P), prism_IMG_LoadPNG: f(P, P, I),
 
     SDL_SetVideoMode: f(P, I, I, I, U),
     SDL_GetVideoSurface: f(P),
@@ -957,7 +1031,8 @@ export function sdl12Builtins(T) {
     SDL_WaitEvent: f(I, P),
     SDL_EnableUNICODE: f(I, I),
     SDL_EnableKeyRepeat: f(I, I, I),
-    SDL_GetModState: f(I), SDL_GetKeyState: f(P, P),
+    SDL_GetModState: f(I), SDL_SetModState: f(V, I), SDL_GetKeyState: f(P, P),
+    SDL_Linked_Version: f(P), SDL_ListModes: f(P, P, U),
     SDL_GetMouseState: f(B, P, P),
     SDL_WarpMouse: f(V, T.USHORT, T.USHORT),
 

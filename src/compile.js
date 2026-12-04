@@ -334,6 +334,7 @@ export const BUILTINS = new Map(Object.entries({
   sendmsg: { ret: I, params: [I, P, I] },
   recvmsg: { ret: I, params: [I, P, I] },
   setsockopt: { ret: I, params: [I, I, I, P, U] },
+  shutdown: { ret: I, params: [I, I] },
   htons: { ret: U, params: [U] },
   ntohs: { ret: U, params: [U] },
   htonl: { ret: U, params: [U] },

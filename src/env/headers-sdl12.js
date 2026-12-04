@@ -191,6 +191,7 @@ typedef struct SDL_RWops SDL_RWops;
 SDL_RWops *SDL_RWFromFile(const char *file, const char *mode);
 /* A macro calling ctx->close in SDL; the struct is opaque here, so it is a function. */
 int SDL_RWclose(SDL_RWops *ctx);
+SDL_RWops *SDL_RWFromMem(void *mem, int size);
 
 #define AUDIO_U8     0x0008
 #define AUDIO_S16LSB 0x8010
@@ -233,6 +234,7 @@ SDL_bool SDL_RemoveTimer(SDL_TimerID t);
 #define SDL_VERSION_ATLEAST(X, Y, Z) (SDL_COMPILEDVERSION >= SDL_VERSIONNUM(X, Y, Z))
 typedef struct SDL_version { Uint8 major; Uint8 minor; Uint8 patch; } SDL_version;
 #define SDL_VERSION(X) { (X)->major = SDL_MAJOR_VERSION; (X)->minor = SDL_MINOR_VERSION; (X)->patch = SDL_PATCHLEVEL; }
+const SDL_version *SDL_Linked_Version(void);
 
 /* The CD-ROM: there is no drive here, so SDL_CDNumDrives is 0 and SDL_CDOpen fails. */
 #define SDL_MAX_TRACKS 99
@@ -332,12 +334,15 @@ typedef struct SDL_Surface {
 #define SDL_SWSURFACE   0x00000000
 #define SDL_HWSURFACE   0x00000001
 #define SDL_OPENGL      0x00000002
+#define SDL_OPENGLBLIT  0x0000000A
 #define SDL_RESIZABLE   0x00000010
+#define SDL_NOFRAME     0x00000020
 #define SDL_HWPALETTE   0x20000000
 #define SDL_ANYFORMAT   0x10000000
 #define SDL_DOUBLEBUF   0x40000000
 #define SDL_FULLSCREEN  0x80000000
 #define SDL_SRCCOLORKEY 0x00001000
+#define SDL_RLEACCELOK  0x00002000
 #define SDL_RLEACCEL    0x00004000
 #define SDL_SRCALPHA    0x00010000
 #define SDL_ALPHA_OPAQUE 255
@@ -364,6 +369,8 @@ void SDL_GetRGB(Uint32 pixel, const SDL_PixelFormat * const fmt, Uint8 *r, Uint8
 int SDL_UpperBlit(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst, SDL_Rect *dstrect);
 #define SDL_BlitSurface SDL_UpperBlit
 int SDL_FillRect(SDL_Surface *dst, SDL_Rect *dstrect, Uint32 color);
+SDL_Surface *SDL_LoadBMP_RW(SDL_RWops *src, int freesrc);
+#define SDL_LoadBMP(file) SDL_LoadBMP_RW(SDL_RWFromFile(file, "rb"), 1)
 int SDL_SaveBMP_RW(SDL_Surface *surface, SDL_RWops *dst, int freedst);
 #define SDL_SaveBMP(surface, file) SDL_SaveBMP_RW(surface, SDL_RWFromFile(file, "wb"), 1)
 typedef enum { SDL_GRAB_QUERY = -1, SDL_GRAB_OFF = 0, SDL_GRAB_ON = 1, SDL_GRAB_FULLSCREEN } SDL_GrabMode;
@@ -407,6 +414,7 @@ typedef struct SDL_VideoInfo {
     int current_h;
 } SDL_VideoInfo;
 const SDL_VideoInfo *SDL_GetVideoInfo(void);
+SDL_Rect **SDL_ListModes(SDL_PixelFormat *format, Uint32 flags);
 char *SDL_VideoDriverName(char *namebuf, int maxlen);
 /* YUV overlays: there is no overlay hardware here, so SDL_CreateYUVOverlay answers NULL. */
 #define SDL_YV12_OVERLAY 0x32315659
@@ -497,6 +505,7 @@ typedef enum {
 #define KMOD_ALT   (KMOD_LALT|KMOD_RALT)
 #define KMOD_META  (KMOD_LMETA|KMOD_RMETA)
 SDLMod SDL_GetModState(void);
+void SDL_SetModState(SDLMod modstate);
 char *SDL_GetKeyName(SDLKey key);
 
 typedef struct SDL_keysym {
@@ -584,6 +593,14 @@ typedef struct SDL_JoyButtonEvent {
     Uint8 state;
 } SDL_JoyButtonEvent;
 
+typedef struct SDL_JoyBallEvent {
+    Uint8 type;
+    Uint8 which;
+    Uint8 ball;
+    Sint16 xrel;
+    Sint16 yrel;
+} SDL_JoyBallEvent;
+
 typedef struct SDL_JoyHatEvent {
     Uint8 type;
     Uint8 which;
@@ -613,6 +630,7 @@ typedef union SDL_Event {
     SDL_MouseMotionEvent motion;
     SDL_MouseButtonEvent button;
     SDL_JoyAxisEvent jaxis;
+    SDL_JoyBallEvent jball;
     SDL_JoyButtonEvent jbutton;
     SDL_JoyHatEvent jhat;
     SDL_ResizeEvent resize;
