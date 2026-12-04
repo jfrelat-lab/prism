@@ -1,0 +1,49 @@
+{
+  "title": "SUPERTUXKART",
+  "subtitle": "Joerg Henrichs and the SuperTuxKart team, 0.6.2a (2009) · C++ on PLIB, SDL 1.2, OpenGL and OpenAL, with STLport for its standard library, built by PRISM",
+  "target": "supertuxkart",
+  "args": "",
+  "argsHint": "empty opens the menu. `-N --track lighthouse --numkarts 4` skips it into a quick race; `--list-tracks` and `--list-karts` print what the data holds; `--laps <n>` sets the laps.",
+  "host": "sdl",
+  "fps": 60,
+  "memory": 268435456,
+  "needsData": {
+    "dir": "supertuxkart",
+    "exactPaths": true,
+    "lazy": true,
+    "hint": "the release's data/ directory (supertuxkart-0.6.2a, 865 files, 183 MB), each file fetched when the game opens it",
+    "marker": "data/tracks/lighthouse/lighthouse.track"
+  },
+  "controls": [
+    [
+      "arrows",
+      "drive"
+    ],
+    [
+      "Space",
+      "fire"
+    ],
+    [
+      "L",
+      "nitro"
+    ],
+    [
+      "K",
+      "drift"
+    ],
+    [
+      "H",
+      "rescue"
+    ],
+    [
+      "J",
+      "look back"
+    ],
+    [
+      "Esc",
+      "menu"
+    ]
+  ],
+  "_why": "The largest C++ program here to lean on a real standard library: 393 units, of which STLport 4.6.2's own runtime is 33. It found the C++ front end's worst defect yet -- a cast to a class built two temporaries and destroyed both, a double free STLport's node allocator turned into two strings sharing one block. Its sound goes through src/env/openal-sdl12.js, an OpenAL 1.1 that mixes into SDL's audio device: the spec's distance model and an equal-power pan, not OpenAL Soft's samples.",
+  "_controls": "user_config.cpp, UserConfig::setDefaults: player one, read off the source, not guessed"
+}

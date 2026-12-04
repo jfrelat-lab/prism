@@ -107,7 +107,9 @@ function safeJoin(base, rel) {
 async function listTree(dir, prefix = '', out = []) {
   for (const e of await readdir(dir, { withFileTypes: true })) {
     if (e.name.startsWith('.')) continue;
-    if (e.isDirectory()) await listTree(join(dir, e.name), `${prefix}${e.name}/`, out);
+    // A link to a directory is listed through: a game root may link its data/ to where it lives.
+    const isDir = e.isDirectory() || (e.isSymbolicLink() && (await stat(join(dir, e.name)).catch(() => null))?.isDirectory());
+    if (isDir) await listTree(join(dir, e.name), `${prefix}${e.name}/`, out);
     else out.push(prefix + e.name);
   }
   return out;
