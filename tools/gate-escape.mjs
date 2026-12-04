@@ -64,8 +64,10 @@ async function measure(compilePath) {
   [3, 0, 0, 0, 4, 5, 6, 7].forEach((v, i) => dv.setInt32(ps + 4 * i, v, true));
   const out = {};
   for (const [name, [, call]] of Object.entries(CASES)) {
-    const m = p.src.match(new RegExp(`function ${name}\\([^)]*\\)\\{\\nvar _fp=(?:\\()?M\\.sp-(\\d+)`));
-    out[name] = { frame: m ? +m[1] : null, value: call(p.F, p.M, { arr, ps }) };
+    // A function with no frame and nothing reading _fp is emitted without the `var _fp` line at all.
+    const head = p.src.match(new RegExp(`function ${name}\\([^)]*\\)\\{\\n(.*)`));
+    const m = head?.[1].match(/^var _fp=\(?M\.sp-(\d+)/);
+    out[name] = { frame: head ? (m ? +m[1] : 0) : null, declared: !!m, value: call(p.F, p.M, { arr, ps }) };
   }
   return out;
 }
@@ -75,8 +77,8 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const real = await measure(join(ROOT, 'src', 'compile.js'));
 for (const [name, [pinned, , want]] of Object.entries(CASES)) {
   const r = real[name];
-  check(r.frame !== null && (r.frame > 0) === pinned && r.value === want,
-    `${name}: ${r.frame === null ? 'no frame line found' : r.frame ? `frame of ${r.frame} bytes` : 'no frame'}${pinned ? ' (addressed)' : ' (nothing addressed)'}, returns ${r.value}${r.value === want ? '' : ` -- expected ${want}`}`);
+  check(r.frame !== null && (r.frame > 0) === pinned && (pinned || !r.declared) && r.value === want,
+    `${name}: ${r.frame === null ? 'no frame line found' : r.frame ? `frame of ${r.frame} bytes` : r.declared ? 'an empty frame still declared' : 'no frame'}${pinned ? ' (addressed)' : ' (nothing addressed)'}, returns ${r.value}${r.value === want ? '' : ` -- expected ${want}`}`);
 }
 
 // Control: the walk through pointers, put back.

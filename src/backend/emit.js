@@ -724,7 +724,10 @@ export class FunctionEmitter {
     // Now the frame's final size is known, so every epilogue marker becomes the one right value.
     // With no frame at all the restore is a no-op assignment and is dropped rather than emitted.
     const restore = this.frameSize ? `M.sp=_fp+${this.frameSize}|0;` : '';
-    const text = body.join('\n').split(FRAME_RESTORE).join(restore);
+    // With no frame, `var _fp=M.sp-0|0` is dropped too when nothing else reads _fp (a setjmp, an alloca,
+    // a nested function or an asm block still does): one load and one variable fewer on every call.
+    const rest = body.slice(1).join('\n').split(FRAME_RESTORE).join(restore);
+    const text = !this.frameSize && !/\b_fp\b/.test(rest) ? rest : `${body[0]}\n${rest}`;
     const self = `function ${jsIdent(d.name)}(${params.join(',')}){\n${text}\n}`;
 
     /*
