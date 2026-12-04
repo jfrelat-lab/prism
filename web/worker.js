@@ -2018,10 +2018,12 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       /*
        * A 16-BIT DISPLAY -- ScummVM's, 5-6-5, which its scalers write -- goes out as B,G,R,A like the
        * OpenGL one above, converted whole at every present: a component's high bits repeated into its
-       * low ones, so that 31 is white. A 5-5-5 display (the masks say which) the same way.
+       * low ones, so that 31 is white. A 5-5-5 display (the masks say which) the same way. A 32-bit
+       * one is R,G,B,A in memory (src/env/sdl12.js DEFAULT_MASKS) and only needs R and B swapped:
+       * Chocolate Doom asks for the display's own depth, and that depth is 32.
        */
       const depth = sdl.state.depth;
-      if (depth === 15 || depth === 16) {
+      if (depth === 15 || depth === 16 || depth === 32) {
         if (!out || w !== outW || h !== outH) {
           if (out) prog.M.rt.free(out);
           out = prog.M.rt.malloc(w * h * 4);
@@ -2035,6 +2037,17 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
         }
         const u8 = prog.M.u8, pitch = prog.M.mod.dv.getUint16(sdl.state.surface + 16, true);
         const g6 = depth === 16;
+        if (depth === 32) {
+          for (let y = 0; y < h; y++) {
+            let src = pixels + y * pitch, dst = out + y * w * 4;
+            for (let x = 0; x < w; x++, src += 4, dst += 4) {
+              u8[dst] = u8[src + 2]; u8[dst + 1] = u8[src + 1]; u8[dst + 2] = u8[src]; u8[dst + 3] = 255;
+            }
+          }
+          reader.endFrame();
+          pace();
+          return;
+        }
         for (let y = 0; y < h; y++) {
           let src = pixels + y * pitch, dst = out + y * w * 4;
           for (let x = 0; x < w; x++, src += 2, dst += 4) {

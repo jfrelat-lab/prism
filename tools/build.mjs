@@ -427,6 +427,20 @@ program.M.write = (str) => { process.stdout.write(str); write(str); };
  */
 const wavPath = opt('wav');
 if (wavPath && program.M.dsp) program.M.dsp.wav = [];
+// ...and an SDL program's: every buffer its mixer made (SDL_mixer, or SDL_OpenAudio's callback), in
+// the 16-bit formats a device is opened in here, as the page would have been handed them.
+let sdlWav = null;
+if (wavPath && !program.M.dsp && program.M.sdl?.state) {
+  const st = program.M.sdl.state, before = st.onMixed;
+  sdlWav = { wav: [], channels: 2, rate: 11025 };
+  st.onMixed = (buf, bytes) => {
+    before?.(buf, bytes);
+    if ((st.format & 0xff) !== 16) return;
+    sdlWav.channels = st.outChannels; sdlWav.rate = st.freq;
+    const dv = program.M.mod.dv;
+    for (let i = 0; i + 1 < bytes; i += 2) sdlWav.wav.push(dv.getInt16(buf + i, true));
+  };
+}
 
 const frameCap = +(opt('frames') ?? 0);
 const pngPath = opt('png');
@@ -778,8 +792,9 @@ const fpsNote = () => (frames > 0
   : ` · ${runSecs.toFixed(1)} s`) +
   (leashed ? ` · STOPPED BY --seconds: the run did not finish on its own` : '');
 
-if (wavPath && program.M.dsp?.wav) {
-  const w = program.M.dsp.wav, ch = program.M.dsp.channels || 2, rate = program.M.dsp.rate || 11025;
+const wavSource = program.M.dsp?.wav ? program.M.dsp : sdlWav;
+if (wavPath && wavSource) {
+  const w = wavSource.wav, ch = wavSource.channels || 2, rate = wavSource.rate || 11025;
   let peak = 0, energy = 0;
   for (const v of w) { const a = Math.abs(v); if (a > peak) peak = a; energy += v * v; }
   console.log(`\naudio: ${(w.length / ch) | 0} frames at ${rate} Hz x${ch} · peak ${peak} · ` +

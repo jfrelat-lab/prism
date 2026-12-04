@@ -496,10 +496,26 @@ function makeLibc(M) {
     if (sixteen) freedByEnd.set(p - 8 + size, p);
   };
 
+  /*
+   * GROWING IN PLACE, as glibc does from its top chunk. Buckets reuse a block only at its exact
+   * size, so a realloc that copied every time made a block grown one element at a time cost the SUM
+   * of its sizes: Chocolate Doom's midifile.c ReadTrack reallocs per MIDI event, and E1M1's music
+   * asked for some 360 MB of a 128 MB heap. A block whose rounding already has the room keeps its
+   * address; so does the block at the heap's frontier, which simply moves the frontier.
+   */
   const realloc = (p, n) => {
     if (!p) return malloc(n);
     const old = dv().getUint32(p - 8, true);
     if (n <= old) return p;
+    if (!M.sharedHeap && owned(p)) {
+      n = n >>> 0;
+      const size = Math.ceil((old + 8) / 16) * 16, want = Math.ceil((n + 8) / 16) * 16;
+      if (want === size || (p - 8 + size === M.heapEnd && p - 8 + want <= M.heapTop)) {
+        if (want !== size) M.heapEnd = p - 8 + want;
+        dv().setUint32(p - 8, n, true);
+        return p;
+      }
+    }
     const q = malloc(n);
     M.copy(q, p, old);
     free(p);

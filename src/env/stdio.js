@@ -1483,6 +1483,10 @@ export function installStdio(M, {
     // the one process, pid 1 (see <unistd.h>): parent 0, its own group and session, root in group 0
     getppid: () => 0, getpgrp: () => 1, getpgid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
     getsid: (pid) => ((pid | 0) === 0 || (pid | 0) === 1 ? 1 : (setErrno(3), -1)),
+    // Port I/O (sys/io.h): granted to root, and no card answers on the bus.
+    ioperm: () => 0, iopl: () => 0,
+    inb: () => 0xff, inw: () => 0xffff, inl: () => 0xffffffff,
+    outb: () => {}, outw: () => {}, outl: () => {},
     setpgid: () => 0, setpgrp: () => 0, setsid: () => (setErrno(1 /* EPERM: already a group leader */), -1),
     getgroups: (n, list) => { if ((n | 0) === 0) return 1; if ((n | 0) < 1) return (setErrno(22), -1); M.mod.dv.setUint32(list, 0, true); return 1; },
     setgroups: () => 0,

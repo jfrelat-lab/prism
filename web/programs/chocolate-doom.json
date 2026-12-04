@@ -1,0 +1,49 @@
+{
+  "title": "CHOCOLATE DOOM",
+  "subtitle": "Simon Howard and contributors, 2.3.0 (December 2016) · the last release on SDL 1.2, running id's 1.9 shareware episode, served as id published it and unpacked in the page",
+  "target": "chocolate-doom",
+  "args": "",
+  "argsHint": "empty starts the game as it shipped: title, attract demos, a key opens the menu. The IWAD is found the way the program finds it -- d_iwad.c probes the current directory, and M_FileCaseExists accepts DOOM1.WAD for doom1.wad. `-warp <episode> <map> -skill <1-5>` drops into a level; `-timedemo demo1` replays a demo as fast as it draws; `-nomusic`, `-nosfx` and `-nosound` silence it.",
+  "fps": 35,
+  "host": "sdl",
+  "needsData": {
+    "dir": "doom-shareware",
+    "archive": "doom19s.zip",
+    "pick": [
+      "DOOM1.WAD"
+    ],
+    "hint": "doom19s.zip as id published it (idgames, idstuff/doom/): DEICE.EXE and DOOMS_19.1, .2, joined and unpacked in the page -- the same archive the linuxdoom entry reads"
+  },
+  "controls": [
+    [
+      "arrows",
+      "move"
+    ],
+    [
+      "Ctrl",
+      "fire"
+    ],
+    [
+      "Space",
+      "use"
+    ],
+    [
+      "Shift",
+      "run"
+    ],
+    [
+      "Alt",
+      "strafe"
+    ],
+    [
+      "Esc",
+      "menu"
+    ],
+    [
+      "Tab",
+      "map"
+    ]
+  ],
+  "_why": "The same game as the linuxdoom entry, kept faithful to the DOS executable by a port that targets SDL instead of X11. 151 units, read off the Makefiles its own configure writes (tools/chocdoom-configure.mjs). Its music is the DOS one: the MUS lumps are converted to MIDI and played on an emulated OPL chip through SDL_mixer's Mix_HookMusic, the sound effects mixed beside it.",
+  "_measured": "tools/gate-chocdoom-pixels.mjs: `-timedemo demo1` shows the same 5025 distinct pictures as the native build against the real SDL 1.2, except one pixel that vanilla Doom's renderer reads out of a heap pointer (R_DrawColumn's over-read)."
+}

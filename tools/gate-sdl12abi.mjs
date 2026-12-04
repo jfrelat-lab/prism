@@ -27,6 +27,7 @@ const PROBE = `
 #include <stdio.h>
 #include "SDL.h"
 #include "SDL_mixer.h"
+#include "SDL_net.h"
 
 #define SZ(t)      printf("sizeof %s = %u\\n", #t, (unsigned)sizeof(t))
 #define OFF(t, f)  printf("offsetof %s.%s = %u\\n", #t, #f, (unsigned)__builtin_offsetof(t, f))
@@ -127,6 +128,23 @@ int main(void)
     VAL(MIX_DEFAULT_FORMAT); VAL(MIX_CHANNELS); VAL(MIX_DEFAULT_FREQUENCY); VAL(MIX_DEFAULT_CHANNELS); VAL(MIX_MAX_VOLUME);
     SZ(Mix_Chunk); OFF(Mix_Chunk, allocated); OFF(Mix_Chunk, abuf); OFF(Mix_Chunk, alen); OFF(Mix_Chunk, volume);
     WID(Mix_Chunk, alen); WID(Mix_Chunk, volume);
+
+    /* What Chocolate Doom 2.3.0 asked for: the format converter its sound effects go through, the
+       cursor it hides, the focus it checks, SDL_net's packet, the mixer's post channel. */
+    SZ(SDL_AudioCVT); OFF(SDL_AudioCVT, needed); OFF(SDL_AudioCVT, src_format); OFF(SDL_AudioCVT, dst_format);
+    OFF(SDL_AudioCVT, rate_incr); OFF(SDL_AudioCVT, buf); OFF(SDL_AudioCVT, len); OFF(SDL_AudioCVT, len_cvt);
+    OFF(SDL_AudioCVT, len_mult); OFF(SDL_AudioCVT, len_ratio); OFF(SDL_AudioCVT, filters); OFF(SDL_AudioCVT, filter_index);
+    WID(SDL_AudioCVT, src_format); WID(SDL_AudioCVT, rate_incr); WID(SDL_AudioCVT, filters);
+    SZ(SDL_Cursor); OFF(SDL_Cursor, area); OFF(SDL_Cursor, hot_x); OFF(SDL_Cursor, hot_y); OFF(SDL_Cursor, data);
+    OFF(SDL_Cursor, mask); OFF(SDL_Cursor, save); OFF(SDL_Cursor, wm_cursor); WID(SDL_Cursor, hot_x);
+    VAL(SDL_APPMOUSEFOCUS); VAL(SDL_APPINPUTFOCUS); VAL(SDL_APPACTIVE);
+    VAL(SDL_SwapBE16(0x1234)); VAL(SDL_SwapBE32(0x12345678)); VAL(SDL_Swap32(0x80000001) == 0x01000080);
+    SZ(IPaddress); OFF(IPaddress, host); OFF(IPaddress, port); WID(IPaddress, port);
+    SZ(UDPpacket); OFF(UDPpacket, channel); OFF(UDPpacket, data); OFF(UDPpacket, len); OFF(UDPpacket, maxlen);
+    OFF(UDPpacket, status); OFF(UDPpacket, address);
+    VAL(SDLNET_MAX_UDPCHANNELS); VAL(SDLNET_MAX_UDPADDRESSES); VAL(INADDR_ANY); VAL(INADDR_NONE == 0xFFFFFFFF);
+    { Uint8 b[4] = { 0x12, 0x34, 0x56, 0x78 }; VAL(SDLNet_Read16(b)); VAL(SDLNet_Read32(b) == 0x12345678); SDLNet_Write16(0xabcd, b); VAL(b[0]); }
+    VAL(MIX_CHANNEL_POST);
     return 0;
 }
 `;
@@ -140,12 +158,13 @@ console.log(version().split('\n')[0]);
 
 // --- the reference: a real i386 gcc against the genuine headers.
 const real = compileRun(PROBE, { extra: '-I/usr/include/SDL' });
+// SDL_net's header came after the others (2026-12-04, Chocolate Doom): libsdl-net1.2-dev.
 // `code`, not `status`: tools/oracle.mjs's sh() returns { code, stdout, stderr }. Reading the wrong
 // name made this branch fire on every run -- and the mirror of that mistake, a check that can only
 // pass, is the one that would have let a wrong header through without a word.
 if (real.code !== 0) {
   skip(`the oracle could not build the probe against the real SDL 1.2 headers: ${(real.stderr || real.stdout).split('\n')[0]}`,
-    'the container needs libsdl1.2-dev:  docker exec prism-oracle apt-get -y install libsdl1.2-dev');
+    'the container needs libsdl1.2-dev and libsdl-net1.2-dev:  docker exec prism-oracle apt-get -y install libsdl1.2-dev libsdl-net1.2-dev');
 }
 
 // --- ours: the same source, through PRISM, with the sdl12 environment's headers.

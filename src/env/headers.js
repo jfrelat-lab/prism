@@ -1559,6 +1559,35 @@ int msync(void *addr, size_t len, int flags);
 #endif
 `;
 
+/*
+ * glibc's x86 port I/O. The process is root (see unistd.h), so ioperm and iopl are granted; what
+ * answers on the bus is nothing -- no card is fitted, so a read floats high (0xFF) and a write is
+ * lost. Chocolate Doom's native OPL driver gets its ports this way, finds no chip, and moves on.
+ */
+const SYS_IO = `
+#ifndef _PRISM_SYS_IO_H
+#define _PRISM_SYS_IO_H
+int ioperm(unsigned long from, unsigned long num, int turn_on);
+int iopl(int level);
+unsigned char inb(unsigned short port);
+unsigned short inw(unsigned short port);
+unsigned int inl(unsigned short port);
+void outb(unsigned char value, unsigned short port);
+void outw(unsigned short value, unsigned short port);
+void outl(unsigned int value, unsigned short port);
+#endif
+`;
+
+/* The Linux console's ioctl numbers (linux/kd.h) a program names: KIOCSOUND drives the PC speaker. */
+const LINUX_KD = `
+#ifndef _PRISM_LINUX_KD_H
+#define _PRISM_LINUX_KD_H
+#define KIOCSOUND 0x4B2F
+#define KDMKTONE  0x4B30
+#define CLOCK_TICK_RATE 1193180
+#endif
+`;
+
 const SYS_IOCTL = `
 #ifndef _PRISM_SYS_IOCTL_H
 #define _PRISM_SYS_IOCTL_H
@@ -3464,6 +3493,8 @@ int fnmatch(const char *pattern, const char *string, int flags);
 #endif
 `,
   'sys/ioctl.h': SYS_IOCTL,
+  'sys/io.h': SYS_IO,
+  'linux/kd.h': LINUX_KD,
   /* POSIX's home for select and fd_set, which PRISM keeps in <sys/types.h> and <sys/time.h> as glibc reaches them */
   'sys/select.h': '#include <sys/types.h>\n#include <sys/time.h>\n',
   'netinet/tcp.h': '#ifndef _PRISM_NETINET_TCP_H\n#define _PRISM_NETINET_TCP_H\n#define TCP_NODELAY 1\n#define TCP_MAXSEG 2\n#endif\n',

@@ -97,6 +97,19 @@ const controls = [
     patchRt = (rt) => { rt.Mix_RegisterEffect = (chan, fn) => (chan === 3 && fn ? 1 : 0); };
     return () => { patchRt = null; };
   }],
+  // ...and the ones Chocolate Doom's OPL music found.
+  ['SDL_PauseAudio(0) that closes the device SDL_mixer opened', () => {
+    patchRt = (rt) => { const pause = rt.SDL_PauseAudio; rt.SDL_PauseAudio = (on) => { if (!(on | 0)) while (rt.Mix_QuerySpec(0, 0, 0)) rt.Mix_CloseAudio(); else pause(on); }; };
+    return () => { patchRt = null; };
+  }],
+  ['a music hook that is never called', () => {
+    patchRt = (rt) => { rt.Mix_HookMusic = () => {}; };
+    return () => { patchRt = null; };
+  }],
+  ['an effect on MIX_CHANNEL_POST refused', () => {
+    patchRt = (rt) => { const reg = rt.Mix_RegisterEffect; rt.Mix_RegisterEffect = (chan, ...r) => ((chan | 0) === -2 ? 0 : reg(chan, ...r)); };
+    return () => { patchRt = null; };
+  }],
 ];
 for (const [name, apply] of controls) {
   const undo = apply();

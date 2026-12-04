@@ -71,6 +71,7 @@ typedef signed int Sint32;
 const SDL_ENDIAN_12 = `
 #ifndef _SDL_endian_h
 #define _SDL_endian_h
+#include "SDL_stdinc.h"
 #define SDL_LIL_ENDIAN 1234
 #define SDL_BIG_ENDIAN 4321
 /* PRISM's target is i386, and its guests are little-endian by construction. */
@@ -78,6 +79,9 @@ const SDL_ENDIAN_12 = `
 #define SDL_Swap16(x) ((Uint16)(((Uint16)(x) << 8) | ((Uint16)(x) >> 8)))
 #define SDL_SwapLE16(x) (x)
 #define SDL_SwapLE32(x) (x)
+#define SDL_Swap32(x) ((Uint32)(((Uint32)(x) << 24) | (((Uint32)(x) << 8) & 0x00FF0000) | (((Uint32)(x) >> 8) & 0x0000FF00) | ((Uint32)(x) >> 24)))
+#define SDL_SwapBE16(x) SDL_Swap16(x)
+#define SDL_SwapBE32(x) SDL_Swap32(x)
 #endif
 `;
 
@@ -194,8 +198,14 @@ int SDL_RWclose(SDL_RWops *ctx);
 SDL_RWops *SDL_RWFromMem(void *mem, int size);
 
 #define AUDIO_U8     0x0008
+#define AUDIO_S8     0x8008
+#define AUDIO_U16LSB 0x0010
 #define AUDIO_S16LSB 0x8010
+#define AUDIO_U16MSB 0x1010
+#define AUDIO_S16MSB 0x9010
+#define AUDIO_U16    AUDIO_U16LSB
 #define AUDIO_S16    AUDIO_S16LSB
+#define AUDIO_U16SYS AUDIO_U16LSB
 #define AUDIO_S16SYS AUDIO_S16LSB
 
 /* The audio device: SDL calls the callback for each buffer it needs (see SDL_OpenAudio in sdl12.js). */
@@ -211,6 +221,24 @@ typedef struct SDL_AudioSpec {
     void *userdata;
 } SDL_AudioSpec;
 int SDL_OpenAudio(SDL_AudioSpec *desired, SDL_AudioSpec *obtained);
+/* A conversion between two formats, as SDL 1.2 builds it: a list of filters that each change the
+   buffer in place and call the next. The filter pointers are PRISM-side markers, not callable C. */
+typedef struct SDL_AudioCVT {
+    int needed;
+    Uint16 src_format;
+    Uint16 dst_format;
+    double rate_incr;
+    Uint8 *buf;
+    int len;
+    int len_cvt;
+    int len_mult;
+    double len_ratio;
+    void (*filters[10])(struct SDL_AudioCVT *cvt, Uint16 format);
+    int filter_index;
+} SDL_AudioCVT;
+int SDL_BuildAudioCVT(SDL_AudioCVT *cvt, Uint16 src_format, Uint8 src_channels, int src_rate,
+                      Uint16 dst_format, Uint8 dst_channels, int dst_rate);
+int SDL_ConvertAudio(SDL_AudioCVT *cvt);
 #define SDL_MIX_MAXVOLUME 128
 void SDL_MixAudio(Uint8 *dst, const Uint8 *src, Uint32 len, int volume);
 
@@ -666,6 +694,23 @@ Uint8 *SDL_GetKeyState(int *numkeys);
 
 Uint8 SDL_GetMouseState(int *x, int *y);
 void SDL_WarpMouse(Uint16 x, Uint16 y);
+Uint8 SDL_GetRelativeMouseState(int *x, int *y);
+typedef struct WMcursor WMcursor;
+typedef struct SDL_Cursor {
+    SDL_Rect area;
+    Sint16 hot_x, hot_y;
+    Uint8 *data;
+    Uint8 *mask;
+    Uint8 *save[2];
+    WMcursor *wm_cursor;
+} SDL_Cursor;
+SDL_Cursor *SDL_CreateCursor(Uint8 *data, Uint8 *mask, int w, int h, int hot_x, int hot_y);
+void SDL_SetCursor(SDL_Cursor *cursor);
+SDL_Cursor *SDL_GetCursor(void);
+void SDL_FreeCursor(SDL_Cursor *cursor);
+void SDL_PumpEvents(void);
+Uint8 SDL_EventState(Uint8 type, int state);
+Uint8 SDL_GetAppState(void);
 
 struct _SDL_Joystick;
 typedef struct _SDL_Joystick SDL_Joystick;
@@ -700,6 +745,51 @@ void SDL_CloseAudio(void);
 #endif
 `;
 
+
+/* SDL_net 1.2.8's, the subset of its UDP half a game reaches. There is no network in the page:
+   SDLNet_Init succeeds and every socket fails to open (see sdl12.js), as on a host with no route. */
+const SDL_NET_12 = `
+#ifndef _SDL_NET_H
+#define _SDL_NET_H
+#include "SDL.h"
+typedef struct { Uint32 host; Uint16 port; } IPaddress;
+#ifndef INADDR_ANY
+#define INADDR_ANY 0x00000000
+#endif
+#ifndef INADDR_NONE
+#define INADDR_NONE 0xFFFFFFFF
+#endif
+#ifndef INADDR_BROADCAST
+#define INADDR_BROADCAST 0xFFFFFFFF
+#endif
+int SDLNet_Init(void);
+void SDLNet_Quit(void);
+int SDLNet_ResolveHost(IPaddress *address, const char *host, Uint16 port);
+#define SDLNET_MAX_UDPCHANNELS 32
+#define SDLNET_MAX_UDPADDRESSES 4
+typedef struct _UDPsocket *UDPsocket;
+typedef struct {
+    int channel;
+    Uint8 *data;
+    int len;
+    int maxlen;
+    int status;
+    IPaddress address;
+} UDPpacket;
+UDPpacket *SDLNet_AllocPacket(int size);
+void SDLNet_FreePacket(UDPpacket *packet);
+UDPsocket SDLNet_UDP_Open(Uint16 port);
+int SDLNet_UDP_Send(UDPsocket sock, int channel, UDPpacket *packet);
+int SDLNet_UDP_Recv(UDPsocket sock, UDPpacket *packet);
+void SDLNet_UDP_Close(UDPsocket sock);
+#define SDLNet_GetError SDL_GetError
+#define SDLNet_Write16(value, areap) (*(Uint16 *)(areap) = SDL_SwapBE16(value))
+#define SDLNet_Write32(value, areap) *(Uint32 *)(areap) = SDL_SwapBE32(value);
+#define SDLNet_Read16(areap) (SDL_SwapBE16(*(Uint16 *)(areap)))
+#define SDLNet_Read32(areap) (SDL_SwapBE32(*(Uint32 *)(areap)))
+#endif
+`;
+
 /* SDL_mixer is not here: it is its own library and did not change across the two SDL majors for
    the entry points these programs use, so src/env/sdlmixer.js supplies it to both environments. */
 export const SDL12_HEADERS = {
@@ -711,6 +801,11 @@ export const SDL12_HEADERS = {
   'SDL_byteorder.h': '#include "SDL_endian.h"\n',
   'SDL_mutex.h': SDL_MUTEX_12,
   'SDL_thread.h': SDL_THREAD_12,
+  // SDL 1.2 declares the CD-ROM in its own header, which SDL.h includes: here SDL.h holds it.
+  'SDL_net.h': SDL_NET_12,
+  'SDL/SDL_net.h': SDL_NET_12,
+  'SDL_joystick.h': '#include "SDL.h"\n',
+  'SDL_cdrom.h': '#include "SDL.h"\n',
   'SDL_syswm.h': SDL_SYSWM_12,
   'SDL/SDL_syswm.h': SDL_SYSWM_12,
   'SDL_image.h': SDL_IMAGE_12,

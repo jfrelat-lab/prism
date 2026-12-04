@@ -26,6 +26,8 @@ FROM i386/debian:bookworm-slim
 # gate-sdl2-image), and SDLPoP built against them is the pixel reference for SDLPoP on PRISM
 # (gate-sdlpop-pixels, with tools/oracle/sdl2-capture.c preloaded). So is SDL_mixer 1.2, for
 # gate-sdl-mixer. libsdl2-image-dev was added to the existing image with apt-get + docker commit.
+# libsdl-net1.2-dev (2026-12-04, Chocolate Doom): SDL_net's header for gate-sdl12abi and the
+# configure of tools/chocdoom-configure.mjs. Added with apt-get + docker commit.
 # OSMesa (Mesa 22.3.6, as the EGL path) gives the GL gates the one thing an EGL framebuffer object
 # lacks: an accumulation buffer (tools/oracle/glut-egl.c, GLUT_ACCUM). Added with apt-get + docker commit.
 # Wine 8.0 (wine, wine32): its wined3d draws Direct3D 9 through OpenGL, so on this Mesa it is the
@@ -34,7 +36,7 @@ FROM i386/debian:bookworm-slim
 # mesa-vulkan-drivers (lavapipe) and libvulkan1 carry the second Direct3D 9 reference, DXVK (below).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc g++ tcc libc6-dev make csmith m4 curl ca-certificates xz-utils \
-      libsdl1.2-dev libsdl-mixer1.2-dev \
+      libsdl1.2-dev libsdl-mixer1.2-dev libsdl-net1.2-dev \
       libsdl2-dev libsdl2-image-dev \
       libosmesa6-dev \
       wine wine32 xvfb libwine-dev \

@@ -63,6 +63,11 @@ const E_TYPE = 0, E_KEY_STATE = 2, E_KEY_SCAN = 4, E_KEY_SYM = 8, E_KEY_MOD = 12
       E_MOTION_STATE = 2, E_MOTION_X = 4, E_MOTION_Y = 6, E_MOTION_XREL = 8, E_MOTION_YREL = 10, E_SIZE = 20;
 
 const SDLK_LAST = 323;
+const SDL_APPMOUSEFOCUS = 0x01, SDL_APPINPUTFOCUS = 0x02, SDL_APPACTIVE = 0x04;
+/* SDL_Cursor { SDL_Rect area; Sint16 hot_x, hot_y; Uint8 *data, *mask, *save[2]; WMcursor *wm_cursor; } */
+const CURSOR_SIZE = 36;
+/* SDL_net's UDPpacket { int channel; Uint8 *data; int len, maxlen, status; IPaddress address; } */
+const UDP_PACKET_SIZE = 28;
 const SDL_KEYDOWN = 2, SDL_KEYUP = 3, SDL_MOUSEMOTION = 4, SDL_MOUSEBUTTONDOWN = 5, SDL_MOUSEBUTTONUP = 6;
 const SDL_PRESSED = 1, SDL_RELEASED = 0;
 /* The modifier each modifier key holds, by its symbol (SDL_keysym.h). */
@@ -123,6 +128,7 @@ import { freeRunningClock } from './clock.js';
 import { pngToSurface } from './sdl2-image.js';
 import { format } from '../runtime/runtime.js';
 import { isPng } from './png.js';
+import { audioCvtApi } from './sdl12-audiocvt.js';
 
 export function installSDL12(M, { onPresent = null, onPalette = null, keyboard = null,
                                  clock = freeRunningClock() } = {}) {
@@ -177,13 +183,14 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   };
 
   /* Mouse events are made here, from the difference between two polls of the host's pointer. */
-  const pointer = { x: 0, y: 0, buttons: 0 };
+  const pointer = { x: 0, y: 0, buttons: 0, dx: 0, dy: 0 };
   const queue = [];
   const gatherMouse = () => {
     if (!state.mouse) return;
     const p = state.mouse.poll();
     if (p.x !== pointer.x || p.y !== pointer.y) {
       queue.push({ type: SDL_MOUSEMOTION, x: p.x, y: p.y, xrel: p.x - pointer.x, yrel: p.y - pointer.y, held: p.buttons });
+      pointer.dx += p.x - pointer.x; pointer.dy += p.y - pointer.y;
       pointer.x = p.x; pointer.y = p.y;
     }
     for (let button = 1; button <= 3; button++) {
@@ -695,6 +702,38 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return pointer.buttons;
     },
     SDL_WarpMouse: (x, y) => { if (state.mouse?.warp) state.mouse.warp(x & 0xffff, y & 0xffff); },
+    /* The motion since the last call, which the call then forgets. */
+    SDL_GetRelativeMouseState: (xp, yp) => {
+      if (xp) dv().setInt32(xp, pointer.dx, true);
+      if (yp) dv().setInt32(yp, pointer.dy, true);
+      pointer.dx = 0; pointer.dy = 0;
+      return pointer.buttons;
+    },
+    /* SDL_PumpEvents: the work a poll does before it looks at the queue. */
+    SDL_PumpEvents: () => { state.pump(); gatherMouse(); },
+    /* The page has the input focus and is shown: mouse focus, input focus and active, as SDL reports it. */
+    SDL_GetAppState: () => SDL_APPMOUSEFOCUS | SDL_APPINPUTFOCUS | SDL_APPACTIVE,
+    /*
+     * Cursors: the page draws none of its own, so a cursor is only the block SDL_CreateCursor lays
+     * out (its area's size and hot spot; the bitmaps are the program's), and SDL_GetCursor answers
+     * the default one SDL makes at start-up. Which one is set is remembered, nothing more.
+     */
+    SDL_CreateCursor: (data, mask, w, h, hotX, hotY) => {
+      if ((w | 0) % 8) { state.setError('Cursor width must be a multiple of 8'); return 0; }
+      const c = M.rt.malloc(CURSOR_SIZE), d = dv();
+      M.u8.fill(0, c, c + CURSOR_SIZE);
+      d.setUint16(c + 4, w & 0xffff, true); d.setUint16(c + 6, h & 0xffff, true);
+      d.setInt16(c + 8, hotX, true); d.setInt16(c + 10, hotY, true);
+      d.setUint32(c + 12, data >>> 0, true); d.setUint32(c + 16, mask >>> 0, true);
+      return c;
+    },
+    SDL_GetCursor: () => (state.cursor ||= (state.defaultCursor ||= api.SDL_CreateCursor(0, 0, 16, 16, 0, 0))),
+    SDL_SetCursor: (c) => { if (c) state.cursor = c; },
+    SDL_FreeCursor: (c) => {
+      if (!c || c === state.defaultCursor) return;
+      if (c === state.cursor) state.cursor = state.defaultCursor;
+      M.rt.free(c);
+    },
 
     /*
      * One host key event becomes one SDL 1.2 event. `extended` is what tells SDLK_UP from SDLK_KP8,
@@ -857,6 +896,46 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       dv().setUint32(s, v - 1, true);
       return 0;
     },
+    /*
+     * Condition variables, for a program that waits on its audio callback (Chocolate Doom's
+     * OPL_Delay waits for the OPL timer, which opl_sdl.c runs from the mixing callback). The only
+     * party that could signal is that callback, so a wait gives it a millisecond -- SDL_Delay(1),
+     * which pumps the audio -- and returns: a spurious wake-up, which every caller of a condition
+     * variable already loops on.
+     */
+    SDL_CreateCond: () => M.rt.malloc(4),
+    SDL_DestroyCond: (c) => { if (c) M.rt.free(c); },
+    SDL_CondSignal: () => 0,
+    SDL_CondBroadcast: () => 0,
+    SDL_CondWait: () => { state.clock.delay(1); state.pump(); return 0; },
+    SDL_CondWaitTimeout: (_c, _m, ms) => { state.clock.delay(Math.min(ms >>> 0, 1)); state.pump(); return SDL_MUTEX_TIMEDOUT; },
+    /*
+     * SDL_net, its UDP half: no network reaches the page, so the library starts and every socket
+     * fails to open -- what a game sees on a host with no route, and copes with (Chocolate Doom
+     * plays alone over its loopback module). Packets are real: they are only memory.
+     */
+    SDLNet_Init: () => 0,
+    SDLNet_Quit: () => {},
+    SDLNet_ResolveHost: (addr, host, port) => {
+      if (addr) { dv().setUint32(addr, host ? 0xffffffff : 0, true); dv().setUint16(addr + 4, ((port & 0xff) << 8) | ((port >> 8) & 0xff), true); }
+      if (!host) return 0;
+      state.setError('Couldn\'t resolve host: no network here');
+      return -1;
+    },
+    SDLNet_AllocPacket: (size) => {
+      const p = M.rt.malloc(UDP_PACKET_SIZE);
+      if (!p) return 0;
+      const data = M.rt.malloc(size | 0);
+      if (!data) { M.rt.free(p); state.setError('Out of memory'); return 0; }
+      M.u8.fill(0, p, p + UDP_PACKET_SIZE);
+      dv().setUint32(p + 4, data, true); dv().setInt32(p + 12, size | 0, true);
+      return p;
+    },
+    SDLNet_FreePacket: (p) => { if (p) { M.rt.free(dv().getUint32(p + 4, true)); M.rt.free(p); } },
+    SDLNet_UDP_Open: () => { state.setError('Couldn\'t create socket: no network here'); return 0; },
+    SDLNet_UDP_Send: () => 0,
+    SDLNet_UDP_Recv: () => -1,
+    SDLNet_UDP_Close: () => {},
     SDL_CreateMutex: () => M.rt.malloc(4),
     SDL_DestroyMutex: (m) => { if (m) M.rt.free(m); },
     SDL_mutexP: () => 0,
@@ -887,6 +966,17 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return 0;
     },
     SDL_PauseAudio: (on) => {
+      // SDL_mixer's device: Mix_OpenAudio already unpaused it (it calls SDL_PauseAudio(0) itself), and
+      // a program may pause and unpause it again -- Chocolate Doom's OPL music calls
+      // SDL_PauseAudio(0) after opening it. Pausing stops the buffers; it does not close the device,
+      // whose spec Mix_QuerySpec still reports.
+      if (state.mixerDevice && state.audioOpen) {
+        const paused = (on | 0) !== 0;
+        if (paused === !!state.devicePaused) return 0;
+        state.devicePaused = paused;
+        if (!paused) { state.mixT0 = state.clock.now(); state.buffersMixed = 0; }
+        return 0;
+      }
       const run = !(on | 0) && !!state.mixBuf && !!state.postMix;
       if (run && !state.audioOpen) { state.audioOpen = true; state.mixT0 = state.clock.now(); state.buffersMixed = 0; }
       else if (!run && state.audioOpen) state.audioOpen = false;
@@ -901,6 +991,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     },
 
     ...mixerApi(M, state, { readRW }),
+    ...audioCvtApi(M, state.setError),
   };
 
   // The mixer's pump (installed by mixerApi above), then the timer: both are what SDL's threads
@@ -1033,7 +1124,14 @@ export function sdl12Builtins(T) {
     SDL_EnableKeyRepeat: f(I, I, I),
     SDL_GetModState: f(I), SDL_SetModState: f(V, I), SDL_GetKeyState: f(P, P),
     SDL_Linked_Version: f(P), SDL_ListModes: f(P, P, U),
-    SDL_GetMouseState: f(B, P, P),
+    SDL_GetMouseState: f(B, P, P), SDL_GetRelativeMouseState: f(B, P, P), SDL_PumpEvents: f(V), SDL_GetAppState: f(B),
+    SDL_CreateCursor: f(P, P, P, I, I, I, I), SDL_GetCursor: f(P), SDL_SetCursor: f(V, P), SDL_FreeCursor: f(V, P),
+    SDL_CreateCond: f(P), SDL_DestroyCond: f(V, P), SDL_CondSignal: f(I, P), SDL_CondBroadcast: f(I, P),
+    SDL_CondWait: f(I, P, P), SDL_CondWaitTimeout: f(I, P, P, U),
+    SDLNet_Init: f(I), SDLNet_Quit: f(V), SDLNet_ResolveHost: f(I, P, P, T.USHORT), SDLNet_AllocPacket: f(P, I),
+    SDLNet_FreePacket: f(V, P), SDLNet_UDP_Open: f(P, T.USHORT), SDLNet_UDP_Send: f(I, P, I, P), SDLNet_UDP_Recv: f(I, P, P),
+    SDLNet_UDP_Close: f(V, P),
+    SDL_BuildAudioCVT: f(I, P, T.USHORT, B, I, T.USHORT, B, I), SDL_ConvertAudio: f(I, P),
     SDL_WarpMouse: f(V, T.USHORT, T.USHORT),
 
     SDL_NumJoysticks: f(I),

@@ -23,6 +23,13 @@
  * capture. The device is also opened a second time, as Chocolate Duke3D does for its music, and
  * closed once: Mix_QuerySpec answers with the number of openings each time.
  *
+ * Then what Chocolate Doom's OPL music asks of the mixer: a program's own music generator
+ * (Mix_HookMusic), called before the channels are added; an effect on the whole mix
+ * (MIX_CHANNEL_POST), after them and before the post-mix hook; SDL_PauseAudio(0) on a device
+ * SDL_mixer has opened and already unpaused, which must leave it open and playing; and
+ * Mix_UnregisterAllEffects on the post channel, which calls each effect's done callback. Everything
+ * starts under SDL_LockAudio, so the first buffers captured are the same buffers on both sides.
+ *
  * The waveforms are integer ramps, not sines: nothing here depends on libm. Their peaks are odd and
  * add up past 32767, so the stream has samples that only clipping explains and halvings that only
  * one rounding explains.
@@ -53,6 +60,27 @@ static void effect(int chan, void *stream, int len, void *udata) {
   seenBytes += len;
 }
 static void effectEnded(int chan, void *udata) { (void)udata; effectDone += 1 + 10 * chan; }
+
+/* The music: a ramp that counts the bytes it has written, whatever the buffer size. */
+static unsigned musicBytes;
+static int musicCalls;
+static void music(void *udata, Uint8 *stream, int len) {
+  int i;
+  (void)udata;
+  for (i = 0; i < len; i++, musicBytes++) stream[i] = (Uint8)((musicBytes * 7) >> 3);
+  musicCalls++;
+}
+/* The whole mix, changed in place: every byte's low bit flipped, and a checksum of what it saw. */
+static unsigned postSeen = 2166136261u;
+static int postChan = 99, postDone;
+static void postEffect(int chan, void *stream, int len, void *udata) {
+  Uint8 *s = (Uint8 *)stream;
+  int i;
+  (void)udata;
+  postChan = chan;
+  for (i = 0; i < len; i++) { postSeen = (postSeen ^ s[i]) * 16777619u; s[i] ^= 1; }
+}
+static void postEnded(int chan, void *udata) { (void)udata; postDone = 100 + chan; }
 
 static void le32(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); fputc((v >> 16) & 255, f); fputc((v >> 24) & 255, f); }
 static void le16(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); }
@@ -143,6 +171,31 @@ int main(int argc, char **argv) {
     }
     printf("\n");
   }
+
+  /* The music hook, a post effect, one chunk: the first eight buffers captured. */
+  SDL_LockAudio();
+  capturedLen = 0;
+  v[0] = Mix_RegisterEffect(MIX_CHANNEL_POST, postEffect, postEnded, NULL);
+  Mix_HookMusic(music, NULL);
+  v[1] = Mix_PlayChannel(0, c, 0);
+  Mix_SetPostMix(post, NULL);
+  SDL_UnlockAudio();
+  SDL_PauseAudio(0);
+  v[2] = Mix_QuerySpec(&freq, &format, &channels);
+  for (i = 0; i < 400 && capturedLen < 8 * 1024 * frame; i++) SDL_Delay(10);
+  SDL_LockAudio();
+  Mix_SetPostMix(NULL, NULL);
+  Mix_HookMusic(NULL, NULL);
+  SDL_UnlockAudio();
+  v[3] = Mix_UnregisterAllEffects(MIX_CHANNEL_POST);
+  sum = 2166136261u;
+  for (i = 0; i < 8 * 1024 * frame && i < capturedLen; i++) sum = (sum ^ captured[i]) * 16777619u;
+  printf("post effect %d, unpaused: openings %d; captured %s, checksum %08x; post channel %d; unregistered %d, done %d; music called %s\n",
+         v[0], v[2], capturedLen >= 8 * 1024 * frame ? "8 buffers" : "too little", sum, postChan, v[3], postDone,
+         musicCalls >= 8 ? "for each" : "too seldom");
+  printf("  first bytes:");
+  for (i = 0; i < 12; i++) printf(" %d", captured[i]);
+  printf("\n");
 
   Mix_HaltChannel(-1);
   Mix_FreeChunk(a); Mix_FreeChunk(b); Mix_FreeChunk(c); Mix_FreeChunk(raw);

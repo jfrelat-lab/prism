@@ -45,6 +45,11 @@ void Mix_CloseAudio(void);
 int Mix_QuerySpec(int *frequency, Uint16 *format, int *channels);
 char *Mix_GetError(void);
 void Mix_SetPostMix(void (*mix_func)(void *udata, Uint8 *stream, int len), void *arg);
+void Mix_HookMusic(void (*mix_func)(void *udata, Uint8 *stream, int len), void *arg);
+int Mix_SetMusicPosition(double position);
+int Mix_UnregisterAllEffects(int channel);
+const SDL_version *Mix_Linked_Version(void);
+#define MIX_CHANNEL_POST -2
 Mix_Chunk *Mix_LoadWAV_RW(struct SDL_RWops *src, int freesrc);
 #define Mix_LoadWAV(file) Mix_LoadWAV_RW(SDL_RWFromFile(file, "rb"), 1)
 void Mix_FreeChunk(Mix_Chunk *chunk);
@@ -232,6 +237,8 @@ export function convertAudio(data, src, dst) {
  * `readRW` turns the handle SDL_RWFromFile returned into the file's bytes; the SDL environment
  * that owns the handles supplies it. Without one, Mix_LoadWAV_RW fails the way a missing file does.
  */
+const MIX_CHANNEL_POST = -2;
+
 export function mixerApi(M, state, { readRW = null } = {}) {
   const dv = () => M.mod.dv;
   const enc = new TextEncoder();
@@ -300,6 +307,9 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     // expiry and fades): a reading of the clock, which moves it, on a device Mix_OpenAudio opened.
     if (state.mixerDevice && state.clock) state.clock.now();
     u8.fill((state.format & 0xff) === 8 ? 0x80 : 0, stream, stream + len);
+    // The music first, "must be done before the channels are added": a program's own hook
+    // (Mix_HookMusic) is called whether or not music is playing; the built-in one has none to mix.
+    if (state.musicHook) M.icall(state.musicHook, [state.musicHookArg, stream, len]);
     for (const ch of channels()) {
       if (ch.paused || !ch.chunk) continue;
       let index = 0, volume = 0;
@@ -320,6 +330,8 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       }
       if (!ch.playing && ch.looping) { ch.looping--; ch.samples = abuf; ch.playing = alen; }
     }
+    // The post effects (Mix_RegisterEffect on MIX_CHANNEL_POST) change the mix itself, in order.
+    for (const e of state.postEffects ?? []) M.icall(e.f, [MIX_CHANNEL_POST, stream, len, e.arg]);
     if (state.postMix) M.icall(state.postMix, [state.postMixArg, stream, len]);
     state.buffersMixed++;
   };
@@ -333,7 +345,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
    * history, and playing them late would put everything after them late as well.
    */
   const pump = () => {
-    if (!state.audioOpen || !state.clock || !state.mixBuf) return;
+    if (!state.audioOpen || state.devicePaused || !state.clock || !state.mixBuf) return;
     const due = Math.floor(((state.clock.now() - state.mixT0) * state.freq) / (1000 * state.chunkFrames)) + 1;
     while (state.buffersMixed < due) {
       mixBuffer();
@@ -386,6 +398,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       state.channels = null;
       state.audioOpen = true;
       state.mixerDevice = true;
+      state.devicePaused = false;
       state.opened = 1;
       if (state.onAudioOpen) state.onAudioOpen(state);
       return 0;
@@ -412,8 +425,36 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       return errorAt;
     },
     Mix_SetPostMix: (fn, arg) => { state.postMix = fn | 0; state.postMixArg = arg | 0; },
+    /* A NULL function gives the music back to the built-in mixer, which has none here. */
+    Mix_HookMusic: (fn, arg) => { state.musicHook = fn | 0; state.musicHookArg = fn ? arg | 0 : 0; },
+    /* _Mix_UnregisterAllEffects_locked: every effect's done callback, then none; 1, or 0 for a bad channel. */
+    Mix_UnregisterAllEffects: (chan) => {
+      chan |= 0;
+      if (chan === MIX_CHANNEL_POST) {
+        const effects = state.postEffects ?? [];
+        state.postEffects = null;
+        for (const e of effects) if (e.d) M.icall(e.d, [chan, e.arg]);
+        return 1;
+      }
+      const ch = channels()[chan];
+      if (!ch) { setError('Invalid channel number'); return 0; }
+      dropEffects(ch);
+      return 1;
+    },
+    /* SDL_mixer 1.2.12, the version whose behaviour this file follows. */
+    Mix_Linked_Version: () => {
+      if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); M.u8.set([1, 2, 12], state.mixLinkedVersion); }
+      return state.mixLinkedVersion;
+    },
+    /* No music ever plays here (Mix_LoadMUS fails), so there is nothing to seek. */
+    Mix_SetMusicPosition: () => { setError('Music isn\'t playing'); return -1; },
     /* Appended to the channel's list; a NULL function or a channel out of range is refused, as effect_position's caller sees it. */
     Mix_RegisterEffect: (chan, fn, doneFn, arg) => {
+      if ((chan | 0) === MIX_CHANNEL_POST) {
+        if (!fn) { setError('NULL effect callback'); return 0; }
+        (state.postEffects ??= []).push({ f: fn | 0, d: doneFn | 0, arg: arg | 0 });
+        return 1;
+      }
       const ch = channels()[chan | 0];
       if (!ch) { setError('Invalid channel number'); return 0; }
       if (!fn) { setError('NULL effect callback'); return 0; }
@@ -577,7 +618,7 @@ export function pumpMixer(M, state, buffer, bytes) {
 
 /** The fields mixerApi reads and writes, for an environment building its own state object. */
 export const MIXER_STATE = {
-  postMix: 0, postMixArg: 0, audioOpen: false, musicPlaying: false, musicVolume: 128,
+  postMix: 0, postMixArg: 0, musicHook: 0, musicHookArg: 0, postEffects: null, audioOpen: false, musicPlaying: false, musicVolume: 128,
   freq: 44100, format: AUDIO_S16LSB, outChannels: 2, chunkFrames: 0, mixBuf: 0, mixBytes: 0,
   mixT0: 0, buffersMixed: 0, channels: null, mixError: '', onAudio: null, onAudioOpen: null, opened: 0,
 };
@@ -590,7 +631,8 @@ export function mixerBuiltins(T) {
     Mix_CloseAudio: f(V),
     Mix_QuerySpec: f(I, P, P, P),
     Mix_GetError: f(P),
-    Mix_SetPostMix: f(V, P, P),
+    Mix_SetPostMix: f(V, P, P), Mix_HookMusic: f(V, P, P), Mix_UnregisterAllEffects: f(I, I), Mix_Linked_Version: f(P),
+    Mix_SetMusicPosition: f(I, T.DOUBLE),
     Mix_RegisterEffect: f(I, I, P, P, P), Mix_QuickLoad_RAW: f(P, P, T.UINT),
     Mix_LoadWAV_RW: f(P, P, I),
     Mix_FreeChunk: f(V, P),
