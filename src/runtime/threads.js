@@ -170,6 +170,75 @@ function libLock(S, tid, whileWaiting = null) {
   return lock;
 }
 
+/*
+ * THE SHARED HEAP (parallel mode): malloc and free made by each thread on its own machine instead of
+ * being forwarded home, which queued every allocation of every thread behind the mailbox and behind
+ * whatever the home thread was doing. The allocator is runtime.js's -- the same 8-byte header (the size
+ * asked for, then a tag made from the block's address), the same exact-size reuse -- with its state
+ * moved out of JavaScript into a SharedArrayBuffer every thread maps:
+ *   H[LOCK]    a spin lock (taken for a few loads and stores, never across a call)
+ *   H[FRONT]   the frontier, which M.heapEnd now reads and writes (sbrk included)
+ *   H[LARGE]   the freed blocks over 64 KB, one list searched for an exact size
+ *   H[CLASS0 + size/16 - 1]  the freed blocks of each rounded size up to 64 KB
+ * A freed block is linked through its first four bytes. Blocks the home thread freed before the heap
+ * was shared stay in its old lists, unused: a leak of what was freed before main, nothing else.
+ */
+const H_LOCK = 0, H_FRONT = 1, H_LARGE = 2, H_CLASS0 = 3, H_SMALL = 65536;
+export const HEAP_WORDS = H_CLASS0 + H_SMALL / 16;
+const TAG = 0x9e3779b9;
+
+export function sharedHeap(M, H, heapTop) {
+  const dv = () => M.mod.dv;
+  const lock = () => { while (Atomics.compareExchange(H, H_LOCK, 0, 1) !== 0) Atomics.wait(H, H_LOCK, 1, 1); };
+  const unlock = () => { Atomics.store(H, H_LOCK, 0); Atomics.notify(H, H_LOCK, 1); };
+  const rounded = (n) => Math.ceil((n + 8) / 16) * 16;
+  Object.defineProperty(M, 'heapEnd', { configurable: true, get: () => Atomics.load(H, H_FRONT), set: (v) => { Atomics.store(H, H_FRONT, v); } });
+  return {
+    malloc(n) {
+      n = (n | 0) >>> 0;
+      if (n > M.mod.size) return 0;
+      if (n === 0) n = 1;
+      const size = rounded(n), d = dv();
+      let addr = 0;
+      lock();
+      try {
+        if (size <= H_SMALL) {
+          const i = H_CLASS0 + size / 16 - 1;
+          addr = H[i];
+          if (addr) H[i] = d.getInt32(addr, true);
+        } else {
+          for (let prev = 0, q = H[H_LARGE]; q; prev = q, q = d.getInt32(q, true)) {
+            if (rounded(d.getUint32(q - 8, true)) !== size) continue;
+            if (prev) d.setInt32(prev, d.getInt32(q, true), true); else H[H_LARGE] = d.getInt32(q, true);
+            addr = q; break;
+          }
+        }
+        if (!addr) {
+          const f = H[H_FRONT];
+          if (f + size > heapTop) throw new Trap('out of memory in malloc');
+          addr = f + 8;
+          H[H_FRONT] = f + size;
+        }
+      } finally { unlock(); }
+      d.setUint32(addr - 8, n, true);
+      d.setUint32(addr - 4, (addr ^ TAG) >>> 0, true);
+      return addr;
+    },
+    free(p) {
+      const d = dv();
+      // only a block this allocator gave out, as runtime.js's free
+      if (p < 8 || p >= M.mod.size || d.getUint32(p - 4, true) !== ((p ^ TAG) >>> 0)) return;
+      d.setUint32(p - 4, 0, true);
+      const size = rounded(d.getUint32(p - 8, true));
+      const i = size <= H_SMALL ? H_CLASS0 + size / 16 - 1 : H_LARGE;
+      lock();
+      try { d.setInt32(p, H[i], true); H[i] = p; } finally { unlock(); }
+    },
+    /* f under the heap's lock: sbrk moves the frontier malloc moves */
+    locked(f) { lock(); try { return f(); } finally { unlock(); } },
+  };
+}
+
 /* Every pthread call, holding the thread lock for its duration. */
 function lockedCalls(calls, L) {
   for (const [name, fn] of Object.entries(calls)) {
@@ -397,6 +466,7 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
   const slot = (t) => SLOT + t * SLOT_WORDS;
   S[slot(HOME) + ST] = RUNNING;
   let live = 0, servicing = false, scheduling = false, rr = HOME;
+  const served = new Map();   // forwarded calls by name, for the gates (threads.served)
   const workers = new Map();   // by seat (THE POOL)
   let seats = 0;
   const stdSleep = { usleep: M.rt.usleep, sleep: M.rt.sleep, nanosleep: M.rt.nanosleep };
@@ -408,6 +478,7 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
   /* Serve the forwarded call waiting in the mailbox, as the home thread's own call. */
   function serve() {
     const { name, args } = mb.readCall(M);
+    served.set(name, (served.get(name) ?? 0) + 1);
     servicing = true;
     try {
       const fn = name === '__prism_icall' ? (p, a, t) => M.icall(p, a, t) : M.rt[name];
@@ -645,7 +716,7 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
     } else {
       if (seats >= MAX_THREADS) { live--; M.rt.free(stack); S.fill(0, s, s + SLOT_WORDS); return EAGAIN; }
       seat = seats++;
-      workers.set(seat, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0, parallel, seat,
+      workers.set(seat, spawn({ ...image, buffer: M.mod.buffer, sched, tid: t, entry: fn | 0, arg: arg | 0, parallel, seat, heap, heapTop: M.heapTop,
                                 stackBase: stack, stackTop: top }));
     }
     // Wait for it to be loaded, so that when it first runs is the program's doing, not the host's.
@@ -665,6 +736,16 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
   };
 
   calls.__prism_thread_reap = (t) => { reap(t >>> 0); };
+  let heap = null;
+  if (parallel && spawn) {
+    // THE SHARED HEAP: from here on every thread allocates for itself
+    heap = new SharedArrayBuffer(HEAP_WORDS * 4);
+    const H = new Int32Array(heap);
+    H[H_FRONT] = M.heapEnd;
+    M.sharedHeap = sharedHeap(M, H, M.heapTop);
+    const sbrk = M.rt.sbrk;
+    if (sbrk) calls.sbrk = (d) => M.sharedHeap.locked(() => sbrk(d));
+  }
   if (parallel) {
     // the processors the program may plan for (Blender sizes its render threads by it)
     const sysconf = M.rt.sysconf;
@@ -686,6 +767,7 @@ export function installThreads(M, { spawn = M.threadHost?.spawn ?? null, image =
       for (const w of workers.values()) { w?.unref?.(); w?.terminate?.(); }
     },
     workers,
+    served,
   };
   M.threads = api;
   return api;
@@ -795,6 +877,11 @@ export function runThread(init, attach) {
       });
       const rt = Object.create(forward);
       for (const name of LOCAL) if (typeof local[name] === 'function') rt[name] = local[name];
+      if (init.heap) {
+        // THE SHARED HEAP: this thread allocates on its own machine
+        M.sharedHeap = sharedHeap(M, new Int32Array(init.heap), init.heapTop);
+        for (const name of ['malloc', 'free', 'realloc', 'calloc']) if (typeof local[name] === 'function') rt[name] = local[name];
+      }
       self = L ? {
         tid: cur.tid,
         // the slot already says BLOCKED, under the thread lock: let it go while the home thread decides

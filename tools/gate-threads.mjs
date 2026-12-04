@@ -283,6 +283,41 @@ int main(void)
 }
 `, null, { maxWorkers: 2 });
 
+// THE SHARED HEAP (--parallel): four threads allocate and free at once, sizes small and over 64 KB,
+// each block filled with its owner's mark and checked before it goes back -- two threads handed the
+// same bytes would see each other's mark. In parallel mode malloc and free must not be forwarded.
+C('heap-churn', `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+static void *churn(void *p)
+{
+    long id = (long)p, i, k, bad = 0; unsigned char *b[16]; size_t n[16];
+    unsigned seed = (unsigned)id * 2654435761u;
+    for (k = 0; k < 16; k++) b[k] = NULL;
+    for (i = 0; i < 4000; i++) {
+        k = i & 15;
+        if (b[k]) { size_t j; for (j = 0; j < n[k]; j++) if (b[k][j] != (unsigned char)id) bad++; free(b[k]); }
+        seed = seed * 1103515245u + 12345u;
+        n[k] = (seed >> 8) % 3 == 0 ? 70000 + (seed >> 20) % 5000 : 1 + (seed >> 12) % 600;
+        b[k] = malloc(n[k]);
+        memset(b[k], (int)id, n[k]);
+        if (i % 7 == 0) { b[k] = realloc(b[k], n[k] + 100); memset(b[k] + n[k], (int)id, 100); n[k] += 100; }
+    }
+    for (k = 0; k < 16; k++) free(b[k]);
+    return (void *)bad;
+}
+int main(void)
+{
+    pthread_t t[4]; void *r; long i, bad = 0;
+    for (i = 0; i < 4; i++) pthread_create(&t[i], NULL, churn, (void *)(i + 1));
+    for (i = 0; i < 4; i++) { pthread_join(t[i], &r); bad += (long)r; }
+    printf("bytes found overwritten: %ld\\n", bad);
+    return 0;
+}
+`, null, { localInParallel: ['malloc', 'free', 'realloc'] });
+
 const ENVS = ['stdio', 'pthread'];
 let pass = 0, fail = 0;
 for (const k of cases) {
@@ -301,6 +336,11 @@ for (const k of cases) {
       // the pool's own check: how many workers the program's threads took
       const n = env.pthread.workers.size;
       if (k.maxWorkers && n > k.maxWorkers) got.error = `${n} workers started, at most ${k.maxWorkers} expected (the pool reused none)`;
+      // the shared heap's own check: these calls made by each thread, none forwarded home
+      for (const name of PARALLEL ? k.localInParallel ?? [] : []) {
+        const fwd = env.pthread.served.get(name) ?? 0;
+        if (fwd) got.error = `${name} was forwarded to the home thread ${fwd} times (the shared heap is not in use)`;
+      }
     } finally { env.pthread.shutdown(); }
   } catch (e) { got = { code: -1, stdout: '', error: e?.stack ?? String(e) }; }
   const ok = !got.error && got.code === want.code && got.stdout === want.stdout;

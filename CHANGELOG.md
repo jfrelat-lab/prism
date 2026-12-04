@@ -5,6 +5,10 @@ is updated continuously, so entries are dated rather than versioned; the source 
 comes from are released as [prism-sources](https://github.com/jfrelat-lab/prism-sources/releases).
 Every change is in the [commit history](https://github.com/jfrelat-lab/prism/commits/main).
 
+## 2026-12-04
+
+- With `?threads`, threads allocate memory themselves on a heap they share, instead of asking the page's main thread.
+
 ## 2026-12-03
 
 - **Blender 2.49b** on the Linux machine: its interface, its renderer (F12) and the Python 2.5 it embeds, compiled from source.

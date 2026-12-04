@@ -430,6 +430,8 @@ function makeLibc(M) {
   const freedByEnd = new Map();   // end address -> addr
 
   const malloc = (n) => {
+    // threads truly at once: one heap in shared memory, for every thread (threads.js sharedHeap)
+    if (M.sharedHeap) return M.sharedHeap.malloc(n);
     n = (n | 0) >>> 0;
     /*
      * A request larger than the program's WHOLE memory fails as C says it does: NULL. No machine
@@ -463,6 +465,7 @@ function makeLibc(M) {
 
   const free = (p) => {
     if (!p) return;
+    if (M.sharedHeap) return M.sharedHeap.free(p);
     // Only a block this allocator handed out goes back on the list; anything else is left alone
     // rather than guessed at, because a wrong size here would hand out overlapping memory later.
     if (!owned(p)) return;
