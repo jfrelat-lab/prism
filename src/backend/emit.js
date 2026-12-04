@@ -1676,9 +1676,13 @@ export class FunctionEmitter {
         return;
       }
       case 'while': {
+        // `while (i < n) { ...; i++; }` is the counted `for` written out (lean mode, countedFor).
+        const counted = this.ctx.safepoints === 'lean' && !this.hasSetjmp &&
+          countedWhile(s, (n) => this.locals.get(n)?.kind === 'var', this.ty.INT.size);
+        if (counted) this.out.push(this.#precharge(counted));
         this.out.push(`${s.jsLabel ? `${s.jsLabel}:` : ''}while(${this.#truth(s.cond)}){`);
         this.loopDepth++; this.#stmt(s.body, escaped); this.loopDepth--;
-        if (this.ctx.safepoints) this.out.push(this.#safepoint());
+        if (this.ctx.safepoints && !counted) this.out.push(this.#safepoint());
         this.out.push('}');
         return;
       }
@@ -1697,9 +1701,15 @@ export class FunctionEmitter {
           if (s.init) this.#item(s.init.n === 'decls' ? s.init : s.init, escaped);
           const cond = s.cond ? this.#truth(s.cond) : 'true';
           const step = s.step ? this.#rval(s.step).js : '';
+          // Lean safepoints: a loop that provably ends carries none, and its trip count is charged
+          // to the budget once, on entry -- so a handler that refills N edges still sees about N
+          // iterations of work between two calls, and a long loop yields BEFORE it starts.
+          const counted = this.ctx.safepoints === 'lean' && !this.hasSetjmp &&
+            countedFor(s, (n) => this.locals.get(n)?.kind === 'var', this.ty.INT.size);
+          if (counted) this.out.push(this.#precharge(counted));
           this.out.push(`${s.jsLabel ? `${s.jsLabel}:` : ''}for(;${cond};${step}){`);
           this.loopDepth++; this.#stmt(s.body, escaped); this.loopDepth--;
-          if (this.ctx.safepoints) this.out.push(this.#safepoint());
+          if (this.ctx.safepoints && !counted) this.out.push(this.#safepoint());
           this.out.push('}');
         });
         return;
@@ -2416,6 +2426,18 @@ export class FunctionEmitter {
    *
    * The general form of this is what would let Stop interrupt a `while (1);` — the same mechanism,
    * a different handler.
+   *
+   * Two modes. `true` puts one on EVERY back edge, and the count is part of the program's clock:
+   * src/env/pcirq.js turns edges into PIT time and tools/raven.mjs counts them for a deterministic
+   * tic, so changing which edges count would change the frames those gates pin. `'lean'` skips
+   * the loops countedFor proves end on their own and charges their trip count on entry instead.
+   *
+   * What lean does NOT do is skip loops that make calls. A call is not a yield: most library
+   * services and every compiled callee return without passing anything the page can act at (spin
+   * damping wraps only the services a descriptor names). Jump 'n Bump's
+   * `while (key_pressed(1) == 1) dj_mix();` calls two functions and still needs its back edge.
+   * Measured too: with M a fast object, the budget as a module variable or a typed-array cell is
+   * SLOWER than M.spBudget (spectralnorm 583 -> 1009 ms), so it stays a property of M.
    */
   #safepoint() {
     if (!this.ctx.safepoints) return '';
@@ -2424,6 +2446,21 @@ export class FunctionEmitter {
     // A function with a register file hands it over: an interrupt delivered here gives its handler
     // the registers this code holds (src/env/pcirq.js).
     return `if(--M.spBudget<0)M.sp_(${id}${this.usesRegs ? ',$r' : ''});`;
+  }
+
+  /*
+   * The entry charge of a loop countedFor exempts. The count is computed on the JS numbers the
+   * operands hold, which a mixed-sign comparison can make wrong in either direction: harmless, since
+   * lean mode promises the handler a rate, not an exact count (exact mode never gets here).
+   */
+  #precharge(counted) {
+    const cond = counted.test;
+    const id = this.mod.safepoints.length;
+    this.mod.safepoints.push(`${this.decl.name}#${id}`);
+    const iv = this.#rval(cond.a.n === 'ident' && cond.a.name === counted.i ? cond.a : cond.b).js;
+    const bv = this.#rval(counted.bound).js;
+    const trip = counted.dir > 0 ? `(${bv})-(${iv})` : `(${iv})-(${bv})`;
+    return `{const $spT=${trip}${counted.incl ? '+1' : ''};if($spT>0&&(M.spBudget-=$spT)<0)M.sp_(${id}${this.usesRegs ? ',$r' : ''});}`;
   }
 
   #stringAddr(e) {
@@ -3971,6 +4008,98 @@ function segModelIn(root) {
     return null;
   };
   return walk(root);
+}
+
+/*
+ * Does this `for` end on its own -- whatever memory, a callee or an interrupt does meanwhile? Then
+ * its back edge needs no safepoint (lean mode, see #safepoint): the loop that encloses it, or the
+ * caller's, carries one, and a loop with nothing outside it runs once.
+ *
+ * Proved only for the plainest shape, `i < B; i++` (or `i > B; i--`, or `<=`/`>=` against a constant
+ * short of the type's end), where i and B are register locals -- never address-taken, so no store,
+ * callee or ISR can reach them -- that the loop never assigns or redeclares. With i no narrower than
+ * the comparison, i walks by one modulo 2^w in the comparison's own type, so it reaches B: an
+ * `unsigned char i; i < 300` (promoted, wraps first) and an `int i; i < (long long)B` are refused.
+ * The test may be one conjunct of an `&&` chain. A bound in a frame slot is refused too, even one
+ * never address-taken: a stray store may reach it, and PRISM never assumes objects stay in bounds.
+ * Returns {i, bound, dir, incl, test} or null. `isReg(name)` says a name is a register local in scope.
+ */
+export function countedFor(s, isReg, intSize) {
+  const st = s.step;
+  if (!s.cond || !st) return null;
+  // `i < n && more`: the loop ends no later than its counted conjunct says.
+  const conj = [];
+  const flat = (e) => { if (e.n === 'bin' && e.op === '&&') { flat(e.a); flat(e.b); } else conj.push(e); };
+  flat(s.cond);
+  const isId = (e) => e?.n === 'ident';
+  const ctr = (st.n === 'postinc' || st.n === 'preinc') ? st.expr : st.n === 'assign' ? st.lhs : null;
+  const c = conj.find((e) => e.n === 'bin' && ['<', '>', '<=', '>='].includes(e.op) &&
+    isId(ctr) && ((isId(e.a) && e.a.name === ctr.name) || (isId(e.b) && e.b.name === ctr.name)));
+  if (!c) return null;
+  const isNum = (e) => e?.n === 'num' || e?.n === 'char';
+  // The step names the counter and its direction.
+  let i = null, dir = 0;
+  if ((st.n === 'postinc' || st.n === 'preinc') && isId(st.expr)) { i = st.expr; dir = st.op === '++' ? 1 : -1; }
+  else if (st.n === 'assign' && (st.op === '+=' || st.op === '-=') && isId(st.lhs) && isNum(st.rhs) && Number(st.rhs.value) === 1) {
+    i = st.lhs; dir = st.op === '+=' ? 1 : -1;
+  }
+  if (!i) return null;
+  // `i < B` and `B > i` are the same test; normalise to the counter on the left.
+  let op = c.op, bound;
+  if (isId(c.a) && c.a.name === i.name) bound = c.b;
+  else if (isId(c.b) && c.b.name === i.name) { bound = c.a; op = { '<': '>', '>': '<', '<=': '>=', '>=': '<=' }[op]; }
+  else return null;
+  if ((dir > 0) !== (op === '<' || op === '<=')) return null;
+  const it = i.type, bt = bound.type;
+  if (!it || !bt || !T.isInteger(it) || !T.isInteger(bt) || is64(it) || is64(bt)) return null;
+  if (it.size < intSize || bt.size > it.size) return null;
+  if (!isReg(i.name)) return null;
+  const incl = op.length === 2;
+  if (isNum(bound)) {
+    // `i <= MAX` never fails: only a constant strictly inside the range of the COMPARISON's type ends
+    // an inclusive test -- `int i; i >= 0u` compares unsigned, and is always true.
+    if (incl) {
+      const w = it.size * 8, signed = it.signed && (bt.size < it.size || bt.signed);
+      const v = signed ? BigInt.asIntN(w, BigInt(bound.value)) : BigInt.asUintN(w, BigInt(bound.value));
+      const W = BigInt(w), lo = signed ? -(1n << (W - 1n)) : 0n, hi = signed ? (1n << (W - 1n)) - 1n : (1n << W) - 1n;
+      if (dir > 0 ? v >= hi : v <= lo) return null;
+    }
+  } else if (!isId(bound) || incl || bound.name === i.name || !isReg(bound.name)) return null;
+  // Nothing in the body (or the condition) may assign either name, nor declare one that shadows it.
+  const names = new Set(bound.n === 'ident' ? [i.name, bound.name] : [i.name]);
+  const lhsName = (e) => { while (e?.n === 'cast') e = e.expr; return e?.n === 'ident' ? e.name : null; };
+  const seen = new Set();
+  const clean = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return true;
+    seen.add(x);
+    if (Array.isArray(x)) return x.every(clean);
+    if (x.n === 'assign' && names.has(lhsName(x.lhs))) return false;
+    if ((x.n === 'preinc' || x.n === 'postinc') && names.has(lhsName(x.expr))) return false;
+    if ((x.n === 'vardecl' || x.n === 'funcdef' || x.n === 'func') && names.has(x.name)) return false;
+    for (const k of Object.keys(x)) {
+      if (k === 'type' || k === 'sym' || k === 'loc' || k === 'target') continue;
+      if (!clean(x[k])) return false;
+    }
+    return true;
+  };
+  if (!clean(s.body) || !clean(s.cond)) return null;
+  return { i: i.name, bound, dir, incl, test: c };
+}
+
+/*
+ * A `while` whose body ENDS with the step, unconditionally: `while (i < n) { ...; i++; }`. Read as
+ * `for (; i < n; i++) { ... }`, which it is only if every iteration that goes round reaches that last
+ * statement -- so no `continue` anywhere in the body (one in a nested loop is refused too: cheaper
+ * than telling them apart), and no goto or label, which could jump past it.
+ */
+export function countedWhile(s, isReg, intSize) {
+  const items = s.body?.n === 'block' ? s.body.items : null;
+  const last = items?.[items.length - 1];
+  if (!last || last.n !== 'exprstmt') return null;
+  const rest = items.slice(0, -1);
+  if (hasNode(rest, 'continue') || hasNode(rest, 'goto') || hasNode(rest, 'label') ||
+    hasNode(rest, 'gotoexpr') || hasNode(rest, 'jump') || hasNode(rest, 'lwrap')) return null;
+  return countedFor({ cond: s.cond, step: last.expr, body: { n: 'block', items: rest } }, isReg, intSize);
 }
 
 /** Does any node under `root` have kind `n`? Types are not walked: they hold no statements. */

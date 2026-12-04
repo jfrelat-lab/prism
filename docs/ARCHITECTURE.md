@@ -392,6 +392,25 @@ if(--M.spBudget<0)M.sp_(id);
   that program needs it). Six programs ask for it today: MAME 0.1, 0.2 and 0.4, Heretic, Hexen and
   OpenDUNE. Doom and both Quakes do not, and their descriptors say so by omission.
 
+**Two modes: every edge (`true`) and `'lean'`.** With `true` the count of back edges is part of the
+program's clock — `src/env/pcirq.js` turns edges into PIT microseconds and `tools/raven.mjs` counts
+them for a deterministic tic — so every edge stays instrumented and its emitted code is unchanged.
+`'lean'` (`countedFor`/`countedWhile` in emit.js) drops the check from a loop proved to end on its
+own: `i < B; i++` (and its mirror, and `<=`/`>=` a constant short of the type's end, and that test
+as one conjunct of `&&`, and `while (i < B) { ...; i++; }` with no `continue`), where i and B are
+register locals the loop never assigns and i is at least as wide as the comparison. Such a loop
+charges its trip count to the budget once, on entry, so a handler that refills N still sees about N
+iterations of work per call, and a long loop yields *before* it starts — but not during it.
+
+What lean does *not* do is skip loops that make calls, the old P2b.1 idea: a call is not a yield.
+Jump 'n Bump's `while (key_pressed(1) == 1) dj_mix();` calls two functions and still waits for a
+byte only a handler writes; spin damping wraps only the services a descriptor names. Measured on
+an M1 Pro, best of 3, run time over the same build without safepoints: fannkuch-redux 10 1.47× →
+1.13–1.18×, nbody 1.07× either way (its bound is a frame-slot parameter, refused), mandelbrot
+1.15× → 1.02×, spectralnorm and an integer kernel 1.0×, the Z80 core 1.06× → 1.01×. A budget held
+in a module variable or a typed-array cell instead of `M.spBudget` was measured too and is slower
+(spectralnorm 583 → 1009 ms), now that M is a fast object. Held by `tools/gate-safepoint.mjs`.
+
 **What the handler is for — three uses, each one measured before it was written:**
 
 | use | where | what it does |

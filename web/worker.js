@@ -59,6 +59,8 @@ import { sleepingClock } from '../src/env/clock.js';
 
 const post = (type, data) => self.postMessage({ type, ...data });
 const log = (line, kind = 'info') => post('log', { line, kind });
+/* false, true (every back edge, the count some clocks are made of) or 'lean' (src/backend/emit.js). */
+const safepointMode = (p) => { const v = p.safepoints || p.compile?.safepoints; return v === 'lean' ? 'lean' : !!v; };
 
 /** How many lines of the PROGRAM's own output reach the page log before only its screen has them. */
 const GUEST_LOG_LINES = 400;
@@ -294,8 +296,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       const gz = bundleGz ? '.gz' : '';
       const m = gz ? await import(URL.createObjectURL(new Blob([await fetchBytes(at(`${bundleAt}.js.gz`))], { type: 'text/javascript' })))
         : await import(at(`${bundleAt}.js`));
-      const wantSp = !!(program.safepoints || program.compile?.safepoints);
-      if (!!m.meta.safepoints !== wantSp) log(`the bundle ${bundleAt} was built ${m.meta.safepoints ? "with" : "without"} safepoints and this program runs ${wantSp ? "with" : "without"}: compiling instead`, "warn");
+      const wantSp = safepointMode(program);
+      if ((m.meta.safepoints || false) !== wantSp) log(`the bundle ${bundleAt} was built with safepoints=${m.meta.safepoints || false} and this program runs with ${wantSp}: compiling instead`, "warn");
       else {
         const image = await fetchBytes(at(`${bundleAt}.bin${gz}`));
         bundle = { meta: m.meta, factory: m.factory, image, about: m.about };
@@ -577,7 +579,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
        * iteration of every loop, so this is per-program and not a default -- see the descriptor's
        * safepointsNote for why MAME needs them and Doom does not.
        */
-      safepoints: !!(program.safepoints || program.compile?.safepoints),
+      safepoints: safepointMode(program),
       c89: !!program.compile?.c89,
       model: program.compile?.model ?? 'i386',
       signedChar: program.compile?.signedChar,

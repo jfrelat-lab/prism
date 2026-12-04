@@ -1706,7 +1706,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   return { M, F, src, srcUnits, mod, failures, duplicates, undefined: undefined_, undefinedVars,
            externPlaced, funcTypes, globalAddrs, run: makeRunner(M, F, mod, model),
            // What a static bundle needs beyond the above to be loaded again (snapshotProgram).
-           link: { emitted, builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: !!safepoints } };
+           link: { emitted, builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: safepoints === 'lean' ? 'lean' : !!safepoints } };
 }
 
 /*
