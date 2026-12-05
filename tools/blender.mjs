@@ -9,6 +9,7 @@
 //   ... --run --file=<host>:<guest> ...                                 a file in the program's filesystem (a -P script)
 //   ... --run --threads=<n> ...                                         n threads truly at once (threads.js PARALLEL MODE);
 //                                                                       Blender's render then uses n (its auto-detect)
+//   ... --run --hook=<module> ...                                     its default export called with the program before it runs
 //
 // Why a builder and not a target: Blender is some forty modules, each compiled with the include path
 // its own CMakeLists.txt gives it, all of them -funsigned-char (Blender's PLATFORM_CFLAGS); it links a
@@ -280,7 +281,7 @@ if (process.argv[1] === SELF) {
       console.error(`built in ${built.seconds.toFixed(0)} s`);
       prog.M.threadHost = { image: threadImage(prog) };
     }
-    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen|prebuilt|file|threads)=/.test(a));
+    const args = process.argv.slice(at + 1).filter((a) => !/^--(shot|screen|prebuilt|file|threads|hook)=/.test(a));
     const [shotN, shotFile] = (arg('shot') ?? '').split(':');
     const screen = arg('screen')?.split('x').map(Number);
     const { nodeSpawn } = await import('./threads-node.mjs');
@@ -309,6 +310,8 @@ if (process.argv[1] === SELF) {
     buildEnv(prog.M, ENV, { stdio: { files, exactPaths: true, cwd: '/root' }, pthread: { spawn: nodeSpawn, parallel: +(arg('threads') ?? 0) }, dl: { modules: {} },
       glx: { onSwap, onFlush }, ...(screen ? { x11: { screen } } : {}) });
     bindLateBuiltins(prog);
+    // --hook=<module>: as tools/build.mjs has it, its default export called with the program before it runs
+    if (arg('hook')) (await import((await import('node:url')).pathToFileURL(resolvePath(arg('hook'))).href)).default(prog, { args });
     const before = new Set(prog.M.files.store.keys());
     let r;
     try { r = prog.run(['blender', ...args]); } catch (e) {
