@@ -556,7 +556,7 @@ export class FunctionEmitter {
      * labels made the arms of one (planLabels). Not with setjmp: its resume points need the machine.
      */
     if (findGoto(d.body) && findSetjmpCall(d.body, this.ctx.builtins) === null) {
-      const st = structureGotos(d.body);
+      const st = structureGotos(d.body, { intType: this.ty.INT });
       if (st && !needsFlattening(st) && !findGoto(st)) { d = { ...d, body: st }; this.decl = d; }
     }
     if (needsFlattening(d.body) || nestedSetjmp(d.body, this.ctx.builtins)) {
@@ -3870,10 +3870,12 @@ function collectGotoTargets(node, out = new Set()) {
 /*
  * When switch arms are outlined (outline.js), in AST nodes: a function of at least `fn`, a switch of at
  * least `sw`, an arm of at least `arm`. PRISM_OUTLINE=fn,sw,arm overrides them, for measuring.
+ * Emitted JavaScript runs about 15 bytes a node, and V8's limit falls between 85 KB (DOSBox's core
+ * once outlined: TurboFan) and 128 KB (CPython's PyEval_EvalFrameEx: Sparkplug): 6000 nodes is ~88 KB.
  */
 const OUTLINE = (() => {
   const [fn, sw, arm] = (globalThis.process?.env?.PRISM_OUTLINE ?? '').split(',').map(Number);
-  return { fn: fn || 40000, sw: sw || 20000, arm: arm || 24 };
+  return { fn: fn || 6000, sw: sw || 3000, arm: arm || 24 };
 })();
 
 /** Every nested function definition in a body, at whatever block depth it sits. */

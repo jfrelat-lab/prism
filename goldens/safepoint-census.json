@@ -109,8 +109,8 @@
    }
   },
   "duke3d": {
-   "checked": 1066,
-   "exempt": 239,
+   "checked": 1070,
+   "exempt": 236,
    "notEmitted": 0,
    "functions": {
     "ANIM_DrawFrame": [
@@ -1302,7 +1302,43 @@
      0
     ],
     "moveactors": [
-     24,
+     2,
+     0
+    ],
+    "moveactors__prism_arm0": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm10": [
+     2,
+     0
+    ],
+    "moveactors__prism_arm11": [
+     5,
+     0
+    ],
+    "moveactors__prism_arm12": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm2": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm4": [
+     2,
+     0
+    ],
+    "moveactors__prism_arm5": [
+     3,
+     0
+    ],
+    "moveactors__prism_arm6": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm8": [
+     5,
      0
     ],
     "moveclouds": [
@@ -1318,8 +1354,104 @@
      0
     ],
     "moveeffectors": [
-     53,
-     3
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm0": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm1": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm10": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm11": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm12": [
+     4,
+     0
+    ],
+    "moveeffectors__prism_arm13": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm15": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm16": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm17": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm18": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm19": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm2": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm22": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm23": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm25": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm27": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm29": [
+     4,
+     0
+    ],
+    "moveeffectors__prism_arm3": [
+     5,
+     0
+    ],
+    "moveeffectors__prism_arm4": [
+     6,
+     0
+    ],
+    "moveeffectors__prism_arm5": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm6": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm7": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm8": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm9": [
+     2,
+     0
     ],
     "moveexplosions": [
      3,
@@ -4913,8 +5045,8 @@
    }
   },
   "mame034": {
-   "checked": 2067,
-   "exempt": 1526,
+   "checked": 2066,
+   "exempt": 1527,
    "notEmitted": 0,
    "functions": {
     "ADPCM_sh_start": [
@@ -5094,8 +5226,8 @@
      0
     ],
     "M68000_cpufunc$build_insn": [
-     18,
-     0
+     17,
+     1
     ],
     "M68000_cpufunc$handle_merges": [
      0,
@@ -12809,8 +12941,8 @@
    }
   },
   "duke3d-dos": {
-   "checked": 1147,
-   "exempt": 239,
+   "checked": 1151,
+   "exempt": 236,
    "notEmitted": 3,
    "functions": {
     "AL_AllNotesOff": [
@@ -13922,7 +14054,43 @@
      0
     ],
     "moveactors": [
-     24,
+     2,
+     0
+    ],
+    "moveactors__prism_arm0": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm10": [
+     2,
+     0
+    ],
+    "moveactors__prism_arm11": [
+     5,
+     0
+    ],
+    "moveactors__prism_arm12": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm2": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm4": [
+     2,
+     0
+    ],
+    "moveactors__prism_arm5": [
+     3,
+     0
+    ],
+    "moveactors__prism_arm6": [
+     1,
+     0
+    ],
+    "moveactors__prism_arm8": [
+     5,
      0
     ],
     "moveclouds": [
@@ -13938,8 +14106,104 @@
      0
     ],
     "moveeffectors": [
-     53,
-     3
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm0": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm1": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm10": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm11": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm12": [
+     4,
+     0
+    ],
+    "moveeffectors__prism_arm13": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm15": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm16": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm17": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm18": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm19": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm2": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm22": [
+     3,
+     0
+    ],
+    "moveeffectors__prism_arm23": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm25": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm27": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm29": [
+     4,
+     0
+    ],
+    "moveeffectors__prism_arm3": [
+     5,
+     0
+    ],
+    "moveeffectors__prism_arm4": [
+     6,
+     0
+    ],
+    "moveeffectors__prism_arm5": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm6": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm7": [
+     2,
+     0
+    ],
+    "moveeffectors__prism_arm8": [
+     1,
+     0
+    ],
+    "moveeffectors__prism_arm9": [
+     2,
+     0
     ],
     "moveexplosions": [
      3,

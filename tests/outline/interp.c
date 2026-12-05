@@ -3,7 +3,7 @@
  * tools/gate-outline.mjs: fall-through into the next arm, break, continue of the loop around the switch,
  * return with a value, a return from a nested loop inside an arm, a nested switch whose breaks stay
  * inside, a local declared in an arm, the enclosing function's locals read and written, and a goto out of
- * the loop that structure.js turns into a labelled break.
+ * the loop that structure.js turns into a labelled break, and a goto that stays inside its arm.
  */
 #include <stdio.h>
 
@@ -53,6 +53,13 @@ static int run(const unsigned char *code, int n, int acc) {
     case 8: case 9:                           /* two labels, one arm */
       acc -= code[pc - 1];
       break;
+    case 10: {                                /* a goto inside the arm: a labelled block of its own */
+      if (acc & 1) goto odd;
+      acc += 4;
+    odd:
+      acc ^= 1;
+    }
+      break;
     default:
       acc = -1;
       return acc;
@@ -66,7 +73,7 @@ out:
 int main(void) {
   static const unsigned char p1[] = { 0, 1, 2, 5, 3, 99, 6, 7, 8, 9, 7, 7, 7, 4 };
   static const unsigned char p2[] = { 2, 20, 5, 1, 1 };
-  static const unsigned char p3[] = { 6, 6, 6, 2, 3, 6, 7, 7, 1 };
+  static const unsigned char p3[] = { 6, 6, 10, 6, 2, 3, 6, 10, 10, 7, 7, 1 };
   static const unsigned char p4[] = { 1, 1, 42 };
   int i, h = 0;
   printf("%d\n", run(p1, sizeof p1, 0));

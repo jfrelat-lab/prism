@@ -80,6 +80,7 @@ export function outlineSwitches(body, opts) {
       if (FORBIDDEN.has(x.n)) bad = true;
       if (x.n === 'call' && x.fn?.n === 'ident' && UNSAFE_CALL.test(x.fn.name)) bad = true;
       if (x.jsLabel) inside.add(x.jsLabel);
+      if (x.n === 'lwrap') inside.add(x.label);      // structure.js's labelled block or once-loop
       if (x.n === 'switch' && x.redispatch) inside.add(x.redispatch.loop);
     });
     if (bad) return null;

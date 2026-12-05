@@ -33,8 +33,253 @@ const STOP = Symbol('not structured');
 const giveUp = () => { throw STOP; };
 
 /** The rewritten body, or null when its gotos are not of the shapes above. */
-export function structureGotos(body) {
-  try { return structure(body); } catch (e) { if (e === STOP) return null; throw e; }
+export function structureGotos(body, { intType = null } = {}) {
+  try {
+    let b = liftElseLabels(body);
+    if (intType) b = hopForward(enterBlocks(b, intType), intType);
+    return structure(b);
+  } catch (e) { if (e === STOP) return null; throw e; }
+}
+
+/*
+ * A goto from outside a block to a label inside it, through ifs and loops (ceval.c: `if (throwflag)
+ * { ...; goto on_error; }` before `for (;;) { ... on_error: ... }`; LOAD_GLOBAL's inlined lookup
+ * `goto load_global_error;` into `if (x == NULL) { x = ...; if (x == NULL) { load_global_error: ...`).
+ * When the goto and the statement holding the label are items of one list, the jump becomes a flag
+ * and a jump to that statement, and the way down to the label takes the flag:
+ *     _f = 1; goto entry;   ...   entry: if (_f || c) { if (!_f) { before... } for (;;) { if (_f) { _f = 0; goto L; } ... L: ...
+ * an if's condition is forced (`_f || c` toward its then branch, `!_f && c` toward its else), the
+ * statements before the way down are skipped, and the list that holds L jumps to it. A loop is entered
+ * only when entering skips nothing: no init, no condition or a constant true one. Not when what must be
+ * skipped declares or labels anything. Every goto is then in the list that holds its label. The flag is
+ * declared at the function's top.
+ */
+function enterBlocks(body, intType) {
+  const num = (v) => ({ n: 'num', value: BigInt(v), type: intType });
+  const SKIP = new Set(['type', 'sym', 'loc']);
+  const walk = (n, fn) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, fn); return; }
+    fn(n);
+    for (const k of Object.keys(n)) if (!SKIP.has(k)) walk(n[k], fn);
+  };
+  const has = (n, pred) => { let f = false; walk(n, (x) => { if (pred(x)) f = true; }); return f; };
+  const holdsLabel = (n, name) => has(n, (x) => x.n === 'label' && x.name === name);
+  const gotosIn = (n) => { const s = new Set(); walk(n, (x) => { if (x.n === 'goto') s.add(x.label); }); return s; };
+  const enterableLoop = (s) => (s.n === 'for' && !s.init && (!s.cond || (s.cond.n === 'num' && s.cond.value != 0)))
+    || (s.n === 'while' && s.cond?.n === 'num' && s.cond.value != 0) || s.n === 'do';
+  const labelChainHas = (it, name) => { for (let x = it; x?.n === 'label'; x = x.body) if (x.name === name) return true; return false; };
+  const decls = [];
+  let changed = false;
+
+  /** The statement `s` (holding label `name`) rewritten to be entered with flag `fid` set, or null. */
+  const enterStmt = (s, name, fid) => {
+    const set0 = { n: 'exprstmt', expr: { n: 'assign', op: '=', lhs: fid, rhs: num(0), type: intType } };
+    const enterList = (items) => {
+      const k = items.findIndex((it) => labelChainHas(it, name));
+      if (k >= 0) {
+        /*
+         * From label to label, not straight to L: a jump from the top over a label that backward gotos
+         * reach would cross that label's loop (ceval.c's fast_next_opcode lies between the loop's top
+         * and on_error). Each hop spans two neighbouring labels, so its range nests in theirs.
+         */
+        const hops = [];
+        items.forEach((it, i) => { if (i < k && it?.n === 'label') hops.push(i); });
+        const firstName = (it) => it.name;
+        const jumpTo = (target, last) => ({ n: 'if', cond: fid, then: { n: 'block', items: [...(last ? [set0] : []), { n: 'goto', label: target }] }, els: null });
+        const out = items.slice();
+        const chain = [...hops, k];
+        for (let h = 0; h < hops.length; h++) {
+          const i = hops[h], next = chain[h + 1];
+          const target = next === k ? name : firstName(items[next]);
+          let inner = out[i];
+          const wrap = (lab) => (lab.body?.n === 'label' ? { ...lab, body: wrap(lab.body) } : { ...lab, body: { n: 'block', items: [jumpTo(target, next === k), lab.body] } });
+          out[i] = wrap(inner);
+        }
+        return [jumpTo(hops.length ? firstName(items[hops[0]]) : name, !hops.length), ...out];
+      }
+      const m = items.findIndex((it) => holdsLabel(it, name));
+      if (m < 0) return null;
+      const sub = enterStmt(items[m], name, fid);
+      if (!sub) return null;
+      const before = items.slice(0, m);
+      if (has(before, (x) => x.n === 'label' || x.n === 'case' || x.n === 'default' || x.n === 'vardecl' || x.n === 'decls' || x.n === 'typedef' || x.n === 'tagdecl')) return null;
+      const notF = { n: 'unary', op: '!', expr: fid, type: intType };
+      return [...(before.length ? [{ n: 'if', cond: notF, then: { n: 'block', items: before }, els: null }] : []), sub, ...items.slice(m + 1)];
+    };
+    const branch = (x) => (x?.n === 'block' ? enterStmt(x, name, fid) : x ? enterStmt({ n: 'block', items: [x] }, name, fid) : null);
+    switch (s.n) {
+      case 'label': { const b = enterStmt(s.body, name, fid); return b && { ...s, body: b }; }
+      case 'block': { const items = enterList(s.items); return items && { ...s, items }; }
+      case 'if':
+        if (holdsLabel(s.then, name)) { const t = branch(s.then); return t && { ...s, cond: { n: 'bin', op: '||', a: fid, b: s.cond, type: intType }, then: t }; }
+        if (holdsLabel(s.els, name)) { const e = branch(s.els); return e && { ...s, cond: { n: 'bin', op: '&&', a: { n: 'unary', op: '!', expr: fid, type: intType }, b: s.cond, type: intType }, els: e }; }
+        return null;
+      default:
+        if (enterableLoop(s)) { const b = branch(s.body); return b && { ...s, body: b }; }
+        return null;
+    }
+  };
+
+  const visit = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(visit); return; }
+    if (n.n === 'block') {
+      const items = n.items;
+      for (let j = 0; j < items.length; j++) {
+        if (!items[j] || items[j].n === 'case' || items[j].n === 'default') continue;
+        const outside = new Set();
+        items.forEach((it, i) => { if (i !== j) for (const g of gotosIn(it)) if (!labelChainHas(items[j], g) && holdsLabel(items[j], g)) outside.add(g); });
+        const entries = [];
+        for (const name of outside) {
+          const flag = fresh(`enter_${name}`), entry = fresh(`entry_${name}`);
+          const fid = { n: 'ident', name: flag, type: intType };
+          const entered = enterStmt(items[j], name, fid);
+          if (!entered) continue;
+          decls.push({ n: 'vardecl', name: flag, type: intType, storage: null, init: { n: 'init', expr: num(0) } });
+          const set1 = { n: 'exprstmt', expr: { n: 'assign', op: '=', lhs: fid, rhs: num(1), type: intType } };
+          const rw = (x) => {
+            if (!x || typeof x !== 'object') return x;
+            if (Array.isArray(x)) return x.map(rw);
+            if (x.n === 'goto' && x.label === name) return { n: 'block', items: [set1, { n: 'goto', label: entry }] };
+            const o = {};
+            for (const k of Object.keys(x)) o[k] = SKIP.has(k) ? x[k] : rw(x[k]);
+            return o;
+          };
+          for (let i = 0; i < items.length; i++) if (i !== j) items[i] = rw(items[i]);
+          items[j] = entered;
+          entries.push(entry);
+          changed = true;
+        }
+        if (entries.length) items[j] = entries.reduce((body, name) => ({ n: 'label', name, body }), items[j]);
+      }
+    }
+    for (const k of Object.keys(n)) if (!SKIP.has(k)) visit(n[k]);
+  };
+  const copy = structuredCloneAst(body);
+  visit(copy);
+  if (!changed) return body;
+  return { ...copy, items: [{ n: 'decls', decls }, ...copy.items] };
+}
+
+/*
+ * A forward goto over another label of its list -- ceval.c's `goto on_error` before `fast_next_opcode:`,
+ * which backward gotos make a loop head -- would need a block that starts outside that loop and ends
+ * inside it. It goes from label to label instead: a flag, a jump to the first label after it, and at
+ * the head of each label's statement up to L a jump on to the next while the flag is set:
+ *     _f = 1; goto A;  ...  A: { if (_f) goto B; ... }  ...  B: { if (_f) { _f = 0; goto L; } ... }  ...  L:
+ * Each hop spans neighbouring labels, so its range nests in theirs. The flags are declared at the top.
+ */
+function hopForward(body, intType) {
+  const num = (v) => ({ n: 'num', value: BigInt(v), type: intType });
+  const SKIP = new Set(['type', 'sym', 'loc']);
+  const decls = [];
+  const chainNames = (it) => { const out = []; for (let x = it; x?.n === 'label'; x = x.body) out.push(x.name); return out; };
+  const gotosIn = (n, out = new Set()) => {
+    if (!n || typeof n !== 'object') return out;
+    if (Array.isArray(n)) { for (const x of n) gotosIn(x, out); return out; }
+    if (n.n === 'goto') out.add(n.label);
+    for (const k of Object.keys(n)) if (!SKIP.has(k)) gotosIn(n[k], out);
+    return out;
+  };
+  let changed = false;
+  const visit = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(visit); return; }
+    for (const k of Object.keys(n)) if (!SKIP.has(k)) visit(n[k]);
+    if (n.n !== 'block') return;
+    const items = n.items;
+    const labelAt = [];                                   // indices of label items
+    const where = new Map();                              // name -> index
+    items.forEach((it, i) => { const ns = chainNames(it); if (ns.length) { labelAt.push(i); for (const nm of ns) where.set(nm, i); } });
+    if (labelAt.length < 2) return;
+    for (const [name, k] of where) {
+      // the items before k with a goto to `name` and a label between them and k
+      const from = [];
+      for (let i = 0; i < k; i++) if (gotosIn(items[i]).has(name) && labelAt.some((r) => r > i && r < k)) from.push(i);
+      if (!from.length) continue;
+      const flag = fresh(`hop_${name}`);
+      const fid = { n: 'ident', name: flag, type: intType };
+      const set = (v) => ({ n: 'exprstmt', expr: { n: 'assign', op: '=', lhs: fid, rhs: num(v), type: intType } });
+      decls.push({ n: 'vardecl', name: flag, type: intType, storage: null, init: { n: 'init', expr: num(0) } });
+      const nextLabel = (i) => labelAt.find((r) => r > i);
+      for (const i of from) {
+        const first = chainNames(items[nextLabel(i)])[0];
+        const rw = (x) => {
+          if (!x || typeof x !== 'object') return x;
+          if (Array.isArray(x)) return x.map(rw);
+          if (x.n === 'goto' && x.label === name) return { n: 'block', items: [set(1), { n: 'goto', label: first }] };
+          const o = {};
+          for (const kk of Object.keys(x)) o[kk] = SKIP.has(kk) ? x[kk] : rw(x[kk]);
+          return o;
+        };
+        items[i] = rw(items[i]);
+      }
+      // the hops: every label item after the first goto and before k
+      const lo = Math.min(...from);
+      const hopsAt = labelAt.filter((r) => r > lo && r < k);
+      hopsAt.forEach((r, h) => {
+        const last = h === hopsAt.length - 1;
+        const target = last ? name : chainNames(items[hopsAt[h + 1]])[0];
+        const check = { n: 'if', cond: fid, then: { n: 'block', items: [...(last ? [set(0)] : []), { n: 'goto', label: target }] }, els: null };
+        const wrap = (lab) => (lab.body?.n === 'label' ? { ...lab, body: wrap(lab.body) } : { ...lab, body: { n: 'block', items: [check, lab.body] } });
+        items[r] = wrap(items[r]);
+      });
+      changed = true;
+    }
+  };
+  const copy = structuredCloneAst(body);
+  visit(copy);
+  if (!changed) return body;
+  return { ...copy, items: [{ n: 'decls', decls }, ...copy.items] };
+}
+
+/** A deep copy of the statement tree; type, symbol and location objects are shared, not copied. */
+function structuredCloneAst(n) {
+  if (!n || typeof n !== 'object') return n;
+  if (Array.isArray(n)) return n.map(structuredCloneAst);
+  const o = {};
+  for (const k of Object.keys(n)) o[k] = (k === 'type' || k === 'sym' || k === 'loc') ? n[k] : structuredCloneAst(n[k]);
+  return o;
+}
+
+/*
+ * A label at the start of an if chain's last else, reached from an earlier branch (CPython's ceval.c:
+ * BINARY_SUBSCR's `if (...) { ... else goto slow_get; } else slow_get: x = PyObject_GetItem(v, w);`,
+ * BINARY_ADD's `if (ints) { ... goto slow_add; } else if (strings) { ... } else { slow_add: ... }`) is
+ * a jump into another branch, which no shape above takes. Rewritten, it is forward jumps in one list:
+ *     { if (c1) { T1; goto end; } else if (c2) { T2; goto end; }  L: S...;  end: ; }
+ * exact for any way into L -- a goto, every condition false -- and out of each Ti (it skips the last
+ * else, as before). The last else's items join the new block, which is a scope of its own.
+ */
+function liftElseLabels(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) { let ch = false; const out = node.map((x) => { const y = liftElseLabels(x); if (y !== x) ch = true; return y; }); return ch ? out : node; }
+  if (node.n === 'if') {
+    const branches = [];
+    let cur = node;
+    while (cur?.n === 'if') { branches.push(cur); cur = cur.els; }
+    const last = cur;
+    const startsWithLabel = last && (last.n === 'label' || (last.n === 'block' && last.items[0]?.n === 'label'));
+    if (startsWithLabel) {
+      const end = fresh('else_end');
+      let chain = null;
+      for (let i = branches.length - 1; i >= 0; i--) {
+        const br = branches[i];
+        chain = { ...br, then: { n: 'block', items: [liftElseLabels(br.then), { n: 'goto', label: end }] }, els: chain };
+      }
+      const tail = last.n === 'block' ? last.items : [last];
+      return { n: 'block', items: [chain, ...liftElseLabels(tail), { n: 'label', name: end, body: { n: 'empty' } }] };
+    }
+  }
+  let changed = false;
+  const out = {};
+  for (const k of Object.keys(node)) {
+    if (k === 'type' || k === 'sym' || k === 'loc') { out[k] = node[k]; continue; }
+    out[k] = liftElseLabels(node[k]);
+    if (out[k] !== node[k]) changed = true;
+  }
+  return changed ? out : node;
 }
 
 // Statement fields that hold statements: everything else (conditions, initialisers) is expression.
@@ -134,6 +379,23 @@ function structure(body) {
         const bl = fresh(e.name);
         rs.push({ s: e.k, e: Math.max(...e.bwd) + 1, kind: 'loop', label: bl });
         jumps.set(e.name, { kind: 'continue', js: bl });
+      }
+    }
+    /*
+     * Crossing ranges nest when one grows: a forward block may start earlier (it only has to hold
+     * its gotos) and a backward once-loop may end later (it breaks after its last item). ceval.c's
+     * loop body has `goto on_error` before the switch and `goto fast_block_end` in it, with on_error
+     * between them: [0,11) and [10,16) nest once the second starts at 0. Not over a declaration,
+     * whose scope the wrapper would close.
+     */
+    const declares = (from, to) => list.slice(from, to).some((it) => it && (it.n === 'decls' || it.n === 'vardecl' || it.n === 'typedef' || it.n === 'tagdecl'));
+    for (let moved = true, guard = 0; moved && guard < 10000; guard++) {
+      moved = false;
+      for (const a of rs) for (const b of rs) {
+        if (a === b || a.e <= b.s || b.e <= a.s) continue;
+        if ((a.s >= b.s && a.e <= b.e) || (b.s >= a.s && b.e <= a.e)) continue;
+        if (a.kind === 'block' && a.s > b.s && a.e >= b.e && !declares(b.s, a.s)) { a.s = b.s; moved = true; }
+        else if (a.kind === 'loop' && a.e < b.e && a.s <= b.s && !declares(a.e, b.e)) { a.e = b.e; moved = true; }
       }
     }
     for (const a of rs) for (const b of rs) {

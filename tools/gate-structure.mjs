@@ -8,8 +8,11 @@
 // is the SHAPE, which is what decides speed: DOSBox's CPU core as a state machine was a 1.1 MB function
 // V8 never optimised, five times slower on MIRAGE's tube.com than the same core structured.
 //
+// Since 2026-12-05 also the jumps INTO a statement structure.js rewrites first (elsechain, nested,
+// intoloop, hop: the shapes CPython's ceval.c has), with gate-run's gotos-entered holding the answers.
+//
 // THE CLAIM: each function below is emitted without `switch(_pc)`. THE CONTROL, which must be red: a
-// goto INTO a block, which no labelled statement can express, still gets the state machine -- were it
+// goto INTO a loop past its condition, which no labelled statement can express, still gets the state machine -- were it
 // structured, this gate would be checking nothing the fallback could fail.
 //
 //   node tools/gate-structure.mjs
@@ -45,9 +48,36 @@ restart:
   return acc;
 out:
   return -acc; }
-int intoblock(int n) { if (n) goto in; { int k = 1;
+int elsechain(int a, int b, int c) { int x = 0;
+  if (a) { if (b) goto slow; x = 1; } else if (c) { x = 2; } else {
+slow:
+    x += 30; }
+  return x; }
+int nested(int fast, int g, int b) { int x = 0, r = 0;
+  if (fast) goto error;
+  x = g * 2;
+  if (x == 0) { x = b; if (x == 0) {
+error:
+    r = -1; } r += 2; }
+  return r + x; }
+int intoloop(int skip, int n) { int a = 0, b = 0;
+  if (skip) goto mid;
+  for (;;) { a++; if (a > n) break;
+mid:
+    b++; if (b > 55) break; }
+  return a + b; }
+int hop(const unsigned char *c, int len) { int pc = 0, acc = 0;
+  while (pc < len) {
+    if (acc > 40) goto on_error;
+next:
+    switch (c[pc++]) { case 1: acc += 3; if (pc < len) goto next; break; case 3: goto on_error; default: acc--; }
+    acc++;
+on_error:
+    acc /= 2; }
+  return acc; }
+int intoblock(int n) { if (n) goto in; while (n < 10) { n++;
 in:
-  n += k; } return n; }
+  n *= 2; } return n; }
 int main(void) { return 0; }
 `;
 
@@ -60,11 +90,11 @@ const body = (fn) => {
 };
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-for (const fn of ['fwd', 'back', 'both', 'core']) {
+for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop']) {
   const b = body(fn);
   check(b !== null && !b.includes('switch(_pc)'), `${fn}: labelled statements, no state machine`);
 }
 const ctl = body('intoblock');
-check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a block keeps the state machine');
+check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a loop past its condition keeps the state machine');
 console.log(bad ? `\n${bad} WRONG` : '\nevery structured goto shape is emitted as labelled JavaScript.');
 process.exit(bad ? 1 : 0);

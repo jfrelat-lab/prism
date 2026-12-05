@@ -2408,6 +2408,109 @@ int main(void) {
 }
 `);
 
+// gotos INTO a statement, which structure.js now rewrites before structuring (CPython's ceval.c has
+// each): a label at the start of an if chain's last else, reached from an earlier branch; a jump into
+// nested ifs from a sibling statement (conditions forced, the statements before skipped); a jump from
+// before a loop into its body; a forward jump over a label that backward gotos make a loop head (it
+// hops from label to label). Each driven over enough inputs that every way in and out is taken.
+C('gotos-entered', `#include <stdio.h>
+
+/* BINARY_ADD's shape: the last else's label reached from the first branch */
+static int elsechain(int a, int b, int c) {
+  int x = 0;
+  if (a) {
+    if (b) goto slow;
+    x = 1;
+  } else if (c) {
+    x = 2;
+  } else {
+  slow:
+    x += 30;
+    x *= 2;
+  }
+  return x * 10 + a + b + c;
+}
+
+/* BINARY_SUBSCR's shape: the label IS the else branch */
+static int elselabel(int a, int b) {
+  int x = 5;
+  if (a) { if (b) goto slow; x = 7; }
+  else slow: x = x * 3 + b;
+  return x;
+}
+
+/* LOAD_GLOBAL's shape: into two nested ifs, past a statement that must not run */
+static int calls;
+static int lookup(int v) { calls++; return v; }
+static int nested(int fast, int g, int b) {
+  int x = 0, r = 0;
+  if (fast) {
+    if (g) return 100 + g;
+    goto error;
+  }
+  x = lookup(g);
+  if (x == 0) {
+    x = lookup(b);
+    if (x == 0) {
+    error:
+      r = -1;
+      x = 99;
+    }
+    r += 2;
+  }
+  return r * 1000 + x;
+}
+
+/* the throwflag shape: from before a loop into its body */
+static int intoloop(int skip, int n) {
+  int a = 0, b = 0;
+  if (skip) { b = 50; goto mid; }
+  for (;;) {
+    a++;
+    if (a > n) break;
+  mid:
+    b++;
+    if (b > 55) break;
+  }
+  return a * 100 + b;
+}
+
+/* the fast_next_opcode shape: a forward goto over a loop-head label, in a loop body */
+static int hop(const unsigned char *code, int len) {
+  int pc = 0, acc = 0, err = 0, ticks = 0;
+  while (pc < len) {
+    if (++ticks % 4 == 0 && acc > 40) goto on_error;
+  next:
+    if (pc >= len) break;
+    switch (code[pc++]) {
+    case 1: acc += 3; goto next;
+    case 2: acc *= 2; break;
+    case 3: goto on_error;
+    default: acc -= 1; break;
+    }
+    acc += 1;
+  on_error:
+    if (acc > 40 || code[pc - 1] == 3) { err++; acc /= 3; }
+  }
+  return acc * 100 + err;
+}
+
+int main(void) {
+  static const unsigned char p1[] = { 1, 1, 2, 3, 2, 2, 1, 4, 2, 2, 3, 1, 1, 1, 2 };
+  static const unsigned char p2[] = { 2, 1, 2, 1, 2, 1, 2, 3, 3, 1 };
+  int a, b, c, h = 0;
+  for (a = 0; a < 2; a++) for (b = 0; b < 2; b++) for (c = 0; c < 2; c++) h = h * 31 + elsechain(a, b, c);
+  printf("elsechain %d\\n", h);
+  for (a = 0; a < 2; a++) for (b = 0; b < 3; b++) printf("elselabel(%d,%d) = %d\\n", a, b, elselabel(a, b));
+  for (a = 0; a < 2; a++) for (b = 0; b < 2; b++) for (c = 0; c < 2; c++) printf("nested(%d,%d,%d) = %d\\n", a, b, c, nested(a, b, c));
+  printf("lookups %d\\n", calls);
+  for (a = 0; a < 2; a++) for (b = 0; b < 70; b += 23) printf("intoloop(%d,%d) = %d\\n", a, b, intoloop(a, b));
+  printf("hop %d %d\\n", hop(p1, sizeof p1), hop(p2, sizeof p2));
+  return 0;
+}
+`);
+
+
 // A scalar local whose initialiser is in braces (C89 3.5.7: "optionally enclosed in braces"). Blender's
 // Draw.c writes `PyGILState_STATE gilstate = {0};`; the slot path took it, a plain local crashed the emitter.
 C('scalar-initialiser-in-braces', `#include <stdio.h>

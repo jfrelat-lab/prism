@@ -9,12 +9,13 @@
 //      of the loop (structure.js's labelled break), two labels on one arm, an arm-local, the enclosing
 //      function's locals read and written -- prints what i386 gcc's build prints, with every arm
 //      outlined (thresholds forced to 1 through PRISM_OUTLINE) and without any.
-//   2. Forced, all 10 of its arms are outlined; at the default thresholds none is (it is small).
+//   2. Forced, all 11 of its arms are outlined; at the default thresholds none is (it is small).
 //   3. DOSBox's CPU_Core_Normal_Run, when the corpus is there, is outlined at the default thresholds and
 //      left under V8's limit: its emitted JavaScript under 120 KB (it is 950 KB whole).
 // RED CONTROLS, each a mutated outline.js loaded through a resolve hook: a `continue` taken for a local
 // jump (its exit lost), fall-through turned into a break, the enclosing function's locals left out of
-// memory (`refs` empty). Each must change interp.c's output or fail its build.
+// memory (`refs` empty), an arm's own labelled block (structure.js's) taken for a way out of the arm.
+// Each must change interp.c's output or fail its build.
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,7 +64,7 @@ const FORCE = { PRISM_OUTLINE: '1,1,1' };
 const forced = child(FORCE), plain = child();
 check(forced.stdout === native.stdout, `interp.c, every arm outlined, prints what gcc's build prints${forced.stdout === native.stdout ? '' : `: ${JSON.stringify(forced.error ?? forced.stdout)} against ${JSON.stringify(native.stdout)}`}`);
 check(plain.stdout === native.stdout, 'interp.c, nothing outlined, prints the same');
-check(forced.arms === 10 && plain.arms === 0, `forced, ${forced.arms} of its 10 arms are outlined; at the default thresholds ${plain.arms}`);
+check(forced.arms === 11 && plain.arms === 0, `forced, ${forced.arms} of its 11 arms are outlined; at the default thresholds ${plain.arms}`);
 
 if (existsSync(join(ROOT, 'corpus', 'dosbox'))) {
   const r = spawnSync(process.execPath, ['--stack-size=7000', SELF, '--dosbox'], { encoding: 'utf8', maxBuffer: 1 << 24, timeout: 900000 });
@@ -78,6 +79,7 @@ const MUTATIONS = {
   'a continue taken for a local jump': [": node.n === 'continue' ? ctx.loop > 0 : false;", ": node.n === 'continue' ? true : false;"],
   'fall-through turned into a break': ["body: { n: 'block', items: [...copied, { n: 'return', expr: num(0) }] } };", "body: { n: 'block', items: [...copied, { n: 'return', expr: num(codeOf({ n: 'break' })) }] } };"],
   "the enclosing function's locals left out of memory": ["const refs = new Set([...named].filter((n) => !declared.has(n) && opts.localNames.has(n)));", 'const refs = new Set();'],
+  "an arm's own labelled block taken for a way out": ["      if (x.n === 'lwrap') inside.add(x.label);", ''],
 };
 const mutant = join(ROOT, 'src', 'backend', '.gate-outline-mutant.js');
 const hook = join(ROOT, 'src', '.gate-outline-hook.mjs'), loader = join(ROOT, 'src', '.gate-outline-loader.mjs');
