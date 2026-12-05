@@ -1,0 +1,89 @@
+// gate-sdl12-alphablit.mjs — SDL_BlitSurface with per-surface alpha against SDL 1.2.15's own.
+//
+//   node tools/gate-sdl12-alphablit.mjs
+//
+// src/env/sdl12.js blendRows transcribes SDL 1.2.15's BlitNto1SurfaceAlpha and BlitNtoNSurfaceAlpha
+// (and their ...Key forms): ALPHA_BLEND on unsigned ints, the 3-3-2 pack looked up in MapNto1's
+// table. DOSBox's splash fades in through exactly that path, a 32-bit surface onto the 8-bit screen.
+//
+// ONE PROBE, TWO BUILDS. tests/sdl/alphablit.c blends a 32-bit source onto 8-bit (palette), 32-bit
+// (other byte order, with and without an alpha channel) and 16-bit 565 surfaces at seven alphas, with
+// and without a colour key, through clipped rectangles, and prints a hash of each result. The oracle
+// links it with SDL 1.2.15 built by Makefile.minimal (dummy drivers) in the i386 container; PRISM
+// runs it on the sdl12 environment; the outputs must be identical.
+//
+// RED CONTROLS, each a mutated sdl12.js loaded through a resolve hook in a child process: ALPHA_BLEND
+// without its +255, the palette match taking the LAST nearest colour, the colour key ignored.
+import { existsSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SELF = fileURLToPath(import.meta.url);
+
+// The child: the probe on PRISM's sdl12 environment, its output on stdout.
+if (process.argv[2] === '--child') {
+  const { buildTarget } = await import('../src/target.js');
+  const { virtualClock } = await import('../src/env/clock.js');
+  const target = { name: 'alphablit', dir: 'tests/sdl', units: { list: ['alphablit.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } };
+  const { program } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files: {} }, sdl12: { clock: virtualClock() } } });
+  process.stdout.write(program.run(['alphablit']).stdout);
+  process.exit(0);
+}
+
+const { up, sh, SCRATCH } = await import('./oracle.mjs');
+const { skip } = await import('./gate-skip.mjs');
+const SDL = join(SCRATCH, 'sdl12src/SDL-1.2.15');
+if (!existsSync(join(SDL, 'Makefile.minimal'))) skip(`no SDL 1.2.15 source at ${SDL}`, 'node tools/gate-sdl12-audiocvt.mjs fetches it');
+
+// --- the reference: SDL 1.2.15 with dummy drivers, built once, and the probe linked against it.
+up();
+mkdirSync(join(SCRATCH, 'alphablit'), { recursive: true });
+copyFileSync(join(ROOT, 'tests', 'sdl', 'alphablit.c'), join(SCRATCH, 'alphablit', 'alphablit.c'));
+const lib = sh('cd /work/sdl12src/SDL-1.2.15 && (test -f libSDL.a || make -f Makefile.minimal -j4 >/tmp/sdlmake.log 2>&1 || tail -5 /tmp/sdlmake.log)', { timeout: 900000 });
+const real = sh('cd /work/alphablit && gcc -O0 -I/work/sdl12src/SDL-1.2.15/include alphablit.c /work/sdl12src/SDL-1.2.15/libSDL.a -lpthread -lm -o alphablit 2>&1 && ./alphablit');
+if (real.code !== 0) skip(`the oracle could not build the probe on SDL 1.2.15: ${(lib.stdout + real.stdout).split('\n').filter(Boolean).slice(-1)[0]}`);
+const want = real.stdout.trim().split('\n');
+
+const prism = (hook = null) => {
+  const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 });
+  return (r.stdout || r.stderr || '').trim().split('\n');
+};
+const differ = (got) => want.reduce((n, line, i) => n + (line !== got[i] ? 1 : 0), 0) + Math.max(0, got.length - want.length);
+
+let bad = 0;
+const got = prism();
+const n = differ(got);
+let shown = 0;
+for (let i = 0; i < want.length && shown < 6; i++) if (want[i] !== got[i]) { shown++; console.log(`  real  ${want[i]}\n  PRISM ${got[i]}`); }
+console.log(`${n ? 'FAIL' : 'ok  '} ${want.length} blits against SDL 1.2.15's SDL_blit_A.c${n ? `: ${n} differ` : ''}`);
+if (n) bad++;
+
+// --- the controls.
+const SDL12 = join(ROOT, 'src', 'env', 'sdl12.js');
+const MUTATIONS = {
+  'no +255 in ALPHA_BLEND': ['Math.imul((s - d) >>> 0, A) + 255)', 'Math.imul((s - d) >>> 0, A) + 0)'],
+  'last nearest palette colour': ['if (dist < smallest) { best = k; if (dist === 0) break; smallest = dist; }', 'if (dist <= smallest) { best = k; smallest = dist; }'],
+  'colour key ignored': ['if (key >= 0 && ((p & rgbMask) >>> 0) === key) continue;', ''],
+};
+const src = readFileSync(SDL12, 'utf8');
+const mutant = join(ROOT, 'src', 'env', '.gate-alphablit-sdl12.js');
+const hook = join(ROOT, 'src', '.gate-alphablit-hook.mjs'), loader = join(ROOT, 'src', '.gate-alphablit-loader.mjs');
+writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
+writeFileSync(loader, [
+  `const FROM = ${JSON.stringify(pathToFileURL(SDL12).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
+  'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
+].join('\n'));
+try {
+  for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
+    if (!src.includes(from)) { console.log(`FAIL control ${name}: could not place the mutation (the source changed?)`); bad++; continue; }
+    writeFileSync(mutant, src.replace(from, to));
+    const m = differ(prism(hook));
+    console.log(`${m ? 'ok  ' : 'FAIL'} control ${name}: ${m ? `${m} blits differ, and this gate sees it` : 'went UNNOTICED'}`);
+    if (!m) bad++;
+  }
+} finally { for (const f of [mutant, hook, loader]) rmSync(f, { force: true }); }
+
+console.log(bad ? `\n${bad} check(s) failed` : `\nper-surface alpha blits match SDL 1.2.15 on all ${want.length}; ${Object.keys(MUTATIONS).length} controls red`);
+process.exit(bad ? 1 : 0);

@@ -310,6 +310,63 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     if (fi.bits === 8) return mapToPalette(r, g, b);
     return ((((r >> fi.losses[0]) << fi.shifts[0]) | ((g >> fi.losses[1]) << fi.shifts[1]) | ((b >> fi.losses[2]) << fi.shifts[2]) | fi.masks[3]) >>> 0);
   };
+  /*
+   * A blit with per-surface alpha, as SDL 1.2.15's SDL_blit_A.c does it: BlitNto1SurfaceAlpha onto an
+   * 8-bit surface, BlitNtoNSurfaceAlpha otherwise, their ...Key forms skipping the colour key. The
+   * arithmetic is ALPHA_BLEND's on C unsigned ints, d = (((s-d)*A+255)>>8)+d, and it is kept unsigned
+   * here on purpose: a negative s-d leaves bit 24 set, which the 8-bit blitter masks off and the
+   * N-to-N one shifts into the pixel exactly as SDL does. Onto 8 bits the blend is packed 3-3-2 and
+   * looked up in MapNto1's table: each colour of SDL_DitherColors' palette matched in the destination's
+   * palette by SDL_FindColor. (The 565/555/RGB-to-RGB fast paths SDL picks for some formats round
+   * differently; they are not transcribed.)
+   */
+  const blend = (s, d, A) => ((((Math.imul((s - d) >>> 0, A) + 255) >>> 0) >>> 8) + d) >>> 0;
+  const ditherTable = (D) => {
+    const d = dv(), pal = d.getUint32(D.fmt + F_PALETTE, true);
+    const n = d.getInt32(pal + P_NCOLORS, true), colors = D.colors, table = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      let r = i & 0xe0; r |= (r >> 3) | (r >> 6);
+      let g = (i << 3) & 0xe0; g |= (g >> 3) | (g >> 6);
+      let b = i & 0x3; b |= b << 2; b |= b << 4;
+      let best = 0, smallest = Infinity;
+      for (let k = 0; k < n; k++) {
+        const rd = M.u8[colors + 4 * k] - r, gd = M.u8[colors + 4 * k + 1] - g, bd = M.u8[colors + 4 * k + 2] - b;
+        const dist = rd * rd + gd * gd + bd * bd;
+        if (dist < smallest) { best = k; if (dist === 0) break; smallest = dist; }
+      }
+      table[i] = best;
+    }
+    return table;
+  };
+  const blendRows = (S, D, sx, sy, dx, dy, w, h, A, key, rgbMask) => {
+    // Formats SDL sends to a blitter of its own, which rounds differently: refused rather than approximated.
+    if (S.bytes === 1) throw new Error('SDL_BlitSurface: per-surface alpha from an 8-bit source (SDL_blit_1.c) is not transcribed');
+    const sameRGB = S.bytes === D.bytes && [0, 1, 2].every((i) => S.masks[i] === D.masks[i]);
+    if (sameRGB && ((S.bytes === 4 && (S.masks[0] | S.masks[1] | S.masks[2]) === 0xffffff) || (S.bytes === 2 && (D.masks[1] === 0x7e0 || D.masks[1] === 0x3e0)))) {
+      throw new Error('SDL_BlitSurface: per-surface alpha between two surfaces of one RGB layout takes SDL\'s fast blitter, which is not transcribed');
+    }
+    const table = D.bits === 8 ? ditherTable(D) : null;
+    if (!table && A === 0) return;   // BlitNtoNSurfaceAlpha does nothing at all (`if(sA)`); the 8-bit one blends and remaps
+    const dA = D.masks[3] ? 255 : 0;
+    for (let y = 0; y < h; y++) {
+      const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
+      for (let x = 0; x < w; x++) {
+        const p = getPixel(sRow + x * S.bytes, S.bytes);
+        if (key >= 0 && ((p & rgbMask) >>> 0) === key) continue;
+        const [sR, sG, sB] = toRGB(S, p), at = dRow + x * D.bytes;
+        if (table) {
+          const c = D.colors + 4 * M.u8[at];
+          const r = blend(sR, M.u8[c], A) & 0xff, g = blend(sG, M.u8[c + 1], A) & 0xff, b = blend(sB, M.u8[c + 2], A) & 0xff;
+          M.u8[at] = table[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)];
+        } else {
+          const [dR, dG, dB] = toRGB(D, getPixel(at, D.bytes));
+          const r = blend(sR, dR, A), g = blend(sG, dG, A), b = blend(sB, dB, A);
+          putPixel(at, D.bytes, (((r >>> D.losses[0]) << D.shifts[0]) | ((g >>> D.losses[1]) << D.shifts[1]) |
+            ((b >>> D.losses[2]) << D.shifts[2]) | ((dA >>> D.losses[3]) << D.shifts[3])) >>> 0);
+        }
+      }
+    }
+  };
   /** A rectangle argument, or the whole surface when it is NULL. */
   const rectOf = (r, w, h) => (r ? [dv().getInt16(r, true), dv().getInt16(r + 2, true), dv().getUint16(r + 4, true), dv().getUint16(r + 6, true)] : [0, 0, w, h]);
 
@@ -585,10 +642,11 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * A colour key (SDL_SetColorKey) is applied: its pixels are left alone.
      */
     SDL_UpperBlit: (src, srcrect, dst, dstrect) => {
-      if ((dv().getUint32(src, true) & SDL_SRCALPHA) && M.u8[dv().getUint32(src + 4, true) + 36] !== 255) {
-        throw new Error('SDL_BlitSurface: a source with per-surface alpha is not blended here yet (SDL_SetAlpha)');
-      }
+      // Per-surface alpha (SDL_SetAlpha below 255) on a source without an alpha channel blends; a
+      // source WITH one under SDL_SRCALPHA is the per-pixel blitter, which is not here.
+      const alpha = (dv().getUint32(src, true) & SDL_SRCALPHA) ? M.u8[dv().getUint32(src + 4, true) + 36] : 255;
       const S = info(src), D = info(dst);
+      if (alpha !== 255 && S.masks[3]) throw new Error('SDL_BlitSurface: per-pixel alpha (SDL_SRCALPHA on a surface with an alpha channel) is not blended here yet');
       let [sx, sy, w, h] = rectOf(srcrect, S.w, S.h);
       let [dx, dy] = dstrect ? rectOf(dstrect, 0, 0) : [0, 0];
       if (sx < 0) { w += sx; dx -= sx; sx = 0; }
@@ -607,6 +665,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const keyed = (dv().getUint32(src, true) & SDL_SRCCOLORKEY) !== 0;
       const rgbMask = S.bits === 8 ? 0xff : ~(S.masks[3] ?? 0) >>> 0;
       const key = (dv().getUint32(dv().getUint32(src + 4, true) + 32, true) & rgbMask) >>> 0;
+      if (alpha !== 255) { blendRows(S, D, sx, sy, dx, dy, w, h, alpha, keyed ? key : -1, rgbMask); return 0; }
       for (let y = 0; y < h; y++) {
         const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
         if (same && !keyed) { M.u8.copyWithin(dRow, sRow, sRow + w * S.bytes); continue; }
