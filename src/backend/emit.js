@@ -23,6 +23,7 @@ import { FUNC_TAG } from '../link/module.js';
 import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos } from './structure.js';
+import { outlineSwitches, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, REGISTER_DECLS, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
 import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DECLS, MsvcAsmError } from '../asm/msvc.js';
@@ -604,6 +605,29 @@ export class FunctionEmitter {
     // A local the asm names is addressed, SS-relative, exactly as Borland addressed it.
     if (this.asm) for (const n of this.asm.names) escaped.add(n);
     this.escaped = escaped;
+    /*
+     * A function too big for TurboFan has its big switches' arms moved out (outline.js): V8 skips a
+     * function above --max-optimized-bytecode-size without a word, and an interpreter's dispatch switch
+     * is that function. Not with a static link, varargs, asm, goto machinery or setjmp: the arm's frame
+     * would not be the one they need. The thresholds are AST nodes (outline.js countNodes).
+     */
+    if (!this.parent && !d.type.variadic && !this.asm && this.ctx.outline !== false && d.body?.n === 'block' &&
+        !findGoto(d.body) && findSetjmpCall(d.body, this.ctx.builtins) === null && countNodes(d.body) >= OUTLINE.fn) {
+      const localNames = new Set(d.type.params.map((p) => p.name).filter(Boolean));
+      collectDeclNames(d.body, localNames);
+      const o = outlineSwitches(d.body, { minSwitch: OUTLINE.sw, minArm: OUTLINE.arm, localNames, retType: d.type.ret,
+        intType: this.ty.INT, fnType: d.type, name: (k) => `__prism_arm${k}` });
+      if (o) {
+        let b = o.body;
+        for (const a of o.arms) for (const r of a.refs) escaped.add(r);
+        if (o.oret) {
+          escaped.add('__prism_oret');
+          b = { ...b, items: [{ n: 'decls', decls: [{ n: 'vardecl', name: '__prism_oret', type: d.type.ret, storage: null, init: null }] }, ...b.items] };
+        }
+        d = { ...d, body: b }; this.decl = d;
+        if (globalThis.process?.env?.PRISM_OUTLINE_DEBUG) console.error(`outline: ${d.name}: ${o.arms.length} arms, ${countNodes(b)} nodes left`);
+      }
+    }
     /*
      * A nested function reaches the enclosing frame through MEMORY and nothing else, so every name
      * it mentions has to be in a slot rather than a JS variable. Collected before the body is
@@ -1654,6 +1678,23 @@ export class FunctionEmitter {
         return;
       }
       case 'exprstmt': this.out.push(this.#rval(s.expr).js + ';'); return;
+      case 'outlined': {
+        // An arm outline.js moved into a nested function: call it with this frame, then take the
+        // way out its code names, as the arm itself would have.
+        const jsName = `${this.decl.name}${s.name}`;
+        if (!this.nested.has(s.name)) this.nested.set(s.name, { jsName, decl: s.decl, scope: new Map(this.locals) });
+        const call = `${jsIdent(jsName)}(_fp)`;
+        if (!s.exits.length) { this.out.push(call + ';'); return; }
+        const t = this.newTmp(); this.#declareTmp(t);
+        this.out.push(`${t}=${call};`);
+        const ret = this.decl.type.ret;
+        s.exits.forEach((x, i) => {
+          this.out.push(`if(${t}===${i + 1}){`);
+          this.#stmt(x.n !== 'return' ? x : ret.k === 'void' ? { n: 'return' } : { n: 'return', expr: { n: 'ident', name: '__prism_oret', type: ret } }, escaped);
+          this.out.push('}');
+        });
+        return;
+      }
       case 'decls': for (const d of s.decls) this.#item(d, escaped); return;
       case 'if': {
         this.out.push(`if(${this.#truth(s.cond)}){`);
@@ -3807,9 +3848,20 @@ function collectGotoTargets(node, out = new Set()) {
  * locals and pinning the outer one of the same name costs a slot and nothing else, where being wrong
  * the other way costs a wrong answer.
  */
+/*
+ * When switch arms are outlined (outline.js), in AST nodes: a function of at least `fn`, a switch of at
+ * least `sw`, an arm of at least `arm`. PRISM_OUTLINE=fn,sw,arm overrides them, for measuring.
+ */
+const OUTLINE = (() => {
+  const [fn, sw, arm] = (globalThis.process?.env?.PRISM_OUTLINE ?? '').split(',').map(Number);
+  return { fn: fn || 40000, sw: sw || 20000, arm: arm || 24 };
+})();
+
 /** Every nested function definition in a body, at whatever block depth it sits. */
 function nestedDefs(node, out = []) {
   if (!node || typeof node !== 'object') return out;
+  // an arm outline.js moved out: its references were pinned precisely (outline.js refs), not bluntly
+  if (node.n === 'outlined') return out;
   if (Array.isArray(node)) { for (const x of node) nestedDefs(x, out); return out; }
   if (node.n === 'func' && node.body) out.push(node);
   for (const k of Object.keys(node)) {
