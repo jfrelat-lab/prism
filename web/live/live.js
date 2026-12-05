@@ -892,17 +892,27 @@ function stop(quiet) {
   $('screen').replaceChildren();
   if (frameListener) { window.removeEventListener('message', frameListener); frameListener = null; }
   if (views) { Atomics.store(views.ctrl, SLOT.STOP, 1); wake(views.ctrl); }
-  if (worker) { const w = worker; worker = null; setTimeout(() => w.terminate(), 100); }
-  for (const t of threadWorkers.splice(0)) setTimeout(() => t.terminate(), 100);
-  if (!quiet) {
-    /*
-     * Terminate, and say so. A program in an endless loop is the ONE case a page like this must
-     * survive: there is no scheduler to preempt the guest, so the thread is taken away from it --
-     * which is honest, and different from the program having decided to stop.
-     */
-    term('\n[stopped — the worker was terminated]\n', 'warn');
-    $('status').textContent = 'stopped';
+  /*
+   * The program's safepoints see the flag and it leaves the loop it is in, saying where (live/worker.js
+   * 'stopped'). One that does not answer in 100 ms -- parked in a blocking wait, say -- has its thread
+   * taken away, and the terminal says that instead: the two are different events.
+   */
+  if (worker) {
+    const w = worker; worker = null;
+    const prev = w.onmessage;
+    const gone = setTimeout(() => {
+      w.terminate();
+      if (!quiet) term('\n[stopped — the worker was terminated]\n', 'warn');
+    }, 100);
+    w.onmessage = (e) => {
+      if (e.data.type !== 'stopped') { if (e.data.type === 'out') prev(e); return; }
+      clearTimeout(gone);
+      w.terminate();
+      if (!quiet) term(`${lastOut === '\n' ? '' : '\n'}[stopped${e.data.fn ? ` in ${e.data.fn}()` : ''} after ${(e.data.ms / 1000).toFixed(2)} s]\n`, 'warn');
+    };
   }
+  for (const t of threadWorkers.splice(0)) setTimeout(() => t.terminate(), 100);
+  if (!quiet) $('status').textContent = 'stopped';
   worker = null; keyboard = null;
   ended();
 }

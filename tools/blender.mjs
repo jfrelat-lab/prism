@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { compileProgram, builtinHeaderResolver, bindLateBuiltins, threadImage, snapshotProgram } from '../src/compile.js';
 import { envHeaders, envBuiltins, envVars, buildEnv } from '../src/env/registry.js';
+import { pageSafepoints } from '../src/env/webhost.js';
 
 const PRISM = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -203,11 +204,11 @@ export function blenderUnits() {
 }
 
 /** The linked program (compileProgram's), with what the link left undefined. */
-export function buildBlender() {
+export function buildBlender({ safepoints = false } = {}) {
   const { units, resolve, missing, counts } = blenderUnits();
   const t0 = Date.now();
   const prog = compileProgram(units, {
-    resolve, collect: true, memory: 512 << 20, shared: true,
+    resolve, collect: true, memory: 512 << 20, shared: true, safepoints,
     cxx: { std: 'c++98', compiler: 'gcc3' }, extraBuiltins: envBuiltins(ENV),
   });
   if (missing.size) throw new Error(`missing headers: ${[...missing].join(', ')}`);
@@ -216,7 +217,8 @@ export function buildBlender() {
 
 /** <dir>/<name>.{js,bin} in tools/bundle.mjs's format; its result as writeBundle returns it. */
 export function writeBlenderBundle(dir, name = 'blender') {
-  const { prog, seconds, units } = buildBlender();
+  // built as the page runs it (src/env/webhost.js pageSafepoints), or the page refuses the bundle
+  const { prog, seconds, units } = buildBlender({ safepoints: pageSafepoints() });
   const snap = snapshotProgram(prog);
   const about = { name, title: 'Blender 2.49b', env: ENV, lightOf: null, notEmitted: (prog.failures ?? []).map((f) => f.fn) };
   const js = [

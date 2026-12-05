@@ -55,7 +55,7 @@ if (process.argv[2] === '--prism-one') {
   try {
     const t0 = performance.now();
     let snap = null;
-    const prog = compileProgram([{ file: unit, source: readFileSync(file, 'latin1') }], { resolve, memory: 512 * 1024 * 1024 });
+    const prog = compileProgram([{ file: unit, source: readFileSync(file, 'latin1') }], { resolve, memory: 512 * 1024 * 1024, safepoints: process.env.PRISM_SAFEPOINTS === 'true' ? true : process.env.PRISM_SAFEPOINTS || false });
     const compileMs = performance.now() - t0;
     try { snap = snapshotProgram(prog); } catch { /* sizes unknown */ }
     installStdio(prog.M, {});

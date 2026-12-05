@@ -53,14 +53,16 @@ import { installWsock } from '../src/env/wsock.js';
 import { installDl, bindWin32Exports } from '../src/env/dl.js';
 import { installWgl } from '../src/env/wgl.js';
 import { HEADERS } from '../src/env/headers.js';
-import { controlViews, makeKeyReader, makePacer, makeKeyboard, makeMouse, makeParker, SLOT, STATE, idleWait }
+import { controlViews, makeKeyReader, makePacer, makeKeyboard, makeMouse, makeParker, SLOT, STATE, idleWait, pageSafepoints, installStopSafepoint, STOPPED }
   from '../src/env/webhost.js';
 import { sleepingClock } from '../src/env/clock.js';
 
 const post = (type, data) => self.postMessage({ type, ...data });
 const log = (line, kind = 'info') => post('log', { line, kind });
-/* false, true (every back edge, the count some clocks are made of) or 'lean' (src/backend/emit.js). */
-const safepointMode = (p) => { const v = p.safepoints || p.compile?.safepoints; return v === 'lean' ? 'lean' : !!v; };
+/* false, true (every back edge, the count some clocks are made of) or 'lean' (src/backend/emit.js), the default. */
+const safepointMode = (p) => pageSafepoints(p.safepoints ?? p.compile?.safepoints);
+/* A program that names no mode has no handler of its own: the page's (below) only watches Stop. */
+const defaultSafepoints = (p) => (p.safepoints ?? p.compile?.safepoints) == null;
 
 /** How many lines of the PROGRAM's own output reach the page log before only its screen has them. */
 const GUEST_LOG_LINES = 400;
@@ -607,6 +609,11 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   }
   const compileMs = performance.now() - t1;
   reportStubs();
+  /*
+   * STOP, for a program that brought no safepoint handler (P2b.4): it leaves the loop it is in and says
+   * where. The page still terminates the worker a moment later; this lets the program end first.
+   */
+  const stopped = defaultSafepoints(program) && prog.mod.safepoints?.length ? installStopSafepoint(prog, ctrl) : null;
   if (prog.failures.length) {
     const causes = new Map();
     for (const f of prog.failures) {
@@ -2349,6 +2356,13 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     const r = prog.run(argv && argv.length ? argv : ['prog']);
     code = r.code;
   } catch (err) {
+    if (err?.message === STOPPED) {
+      const site = stopped?.site;
+      log(`stopped${site ? ` in ${site}()` : ''} after ${((performance.now() - t2) / 1000).toFixed(1)} s`);
+      Atomics.store(ctrl, SLOT.EXITCODE, -1);
+      setState(STATE.EXITED);
+      return;
+    }
     log(`the program threw: ${String(err && err.message || err)}`, 'error');
     // Where it threw: the emitted functions bear their C names, so the frames say which C function it was.
     if (err?.stack) log(err.stack.split('\n').slice(1, 13).map((f) => f.trim()).join('\n'), 'warn');

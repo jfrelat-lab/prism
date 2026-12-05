@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { loadTarget, buildTarget, loadTargetBundle } from '../src/target.js';
 import { snapshotProgram } from '../src/compile.js';
+import { pageSafepoints } from '../src/env/webhost.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -101,7 +102,8 @@ if (process.argv[1] === SELF) {
     target = loadTarget(resolve(file));
     name = target.name;
   }
-  const r = writeBundle(target, out, name, { compile: arg('mame') ? MAME : {} });
+  // The page's rule (src/env/webhost.js pageSafepoints): a target that names no mode runs lean there.
+  const r = writeBundle(target, out, name, { compile: arg('mame') ? MAME : { safepoints: pageSafepoints(target.compile?.safepoints) } });
   console.log(`${name}: ${r.units ?? '?'} units, ${r.functions} functions, compiled in ${r.seconds.toFixed(1)} s`);
   console.log(`  ${join(out, `${name}.js`)}   ${mb(r.js)}`);
   console.log(`  ${join(out, `${name}.bin`)}  ${mb(r.image)}`);

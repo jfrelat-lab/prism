@@ -110,7 +110,7 @@ the cooperation is paid for. Rows are ordered by what I would take first.
 | P2b.1 | 🔴 | Not taken: instrument only the loops that call nothing -- a call is not a yield (Jump 'n Bump waits in `while (key_pressed(1) == 1) dj_mix();`). Done instead: `safepoints: 'lean'` (5b5a081 "Lean safepoints: a loop proved to end pays once, on entry") exempts loops PROVED to end; gate-safepoint holds the rule, gate-safepoint-census what it does to the 10 programs that ask for safepoints. | S | [log](LOG.md#p2b-1) |
 | P2b.2 | ⚪ | Write the guest's memory from the OTHER thread, and skip the safepoint entirely. | M | [log](LOG.md#p2b-2) |
 | P2b.3 | ⚪ | A shared FLAG instead of a budget. | S | [log](LOG.md#p2b-3) |
-| P2b.4 | ⚪ | A handler for the general case: Stop interrupting a `while (1);`. | S | [log](LOG.md#p2b-4) |
+| P2b.4 | ✅ | Stop ends a `while (1);`: the page builds every program that names no mode with `safepoints: 'lean'` (they cost nothing measurable once M is a fast object) and `installStopSafepoint` throws out of the running loop, naming its function -- Live C prints `[stopped in main() after 2.91 s]`. gate-stop holds it. | S | [log](LOG.md#p2b-4) |
 | P2b.5 | 🔴 | Not taken: lowering loops to state machines so the host can re-enter between turns. | L | [log](LOG.md#p2b-5) |
 
 ## P3 · Quake

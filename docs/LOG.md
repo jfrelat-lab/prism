@@ -364,7 +364,9 @@ Each entry is a row of [ROADMAP.md](ROADMAP.md), verbatim, as it stood when the 
 
 ### P2b.4
 
-⚪ **A handler for the general case: Stop interrupting a `while (1);`.** Same mechanism, different handler, and it is the one use of safepoints that is NOT built. Today the recourse for a program with no safepoints is terminating the worker, which loses everything.
+✅ **DONE — Stop interrupts a `while (1);`.** The precondition was the cost, and the cost went away with the dictionary-mode machine object (fa70b81, ccd1d41): measured off / lean / every edge on the gate-speed kernels, best of 3 interleaved, lean is within -24% to +0.3% of no safepoints and every edge within -4% to +1.4% (Z80 438/408/435 ms, fannkuch 469/356/451, nbody 495/456/501, spectralnorm 592/593/594, mandelbrot 331/286/325, binarytrees 521/522/518, fasta 2135/2118/2145). Why lean is FASTER on fannkuch and mandelbrot is not understood: the emitted code differs only by the safepoints.
+
+So the page now builds every program whose descriptor names no mode with `'lean'` (src/env/webhost.js `pageSafepoints`; tools/bundle.mjs, tools/site.mjs and tools/blender.mjs build bundles by the same rule, or the page refuses them), and both workers install `installStopSafepoint`: the default handler's refill is capped to 1<<20 back edges (it refills 1<<30, three seconds of a tight loop -- the red control of tools/gate-stop.mjs), and with SLOT.STOP set the next safepoint throws out of whatever loop is running, with the function's name from `mod.safepoints`. The page still terminates the worker if nothing answers in 100 ms; what changed is that the program ends first, and says where. Programs that name a mode keep their own handlers.
 
 **Effort:** S
 

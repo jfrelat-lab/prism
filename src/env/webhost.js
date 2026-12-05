@@ -165,6 +165,34 @@ export function idleWait(ctrl, array, index, value, ms) {
 
 export const STATE = { BOOT: 0, FETCHING: 1, COMPILING: 2, RUNNING: 3, EXITED: 4, ERROR: 5 };
 
+/*
+ * The safepoint mode a program runs with in the page: what its descriptor says, else 'lean'. Lean costs
+ * nothing measurable once M is a fast object (the gate-speed kernels, off against lean: -24% to +0.3%),
+ * and it is what lets Stop end a loop that calls nothing (web/worker.js). The bundles are built by the
+ * same rule -- tools/bundle.mjs, tools/site.mjs, tools/blender.mjs -- or the page refuses them.
+ */
+export const pageSafepoints = (v) => (v == null ? 'lean' : v === 'lean' ? 'lean' : !!v);
+/** How many back edges the page lets pass between two looks at Stop: about a millisecond of a tight loop. */
+export const PAGE_SP_REFILL = 1 << 20;
+/*
+ * STOP for a program with safepoints and no handler of its own (P2b.4). The default handler refills the
+ * budget with 1<<30 back edges -- a second or more of a tight loop -- so the refill is capped, and once
+ * SLOT.STOP is set the next safepoint throws out of whatever loop is running. The result says which
+ * function that was: mod.safepoints names each site `<function>#<id>`, a static one `<unit tag>$<function>`. Handlers a host installs
+ * afterwards wrap this one, so it stays the innermost. tools/gate-stop.mjs holds it.
+ */
+export const STOPPED = '__stopped';
+export function installStopSafepoint(prog, ctrl, refill = PAGE_SP_REFILL) {
+  const M = prog.M, base = M.sp_, state = { site: null };
+  M.spBudget = refill;
+  M.sp_ = (id, ...rest) => {
+    base.call(M, id, ...rest);
+    if (M.spBudget > refill) M.spBudget = refill;
+    if (Atomics.load(ctrl, SLOT.STOP)) { state.site = prog.mod.safepoints?.[id]?.replace(/#\d+$/, '').replace(/^.*\$/, '') ?? null; throw new Error(STOPPED); }
+  };
+  return state;
+}
+
 // Byte offsets inside the control block.
 const CTRL_INTS = 512;              // 128 int32 slots, more than the contract needs
 const KEYS_AT = 512;                // 256 bytes: one per PC set-1 scancode, 1 = down

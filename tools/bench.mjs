@@ -241,6 +241,9 @@ function resolver(name) {
 }
 
 const directCalls = !process.argv.includes('--no-direct-calls');
+// --safepoints=lean|true: the same build with safepoints, to measure what they cost.
+const spArg = process.argv.find((a) => a.startsWith('--safepoints='))?.split('=')[1];
+const safepoints = spArg === 'true' ? true : spArg ?? false;
 console.log(`\nPRISM tier-0${directCalls ? '' : ' (calls through the table)'} …`);
 const t0 = performance.now();
 const prog = compileProgram([
@@ -249,7 +252,7 @@ const prog = compileProgram([
 ], {
   defines: { LSB_FIRST: '1' }, resolve: resolver, memory: 64 * 1024 * 1024,
   // compileProgram's own default since it became one; --no-direct-calls measures the table dispatch.
-  directCalls,
+  directCalls, safepoints,
 });
 const compileMs = performance.now() - t0;
 installStdio(prog.M, { files: { 'z80rom.bin': rom } });

@@ -29,6 +29,7 @@ import { loadTarget } from '../src/target.js';
 import { targetFile } from '../web/endpoints.js';
 import { envNames } from '../src/env/registry.js';
 import { programPage } from './program-page.mjs';
+import { pageSafepoints } from '../src/env/webhost.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const arg = (n) => process.argv.find((a) => a.startsWith(`--${n}=`))?.slice(n.length + 3);
@@ -185,8 +186,8 @@ async function bundle(tname, desc) {
   const target = loadTarget(join(ROOT, 'targets', `${file}.json`), variant || null);
   // A file name, not a path: a variant's own name can be "quake/x11".
   const name = tname.replace(/[:/]/g, "-");
-  // A descriptor that runs with safepoints needs a bundle built with them, or the page compiles instead.
-  const b = await cachedBundle(target, name, { compile: desc.safepoints ? { safepoints: true } : {} });
+  // A bundle built with the safepoints the page runs this descriptor with (pageSafepoints), or the page compiles instead.
+  const b = await cachedBundle(target, name, { compile: { safepoints: pageSafepoints(desc.safepoints ?? desc.compile?.safepoints) } });
   for (const ext of ['js', 'bin']) {
     const s = statSync(join(OUT, 'dist', `${name}.${ext}${b.gz ? '.gz' : ''}`)).size;
     if (s > MAX_FILE) throw new Error(`dist/${name}.${ext}${b.gz ? '.gz' : ''} is ${mb(s)}, over 25 MiB`);
@@ -221,7 +222,7 @@ async function lightBundle(tname, game, desc) {
   const name = answer.bundle.slice('dist/'.length);
   if (!targets.has(name)) {
     const resolved = (await import(join(ROOT, loadTarget(join(ROOT, 'targets', `${tname}.json`)).light.module))).lightFor(game);
-    await cachedBundle(resolved, name, { compile: desc.safepoints ? { safepoints: true } : {} });
+    await cachedBundle(resolved, name, { compile: { safepoints: pageSafepoints(desc.safepoints ?? desc.compile?.safepoints) } });
     for (const ext of ['js', 'bin']) {
       const s = statSync(join(OUT, 'dist', `${name}.${ext}`)).size;
       if (s > MAX_FILE) throw new Error(`dist/${name}.${ext} is ${mb(s)}, over 25 MiB`);

@@ -19,7 +19,7 @@ import { installThreads } from '../../src/runtime/threads.js';
 import { installRealClock } from '../../src/runtime/runtime.js';
 import { nowDefines } from './envs.js';
 import { installStdio } from '../../src/env/stdio.js';
-import { controlViews, makeKeyboard, SLOT, STATE } from '../../src/env/webhost.js';
+import { controlViews, makeKeyboard, SLOT, STATE, pageSafepoints, installStopSafepoint, STOPPED } from '../../src/env/webhost.js';
 
 const post = (type, data = {}) => self.postMessage({ type, ...data });
 
@@ -77,6 +77,7 @@ async function run({ files, argv, control, stdinText, language }) {
     defines: nowDefines(),       // today's __DATE__ and __TIME__, not the compiler's fixed pair
     memory: 64 * 1024 * 1024,
     collect: true,               // report every gap in one build rather than dying on the first
+    safepoints: pageSafepoints(), // so Stop ends a `while (1);` (below) -- they cost nothing measurable
     // The language choice of the page: by file name (absent), or every unit as C or as C++.
     cxx: language === 'c' || language === 'c++' ? { language: { '*': language } } : undefined,
   });
@@ -146,12 +147,25 @@ async function run({ files, argv, control, stdinText, language }) {
   const write = prog.M.write;
   prog.M.write = (text) => { post('out', { text: String(text) }); return write(text); };
 
+  /*
+   * STOP (P2b.4): every loop that is not proved to end has a safepoint, so the program leaves whatever
+   * loop it is in at most ~a millisecond after Stop, and says which function it was in. The page still
+   * terminates the worker if this never answers (live.js stop()).
+   */
+  const stopped = installStopSafepoint(prog, ctrl);
+
   Atomics.store(ctrl, SLOT.STATE, STATE.RUNNING);
   const t1 = performance.now();
   let code = 0;
   try {
     code = prog.run(argv && argv.length ? argv : ['prog']).code;
   } catch (err) {
+    if (err?.message === STOPPED) {
+      prog.M.threads?.shutdown();
+      Atomics.store(ctrl, SLOT.STATE, STATE.EXITED);
+      post('stopped', { fn: stopped.site, ms: performance.now() - t1 });
+      return;
+    }
     post('threw', { message: String(err && err.message || err) });
     prog.M.threads?.shutdown();
     Atomics.store(ctrl, SLOT.STATE, STATE.ERROR);
