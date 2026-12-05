@@ -307,7 +307,7 @@ export const stmtMethods = {
           }
           return `if (__prism_eh_is(${buf}, "${T.mangle(ct)}")) {\n${indent(decl + this.block(h.body, inner))}\n}`;
         });
-        return `{\nint ${buf}[8];\n__prism_eh_push(${buf});\nif (setjmp(${buf}) == 0) {\n${indent(body)}\n__prism_eh_pop(${buf});\n} else ${handlers.join(' else ')} else __prism_cxx_rethrow_from(${buf});\n}`;
+        return `{\nint ${buf}[8];\n__prism_eh_push(${buf});\nif (__prism_try_setjmp(${buf}) == 0) {\n${indent(body)}\n__prism_eh_pop(${buf});\n} else ${handlers.join(' else ')} else __prism_cxx_rethrow_from(${buf});\n}`;
       }
       // GNU inline assembly, handed to the C front end with its operands lowered.
       case 'asm': {

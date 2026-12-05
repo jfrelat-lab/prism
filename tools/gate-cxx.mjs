@@ -1213,6 +1213,107 @@ int main() {
 }
 `);
 
+// The shapes a try lowered to a JS try/catch (emit.js 'if') must keep exact: a try inside a try, the
+// inner handler rethrowing to the outer one; a throw that crosses a frame with a try of its own that does
+// not match; a try at every level of a recursion, the throw taken by the level it names; break and
+// continue out of a try and out of a handler; a local written in the try and read in the handler; and a
+// function whose two tries sit one after the other. (The destructors of objects a throw passes are not
+// run, before or after this lowering: sema-stmt.js says so.)
+C('exceptions-nested', `
+#include <cstdio>
+#include <csetjmp>
+
+static int passthrough(int v) {
+  try { if (v < 0) throw 1.5; if (v > 3) throw v; return v * 2; }
+  catch (double d) { printf("passthrough took %g\\n", d); return -1; }
+}
+
+static int recurse(int level, int target) {
+  try {
+    if (level == 0) throw target;
+    return recurse(level - 1, target) + 1;
+  } catch (int e) {
+    if (e != level) throw;          // not this level's: keep going up
+    printf("level %d took it\\n", level);
+    return 100 * level;
+  }
+}
+
+static char *firstBuf, *lastBuf;
+static int bigFrame(int v) {
+  volatile char buf[16384];
+  lastBuf = (char *)buf; if (!firstBuf) firstBuf = lastBuf;
+  buf[v & 16383] = (char)v;
+  if (v & 1) throw v;
+  return buf[v & 16383] & 3;
+}
+
+static jmp_buf jb;
+static void jumper() { longjmp(jb, 1); }
+static void withTry() {
+  try { jumper(); }
+  catch (...) { printf("wrong: the try took a longjmp\\n"); }
+}
+
+static int twoTries(int v) {
+  int r = 0;
+  try { if (v & 1) throw 1; r += 10; } catch (int) { r += 1; }
+  try { if (v & 2) throw 2; r += 20; } catch (int) { r += 2; }
+  return r;
+}
+
+int main() {
+  try {
+    try { throw 7; }
+    catch (int e) { printf("inner %d\\n", e); throw e + 1; }
+  } catch (int e) { printf("outer %d\\n", e); }
+
+  try {
+    try { throw 'x'; }
+    catch (int e) { printf("wrong: int\\n"); }
+    printf("wrong: after inner\\n");
+  } catch (char c) { printf("outer char %c\\n", c); }
+
+  for (int v = -1; v < 6; v++) {
+    try { printf("passthrough(%d) = %d\\n", v, passthrough(v)); }
+    catch (int e) { printf("main took %d\\n", e); }
+  }
+
+  for (int t = 0; t < 4; t++) printf("recurse(3, %d) = %d\\n", t, recurse(3, t));
+  try { recurse(3, 9); } catch (int e) { printf("nobody took %d\\n", e); }
+
+  int seen = 0, total = 0;
+  for (int i = 0; i < 10; i++) {
+    try {
+      seen = i;
+      if (i == 7) break;
+      if (i % 3 == 0) throw i;
+      total += i;
+    } catch (int e) {
+      if (e == 6) continue;
+      total += 1000 * (seen == e);
+    }
+    total += 1;
+  }
+  printf("seen %d total %d\\n", seen, total);
+
+  for (int v = 0; v < 4; v++) printf("twoTries(%d) = %d\\n", v, twoTries(v));
+
+  // Thrown from a frame of 16 KB, 4000 times: the handler must give that frame's stack back each time.
+  long sum = 0;
+  for (int i = 0; i < 4000; i++) {
+    try { sum += bigFrame(i); } catch (int e) { sum += e & 7; }
+  }
+  printf("bigFrame sum %ld, its frame %s\\n", sum, firstBuf == lastBuf ? "where it was" : "MOVED");
+
+  // A C longjmp through a frame with a try: not an exception, not this try's to take. Last, because
+  // the try's handler stays on the runtime's handler stack (as it did with setjmp).
+  if (setjmp(jb) == 0) { withTry(); printf("wrong: withTry returned\\n"); }
+  else printf("longjmp passed the try\\n");
+  return 0;
+}
+`);
+
 // The part of <string> and <sstream> Chromium B.S.U.'s Audio.cpp uses to build an amixer command.
 C('string-sstream', `
 #include <cstdio>

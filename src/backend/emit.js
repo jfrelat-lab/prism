@@ -1697,6 +1697,25 @@ export class FunctionEmitter {
       }
       case 'decls': for (const d of s.decls) this.#item(d, escaped); return;
       case 'if': {
+        /*
+         * A C++ try (sema-stmt.js): `if (__prism_try_setjmp(b) == 0) A else B`. The buffer is pushed
+         * before and popped at the end of A (and on every way out of it), so a longjmp to it -- a throw --
+         * can only come from inside A: a JS try/catch is exact, and unlike setjmp it needs no state
+         * machine, so the function keeps its loops and V8 can optimise it. The catch takes only the
+         * longjmp aimed at this frame and this try; anything else keeps unwinding.
+         */
+        const tj = s.cond.n === 'bin' && s.cond.op === '==' && s.cond.b.n === 'num' && Number(s.cond.b.value) === 0 &&
+          s.cond.a.n === 'call' && s.cond.a.fn?.n === 'ident' && s.cond.a.fn.name === '__prism_try_setjmp' ? s.cond.a.args[0] : null;
+        if (tj) {
+          const k = -(this.tryIds = (this.tryIds ?? 0) + 1);
+          const env = this.#rvalForCall(tj, this.ty.ptr(this.ty.INT));
+          this.out.push(`M.rt.__prism_setjmp(${env},_fp,${k});try{`);
+          this.#stmt(s.then, escaped);
+          this.out.push(`}catch(_e){if(!_e||_e.__prismJmp!==_fp||_e.pc!==${k})throw _e;M.sp=_e.sp;`);
+          if (s.els) this.#stmt(s.els, escaped);
+          this.out.push('}');
+          return;
+        }
         this.out.push(`if(${this.#truth(s.cond)}){`);
         this.#stmt(s.then, escaped);
         if (s.els) { this.out.push('}else{'); this.#stmt(s.els, escaped); }

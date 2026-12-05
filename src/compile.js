@@ -674,6 +674,9 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_setjmp: { ret: I, params: [P], setjmp: true },
   __builtin_longjmp: { ret: V, params: [P, I], impl: 'longjmp' },
   __prism_setjmp: { ret: I, params: [P, P, I] },
+  // A C++ try's setjmp (src/cxx/sema-stmt.js), only ever as `if (__prism_try_setjmp(b) == 0) A else B`:
+  // the emitter makes that a JS try/catch, which keeps the function's loops (no state machine).
+  __prism_try_setjmp: { ret: I, params: [P] },
   // C++ exceptions (src/cxx/sema-stmt.js 'try', sema-expr.js 'throw'), in the runtime.
   __prism_eh_push: { ret: V, params: [P] },
   __prism_eh_pop: { ret: V, params: [P] },
