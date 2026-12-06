@@ -20,7 +20,7 @@
 // its time is not a comparison. Times are wall-clock, best of --runs. Results go to
 // dist/bench-compare/results.json, with the machine and every toolchain's version.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, rmSync, readdirSync } from 'node:fs';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -51,21 +51,47 @@ if (process.argv[2] === '--prism-one') {
   const { HEADERS } = await import('../src/env/headers.js');
   const resolve = (name) => { const std = HEADERS[name] ?? HEADERS[name.replace(/^.*\//, '')]; return std === undefined ? null : { path: `<${name}>`, text: std }; };
   const unit = `/bench/${basename(file).replace(/\.(gcc|gpp)$/, lang === 'cpp' ? '.cpp' : '.c')}`;
+  const safepoints = process.env.PRISM_SAFEPOINTS === 'true' ? true : process.env.PRISM_SAFEPOINTS || false;
   let out;
   try {
     const t0 = performance.now();
-    let snap = null;
-    const prog = compileProgram([{ file: unit, source: readFileSync(file, 'latin1') }], { resolve, memory: 512 * 1024 * 1024, safepoints: process.env.PRISM_SAFEPOINTS === 'true' ? true : process.env.PRISM_SAFEPOINTS || false });
+    let snap = null, prog;
+    if (lang === 'cpp') {
+      /*
+       * C++ links a C++ library, and PRISM's is STLport 4.6.2 (corpus/stlport, unmodified) built from
+       * its sources with the program, as DOSBox's target links it -- the same src/ units, read from
+       * targets/dosbox.json so the list lives in one place. The dialect is PRISM's C++11 subset (the
+       * solutions are C++11; native builds them -std=c++17). Its compile time therefore includes
+       * STLport's ~35 units, where clang++ links a prebuilt libc++.
+       */
+      const { buildTarget, loadTarget } = await import('../src/target.js');
+      const stl = loadTarget(join(ROOT, 'targets/dosbox.json')).units.list.filter((u) => u.includes('/stlport/'))
+        .map((u) => join('corpus', u.replace(/^(\.\.\/)+/, '')));
+      const target = {
+        name: `bench/${basename(file)}`,
+        dir: dirname(file),
+        units: { list: [basename(file)] },
+        include: [relative(dirname(file), join(ROOT, 'corpus/stlport/STLport-4.6.2/stlport'))],
+        generated: stl,
+        defines: { _GNU_SOURCE: '1', __linux__: '1' },
+        compile: { cxx: { std: 'c++11', compiler: 'gcc3', language: { '*.gpp': 'c++' } }, memory: 512, longDouble: 64, collect: true, safepoints },
+        env: ['stdio'],
+      };
+      prog = buildTarget(target, { root: ROOT }).program;
+    } else {
+      prog = compileProgram([{ file: unit, source: readFileSync(file, 'latin1') }], { resolve, memory: 512 * 1024 * 1024, safepoints });
+      installStdio(prog.M, {});
+    }
     const compileMs = performance.now() - t0;
     try { snap = snapshotProgram(prog); } catch { /* sizes unknown */ }
-    installStdio(prog.M, {});
     const t1 = performance.now();
     const r = prog.run(['bench', a]);
     const runMs = performance.now() - t1;
     const js = snap ? Buffer.from(snap.src) : null, img = snap ? Buffer.from(snap.image) : null;
     out = { ok: true, compileMs, runMs, stdout: sha(Buffer.from(String(r.stdout), 'latin1')),
       bytes: js ? js.length + img.length : null, gz: js ? gzipSync(js).length + gzipSync(img).length : null };
-  } catch (e) { out = { ok: false, error: String(e.message).split('\n')[0].slice(0, 200) }; }
+  // Relative to the repository: the results are published, and an absolute path names the builder's home.
+  } catch (e) { out = { ok: false, error: String(e.message).split('\n')[0].split(`${ROOT}/`).join('').slice(0, 200) }; }
   process.stdout.write(JSON.stringify(out));
   process.exit(0);
 }
@@ -124,7 +150,8 @@ function solutionDocker(p, lang, file) {
 
 function solutionPrism(p, lang, file) {
   return best(() => {
-    const r = spawnSync('node', [SELF, '--prism-one', file, lang, p.arg], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 1800000 });
+    // The build cache off: a cached C++ build would time loading a snapshot, not compiling.
+    const r = spawnSync('node', ['--stack-size=7000', SELF, '--prism-one', file, lang, p.arg], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 1800000, env: { ...process.env, PRISM_BUILD_CACHE: '0' } });
     try { return JSON.parse(r.stdout); } catch { return { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).split('\n')[0] }; }
   });
 }
