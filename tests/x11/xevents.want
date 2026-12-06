@@ -64,6 +64,9 @@ XWindowEvent S KeyPress  KeyPress win S sub none at 8,8 root 170,40 state 0x0 ke
   UnmapNotify event C win C from_configure 0
   UnmapNotify event T win C from_configure 0
   Expose win T 30,40 100x60 count 0
+attributes C: 30,40 100x60 class 1 map_state 0 all 0x2803c yours 0x2803c dnp 0x0 override 0
+attributes G: 5,5 20x20 class 1 map_state 1 all 0x0 yours 0x0 dnp 0x1 override 0
+attributes T: 10,20 200x150 class 1 map_state 2 all 0xa807f yours 0xa807f dnp 0x0 override 0
 -- S moved and resized away from the pointer
   ConfigureNotify event T win S 100,50 60x30 border 2 above C override 0
   Expose win T 150,10 44x40 count 1

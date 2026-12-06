@@ -730,7 +730,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       dv().setInt32(a + A.class, win.cls, true);
       dv().setUint32(a + A.colormap, COLORMAP, true);
       dv().setInt32(a + A.map_installed, 1, true);
-      dv().setInt32(a + A.map_state, !win.mapped ? 0 : srv.viewable(win) ? 2 : 1);   // IsUnmapped, IsUnviewable, IsViewable
+      dv().setInt32(a + A.map_state, !win.mapped ? 0 : srv.viewable(win) ? 2 : 1, true);   // IsUnmapped, IsUnviewable, IsViewable
       // all_event_masks 72, your_event_mask 76, do_not_propagate_mask 80, override_redirect 84
       for (const [o, v] of [[72, win.mask], [76, win.mask], [80, win.dnp], [84, win.override ? 1 : 0]]) dv().setInt32(a + o, v, true);
       dv().setUint32(a + A.screen, screenOf(_d, 0), true);

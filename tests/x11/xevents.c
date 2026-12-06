@@ -27,6 +27,15 @@
 static Display *d;
 static Window root, T, C, G, S;
 
+static const char *wn(Window w);
+/* map_state, the masks and override_redirect, as XGetWindowAttributes reads them. */
+static void attrs(const char *name, Window w) {
+  XWindowAttributes a;
+  XGetWindowAttributes(d, w, &a);
+  printf("attributes %s: %d,%d %dx%d class %d map_state %d all 0x%lx yours 0x%lx dnp 0x%lx override %d\n", name, a.x, a.y,
+         a.width, a.height, a.class, a.map_state, a.all_event_masks, a.your_event_mask, a.do_not_propagate_mask, a.override_redirect);
+}
+
 static const char *wn(Window w) {
   static char other[4][16];
   static int k;
@@ -215,6 +224,7 @@ int main(void) {
 
   XUnmapWindow(d, C);
   drain("-- C unmapped");
+  attrs("C", C); attrs("G", G); attrs("T", T);
   XMoveResizeWindow(d, S, 100, 50, 60, 30);
   drain("-- S moved and resized away from the pointer");
   XReparentWindow(d, G, T, 0, 0);
