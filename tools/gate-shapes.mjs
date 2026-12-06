@@ -130,5 +130,25 @@ for (const spec of ['lua', 'jumpnbump-sdl', 'keendreams', 'jumpnbump', 'quake2:w
   }
 }
 
+// A unit whose file name starts with a digit (MIRAGE's recompiled 256bytef.c): its statics' names are
+// tag$name, and a JS identifier cannot start with a digit. Control: tagOf without its leading `_`.
+{
+  const unitSrc = 'static int twice(int x) { return 2 * x; }\nint main(void) { return twice(21) - 42; }\n';
+  const builds = (compileProgram) => { try { return compileProgram([{ file: '256bytef.c', source: unitSrc }]).run(['x'])?.code === 0; } catch { return false; } };
+  check(builds((await import('../src/compile.js')).compileProgram), 'a unit named 256bytef.c compiles and runs (its statics get a valid name)');
+  const src = join(ROOT, 'src', 'compile.js');
+  const mutant = join(ROOT, 'src', '.gate-shapes-mutant-compile.js');
+  const s = readFileSync(src, 'utf8');
+  const m = s.replace(".replace(/^(?=[0-9])/, '_');", ';');
+  if (m === s) check(false, 'control: could not remove the leading _ from tagOf in the mutant');
+  else {
+    writeFileSync(mutant, m);
+    try {
+      const { compileProgram } = await import(pathToFileURL(mutant).href + '?digit');
+      check(!builds(compileProgram), 'control: without the leading _, 256bytef.c does not compile');
+    } finally { rmSync(mutant, { force: true }); }
+  }
+}
+
 console.log(bad ? `\n${bad} check(s) failed` : '\nthe machine object is fast on every environment checked');
 process.exit(bad ? 1 : 0);

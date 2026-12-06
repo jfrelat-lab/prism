@@ -1924,7 +1924,8 @@ function commonDir(files) {
 }
 
 /** A JS-identifier-safe tag, so src/pacman/driver.c and src/pengo/driver.c do not collide. */
-const tagOf = (file) => file.replace(/\.[cC]$/, '').replace(/[^A-Za-z0-9_]/g, '_');
+// A tag starts the JS names of a unit's statics, so a file named like 256bytef.c needs a leading _.
+const tagOf = (file) => file.replace(/\.[cC]$/, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=[0-9])/, '_');
 
 /** The entry point, shared by compile() and compileProgram(). */
 function makeRunner(M, F, mod, model = 'i386', src = '') {
