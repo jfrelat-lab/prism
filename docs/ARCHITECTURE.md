@@ -705,8 +705,12 @@ Quake's renderer run.
 
 Doom's only published source is `linuxdoom-1.10`, so compiling it unmodified means being an X client,
 not a DOS program. That is why the POSIX host exists and why `src/env/x11.js` shims **Xlib at the
-library boundary** — `XOpenDisplay` returns a token, nothing speaks to a server, and Doom's own
-`i_video.c` is the video driver, compiled exactly as id wrote it.
+library boundary** — nothing speaks to a server, and Doom's own `i_video.c` is the video driver,
+compiled exactly as id wrote it. `XOpenDisplay` returns a real Display (with its Screen, Visuals,
+Depths and pixmap formats) at XFree86 3.3's i386 offsets, and an XImage is Xlib's 88 bytes with its
+table of routines, because MIRAGE runs 1997 binaries on this same file and those read the structures
+through Xlib's macros; `tools/gate-x11-abi.mjs` holds the layout to XFree86 3.3's own headers.
+PRISM's `<X11/Xlib.h>` keeps the macros as calls, which answer the same.
 
 The program cannot tell, and that is what makes it honest rather than a trick: it asks Xlib for an
 image buffer, draws into it, and hands it back with `XPutImage`. Where the bytes go afterwards is the
@@ -722,7 +726,9 @@ Three details are worth keeping, because each cost a diagnosis:
   and depth but not `class`, and Doom uploads its palette only under
   `if (X_visualinfo.class == PseudoColor && ...)`. The result was a perfectly correct game rendering
   at 213 fps into a canvas with no colours.
-* **A refusal must be one the program knows how to handle.** MIT-SHM is refused
-  (`XShmQueryExtension` answers no), which selects the ordinary XImage path; but `XShmDetach` reports
+* **A refusal must be one the program knows how to handle.** MIT-SHM is refused by default
+  (`XShmQueryExtension` answers no; a host running binaries turns it on with `shm`, where a segment
+  is only the program's own memory and `XShmPutImage` queues its ShmCompletion), which selects the
+  ordinary XImage path; but `XShmDetach` reports
   *success*, because there is nothing attached and failing sent Doom into
   `I_Error -> I_ShutdownGraphics -> I_Error` until the stack ran out.

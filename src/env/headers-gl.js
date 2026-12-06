@@ -1880,6 +1880,28 @@ Bool glXMakeCurrent(Display *dpy, GLXDrawable drawable, GLXContext ctx);
 void glXSwapBuffers(Display *dpy, GLXDrawable drawable);
 void glXDestroyContext(Display *dpy, GLXContext ctx);
 GLXContext glXGetCurrentContext(void);
+/* The rest of GLX 1.1's entry points and glXGetConfig's names and errors. */
+#define GLX_BUFFER_SIZE 2
+#define GLX_LEVEL 3
+#define GLX_AUX_BUFFERS 7
+#define GLX_ACCUM_RED_SIZE 14
+#define GLX_ACCUM_GREEN_SIZE 15
+#define GLX_ACCUM_BLUE_SIZE 16
+#define GLX_ACCUM_ALPHA_SIZE 17
+#define GLX_BAD_SCREEN 1
+#define GLX_BAD_ATTRIBUTE 2
+#define GLX_NO_EXTENSION 3
+#define GLX_BAD_VISUAL 4
+#define GLX_BAD_CONTEXT 5
+#define GLX_BAD_VALUE 6
+#define GLX_BAD_ENUM 7
+Bool glXQueryExtension(Display *dpy, int *errorBase, int *eventBase);
+Bool glXIsDirect(Display *dpy, GLXContext ctx);
+void glXCopyContext(Display *dpy, GLXContext src, GLXContext dst, unsigned long mask);
+void glXWaitGL(void);
+void glXWaitX(void);
+int glXGetConfig(Display *dpy, XVisualInfo *visual, int attrib, int *value);
+GLXDrawable glXGetCurrentDrawable(void);
 #endif
 `;
 const XF86VMODE_H = `#ifndef _PRISM_XF86VMODE_H

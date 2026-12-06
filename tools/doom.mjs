@@ -135,7 +135,7 @@ if (process.argv.includes('--run')) {
   /*
    * --keys=esc,down,down,enter taps keys at the frame boundary, through the SAME two functions the
    * browser uses: installX11's `keyboard` source, which XPending counts and XNextEvent turns into a
-   * KeyPress with `xkey.keycode` set to the scan code. Nothing here reaches into Doom.
+   * KeyPress with `xkey.keycode` set to XFree86's keycode for that scan code. Nothing here reaches into Doom.
    *
    * Its point is that the menu is the one part of the program a frame counter cannot check. Doom
    * renders its attract demo whether or not a key ever arrives, so "the keyboard works" and "the

@@ -329,6 +329,8 @@ export const BUILTINS = new Map(Object.entries({
   XShmAttach: { ret: I, params: [P, P] },
   XShmDetach: { ret: I, params: [P, P] },
   XShmPutImage: { ret: I, params: [P, U, P, P, I, I, I, I, U, U, I] },
+  XShmQueryVersion: { ret: I, params: [P, P, P, P] }, XShmPixmapFormat: { ret: I, params: [P] },
+  XGetPixel: { ret: U, params: [P, I, I] }, XSubImage: { ret: P, params: [P, I, I, U, U] }, XAddPixel: { ret: I, params: [P, I] },
   shmget: { ret: I, params: [I, U, I] },
   shmat: { ret: P, params: [I, P, I] },
   shmdt: { ret: I, params: [P] },

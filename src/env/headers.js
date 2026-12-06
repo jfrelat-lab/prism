@@ -1699,7 +1699,12 @@ XExtCodes *XInitExtension(Display *dpy, const char *name);
 int XGetErrorDatabaseText(Display *dpy, const char *name, const char *message, const char *default_string, char *buf, int length);
 typedef int Bool;
 
-typedef struct {
+/*
+ * XImage as Xlib.h declares it, 88 bytes on i386 with the table of the image's own routines after
+ * obdata. Xutil.h reaches XDestroyImage, XGetPixel, XPutPixel, XSubImage and XAddPixel through that
+ * table; here they stay functions (below), and x11.js fills the table with them all the same.
+ */
+typedef struct _XImage {
     int width, height;
     int xoffset;
     int format;
@@ -1712,9 +1717,20 @@ typedef struct {
     int bytes_per_line;
     int bits_per_pixel;
     unsigned long red_mask, green_mask, blue_mask;
-    char *obdata;
-    int pad[4];
+    XPointer obdata;
+    struct funcs {
+        struct _XImage *(*create_image)(struct _XDisplay *, Visual *, unsigned int, int, int, char *, unsigned int,
+                                        unsigned int, int, int);
+        int (*destroy_image)(struct _XImage *);
+        unsigned long (*get_pixel)(struct _XImage *, int, int);
+        int (*put_pixel)(struct _XImage *, int, int, unsigned long);
+        struct _XImage *(*sub_image)(struct _XImage *, int, int, unsigned int, unsigned int);
+        int (*add_pixel)(struct _XImage *, long);
+    } f;
 } XImage;
+unsigned long XGetPixel(XImage *img, int x, int y);
+XImage *XSubImage(XImage *img, int x, int y, unsigned int width, unsigned int height);
+int XAddPixel(XImage *img, long value);
 
 typedef struct {
     Visual *visual;
@@ -1869,7 +1885,7 @@ int XLowerWindow(Display *d, Window w);
 int XQueryKeymap(Display *d, char keys[32]);
 Cursor XCreateFontCursor(Display *d, unsigned int shape);
 int XFreeCursor(Display *d, Cursor c);
-/* a function here, not Xutil's macro through the image's own function table, which this XImage has not */
+/* a function here, not Xutil's macro through the image's own function table (which x11.js fills with it) */
 int XPutPixel(XImage *img, int x, int y, unsigned long pixel);
 #define GXclear 0x0
 #define GXcopy 0x3
@@ -1988,7 +2004,71 @@ int XDisplayHeight(Display *d, int screen);
  * a host asks for another) -- read at run time, as Xlib's macros read the Display, because Blender
  * sizes its window to the screen and a page can offer more than 640x480.
  */
-typedef struct _XScreen Screen;
+/*
+ * The screen, its depths and pixmap formats, and the Display's public part (Xlib.h's _XPrivDisplay), in
+ * Xlib's i386 layout: x11.js builds them at XOpenDisplay for a program that reads them as Xlib's own
+ * macros do. The macros here stay calls, which answer the same.
+ */
+typedef struct { int depth; int nvisuals; Visual *visuals; } Depth;
+typedef struct { struct _XExtData *ext_data; int depth; int bits_per_pixel; int scanline_pad; } ScreenFormat;
+typedef struct _XScreen {
+    struct _XExtData *ext_data;
+    struct _XDisplay *display;
+    Window root;
+    int width, height;
+    int mwidth, mheight;
+    int ndepths;
+    Depth *depths;
+    int root_depth;
+    Visual *root_visual;
+    GC default_gc;
+    Colormap cmap;
+    unsigned long white_pixel;
+    unsigned long black_pixel;
+    int max_maps, min_maps;
+    int backing_store;
+    Bool save_unders;
+    long root_input_mask;
+} Screen;
+typedef struct {
+    struct _XExtData *ext_data;
+    struct _XPrivate *private1;
+    int fd;
+    int private2;
+    int proto_major_version;
+    int proto_minor_version;
+    char *vendor;
+    XID private3, private4, private5;
+    int private6;
+    XID (*resource_alloc)(struct _XDisplay *);
+    int byte_order;
+    int bitmap_unit;
+    int bitmap_pad;
+    int bitmap_bit_order;
+    int nformats;
+    ScreenFormat *pixmap_format;
+    int private8;
+    int release;
+    struct _XPrivate *private9, *private10;
+    int qlen;
+    unsigned long last_request_read;
+    unsigned long request;
+    XPointer private11, private12, private13, private14;
+    unsigned max_request_size;
+    struct _XrmHashBucketRec *db;
+    int (*private15)(struct _XDisplay *);
+    char *display_name;
+    int default_screen;
+    int nscreens;
+    Screen *screens;
+    unsigned long motion_buffer;
+    unsigned long private16;
+    int min_keycode;
+    int max_keycode;
+    XPointer private17, private18;
+    int private19;
+    char *xdefaults;
+} *_XPrivDisplay;
 Screen *ScreenOfDisplay(Display *d, int screen);
 int WidthOfScreen(Screen *s);
 int HeightOfScreen(Screen *s);
@@ -2030,8 +2110,8 @@ int XAutoRepeatOff(Display *d);
 int XMapWindow(Display *d, Window w);
 /* Puts an event back at the head of the queue: the next XNextEvent returns it. */
 int XPutBackEvent(Display *d, XEvent *ev);
-/* Xlib's XDestroyImage is a macro through the image's own f.destroy_image; PRISM's XImage carries no
-   function table, so it is a function with that function's effect: data (unless NULL) and image freed. */
+/* Xlib's XDestroyImage is a macro through the image's own f.destroy_image; here it is the function that
+   table points at: data (unless NULL) and image freed. */
 int XDestroyImage(XImage *img);
 int XResizeWindow(Display *d, Window w, unsigned int width, unsigned int height);
 Bool XQueryExtension(Display *d, const char *name, int *major_opcode, int *first_event, int *first_error);
@@ -2431,14 +2511,24 @@ const XSHM = `
 #define _PRISM_XSHM_H
 #include <X11/Xlib.h>
 /*
- * MIT-SHM is declared so a program compiles, and REFUSED at run time: XShmQueryExtension answers no,
- * which is a supported answer that sends the program down its ordinary XImage path. Pretending to
- * share memory with a server that does not exist would be worse in every way.
+ * MIT-SHM as XShm.h declares it. PRISM's own programs are told no at run time (XShmQueryExtension),
+ * a supported answer that sends them down their ordinary XImage path; a host that runs binaries
+ * linked against the real Xlib can offer it (src/env/x11.js, option shm).
  */
+#define X_ShmQueryVersion 0
+#define X_ShmAttach 1
+#define X_ShmDetach 2
+#define X_ShmPutImage 3
 #define ShmCompletion 0
 #define ShmNumberEvents 1
-typedef struct { unsigned long shmseg; int shmid; char *shmaddr; Bool readOnly; } XShmSegmentInfo;
+#define BadShmSeg 0
+typedef unsigned long ShmSeg;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display; Drawable drawable;
+                 int major_code; int minor_code; ShmSeg shmseg; unsigned long offset; } XShmCompletionEvent;
+typedef struct { ShmSeg shmseg; int shmid; char *shmaddr; Bool readOnly; } XShmSegmentInfo;
 Bool XShmQueryExtension(Display *d);
+Bool XShmQueryVersion(Display *d, int *major, int *minor, Bool *sharedPixmaps);
+int XShmPixmapFormat(Display *d);
 int XShmGetEventBase(Display *d);
 XImage *XShmCreateImage(Display *d, Visual *v, unsigned int depth, int format, char *data,
                         XShmSegmentInfo *info, unsigned int w, unsigned int h);
