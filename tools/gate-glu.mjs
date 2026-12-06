@@ -34,12 +34,22 @@
 //   argument 2^-20 larger (gluLookAt's eye 2^-10 along x instead, as scaling all its points leaves
 //   its directions alone) moves every call made and every point projected beyond that.
 //
+//   The tessellator: tests/glu/tess.c drives every entry point (GLU 1.2's and 1.1's) and callback (the
+//   plain ones, the edge flag, combine, error and the *_DATA ones) over convex, concave, holed and
+//   self-intersecting polygons under every winding rule and boundary-only, each callback printed. Two
+//   PRISM builds must print libGLU's lines: libtess compiled beside the program (the glu environment),
+//   and the JavaScript entry points of src/env/glu-tess.js -- the ones MIRAGE binds for an i386 binary's
+//   libGLU -- which run libtess as a module of its own and hand its callbacks back as recorded calls.
+//   CONTROLS, red: glu-tess.js's gluTessProperty dropped (every winding rule the first); the program's
+//   combine callback withheld from libtess (the crossings then go unmade).
+//
 //   node tools/gate-glu.mjs
 import { mkdirSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sh } from './oracle.mjs';
 import { buildTarget } from '../src/target.js';
+import { installGluTess } from '../src/env/glu-tess.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOL = 1e-12;
@@ -221,5 +231,33 @@ const tracked = matTheirs.filter((l) => /^(md|mf|td|tf|sf|o) /.test(l) || / 1 [0
 const movedM = matTheirs.filter((l, i) => tracked.includes(l) && !matSame(l, matGrown[i])).length;
 check(movedM === tracked.length, `control: every argument 2^-20 larger (gluLookAt's eye moved) moves ${movedM} of ${tracked.length} calls and projected points beyond the tolerance`);
 
-console.log(failed ? `gate-glu: ${failed} FAILED` : `gate-glu: gluUnProject answers what libGLU answers, to ${TOL}; mipmaps, scaling and quadrics to the bit; the matrices to the bit in floats and ${TOL} in doubles`);
+// The tessellator.
+copyFileSync(join(ROOT, 'tests/glu/tess.c'), join(work, 'tess.c'));
+const tessRef = sh('cd /work/glu && gcc -O0 -o tess tess.c -lGLU -lm && ./tess');
+if (tessRef.code !== 0) throw new Error(`reference build: ${tessRef.stderr || tessRef.stdout}`);
+/** tess.c on PRISM: libtess compiled in (`js` false), or glu-tess.js's entry points, `mutate(M)` first. */
+const tessRun = (js, mutate = null) => {
+  const { program: p } = buildTarget({ name: 'glu-tess', dir: 'tests/glu', units: { list: ['tess.c'] }, compile: { memory: 16, collect: true },
+    env: js ? ['stdio', 'gl'] : ['stdio', 'gl', 'glu'] }, { root: ROOT });
+  if (js) {
+    installGluTess(p.M);
+    mutate?.(p.M);
+    // the program's calls to GLU, which nothing compiled defines, reach the JavaScript entry points
+    for (const { name } of p.undefined) p.F[name] = p.M.rt[name];
+  }
+  return p.run(['tess']).stdout.trim().split('\n');
+};
+const tessTheirs = tessRef.stdout.trim().split('\n');
+const tessFirst = (ours) => { const i = tessTheirs.findIndex((l, k) => l !== ours[k]); return i < 0 && ours.length === tessTheirs.length ? -1 : Math.max(i, 0); };
+const combines = tessTheirs.filter((l) => l.startsWith(' combine ')).length, prims = tessTheirs.filter((l) => /^begin/.test(l)).length;
+for (const [js, what] of [[false, 'libtess compiled beside the program'], [true, "glu-tess.js's entry points (MIRAGE's)"]]) {
+  const ours = tessRun(js), i = tessFirst(ours);
+  check(i < 0 && combines >= 10 && prims >= 10, `tessellator, ${what}: libGLU's ${tessTheirs.length} lines (${prims} primitives, ${combines} combines)`,
+    i >= 0 ? `line ${i + 1}: PRISM "${ours[i]}", libGLU "${tessTheirs[i]}"` : '');
+}
+const noProp = tessFirst(tessRun(true, (M) => { M.rt.gluTessProperty = () => {}; }));
+const tokens = tessFirst(tessRun(true, (M) => { M.rt.gluTessCallback = ((cb) => (t, which, fn) => cb(t, which, which === 100105 ? 0 : fn))(M.rt.gluTessCallback); }));
+check(noProp >= 0 && tokens >= 0, `control: gluTessProperty dropped (line ${noProp + 1}), and the combine callback withheld (line ${tokens + 1}), are seen`);
+
+console.log(failed ? `gate-glu: ${failed} FAILED` : `gate-glu: gluUnProject answers what libGLU answers, to ${TOL}; mipmaps, scaling and quadrics to the bit; the matrices to the bit in floats and ${TOL} in doubles; the tessellator line for line, compiled and through glu-tess.js`);
 process.exit(failed ? 1 : 0);
