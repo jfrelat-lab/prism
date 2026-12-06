@@ -16,7 +16,9 @@
  * (MIRAGE's stubs) or 0, in place of binding gl.js's function through M.mod.bindFunc (PRISM's own way,
  * and the default when there is a bindFunc).
  */
-export function installGlx(M, { frames = null, onFrame = null, onSwap = null, onFlush = null, procAddress = null } = {}) {
+// `x11` is installX11's returned state, for a host that installed X11 on another object than M (MIRAGE); default M.x11.
+export function installGlx(M, { frames = null, onFrame = null, onSwap = null, onFlush = null, procAddress = null, x11 = null } = {}) {
+  const xs = () => x11 ?? M.x11;
   const gl = M.gl;
   if (!gl) throw new Error('glx: needs the gl environment');
   // What was drawn to the front buffer and flushed is on the screen too, with no swap (gl.js glFlush).
@@ -75,7 +77,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
       const vi = M.rt.malloc(40);                    // XVisualInfo, i386: 40 bytes, depth at 12
       for (let k = 0; k < 40; k += 4) dv().setInt32(vi + k, 0, true);
       // The display's 24-bit TrueColor Visual (x11.js), which a program reads for its XCreateWindow and colormap.
-      dv().setUint32(vi, M.x11?.visualFor?.(_d, 24) ?? 0, true);
+      dv().setUint32(vi, xs()?.visualFor?.(_d, 24) ?? 0, true);
       dv().setInt32(vi + 4, 2, true);               // visualid: that Visual's
       dv().setInt32(vi + 8, _screen | 0, true);
       dv().setInt32(vi + 12, 24, true);             // depth
@@ -143,7 +145,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
     XF86VidModeGetGammaRampSize: gammaRampSize, XF86VidModeGetGammaRamp: getGammaRamp, XF86VidModeSetGammaRamp: setGammaRamp,
     XF86DGADirectVideo: (_dpy, _screen, flags) => {
       if (flags & ~0x4) throw new Error(`glx: XF86DGADirectVideo with flags 0x${(flags >>> 0).toString(16)}: only the DGA mouse is implemented`);
-      if (M.x11) M.x11.dgaMouse = (flags & 0x4) !== 0;         // XF86DGADirectMouse
+      if (xs()) xs().dgaMouse = (flags & 0x4) !== 0;         // XF86DGADirectMouse
       return 1;
     },
   });
