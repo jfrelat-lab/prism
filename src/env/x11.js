@@ -123,13 +123,16 @@ const X_BUTTON_MASK = [0, 1 << 8, 1 << 9, 1 << 10];
 
 /*
  * `font` is the VGA ROM's 8x16 glyphs, for the core drawing requests (src/env/x11-draw.js); without it
- * the server has no core font, as before. `windowed` makes the page the window manager: the window
+ * the server has no core font, as before. `draw` goes to x11-draw.js as it is: `fonts`, a font path
+ * (src/env/x11-font.js: real bitmap fonts by XLFD name), `surface(bytes)`, where the drawables'
+ * pixels live, `lineBias`, the zero-width lines' tie rule. `windowed` makes the page the window manager: the window
  * gets a frame, a title and a place, and can be dragged and closed (the SLOT.WIN_* channel the Win32
  * host uses). A game on the shelf leaves it off and fills the screen.
  */
 export function installX11(M, { publish = null, keyboard = null, mouse = null, onFrame = null, keys = keyNames(),
                                 font = null, windowed = false, onTitle = null, screen = [640, 480],
-                                alloc = null, imageFuncs = null, shm = false, wait = null, keycodes = 'xfree86' } = {}) {
+                                alloc = null, imageFuncs = null, shm = false, wait = null, keycodes = 'xfree86',
+                                draw: drawOptions = {} } = {}) {
   let peeked = null, errorHandler = 0, nextShmSeg = 0x7300_0001;
   // Events a client put back (XPutBackEvent), the last one first: 96 bytes each, as given.
   const putBack = [];
@@ -1117,7 +1120,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
    * in the window's surface; `present` publishes it when something was drawn since the last time,
    * and says so, so the caller can pace there -- that is the frame boundary for such a client.
    */
-  const draw = installX11Draw(M, { font });
+  const draw = installX11Draw(M, { font, ...drawOptions });
   let surfaceMode = false, title = '';
   Object.assign(api, draw.api);
   // The top-level window's pixels, for a tool that wants the picture without a page (rosetta-run).

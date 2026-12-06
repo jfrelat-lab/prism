@@ -2322,8 +2322,9 @@ int XConfigureWindow(Display *d, Window w, unsigned int mask, XWindowChanges *ch
 int XUndefineCursor(Display *d, Window w);
 int XFree(void *data);
 char *XFetchBytes(Display *d, int *nbytes_return);
-/* Core fonts, in Xlib's layout. PRISM's server has none: XLoadQueryFont answers NULL for every
-   pattern, as a server with an empty font path does (ET's linux_glimp.c then skips its debug font). */
+/* Core fonts, in Xlib's layout (src/env/x11-draw.js). With no font path and no VGA font the server has
+   none: XLoadQueryFont answers NULL for every pattern, as a server with an empty font path does (ET's
+   linux_glimp.c then skips its debug font). */
 typedef unsigned long Font;
 typedef struct { short lbearing, rbearing, width, ascent, descent; unsigned short attributes; } XCharStruct;
 typedef struct { Atom name; unsigned long card32; } XFontProp;
@@ -2340,7 +2341,8 @@ int XFreeFont(Display *d, XFontStruct *f);
 /*
  * CORE DRAWING: the requests a textbook X client makes of the server -- Rosetta Code's Xlib
  * solutions, the Xlib manual's examples. Rasterised by src/env/x11-draw.js on a TrueColor surface;
- * the one core font is the VGA ROM's 8x16 (ascent 12, descent 4), whatever name is asked for.
+ * the core fonts are a host's font path (real PCF fonts by XLFD name) or else the VGA ROM's 8x16
+ * (ascent 12, descent 4), whatever name is asked for.
  */
 typedef struct { short x, y; } XPoint;
 typedef struct { short x1, y1, x2, y2; } XSegment;
@@ -2402,6 +2404,86 @@ Status XAllocNamedColor(Display *d, Colormap c, const char *spec, XColor *screen
 XFontStruct *XQueryFont(Display *d, unsigned long font_id);
 Font XLoadFont(Display *d, const char *name);
 int XTextWidth(XFontStruct *f, const char *s, int n);
+/* GC state the drawing honours (x11-draw.js): plane mask, fill styles, clip, dashes, fonts. */
+#define AllPlanes ((unsigned long)~0L)
+#define GXandReverse 0x2
+#define GXandInverted 0x4
+#define GXnoop 0x5
+#define GXnor 0x8
+#define GXequiv 0x9
+#define GXinvert 0xa
+#define GXorReverse 0xb
+#define GXcopyInverted 0xc
+#define GXorInverted 0xd
+#define GXnand 0xe
+#define GCPlaneMask (1L<<1)
+#define GCLineStyle (1L<<5)
+#define GCCapStyle (1L<<6)
+#define GCJoinStyle (1L<<7)
+#define GCFillStyle (1L<<8)
+#define GCFillRule (1L<<9)
+#define GCTile (1L<<10)
+#define GCStipple (1L<<11)
+#define GCTileStipXOrigin (1L<<12)
+#define GCTileStipYOrigin (1L<<13)
+#define GCSubwindowMode (1L<<15)
+#define GCClipXOrigin (1L<<17)
+#define GCClipYOrigin (1L<<18)
+#define GCClipMask (1L<<19)
+#define GCDashOffset (1L<<20)
+#define GCDashList (1L<<21)
+#define GCArcMode (1L<<22)
+#define FillSolid 0
+#define FillTiled 1
+#define FillStippled 2
+#define FillOpaqueStippled 3
+#define EvenOddRule 0
+#define WindingRule 1
+#define ArcChord 0
+#define ArcPieSlice 1
+#define ClipByChildren 0
+#define IncludeInferiors 1
+#define Unsorted 0
+#define YSorted 1
+#define YXSorted 2
+#define YXBanded 3
+typedef struct { char *chars; int nchars; int delta; Font font; } XTextItem;
+typedef struct { unsigned char byte1, byte2; } XChar2b;
+XImage *XGetImage(Display *d, Drawable dr, int x, int y, unsigned int w, unsigned int h, unsigned long plane_mask,
+                  int format);
+int XSetPlaneMask(Display *d, GC gc, unsigned long plane_mask);
+int XSetState(Display *d, GC gc, unsigned long fg, unsigned long bg, int function, unsigned long plane_mask);
+int XSetDashes(Display *d, GC gc, int dash_offset, const char *dash_list, int n);
+int XSetFillStyle(Display *d, GC gc, int fill_style);
+int XSetFillRule(Display *d, GC gc, int fill_rule);
+int XSetArcMode(Display *d, GC gc, int arc_mode);
+int XSetTile(Display *d, GC gc, Pixmap tile);
+int XSetStipple(Display *d, GC gc, Pixmap stipple);
+int XSetTSOrigin(Display *d, GC gc, int x, int y);
+int XSetClipOrigin(Display *d, GC gc, int x, int y);
+int XSetClipMask(Display *d, GC gc, Pixmap mask);
+int XSetClipRectangles(Display *d, GC gc, int x, int y, XRectangle *rects, int n, int ordering);
+int XSetGraphicsExposures(Display *d, GC gc, Bool on);
+int XSetSubwindowMode(Display *d, GC gc, int mode);
+Status XGetGCValues(Display *d, GC gc, unsigned long mask, XGCValues *values);
+int XCopyGC(Display *d, GC src, unsigned long mask, GC dst);
+Pixmap XCreatePixmapFromBitmapData(Display *d, Drawable dr, char *data, unsigned int w, unsigned int h,
+                                   unsigned long fg, unsigned long bg, unsigned int depth);
+int XCopyPlane(Display *d, Drawable src, Drawable dst, GC gc, int sx, int sy, unsigned int w, unsigned int h,
+               int dx, int dy, unsigned long plane);
+int XDrawArcs(Display *d, Drawable dr, GC gc, XArc *arcs, int n);
+int XFillArcs(Display *d, Drawable dr, GC gc, XArc *arcs, int n);
+int XDrawText(Display *d, Drawable dr, GC gc, int x, int y, XTextItem *items, int n);
+int XDrawString16(Display *d, Drawable dr, GC gc, int x, int y, const XChar2b *s, int n);
+int XDrawImageString16(Display *d, Drawable dr, GC gc, int x, int y, const XChar2b *s, int n);
+int XTextWidth16(XFontStruct *f, const XChar2b *s, int n);
+int XTextExtents(XFontStruct *f, const char *s, int n, int *direction, int *ascent, int *descent, XCharStruct *overall);
+int XTextExtents16(XFontStruct *f, const XChar2b *s, int n, int *direction, int *ascent, int *descent, XCharStruct *overall);
+int XQueryTextExtents(Display *d, unsigned long font_id, const char *s, int n, int *direction, int *ascent, int *descent,
+                      XCharStruct *overall);
+Bool XGetFontProperty(XFontStruct *f, Atom atom, unsigned long *value);
+char **XListFonts(Display *d, const char *pattern, int maxnames, int *count);
+int XFreeFontNames(char **list);
 #endif
 `;
 
