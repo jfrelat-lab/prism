@@ -50,6 +50,7 @@ export const exprMethods = {
    * const; C++11 asks for a single return statement, g++ for returns of one type), else void.
    */
   lambda(n, cx) {
+    if (n.captures?.length) return this.closure(n, cx);
     const env = { ...cx.env, cls: null };
     const fd = { k: 'func', params: n.params, variadic: n.variadic };
     const retSpecs = n.ret?.specs ?? { storage: null, inline: false, cv: {}, type: { k: 'builtin', words: ['void'] } };
@@ -70,6 +71,59 @@ export const exprMethods = {
     this.writeFunction(f);
     this.use(f);
     return { c: name, t: T.ptr(f.type), lv: false };
+  },
+  /*
+   * A lambda that CAPTURES is an object (5.1.2/3): a class with one member per captured variable --
+   * a reference for `&x`, a copy for `x` -- and a call operator that is const unless the lambda is
+   * `mutable`, its body the lambda's. It is declared here as that class, with a constructor taking
+   * the captures in order, and the expression is a temporary built from them. The members' types are
+   * the variables', reached through the class's template bindings (`__prism_capN`), so no type has
+   * to be spelled back as source. The call operator is written at once, as a lambda's function is,
+   * so a deduced return type is known before anything calls it.
+   */
+  closure(n, cx) {
+    const name = `__prism_closure${++this.anon}_${T.cIdent(String(this.tag ?? 'unit')).replace(/[^A-Za-z0-9_]/g, '_')}`;
+    const bind = new Map(cx.env.bind ?? []);
+    const specsOf = (type) => ({ storage: null, inline: false, virtual: false, friend: false, explicit: false, cv: {}, type });
+    const named = (id) => ({ parts: [{ name: id }], global: false });
+    const args = [], fields = [], params = [], inits = [];
+    n.captures.forEach((c, i) => {
+      if (n.captures.findIndex((d) => d.name === c.name) !== i) this.fail(`'${c.name}' is captured twice`, n);
+      const x = this.expr({ k: 'id', name: named(c.name), loc: n.loc }, cx);
+      if (x.t.k === 'func') this.fail(`'${c.name}' is not a variable`, n);
+      const t = x.t.k === 'ref' ? x.t.to : x.t;
+      if (t.k === 'array' && !c.byRef) this.fail(`capturing the array '${c.name}' by copy is not supported`, n);
+      bind.set(`__prism_cap${i}`, t);
+      const derivs = c.byRef ? [{ k: 'ref' }] : [];
+      const spec = specsOf({ k: 'named', qname: named(`__prism_cap${i}`) });
+      fields.push({ k: 'decl', specs: spec, decl: { name: named(c.name), derivs }, cLink: false, access: 'public' });
+      // A copy is made once, into the member: the constructor takes the variable by const reference.
+      params.push({ specs: c.byRef ? spec : { ...spec, cv: { const: true } }, decl: { name: named(`__prism_arg${i}`), derivs: [{ k: 'ref' }] }, def: null });
+      inits.push({ name: named(c.name), args: [{ k: 'id', name: named(`__prism_arg${i}`), loc: n.loc }] });
+      args.push(x);
+    });
+    const ctor = {
+      k: 'func', specs: specsOf(null), decl: { name: named(name), derivs: [{ k: 'func', params, variadic: false, cv: {} }] },
+      inits, body: { k: 'block', stmts: [] }, cLink: false, inClass: name, access: 'public', loc: n.loc,
+    };
+    const call = {
+      k: 'func', specs: n.ret?.specs ?? specsOf({ k: 'builtin', words: ['void'] }),
+      decl: { name: named('operator()'), derivs: [...(n.ret?.derivs ?? []), { k: 'func', params: n.params, variadic: n.variadic, cv: n.mutable ? {} : { const: true } }] },
+      inits: [], body: n.body, cLink: false, inClass: name, access: 'public', loc: n.loc,
+    };
+    const node = { k: 'class', key: 'struct', name, bases: [], members: [...fields, ctor, call], cLinkage: false, pack: null, loc: n.loc };
+    const cls = this.declareClass(node, { scope: cx.env.scope, cls: null, bind }, { bind });
+    const op = cls.methods.find((f) => f.name === 'operator()');
+    const hasValue = (s) => {
+      if (!s || typeof s !== 'object') return false;
+      if (s.k === 'lambda') return false;
+      if (s.k === 'return') return !!s.e;
+      return Object.values(s).some((v) => (Array.isArray(v) ? v.some(hasValue) : v && typeof v === 'object' && v.k ? hasValue(v) : false));
+    };
+    op.deduceRet = !n.ret && hasValue(n.body);
+    this.writeFunction(op);
+    this.use(op);
+    return this.classTemp({ k: 'class', cls }, args, cx, n);
   },
   ct(t, name = '') { this.needType(t, true); return T.cDecl(this.abiType(t), name); },
   /**

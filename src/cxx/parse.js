@@ -1451,20 +1451,29 @@ class CxxParser {
     }
   }
   /**
-   * A lambda that captures nothing: `[](int a, int b) { return a < b; }`, `[]() -> int { ... }`. A
-   * capture is refused by name: it would need a closure object, and nothing here makes one.
+   * A lambda: `[](int a, int b) { return a < b; }`, `[]() -> int { ... }`, and one that captures
+   * variables by name, `[&i]`, `[p]` (sema-expr.js closure). A capture-default (`[&]`, `[=]`) and
+   * `this` are refused by name: they need the body's free variables, which nothing here collects.
    */
   lambda() {
     const loc = this.loc();
     this.expectP('[');
-    if (!this.isP(']')) this.fail('a lambda that captures is not supported (only [])');
-    this.next();
+    const captures = [];
+    while (!this.isP(']')) {
+      if ((this.isP('&') || this.isP('=')) && (this.isP(',', 1) || this.isP(']', 1))) this.fail(`a lambda capture-default [${this.peek().v}] is not supported (name the captured variables)`);
+      if (this.isKw('this')) this.fail('a lambda that captures this is not supported');
+      const byRef = this.eatP('&');
+      if (!this.isIdent()) this.fail(`expected a captured variable's name, found '${this.peek().v}'`);
+      captures.push({ name: this.next().v, byRef });
+      if (!this.eatP(',')) break;
+    }
+    this.expectP(']');
     const fn = this.isP('(') ? this.paramList() : { k: 'func', params: [], variadic: false };
-    if (this.isKw('mutable')) this.next();
+    const mutable = this.eatKw('mutable');
     let ret = null;
     if (this.eatP('->')) ret = this.typeId();
     const body = this.compound();
-    return { k: 'lambda', params: fn.params, variadic: fn.variadic, ret, body, loc };
+    return { k: 'lambda', params: fn.params, variadic: fn.variadic, ret, body, captures, mutable, loc };
   }
   /** C++11 static_assert( constant-expression , string-literal ) ; -- at namespace, class or block scope. */
   staticAssert() {

@@ -2549,6 +2549,52 @@ int main() {
   return 0;
 }
 `);
+/*
+ * A lambda that captures by name is an object: a reference member for `&x` (the closure sees and
+ * makes later changes), a copy for `x` (taken when the lambda is evaluated), a const call operator
+ * unless `mutable`. Passed to function templates that call it, as the Benchmarks Game's
+ * fannkuchredux.gpp-3 (std::generate with [&i]) and fasta.gpp (std::count_if with [p], inside a
+ * member function) do; a class captured by copy is copied and destroyed with the closure.
+ */
+C11('cxx11-lambda-captures', `
+#include <stdio.h>
+struct Noisy {
+  int v;
+  Noisy(int x) : v(x) { printf("[make %d]", v); }
+  Noisy(const Noisy &o) : v(o.v + 100) { printf("[copy %d]", v); }
+  ~Noisy() { printf("[drop %d]", v); }
+};
+template <class F> static void fill(int *a, int n, F f) { for (int k = 0; k < n; k++) a[k] = f(); }
+template <class F> static int count(const float *a, int n, F f) { int c = 0; for (int k = 0; k < n; k++) if (f(a[k])) c++; return c; }
+template <class F> static int twice(F f) { f(); return f(); }
+// The variables change after the closure is made and before it is called.
+template <class F> static int later(F f, int *b, int *s) { *b = 1000; *s = 4; return f(2); }
+struct Table {
+  float t[5];
+  int i;
+  int below(float p) const { return count(t, 5, [p](float i) { return p >= i; }); }
+};
+int main() {
+  int i = 0, a[5];
+  fill(a, 5, [&i]() { return ++i; });
+  for (int k = 0; k < 5; k++) printf("%d ", a[k]);
+  printf("i=%d\\n", i);
+  int base = 10, step = 3;
+  printf("%d\\n", later([base, &step](int x) { return base + step * x; }, &base, &step));
+  int n = 0;
+  printf("%d ", twice([n]() mutable { return ++n; }));
+  printf("n=%d\\n", n);
+  Table tb = { { 0.1f, 0.2f, 0.5f, 0.7f, 0.9f }, 7 };
+  printf("%d %d\\n", tb.below(0.5f), tb.below(0.05f));
+  {
+    Noisy z(1);
+    printf(" %d", twice([z]() { return z.v; }));
+    printf(" %d", twice([&z]() { return z.v; }));
+  }
+  printf("\\n");
+  return 0;
+}
+`);
 C11('cxx11-constexpr-static-assert', `
 #include <stdio.h>
 #include <stddef.h>
