@@ -485,8 +485,13 @@ export function installStdio(M, {
       const h = fileOf(fp);
       const n = (size | 0) * (count | 0);
       if (!h) {                                  // stdout/stderr, or a stream we never opened
+        // One byte, one character, as putBytes and cstr have it: decoding as UTF-8 turned a binary
+        // write (a PBM bitmap through cout) into U+FFFDs and pairs folded into one character.
         if ((fp | 0) === STDOUT || (fp | 0) === STDERR) {
-          M.write(new TextDecoder().decode(u8().slice(src, src + n)));
+          const bytes = u8();
+          let s = '';
+          for (let i = src; i < src + n; i += 4096) s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 4096, src + n)));
+          M.write(s);
         }
         return count | 0;
       }
