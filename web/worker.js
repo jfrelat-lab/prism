@@ -882,14 +882,20 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
      */
     if (envNames(program.env).includes('sdl12')) installSDL12(prog.M);
     const publish = glPublisher('GLX', prog);
+    /*
+     * One canvas, and the window x11.js shows (the top-most mapped top-level) is the one it shows: with
+     * Blender's render window up, its swaps are shown and the main window's are drawn and not shown,
+     * until the render window is lowered or closed.
+     */
+    const shown = (win) => !win || win === prog.M.x11.frameWindow();
     installGlx(prog.M, {
-      onSwap: (_n, gl) => {
-        publish(gl);
+      onSwap: (_n, gl, win) => {
+        if (shown(win)) publish(gl);
         reader.endFrame();
         pace();
       },
       // the front buffer flushed (Blender's menus): shown, but not a frame of the program's to pace
-      onFlush: (gl) => publish(gl),
+      onFlush: (gl) => { if (shown(gl.drawable)) publish(gl); },
     });
     // The program's own assembly, as for the DOS host: Quake III's Sys_SnapVector is snapvector.nasm.
     if (asmSources.length) {

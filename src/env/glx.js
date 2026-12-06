@@ -2,9 +2,18 @@
 //
 // GLX is the seam between an X window and a GL context, and here both are PRISM's, so the seam is
 // thin: glXChooseVisual answers one TrueColor visual, glXCreateContext a handle, glXMakeCurrent
-// sizes gl.js's framebuffer to the window it is bound to (the size its XCreateWindow asked for), and
-// glXSwapBuffers is the frame boundary -- where a host takes the picture (`onSwap`), and where a gate
-// takes the frames it asked for (`frames`, `onFrame(index, rgba, w, h)`), as glut.js does.
+// binds gl.js to the framebuffer of the window it names (gl.bindDrawable: one per X window, at the
+// window's size in x11.js's tree), and glXSwapBuffers is the frame boundary -- where a host takes the
+// picture (`onSwap(index, gl, window)`), and where a gate takes the frames it asked for (`frames`,
+// `onFrame(index, rgba, w, h, window)`), as glut.js does. Two top-level windows -- Blender's main
+// window and its render window -- each draw into their own framebuffer and are each presented, named.
+//
+// The contexts are kept apart only in their viewport and scissor box, which GLX sets to the drawable's
+// size the first time a context is made current and which a context keeps from then on; the rest of
+// gl.js's state (matrices, enables, lights) is one, seen unchanged from one context to the other. A
+// program whose contexts share their objects (GHOST shares every window's with the first) and that sets
+// what it draws with before drawing, as Blender does, cannot tell; one that relies on two contexts'
+// own matrices or enables would.
 //
 // The XFree86 VidMode and DGA extensions GLQuake's platform layer names are answered "not present"
 // by their QueryVersion, which is the case the program is written to handle; their other entry points
@@ -27,11 +36,23 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
   if (onFlush) gl.onFrontFlush = () => onFlush(gl);
   const want = frames ? new Set(frames) : null;
   const last = frames ? Math.max(...frames) : Infinity;
-  const s = { swaps: 0, window: { w: 640, h: 480 }, current: false, context: 0, drawable: 0 };
+  const s = { swaps: 0, window: { w: 640, h: 480 }, sizes: new Map(), context: 0, drawable: 0, contexts: new Map(), nextContext: 1 };
   const dv = () => M.mod.dv;
-  // The window size comes from the program's own XCreateWindow(dpy, parent, x, y, w, h, ...).
+  /*
+   * A window's size: its size now in x11.js's tree (it follows XResizeWindow), else what the program's
+   * own XCreateWindow(dpy, parent, x, y, w, h, ...) asked for, else the last window made.
+   */
   const createWindow = M.rt.XCreateWindow;
-  M.rt.XCreateWindow = (...a) => { s.window = { w: a[4] | 0, h: a[5] | 0 }; return createWindow(...a); };
+  M.rt.XCreateWindow = (...a) => {
+    s.window = { w: a[4] | 0, h: a[5] | 0 };
+    const id = createWindow(...a);
+    s.sizes.set(id >>> 0, s.window);
+    return id;
+  };
+  const sizeOf = (w) => { const win = xs()?.windows?.get?.(w); return win ? { w: win.w, h: win.h } : s.sizes.get(w >>> 0) ?? s.window; };
+  // A window destroyed takes its framebuffer with it.
+  const destroyWindow = M.rt.XDestroyWindow;
+  if (destroyWindow) M.rt.XDestroyWindow = (d, w) => { gl.dropDrawable(w >>> 0); s.sizes.delete(w >>> 0); return destroyWindow(d, w); };
   const refuse = (name) => () => { throw new Error(`glx: ${name} after its QueryVersion answered "not present"`); };
   /*
    * The gamma ramp, as a server with the VidMode extension keeps it: 256 entries a channel, identity until
@@ -86,23 +107,34 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
         ['bits_per_rgb', 8]]) ly.put(dv(), vi, 'visualInfo', f, v);
       return vi;
     },
-    glXCreateContext: () => 1,
+    // A context: its handle, and the viewport and scissor box it keeps (null until first made current).
+    glXCreateContext: () => { const id = s.nextContext++; s.contexts.set(id, null); return id; },
+    /*
+     * The window's own framebuffer, made at its size the first time and again whenever that changed:
+     * ET's vid_restart destroys its 800x600 window and context and makes a 1024x768 pair current, and
+     * a framebuffer sized only once left the game drawing 1024x768 into 800x600 (its menu cut off).
+     */
     glXMakeCurrent: (_d, w, ctx) => {
+      const st = gl.state;
+      if (s.contexts.has(s.context)) s.contexts.set(s.context, { viewport: [...st.viewport], scissor: [...st.scissor] });
       s.context = ctx >>> 0; s.drawable = ctx ? w >>> 0 : 0;
-      // Again whenever the window bound now has another size: ET's vid_restart destroys its 800x600
-      // window and context and makes a 1024x768 pair current, and a framebuffer sized only once
-      // left the game drawing 1024x768 into 800x600 (the top of its menu cut off).
-      if (ctx && (!s.current || gl.state.width !== s.window.w || gl.state.height !== s.window.h)) {
-        gl.resize(s.window.w, s.window.h); s.current = true;
-      }
+      if (!ctx) return 1;
+      const { w: width, h: height } = sizeOf(w), kept = s.contexts.get(ctx >>> 0);
+      gl.bindDrawable(w >>> 0, width, height);
+      // GLX 1.4, 3.3.7: the first time a context is made current, its viewport and scissor box are the drawable's size.
+      M.rt.glViewport(...(kept?.viewport ?? [0, 0, width, height]));
+      M.rt.glScissor(...(kept?.scissor ?? [0, 0, width, height]));
       return 1;
     },
-    glXSwapBuffers: () => {
-      if (want?.has(s.swaps) && onFrame) onFrame(s.swaps, gl.readPixels(), gl.state.width, gl.state.height);
-      if (onSwap) onSwap(s.swaps, gl);
+    // The current drawable's picture. A swap of a window that is not current has no framebuffer bound to
+    // read; it is counted and not presented (GLX swaps it; no program here does that).
+    glXSwapBuffers: (_d, w) => {
+      const win = w >>> 0, current = win === s.drawable || !win;
+      if (current && want?.has(s.swaps) && onFrame) onFrame(s.swaps, gl.readPixels(), gl.state.width, gl.state.height, s.drawable);
+      if (current && onSwap) onSwap(s.swaps, gl, s.drawable);
       if (s.swaps++ >= last) throw new Error('__glx_done');
     },
-    glXDestroyContext: () => {},
+    glXDestroyContext: (_d, ctx) => { s.contexts.delete(ctx >>> 0); },
     /*
      * The rest of GLX 1.1 (<GL/glx.h> of Mesa 2.x and 3.x): the extension is there, at version 1.1 --
      * the newest whose macro those headers and PRISM's define -- with no events or errors of its own,

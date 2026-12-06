@@ -510,7 +510,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     },
     XMapRaised: (d, w) => { configureWindow(w, { stackMode: 0 }); return api.XMapWindow(d, w); },
     XMapSubwindows: (_d, w) => { srv.mapSubwindows(w); return 1; },
-    XUnmapWindow: (_d, w) => { srv.unmap(w); return 1; },
+    XUnmapWindow: (_d, w) => { srv.unmap(w); if ((w >>> 0) === frameId) showTop(); return 1; },
     XUnmapSubwindows: (_d, w) => { srv.unmapSubwindows(w); return 1; },
     XReparentWindow: (_d, w, parent, x, y) => { srv.reparent(w, parent, x, y); return 1; },
     XDestroyWindow: (_d, w) => { forget(srv.destroy(w)); return 1; },
@@ -1012,6 +1012,24 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     _XGetRequest: () => { throw new Error('x11: a protocol request for an extension this server does not have'); },
     _XReply: () => { throw new Error('x11: a protocol reply from an extension this server does not have'); },
     _XRead: () => { throw new Error('x11: _XRead: no extension protocol here'); },
+    _XReadPad: () => { throw new Error('x11: _XReadPad: no extension protocol here'); },
+    // The output buffer sent: every request here has already been carried out.
+    _XFlush: () => {},
+    /*
+     * MIT-SHM's read: the drawable's rectangle at (x, y), the image's size, into the image's own data
+     * (its shared segment), as XGetImage reads it -- ZPixmap, 32 bits a pixel -- row by row at the
+     * image's bytes_per_line. False for a drawable with no pixels or another image format.
+     */
+    XShmGetImage: (d, dr, img, x, y, planeMask) => {
+      const w = dv().getInt32(img + IMG_WIDTH, true), h = dv().getInt32(img + IMG_HEIGHT, true);
+      if (dv().getInt32(img + IMG_FORMAT, true) !== 2 || dv().getInt32(img + IMG_BITS_PER_PIXEL, true) !== 32) return 0;
+      const got = M.rt.XGetImage(d, dr, x, y, w, h, planeMask, 2);
+      if (!got) return 0;
+      const src = getWord(got + IMG_DATA), dst = getWord(img + IMG_DATA), bpl = dv().getInt32(img + IMG_BYTES_PER_LINE, true);
+      for (let j = 0; j < h; j++) M.u8.copyWithin(dst + j * bpl, src + j * w * 4, src + (j + 1) * w * 4);
+      M.rt.XDestroyImage(got);
+      return 1;
+    },
     _XEatData: () => { throw new Error('x11: _XEatData: no extension protocol here'); },
     _XSetLastRequestRead: () => 0,
     // XKB: the library is version 1.0 and the server has no such extension, which a client takes in its stride
@@ -1290,7 +1308,17 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     if (d && (width !== w.w || height !== w.h)) draw.addWindow(id, width, height, d.bg);
     srv.configure(id, c);
     if (id >>> 0 === frameId) syncWin();
+    if (c.stackMode !== undefined && w.parent === srv.root && w.mapped) showTop();
     return 1;
+  }
+  /*
+   * A top-level window unmapped, raised or lowered: the window shown is then the top-most one mapped
+   * (Blender's render window over its main window, until it is lowered or closed); with none mapped,
+   * the shown one stays.
+   */
+  function showTop() {
+    const top = [...srv.root.kids].reverse().find((k) => k.mapped && k.cls !== 2);
+    if (top) setFrame(top.id);
   }
   // Windows destroyed: their pixels go, and the shown window is the next top-level one still mapped.
   function forget(ids) {

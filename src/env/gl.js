@@ -603,6 +603,32 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     drawTarget();
   }
   /*
+   * A window system's DRAWABLES (glx.js: an X window a context is made current on), each with its own
+   * framebuffer -- colour, depth, stencil, accumulation -- kept while another is bound; the first binding
+   * of one, or one whose size changed, makes it as resize() does. The context's state (the viewport
+   * included) is not the drawable's and stays as it is. On the WebGL path there is one canvas: a drawable
+   * of another size than the last builds it again, as a resize does, so what was drawn into a drawable
+   * lasts only until another is bound -- a program draws a window and swaps it between its MakeCurrent
+   * calls, and GLX leaves a back buffer undefined after a swap.
+   */
+  const drawables = new Map();
+  let boundDrawable = null;
+  function bindDrawable(key, w, h) {
+    const was = s.win;
+    if (boundDrawable === key && was?.width === w && was?.height === h) return;
+    if (boundDrawable !== null && was) drawables.set(boundDrawable, was);
+    boundDrawable = key;
+    const had = drawables.get(key);
+    if (!had || had.width !== w || had.height !== h) { resize(w, h); return; }
+    s.win = had;
+    if (backend === 'webgl' && (was?.width !== w || was?.height !== h)) {
+      webgl = makeWebGL(w, h, s.stencilBits > 0); webgl.viewport(...s.viewport);
+      for (const t of s.textures.values()) { t.dirty = true; t.gpuOwned = false; }
+    }
+    gpuCache = null;
+    drawTarget();
+  }
+  /*
    * A LOST CONTEXT, rebuilt the way a resize builds one: everything the GPU held is a copy of state
    * kept here (the textures are re-sent from their pixels, marked dirty), so a new context draws the
    * next frame as the old one would have. Without this, the GPU dropping the context left the window
@@ -3194,7 +3220,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   Object.assign(M.rt, api);
 
   const gl = {
-    state: s, resize,
+    state: s, resize, bindDrawable,
+    /** A drawable gone (its window destroyed): its framebuffer is let go; the bound one stays until another is bound. */
+    dropDrawable(key) { drawables.delete(key); },
+    /** The drawable bound now (bindDrawable's key), or null. */
+    get drawable() { return boundDrawable; },
     /** The picture, top row first, RGBA -- GL's framebuffer is bottom row first. */
     readPixels() {
       const { width: W, height: H } = s.win, src = webgl ? webgl.read(0, W, H) : s.win.color, out = new Uint8Array(W * H * 4);
