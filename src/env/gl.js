@@ -47,6 +47,16 @@ const LOGIC_OP = (op, s, d) => [0, s & d, s & ~d, s, ~s & d, d, s ^ d, s | d, ~(
  */
 const MAP_SIZE = [4, 1, 3, 1, 2, 3, 4, 3, 4];    // COLOR_4, INDEX, NORMAL, TEXTURE_COORD_1..4, VERTEX_3, VERTEX_4
 const MAP_CAPS = [...MAP_SIZE.map((_, k) => 0x0d90 + k), ...MAP_SIZE.map((_, k) => 0x0db0 + k), 0x0d80];
+// A map before glMap defines it (GL 1.1, 5.1): order 1, domain [0, 1], one control point, the current value's initial one.
+const MAP_DEFAULT = [[1, 1, 1, 1], [1], [0, 0, 1], [0], [0, 0], [0, 0, 0], [0, 0, 0, 1], [0, 0, 0], [0, 0, 0, 1]];
+// GL_MAX_PIXEL_MAP_TABLE, Mesa's.
+const MAX_PIXEL_MAP = 256;
+// A colour component given as a signed integer, as a float (GL 1.1 table 2.6), and back (6.1.2), as Mesa's macros do.
+const intToFloat = (i) => Math.fround((2 * i + 1) / 4294967295);
+const floatToInt = (f) => Math.trunc(2147483647 * f) | 0;
+const LIGHT_COLOUR = new Set([0x1200, 0x1201, 0x1202]);
+// CURRENT_COLOR, CURRENT_RASTER_COLOR, LIGHT_MODEL_AMBIENT, FOG_COLOR: the glGet names whose value is a colour.
+const COLOUR_STATE = new Set([0x0b00, 0x0b04, 0x0b53, 0x0b66]);
 // What glEnable acts on (the rest are named in CAP): texture generation, colour material.
 const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804, 0x0bf2]);
 /*
@@ -385,6 +395,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     lists: new Map(), nextList: 1, recording: null, recordMode: 0,
     stats: { triangles: 0, culled: 0, clipped: 0, fragments: 0, gpuDraws: 0 },
     strings: new Map(),
+    // The colour index state an RGBA window keeps and does not draw with, the edge flag, and the ten pixel maps (GL 1.1 tables 6.5, 6.17).
+    index: 1, clearIndex: 0, indexMask: 0xffffffff, edgeFlag: true, pixelMaps: Array.from({ length: 10 }, () => [0]),
   };
   const glsl = makeGLSL(M);
   const arb = makeArbPrograms({
@@ -2478,6 +2490,53 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   exec.glActiveTexture = exec.glActiveTextureARB;
   // The double spellings of the evaluators: their values made floats, as Mesa's entry points make them.
   exec.glMap1d = exec.glMap1f; exec.glMap2d = exec.glMap2f;
+  /*
+   * GL 1.1's remaining setters. The colour index ones keep their state, which an RGBA window reads
+   * back and never draws with (GL 1.1, 2.7 and 4.2.2: in RGBA mode the current index does nothing);
+   * the edge flag is kept, and polygons drawn as lines or points do not consult it yet. Integer forms
+   * convert as table 2.6 says: a colour component c to (2c + 1) / (2^32 - 1), anything else as is.
+   */
+  Object.assign(exec, {
+    glIndexf: (c) => { s.index = Math.fround(c); },
+    // kept as the unsigned integer it is (Mesa's ClearIndex), so 7.25 reads back 7
+    glClearIndex: (c) => { s.clearIndex = Math.trunc(c) >>> 0; },
+    glIndexMask: (m) => { s.indexMask = m >>> 0; },
+    glEdgeFlag: (f) => { s.edgeFlag = (f & 255) !== 0; },
+    /*
+     * The pixel maps (3.6.3): kept, sized, and read back. They are applied only under GL_MAP_COLOR,
+     * which glPixelTransfer still refuses to turn on, so keeping them changes no pixel. As Mesa stores
+     * them: a colour map's values clamped to [0, 1], S_TO_S's rounded, I_TO_I's as given; a size not a
+     * power of two for the maps indexed by an index, or outside 1..MAX_PIXEL_MAP_TABLE, is
+     * GL_INVALID_VALUE and the call is ignored.
+     */
+    glPixelMapfv: (map, size, values) => {
+      const k = map - 0x0c70;
+      if (k < 0 || k > 9) throw new Error(`gl: glPixelMap 0x${map.toString(16)}`);
+      if (size < 1 || size > MAX_PIXEL_MAP || (k <= 5 && (size & (size - 1)))) { s.error ||= 0x0501; return; }
+      s.pixelMaps[k] = values.slice(0, size).map((v) => (k === 0 ? Math.fround(v) : k === 1 ? Math.round(v) : Math.fround(Math.min(Math.max(v, 0), 1))));
+    },
+    glTexGend: (coord, pname, v) => exec.glTexGenfv(coord, pname, [Math.fround(v)]),
+    glTexGendv: (coord, pname, v) => exec.glTexGenfv(coord, pname, v.map(Math.fround)),
+    glTexGeniv: (coord, pname, v) => exec.glTexGenfv(coord, pname, v.map(Math.fround)),
+    glLighti: (li, pname, v) => exec.glLightfv(li, pname, [Math.fround(v)]),
+    glLightiv: (li, pname, v) => exec.glLightfv(li, pname, LIGHT_COLOUR.has(pname) ? v.map(intToFloat) : v.map(Math.fround)),
+    glMateriali: (face, pname, v) => exec.glMaterialfv(face, pname, [Math.fround(v)]),
+    glMaterialiv: (face, pname, v) => exec.glMaterialfv(face, pname, pname === PNAME.SHININESS ? [Math.fround(v[0])] : v.map(intToFloat)),
+    glLightModeliv: (pname, v) => exec.glLightModelfv(pname, pname === LIGHT_MODEL.AMBIENT ? v.map(intToFloat) : v.map(Math.fround)),
+    glFogiv: (p, v) => exec.glFogfv(p, p === FOG.COLOR ? v.map(intToFloat) : v.map(Math.fround)),
+    glTexEnviv: (target, p, v) => exec.glTexEnvfv(target, p, p === 0x2201 ? v.map(intToFloat) : v),
+    glTexParameteriv: (target, p, v) => exec.glTexParameterfv(target, p, p === 0x1004 ? v.map(intToFloat) : v),
+  });
+  // The other spellings of the index and the edge flag: each value made the float GL keeps.
+  for (const [t, conv] of [['d', Math.fround], ['i', Math.fround], ['s', Math.fround], ['ub', (c) => c & 255]]) {
+    exec[`glIndex${t}`] = (c) => exec.glIndexf(conv(c));
+    exec[`glIndex${t}v`] = (a) => exec.glIndexf(conv(a[0]));
+  }
+  exec.glIndexfv = (a) => exec.glIndexf(a[0]);
+  exec.glEdgeFlagv = (a) => exec.glEdgeFlag(a[0]);
+  // The integer forms of a pixel map: an index map's values as integers, a colour map's scaled to [0, 1].
+  exec.glPixelMapuiv = (map, size, values) => exec.glPixelMapfv(map, size, map <= 0x0c71 ? values : values.map((v) => Math.fround(v / 4294967295)));
+  exec.glPixelMapusv = (map, size, values) => exec.glPixelMapfv(map, size, map <= 0x0c71 ? values : values.map((v) => Math.fround(v / 65535)));
   exec.glMapGrid1d = (n, u1, u2) => exec.glMapGrid1f(n, Math.fround(u1), Math.fround(u2));
   exec.glMapGrid2d = (nu, u1, u2, nv, v1, v2) => exec.glMapGrid2f(nu, Math.fround(u1), Math.fround(u2), nv, Math.fround(v1), Math.fround(v2));
   exec.glEvalCoord1d = (u) => exec.glEvalCoord1f(Math.fround(u));
@@ -2497,6 +2556,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     return [target, Math.fround(u1), Math.fround(u2), us, uo, Math.fround(v1), Math.fround(v2), vs, vo, pts];
   };
   // Array arguments are read at CALL time, so a display list keeps the values (the spec's copy rule).
+  const read = (p, n, size, get) => Array.from({ length: n }, (_, k) => dv()[get](p + size * k, true));
   const ARRAYS = {
     glLightfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
     glMaterialfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
@@ -2562,6 +2622,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glTexImage3D: (a) => {
       return [...a.slice(0, 9), a[9] ? toRGBA(a[7], a[3], a[4] * a[5], a[9], a[8]) : null];
     },
+    glIndexfv: (a) => [f32(a[0], 1)], glIndexdv: (a) => [read(a[0], 1, 8, 'getFloat64')], glIndexiv: (a) => [read(a[0], 1, 4, 'getInt32')],
+    glIndexsv: (a) => [read(a[0], 1, 2, 'getInt16')], glIndexubv: (a) => [[M.u8[a[0]]]], glEdgeFlagv: (a) => [[M.u8[a[0]]]],
+    glPixelMapfv: (a) => [a[0], a[1], f32(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)))],
+    glPixelMapuiv: (a) => [a[0], a[1], read(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)), 4, 'getUint32')],
+    glPixelMapusv: (a) => [a[0], a[1], read(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)), 2, 'getUint16')],
+    glTexGendv: (a) => [a[0], a[1], read(a[2], a[1] === 0x2500 ? 1 : 4, 8, 'getFloat64')],
+    glTexGeniv: (a) => [a[0], a[1], read(a[2], a[1] === 0x2500 ? 1 : 4, 4, 'getInt32')],
+    glLightiv: (a) => [a[0], a[1], read(a[2], a[1] === 0x1204 ? 3 : a[1] <= 0x1203 ? 4 : 1, 4, 'getInt32')],
+    glMaterialiv: (a) => [a[0], a[1], read(a[2], a[1] === PNAME.SHININESS ? 1 : 4, 4, 'getInt32')],
+    glLightModeliv: (a) => [a[0], read(a[1], a[0] === LIGHT_MODEL.AMBIENT ? 4 : 1, 4, 'getInt32')],
+    glFogiv: (a) => [a[0], read(a[1], a[0] === FOG.COLOR ? 4 : 1, 4, 'getInt32')],
+    glTexEnviv: (a) => [a[0], a[1], read(a[2], a[1] === 0x2201 ? 4 : 1, 4, 'getInt32')],
+    glTexParameteriv: (a) => [a[0], a[1], read(a[2], a[1] === 0x1004 ? 4 : 1, 4, 'getInt32')],
   };
   for (const { name, family, n, t, v } of immediate) {
     if (!v) continue;
@@ -2572,7 +2645,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   const VERTEX_ONLY = new Set(['glBegin', 'glEnd', 'glVertex2f', 'glVertex3f', 'glVertex3fv', 'glNormal3f',
     'glColor3f', 'glColor4f', 'glColor3fv', 'glColor4fv', 'glColor3ubv', 'glColor4ubv', 'glTexCoord2f', 'glTexCoord2fv',
     'glArrayElement', 'glLockArraysEXT', 'glUnlockArraysEXT', 'glTexCoord2d', 'glTexCoord2dv', 'glColor3dv', 'glColor4dv',
-    'glVertex2dv', 'glVertex3dv', 'glNormal3fv', ...immediate.map((m) => m.name)]);
+    'glVertex2dv', 'glVertex3dv', 'glNormal3fv', ...immediate.map((m) => m.name),
+    ...['f', 'd', 'i', 's', 'ub'].flatMap((t) => [`glIndex${t}`, `glIndex${t}v`]), 'glEdgeFlag', 'glEdgeFlagv']);
   for (const name of Object.keys(exec)) {
     if (VERTEX_ONLY.has(name)) continue;
     const run = exec[name];
@@ -2652,6 +2726,57 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       L.data.set(fb.subarray((sy * W + sx) * 4, (sy * W + sx) * 4 + 4), (ty * L.w + tx) * 4);
     }
   }
+  /*
+   * The state glGetIntegerv answers, as a list of integers, or null for a name it does not know. glGetFloatv,
+   * glGetDoublev and glGetBooleanv answer from it too, for what they do not keep apart (GL 1.1, 6.1.2:
+   * one state, read through any of the four).
+   */
+  function intState(p) {
+    // The pixel store: the two alignments and the unpack row length and skips kept, the other modes 0.
+    const store = p === 0x0cf5 ? [s.unpackAlign] : p === 0x0d05 ? [s.packAlign] : p === 0x0cf2 ? [s.unpackRowLength]
+      : p === 0x0cf3 ? [s.unpackSkipRows] : p === 0x0cf4 ? [s.unpackSkipPixels] : (p >= 0x0cf0 && p <= 0x0cf4) || (p >= 0x0d00 && p <= 0x0d04) ? [0] : null;
+    return store ? store : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
+      : p === 0x84e0 ? [0x84c0 + s.activeUnit] : p === 0x84e1 ? [0x84c0 + s.clientUnit]
+      // MAX_TEXTURE_COORDS and MAX_TEXTURE_IMAGE_UNITS (the program units), PROGRAM_ERROR_POSITION, MAX_CUBE_MAP_TEXTURE_SIZE
+      : p === 0x8871 ? [PROGRAM_UNITS] : p === 0x8872 ? [PROGRAM_UNITS] : p === 0x864b ? [arb.errorPosition()] : p === 0x851c ? [16384]
+      : p === 0x0b07 ? [s.raster.x, s.raster.y, s.raster.z * 2147483647, 1].map(Math.round) : p === 0x0b08 ? [s.raster.valid ? 1 : 0]
+      // What Dear ImGui's OpenGL 2 backend saves before drawing and puts back after: TEXTURE_BINDING_2D (the
+      // active unit's), POLYGON_MODE (front, back), SCISSOR_BOX, SHADE_MODEL.
+      : p === 0x8069 ? [xunit() ? xunit().bound : s.bound] : p === 0x0b40 ? [...s.polyMode] : p === 0x0c10 ? [...s.scissor] : p === 0x0b54 ? [s.shade]
+      // ...and what its OpenGL 3 backend saves: the blend factors and equations, the program, the buffer
+      // and vertex array bindings (glarb.js), and the version it chooses its GLSL by.
+      : p === 0x0be1 || p === 0x80c9 ? [s.blend[0]] : p === 0x0be0 || p === 0x80c8 ? [s.blend[1]] : p === 0x80cb ? [s.blend[2]] : p === 0x80ca ? [s.blend[3]]
+      : p === 0x8009 ? [s.blendEq[0]] : p === 0x883d ? [s.blendEq[1]] : p === 0x8b8d ? [glsl.currentId()]
+      // RED/GREEN/BLUE/ALPHA_BITS and DEPTH_BITS: the window glXChooseVisual answers -- 8-bit TrueColor with no
+      // alpha (the WebGL canvas is opaque), and the 24-bit depth a WebGL context has
+      : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [0] : p === 0x0d56 ? [24]
+      // MATRIX_MODE, and LOGIC_OP_MODE
+      : p === 0x0ba0 ? [s.mode] : p === 0x0bf0 ? [s.logicOp] : p === 0x0c01 ? [s.drawBuffer] : p === 0x0c02 ? [s.readBuffer]
+      // AUX_BUFFERS: the window has none; and a capability, asked as an integer, is whether it is on
+      : p === 0x0c00 ? [0] : KNOWN_CAPS.has(p) || (p >= 0x4000 && p < 0x4008) || (p >= 0x3000 && p < 0x3006) ? [s.caps.has(p) ? 1 : 0]
+      : p === 0x8894 ? [s.arrayBuffer] : p === 0x8895 ? [s.elementBuffer] : p === 0x88ef || p === 0x88ed ? [0] : p === 0x85b5 ? [arb.vertexArray()]
+      // An RGBA window: no index bits, RGBA_MODE; the index state it keeps (CURRENT_INDEX, INDEX_CLEAR_VALUE
+      // rounded), INDEX_WRITEMASK, EDGE_FLAG, each pixel map's size and MAX_PIXEL_MAP_TABLE
+      : p === 0x0d51 || p === 0x0c30 ? [0] : p === 0x0c31 ? [1] : p === 0x0b01 ? [Math.round(s.index)] : p === 0x0c20 ? [Math.round(s.clearIndex)]
+      // FOG_MODE, LIGHT_MODEL_TWO_SIDE and LOCAL_VIEWER
+      : p === 0x0b65 ? [s.fog.mode] : p === 0x0b52 ? [s.twoSide ? 1 : 0] : p === 0x0b51 ? [s.localViewer ? 1 : 0]
+      : p === 0x0c21 ? [s.indexMask | 0] : p === 0x0b43 ? [s.edgeFlag ? 1 : 0] : p >= 0x0cb0 && p <= 0x0cb9 ? [s.pixelMaps[p - 0x0cb0].length] : p === 0x0d34 ? [MAX_PIXEL_MAP]
+      : null;
+  }
+  /*
+   * The state that is a float, as glGetFloatv answers it (and glGetDoublev, widened): the widths and sizes
+   * -- what Mesa 22's llvmpipe answers, asked in the oracle -- and the current ones, CURRENT_COLOR, SCISSOR_BOX,
+   * ZOOM_X/Y, the pixel transfer scales and biases, the colour index state, the two matrices.
+   */
+  function floatState(p) {
+    const T = s.pixelTransfer;
+    const v = { 0x0b22: [1, 255], 0x0b23: [0.1], 0x846e: [1, 255], 0x0b12: [1, 255], 0x0b13: [0.1], 0x846d: [1, 255], 0x0b21: [s.lineWidth], 0x0b11: [s.pointSize],
+      0x0b00: s.colour, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
+      0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
+      0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias], 0x0b01: [s.index], 0x0c20: [s.clearIndex],
+      0x0b53: s.sceneAmbient, 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
+    return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null);
+  }
   Object.assign(api, {
     /** The mode left answers what it wrote: the hits, the feedback values, -1 when the buffer overflowed. */
     glRenderMode: (mode) => {
@@ -2692,24 +2817,16 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glGetFloatv: (p, out) => {
       if (p === 0x0b07 || p === 0x0b04) { const r = s.raster; (p === 0x0b07 ? [r.x, r.y, r.z, 1] : r.colour).forEach((v, k) => dv().setFloat32(out + 4 * k, v, true)); return; }
       if (p === 0x0b08) { dv().setFloat32(out, s.raster.valid ? 1 : 0, true); return; }
-      // The widths and sizes: what Mesa 22's llvmpipe answers (asked in the oracle), and the current ones.
-      const T = s.pixelTransfer;
-      const range = { 0x0b22: [1, 255], 0x0b23: [0.1], 0x846e: [1, 255], 0x0b12: [1, 255], 0x0b13: [0.1], 0x846d: [1, 255], 0x0b21: [s.lineWidth], 0x0b11: [s.pointSize],
-        // CURRENT_COLOR, SCISSOR_BOX, ZOOM_X/Y, and the pixel transfer scales and biases
-        0x0b00: s.colour, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
-        0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
-        0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias] }[p];
-      if (range) { range.forEach((v, k) => dv().setFloat32(out + 4 * k, v, true)); return; }
-      const m = p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null;
-      if (!m) throw new Error(`gl: glGetFloatv 0x${p.toString(16)}`);
-      for (let k = 0; k < 16; k++) dv().setFloat32(out + 4 * k, m[k], true);
+      const v = floatState(p) ?? intState(p);
+      if (!v) throw new Error(`gl: glGetFloatv 0x${p.toString(16)}`);
+      v.forEach((x, k) => dv().setFloat32(out + 4 * k, x, true));
     },
-    // The same matrices as doubles: Mesa keeps them as floats and widens them.
+    // The same state as doubles: Mesa keeps it as floats and widens it.
     glGetDoublev: (p, out) => {
       if (p === 0x0b70) { s.depthRange.forEach((v, k) => dv().setFloat64(out + 8 * k, v, true)); return; }   // DEPTH_RANGE
-      const m = p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null;
-      if (!m) throw new Error(`gl: glGetDoublev 0x${p.toString(16)}`);
-      for (let k = 0; k < 16; k++) dv().setFloat64(out + 8 * k, Math.fround(m[k]), true);
+      const f = floatState(p), v = f ? f.map(Math.fround) : intState(p);
+      if (!v) throw new Error(`gl: glGetDoublev 0x${p.toString(16)}`);
+      v.forEach((x, k) => dv().setFloat64(out + 8 * k, x, true));
     },
     // A 1D image's texels are a row of its one level: written as glTexSubImage2D writes a 2D one's.
     glTexSubImage1D: (target, level, x, w, format, type, ptr) => {
@@ -2796,11 +2913,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       }
     },
     glDeleteTextures: (n, ids) => { for (let k = 0; k < n; k++) { const id = dv().getUint32(ids + 4 * k, true); if (id) { s.textures.delete(id); s.genTextures.delete(id); if (s.bound === id) s.bound = 0; if (s.bound3D === id) s.bound3D = 0; for (const u of s.units) if (u?.bound === id) u.bound = 0; } } },
-    glGetError: () => 0,
+    // The one error kept is the one a refused call reports and GL ignores (a pixel map's size); anything else is thrown.
+    glGetError: () => { const e = s.error ?? 0; s.error = 0; return e; },
     glGetBooleanv: (p, out) => {
-      const v = p === 0x0c32 ? 1 : p === 0x0b72 ? +s.depthMask : s.caps.has(p) ? 1 : null;   // DOUBLEBUFFER, DEPTH_WRITEMASK, a capability
+      const v = p === 0x0c32 ? [1] : p === 0x0b72 ? [+s.depthMask] : s.caps.has(p) ? [1] : intState(p) ?? floatState(p);   // DOUBLEBUFFER, DEPTH_WRITEMASK, a capability
       if (v === null) throw new Error(`gl: glGetBooleanv 0x${p.toString(16)}`);
-      M.u8[out] = v;
+      v.forEach((x, k) => { M.u8[out + k] = x ? 1 : 0; });
     },
     glGetTexLevelParameteriv: (target, level, p, out) => {
       const L = target === 0x8064 ? s.proxy2D[level] : targetTexture(target)?.levels[level];
@@ -2821,37 +2939,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
      * answers what Mesa 22's llvmpipe answers, 16384, so the program and its reference size images
      * alike. Any other name is refused, naming itself.
      */
-    // The texture environment mode of the active unit (Dear ImGui's OpenGL 2 backend saves it and puts it back).
-    glGetTexEnviv: (target, p, out) => {
-      if (target !== 0x2300 || p !== TEX.ENV_MODE) throw new Error(`gl: glGetTexEnviv 0x${target.toString(16)} 0x${p.toString(16)}`);
-      const u = xunit();
-      dv().setInt32(out, (u ? u.envMode : s.envMode) ?? TEX.MODULATE, true);
-    },
     glGetIntegerv: (p, out) => {
-      // The pixel store: the two alignments and the unpack row length and skips kept, the other modes 0.
-      const store = p === 0x0cf5 ? [s.unpackAlign] : p === 0x0d05 ? [s.packAlign] : p === 0x0cf2 ? [s.unpackRowLength]
-        : p === 0x0cf3 ? [s.unpackSkipRows] : p === 0x0cf4 ? [s.unpackSkipPixels] : (p >= 0x0cf0 && p <= 0x0cf4) || (p >= 0x0d00 && p <= 0x0d04) ? [0] : null;
-      const vals = store ? store : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
-        : p === 0x84e0 ? [0x84c0 + s.activeUnit] : p === 0x84e1 ? [0x84c0 + s.clientUnit]
-        // MAX_TEXTURE_COORDS and MAX_TEXTURE_IMAGE_UNITS (the program units), PROGRAM_ERROR_POSITION, MAX_CUBE_MAP_TEXTURE_SIZE
-        : p === 0x8871 ? [PROGRAM_UNITS] : p === 0x8872 ? [PROGRAM_UNITS] : p === 0x864b ? [arb.errorPosition()] : p === 0x851c ? [16384]
-        : p === 0x0b07 ? [s.raster.x, s.raster.y, s.raster.z * 2147483647, 1].map(Math.round) : p === 0x0b08 ? [s.raster.valid ? 1 : 0]
-        // What Dear ImGui's OpenGL 2 backend saves before drawing and puts back after: TEXTURE_BINDING_2D (the
-        // active unit's), POLYGON_MODE (front, back), SCISSOR_BOX, SHADE_MODEL.
-        : p === 0x8069 ? [xunit() ? xunit().bound : s.bound] : p === 0x0b40 ? [...s.polyMode] : p === 0x0c10 ? [...s.scissor] : p === 0x0b54 ? [s.shade]
-        // ...and what its OpenGL 3 backend saves: the blend factors and equations, the program, the buffer
-        // and vertex array bindings (glarb.js), and the version it chooses its GLSL by.
-        : p === 0x0be1 || p === 0x80c9 ? [s.blend[0]] : p === 0x0be0 || p === 0x80c8 ? [s.blend[1]] : p === 0x80cb ? [s.blend[2]] : p === 0x80ca ? [s.blend[3]]
-        : p === 0x8009 ? [s.blendEq[0]] : p === 0x883d ? [s.blendEq[1]] : p === 0x8b8d ? [glsl.currentId()]
-        // RED/GREEN/BLUE/ALPHA_BITS and DEPTH_BITS: the window glXChooseVisual answers -- 8-bit TrueColor with no
-        // alpha (the WebGL canvas is opaque), and the 24-bit depth a WebGL context has
-        : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [0] : p === 0x0d56 ? [24]
-        // MATRIX_MODE, and LOGIC_OP_MODE
-        : p === 0x0ba0 ? [s.mode] : p === 0x0bf0 ? [s.logicOp] : p === 0x0c01 ? [s.drawBuffer] : p === 0x0c02 ? [s.readBuffer]
-        // AUX_BUFFERS: the window has none; and a capability, asked as an integer, is whether it is on
-        : p === 0x0c00 ? [0] : KNOWN_CAPS.has(p) || (p >= 0x4000 && p < 0x4008) || (p >= 0x3000 && p < 0x3006) ? [s.caps.has(p) ? 1 : 0]
-        : p === 0x8894 ? [s.arrayBuffer] : p === 0x8895 ? [s.elementBuffer] : p === 0x88ef || p === 0x88ed ? [0] : p === 0x85b5 ? [arb.vertexArray()]
-        : null;
+      // A float state as integers (6.1.2): a colour by FLOAT_TO_INT, any other rounded.
+      const vals = intState(p) ?? floatState(p)?.map(COLOUR_STATE.has(p) ? floatToInt : Math.round);
       /*
        * GL_MAJOR_VERSION, GL_MINOR_VERSION and GL_NUM_EXTENSIONS are OpenGL 3.0's: answered when the
        * version this layer reports is 3.0 or later; before, a GL 2 driver's GL_INVALID_ENUM, the value
@@ -2908,14 +2998,6 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glIsTexture: (id) => (id && s.textures.has(id) ? 1 : 0),
     // A client array is a client state, not a capability: GL_TEXTURE_COORD_ARRAY answers for the client unit.
     glIsEnabled: (cap) => (ARRAY[cap] ? ((ARRAY[cap] === 'tex' ? clientTex() : s.arrays[ARRAY[cap]]).on ? 1 : 0) : (s.activeUnit && UNIT_CAPS.has(cap) ? s.units[s.activeUnit].caps : s.caps).has(cap) ? 1 : 0),
-    // The front or back material's property, as glMaterialfv left it (GL_COLOR_MATERIAL included).
-    glGetMaterialfv: (face, pname, out) => {
-      const m = face === BACK ? s.backMaterial : s.material;
-      const v = pname === PNAME.AMBIENT ? m.ambient : pname === PNAME.DIFFUSE ? m.diffuse : pname === PNAME.SPECULAR ? m.specular
-        : pname === PNAME.EMISSION ? m.emission : pname === PNAME.SHININESS ? [m.shininess] : null;
-      if (!v) throw new Error(`gl: glGetMaterialfv pname 0x${pname.toString(16)}`);
-      v.forEach((x, k) => dv().setFloat32(out + 4 * k, x, true));
-    },
     glGenBuffersARB: (n, out) => {
       for (let k = 0; k < n; k++) {
         while (s.buffers.has(s.nextBuffer)) s.nextBuffer++;
@@ -2988,6 +3070,127 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * before it touches GL (glIsValidContext).
    */
   api.glXGetCurrentContext = () => (s.win ? 1 : 0);
+  /*
+   * GL 1.1's remaining queries (6.1.3-6.1.12), each over the state as this file keeps it. A float state read
+   * as integers converts as 6.1.2 and Mesa's macros say: a colour component by FLOAT_TO_INT (2^31 - 1 times
+   * it, truncated), anything else truncated -- glGetMaterialiv's shininess and the maps' values rounded.
+   * Every *fv/*iv/*dv form is one answer written three ways.
+   */
+  const writeAs = (kind, out, vals) => vals.forEach((v, k) => (kind === 'f' ? dv().setFloat32(out + 4 * k, v, true)
+    : kind === 'd' ? dv().setFloat64(out + 8 * k, Math.fround(v), true) : dv().setInt32(out + 4 * k, v | 0, true)));
+  const colourOrNot = (kind, out, vals, colour, round = Math.trunc) => writeAs(kind, out, kind !== 'i' ? vals : vals.map(colour ? floatToInt : round));
+  const lightState = (li, p) => {
+    const L = s.lights[li - CAP.LIGHT0];
+    if (!L) throw new Error(`gl: light 0x${li.toString(16)}`);
+    return { 0x1200: L.ambient, 0x1201: L.diffuse, 0x1202: L.specular, 0x1203: L.position, 0x1204: L.spotDirection, 0x1205: [L.spotExponent],
+      0x1206: [L.spotCutoff], 0x1207: [L.attenuation?.[0] ?? 1], 0x1208: [L.attenuation?.[1] ?? 0], 0x1209: [L.attenuation?.[2] ?? 0] }[p];
+  };
+  const materialState = (face, p) => {
+    const m = face === BACK ? s.backMaterial : s.material;
+    // COLOR_INDEXES (0x1603): an RGBA window never sets them; their initial (0, 1, 1)
+    return { 0x1200: m.ambient, 0x1201: m.diffuse, 0x1202: m.specular, 0x1600: m.emission, 0x1601: [m.shininess], 0x1603: [0, 1, 1] }[p];
+  };
+  const texGenState = (coord, p) => {
+    const g = (xunit()?.texGen ?? s.texGen)[coord - 0x2000];
+    if (!g) throw new Error(`gl: glGetTexGen coordinate 0x${coord.toString(16)}`);
+    return { 0x2500: [g.mode], 0x2501: g.object, 0x2502: g.eye }[p];
+  };
+  const texParamState = (target, p) => {
+    const t = targetTexture(target);
+    if (!t) throw new Error(`gl: glGetTexParameter target 0x${target.toString(16)}`);
+    // PRIORITY and RESIDENT: every texture is as resident as another; the LODs and levels at their GL 1.2 defaults
+    return { [TEX.MIN]: [t.min], [TEX.MAG]: [t.mag], [TEX.WRAP_S]: [t.wrapS], [TEX.WRAP_T]: [t.wrapT], [WRAP_R]: [t.wrapR], 0x1004: t.border ?? [0, 0, 0, 0],
+      0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [0], 0x813d: [1000] }[p];
+  };
+  const texEnvState = (target, p) => {
+    if (target === 0x8861 && p === 0x8862) return [s.coordReplace ? 1 : 0];
+    if (target !== 0x2300) throw new Error(`gl: glGetTexEnv target 0x${target.toString(16)}`);
+    const u = xunit(), c = u ? u.combine : s.combine;
+    if (p === TEX.ENV_MODE) return [(u ? u.envMode : s.envMode) ?? TEX.MODULATE];
+    return { 0x2201: c.colour, 0x8571: [c.rgb], 0x8572: [c.alpha], 0x8573: [c.scaleRGB], 0x0d1c: [c.scaleA],
+      0x8580: [c.srcRGB[0]], 0x8581: [c.srcRGB[1]], 0x8582: [c.srcRGB[2]], 0x8588: [c.srcA[0]], 0x8589: [c.srcA[1]], 0x858a: [c.srcA[2]],
+      0x8590: [c.opRGB[0]], 0x8591: [c.opRGB[1]], 0x8592: [c.opRGB[2]], 0x8598: [c.opA[0]], 0x8599: [c.opA[1]], 0x859a: [c.opA[2]] }[p];
+  };
+  // A map's ORDER, DOMAIN or COEFF (5.1, 6.1.8); an undefined map answers its initial one.
+  const mapState = (target, q) => {
+    const two = target >= 0x0db0, k = target - (two ? 0x0db0 : 0x0d90);
+    if (k < 0 || k > 8) throw new Error(`gl: glGetMap target 0x${target.toString(16)}`);
+    const m = s.maps.get(target) ?? { u1: 0, u2: 1, uorder: 1, v1: 0, v2: 1, vorder: 1, points: [MAP_DEFAULT[k]] };
+    return { 0x0a00: m.points.flat(), 0x0a01: two ? [m.uorder, m.vorder] : [m.uorder], 0x0a02: two ? [m.u1, m.u2, m.v1, m.v2] : [m.u1, m.u2] }[q];
+  };
+  const refuse = (fn, ...a) => { throw new Error(`gl: ${fn} ${a.map((x) => `0x${(x >>> 0).toString(16)}`).join(' ')}`); };
+  const get = (fn, state, write) => (...a) => {
+    const out = a.pop(), v = state(...a);
+    if (!v) refuse(fn, ...a);
+    write(out, v, ...a);
+  };
+  for (const kind of ['f', 'i', 'd']) {
+    if (kind !== 'd') {
+      api[`glGetLight${kind}v`] = get(`glGetLight${kind}v`, lightState, (out, v, _l, p) => colourOrNot(kind, out, v, LIGHT_COLOUR.has(p)));
+      api[`glGetMaterial${kind}v`] = get(`glGetMaterial${kind}v`, materialState, (out, v, _f, p) => colourOrNot(kind, out, v, p !== 0x1601 && p !== 0x1603, Math.round));
+      api[`glGetTexParameter${kind}v`] = get(`glGetTexParameter${kind}v`, texParamState, (out, v, _t, p) => colourOrNot(kind, out, p === 0x8066 && kind === 'i' ? [1] : v, p === 0x1004 || p === 0x8066));
+      api[`glGetTexEnv${kind}v`] = get(`glGetTexEnv${kind}v`, texEnvState, (out, v, _t, p) => colourOrNot(kind, out, v, p === 0x2201));
+    }
+    api[`glGetTexGen${kind}v`] = get(`glGetTexGen${kind}v`, texGenState, (out, v) => colourOrNot(kind, out, v, false));
+    api[`glGetMap${kind}v`] = get(`glGetMap${kind}v`, mapState, (out, v, _t, q) => colourOrNot(kind, out, v, false, q === 0x0a01 ? Math.trunc : Math.round));
+  }
+  Object.assign(api, {
+    // The plane in eye coordinates, as glClipPlane keeps it (6.1.3); one never set is (0, 0, 0, 0).
+    glGetClipPlane: (plane, out) => {
+      const i = plane - CAP.CLIP_PLANE0;
+      if (i < 0 || i > 5) refuse('glGetClipPlane', plane);
+      (s.clipPlanes[i] ?? [0, 0, 0, 0]).forEach((v, k) => dv().setFloat64(out + 8 * k, Math.fround(v), true));
+    },
+    // The 32 rows of the stipple, packed as glReadPixels packs a bitmap: a row of 4 bytes, padded to GL_PACK_ALIGNMENT.
+    glGetPolygonStipple: (out) => {
+      const row = Math.ceil(4 / s.packAlign) * s.packAlign;
+      s.polyStipple.forEach((r, j) => { for (let b = 0; b < 4; b++) M.u8[out + j * row + b] = (r >>> (24 - 8 * b)) & 255; });
+    },
+    glGetPixelMapfv: (map, out) => {
+      const v = s.pixelMaps[map - 0x0c70];
+      if (!v) refuse('glGetPixelMapfv', map);
+      v.forEach((x, k) => dv().setFloat32(out + 4 * k, x, true));
+    },
+    // An index map's values as integers; a colour map's scaled from [0, 1] as Mesa answers: to 32 bits truncated, to 16 rounded.
+    glGetPixelMapuiv: (map, out) => {
+      const v = s.pixelMaps[map - 0x0c70];
+      if (!v) refuse('glGetPixelMapuiv', map);
+      v.forEach((x, k) => dv().setUint32(out + 4 * k, map <= 0x0c71 ? x >>> 0 : Math.trunc(x * 4294967295) >>> 0, true));
+    },
+    glGetPixelMapusv: (map, out) => {
+      const v = s.pixelMaps[map - 0x0c70];
+      if (!v) refuse('glGetPixelMapusv', map);
+      v.forEach((x, k) => dv().setUint16(out + 2 * k, map <= 0x0c71 ? x & 0xffff : Math.round(x * 65535), true));
+    },
+    /*
+     * A level's image (6.1.4): the texture's components put into R, G, B and A by its base format as table
+     * 6.1 says (luminance and intensity into R; what the format lacks 0, alpha 1), then packed as
+     * glReadPixels packs them -- LUMINANCE the clamped sum of R, G and B -- rows padded to GL_PACK_ALIGNMENT.
+     */
+    glGetTexImage: (target, level, format, type, out) => {
+      const t = isCubeFace(target) ? cubeTexture()?.faces[target - CUBE_FACE0] : targetTexture(target), L = t?.levels[level];
+      if (!L) return;
+      const tex = isCubeFace(target) ? cubeTexture() : t;
+      if (tex.gpuOwned) throw new Error('gl: glGetTexImage of a texture whose texels are on the GPU (copied there by glCopyTexImage2D)');
+      const order = { [FMT.RGBA]: [0, 1, 2, 3], [FMT.RGB]: [0, 1, 2], 0x80e1: [2, 1, 0, 3], 0x80e0: [2, 1, 0], 0x1903: [0], 0x1904: [1], 0x1905: [2],
+        [FMT.ALPHA]: [3], [FMT.LUMINANCE]: ['L'], [FMT.LUMINANCE_ALPHA]: ['L', 3] }[format];
+      if (!order) refuse('glGetTexImage format', format);
+      if (type !== 0x1401 && type !== 0x1406) refuse('glGetTexImage type', type);
+      const base = tex.base, size = type === 0x1406 ? 4 : 1, w = L.w, h = (L.h ?? 1) * (L.d ?? 1);
+      const has = { L: [1, 0, 0, 0], LA: [1, 0, 0, 1], I: [1, 0, 0, 0], A: [0, 0, 0, 1], RGB: [1, 1, 1, 0], RGBA: [1, 1, 1, 1] }[base];
+      const row = Math.ceil(w * order.length * size / s.packAlign) * s.packAlign;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const o = (j * w + i) * 4, c = [0, 1, 2, 3].map((k) => (has[k] ? L.data[o + k] : k === 3 ? 255 : 0));
+        order.forEach((k, n) => {
+          const v = k === 'L' ? Math.min(255, c[0] + c[1] + c[2]) : c[k], at = out + j * row + (i * order.length + n) * size;
+          if (size === 4) dv().setFloat32(at, v / 255, true); else M.u8[at] = v;
+        });
+      }
+    },
+    // Every texture is resident (3.8.7): GL_TRUE, and the residences left as they were.
+    glAreTexturesResident: () => 1,
+    glPixelStoref: (p, v) => api.glPixelStorei(p, Math.round(v)),
+  });
   Object.assign(M.rt, api);
 
   const gl = {
@@ -4035,5 +4238,19 @@ export function glBuiltins(T) {
     glInitNames: f(V), glLoadName: f(V, U), glPushName: f(V, U), glPopName: f(V), glPassThrough: f(V, F),
     glGenLists: f(U, I), glNewList: f(V, U, U), glEndList: f(V), glCallList: f(V, U), glDeleteLists: f(V, U, I), glIsList: f(T.UCHAR, U),
     glGetString: f(P, U), glFinish: f(V), glFlush: f(V), glXGetCurrentContext: f(P),
+    // GL 1.1's colour index and edge flag, pixel maps, integer and double setters, and its queries
+    glIndexd: f(V, D), glIndexf: f(V, F), glIndexi: f(V, I), glIndexs: f(V, T.SHORT), glIndexub: f(V, T.UCHAR),
+    glIndexdv: f(V, P), glIndexfv: f(V, P), glIndexiv: f(V, P), glIndexsv: f(V, P), glIndexubv: f(V, P),
+    glClearIndex: f(V, F), glIndexMask: f(V, U), glEdgeFlag: f(V, T.UCHAR), glEdgeFlagv: f(V, P),
+    glPixelMapfv: f(V, U, I, P), glPixelMapuiv: f(V, U, I, P), glPixelMapusv: f(V, U, I, P),
+    glGetPixelMapfv: f(V, U, P), glGetPixelMapuiv: f(V, U, P), glGetPixelMapusv: f(V, U, P),
+    glTexGend: f(V, U, U, D), glTexGendv: f(V, U, U, P), glTexGeniv: f(V, U, U, P), glLighti: f(V, U, U, I), glLightiv: f(V, U, U, P),
+    glMateriali: f(V, U, U, I), glMaterialiv: f(V, U, U, P), glLightModeliv: f(V, U, P), glFogiv: f(V, U, P),
+    glTexEnviv: f(V, U, U, P), glTexParameteriv: f(V, U, U, P), glPixelStoref: f(V, U, F),
+    glGetLightfv: f(V, U, U, P), glGetLightiv: f(V, U, U, P), glGetMaterialiv: f(V, U, U, P),
+    glGetTexParameterfv: f(V, U, U, P), glGetTexParameteriv: f(V, U, U, P), glGetTexEnvfv: f(V, U, U, P),
+    glGetTexGenfv: f(V, U, U, P), glGetTexGeniv: f(V, U, U, P), glGetTexGendv: f(V, U, U, P),
+    glGetMapfv: f(V, U, U, P), glGetMapiv: f(V, U, U, P), glGetMapdv: f(V, U, U, P),
+    glGetClipPlane: f(V, U, P), glGetPolygonStipple: f(V, P), glGetTexImage: f(V, U, I, U, U, P), glAreTexturesResident: f(T.UCHAR, I, P, P),
   };
 }
