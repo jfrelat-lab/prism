@@ -219,8 +219,9 @@ export class Module {
 
   read(addr, n) { return this.u8.subarray(addr, addr + n); }
   cstr(addr) {
-    let end = addr;
-    while (end < this.size && this.u8[end] !== 0) end++;
+    const u8 = this.u8;
+    let end = u8.indexOf(0, addr);
+    if (end < 0 || end > this.size) end = Math.max(addr, this.size);
     /*
      * ONE BYTE, ONE CHARACTER. A C string is a sequence of bytes and nothing more -- it has no
      * encoding of its own -- so decoding it as UTF-8 here was a guess, and the guess was wrong in
@@ -231,9 +232,11 @@ export class Module {
      * byte, including the ones no UTF-8 decoder would accept. What the CONSOLE does with those
      * bytes is a separate question, answered where the console is -- see M.write.
      */
+    // `apply`, not a spread: spreading a typed array goes through its iterator, six times slower
+    // on the short strings puts and printf hand over by the hundred thousand.
     let out = '';
     for (let i = addr; i < end; i += 4096) {
-      out += String.fromCharCode(...this.u8.subarray(i, Math.min(i + 4096, end)));
+      out += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 4096, end)));
     }
     return out;
   }

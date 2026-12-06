@@ -29,9 +29,9 @@
    "nativeMs": 993
   },
   "fasta": {
-   "ratio": 7.47,
-   "prismMs": 2468,
-   "nativeMs": 331
+   "ratio": 3.64,
+   "prismMs": 1446,
+   "nativeMs": 398
   },
   "z80": {
    "ratio": 2.41,

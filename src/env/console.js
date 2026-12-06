@@ -83,7 +83,28 @@ export function installConsole(M, { readChar = () => -1, echo = true } = {}) {
    */
   M.write = (s) => {
     M.stdout.push(s);
-    for (let i = 0; i < s.length; i++) putc(s.charCodeAt(i));
+    /*
+     * putc's own default case, with the cursor kept in locals: a program that writes megabytes
+     * (the Benchmarks Game's fasta) spent a quarter of its run reading and writing the BDA per
+     * character. The control characters putc treats specially still go through putc.
+     */
+    let col = getCol(), row = getRow();
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code === 10) {
+        if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; }
+        col = 0;
+      } else if (code === 13 || code === 8 || code === 9 || code === 7) {
+        setPos(col, row); putc(code); col = getCol(); row = getRow();
+      } else {
+        if (col >= TEXT_COLS) { col = 0; if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; } }
+        const at = VRAM_TEXT + (row * TEXT_COLS + col) * 2;
+        u8[at] = code & 0xff;
+        u8[at + 1] = DEFAULT_ATTR;
+        col++;
+      }
+    }
+    setPos(col, row);
   };
 
   M.console = { clear, putc, cursor: () => ({ col: getCol(), row: getRow() }) };

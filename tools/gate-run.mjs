@@ -2582,6 +2582,29 @@ int main(void)
 }
 `);
 
+// fputs writes a C string's BYTES, one per character, as fprintf and fputc do: it encoded the string
+// as UTF-8, so each byte above 0x7F became two. Read back from a file (this gate's oracle output is
+// decoded text, which cannot carry such bytes).
+C('fputs-bytes', `#include <stdio.h>
+int main(void)
+{
+    const char *name = "fputs-bytes.tmp";
+    FILE *f = fopen(name, "wb");
+    int c, n = 0;
+    if (!f) return 1;
+    fputs("\\xe4\\xff-a", f);
+    fprintf(f, "%s|%c", "\\x80\\x9f", 0xe9);
+    fputc(0xc3, f);
+    fclose(f);
+    f = fopen(name, "rb");
+    while ((c = fgetc(f)) != EOF) { printf("%02x ", c); n++; }
+    fclose(f);
+    remove(name);
+    printf("\\n%d bytes\\n", n);
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);

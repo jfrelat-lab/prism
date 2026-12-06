@@ -582,14 +582,11 @@ export function installStdio(M, {
      */
     printf: (fmtPtr, args) => putBytes(STDOUT, format(M, fmtPtr, args ?? [])),
     vprintf: (fmtPtr, ap) => putBytes(STDOUT, format(M, fmtPtr, vaReader(M, ap))),
-    puts: (sPtr) => { putBytes(STDOUT, M.mod.cstr(sPtr)); writeByte(STDOUT, 10); return 1; },
+    puts: (sPtr) => { putBytes(STDOUT, M.mod.cstr(sPtr) + '\n'); return 1; },
     putchar: (c) => { writeByte(STDOUT, c & 0xff); return c & 0xff; },
 
-    fputs: (sPtr, fp) => {
-      const bytes = enc.encode(M.mod.cstr(sPtr));
-      for (const b of bytes) writeByte(fp, b);
-      return bytes.length;
-    },
+    // One byte, one character, as cstr reads it: encoding it as UTF-8 doubled every byte above 0x7F.
+    fputs: (sPtr, fp) => putBytes(fp, M.mod.cstr(sPtr)),
 
     feof: (fp) => { if ((fp | 0) === STDIN) return stdinEof ? 1 : 0; const h = fileOf(fp); return h && h.eof ? 1 : 0; },
     ferror: (fp) => { const h = fileOf(fp); return h && h.err ? 1 : 0; },
@@ -688,9 +685,25 @@ export function installStdio(M, {
 
   /** A formatted string to a stream, as bytes -- a C string is bytes, so the count is of those. */
   function putBytes(fp, str) {
+    /*
+     * A whole string to the console in ONE M.write: byte at a time, every byte became a one-character
+     * string pushed onto M.stdout, and a program that writes 25 MB (the Benchmarks Game's fasta) spent
+     * most of its run there. Only when writeByte would send every byte to M.write anyway; a character
+     * above 0xFF is masked exactly as bytesOf masks it.
+     */
+    if (toConsole(fp)) {
+      M.write(str.replace(/[^\x00-\xff]/g, (c) => String.fromCharCode(c.charCodeAt(0) & 0xff)));
+      return str.length;
+    }
     const bytes = bytesOf(str);
     for (const b of bytes) writeByte(fp, b);
     return bytes.length;
+  }
+
+  /** writeByte's first case, decided once for a run of bytes: this stream's bytes all go to M.write. */
+  function toConsole(fp) {
+    const f = fp | 0;
+    return !M.streamSinks?.get(f) && !redirected.has(f) && (f === STDOUT || f === STDERR || !fileOf(fp));
   }
 
   function writeByte(fp, b) {
