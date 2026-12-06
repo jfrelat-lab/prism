@@ -40,6 +40,7 @@ import { FNMATCH_C } from './fnmatch.js';
 import { SDL12_IMAGE_C } from './sdl12-image.js';
 import { installX11 } from './x11.js';
 import { installPopen } from './popen.js';
+import { installKernel } from './kernel.js';
 import { installDsp } from './dsp.js';
 import { installDl } from './dl.js';
 import { installThreads, pthreadBuiltins } from '../runtime/threads.js';
@@ -74,6 +75,12 @@ const machineOf = (M) => (M.machine ?? installPorts(M));
 export const ENV = {
   ports: { install: (M, _c, o) => machineOf(M, o) },
   stdio: { install: (M, _c, o) => installStdio(M, o) },
+  /*
+   * The C library of a process (src/env/kernel.js): files, descriptors, directories and clocks asked of
+   * a kernel -- MIRAGE-LINUX's, or src/host/nodefs-kernel.js over the host's files -- in place of stdio's
+   * store. Its option `kernel` is the interface object (docs/ARCHITECTURE.md), passed through `extra`.
+   */
+  kernel: { install: (M, _c, o) => installKernel(M, o) },
   console: { install: (M, _c, o) => installConsole(M, o) },
 
   /*

@@ -1,0 +1,79 @@
+// hle.mjs — PRISM executables (src/hle.js): build one from C sources or a target, run one as a process.
+//
+//   node tools/hle.mjs build <file.c>... -o <out> [--memory=MB]     C sources, env ['kernel']
+//   node tools/hle.mjs build targets/<name>.json -o <out>          a target, its stdio/popen replaced by kernel
+//   node --stack-size=7000 tools/hle.mjs run <exe> [args...]       the executable against this machine's
+//                                                                   files (src/host/nodefs-kernel.js), with
+//                                                                   this terminal's stdin/stdout/stderr
+//
+// `run` exits with the program's status. The file is what MIRAGE-LINUX execs: "\0hle prism\n" first.
+import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { resolve, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { compileProgram, builtinHeaderResolver, snapshotProgram } from '../src/compile.js';
+import { envHeaders, envBuiltins, envNames } from '../src/env/registry.js';
+import { prismHash } from '../src/build-cache.js';
+import { writeHle, runBundle } from '../src/hle.js';
+import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SELF = fileURLToPath(import.meta.url);
+
+/** The git commit of this PRISM, when it is a checkout: informational, beside the src/ hash that decides. */
+export function prismCommit() {
+  const r = spawnSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** A process's environment list: stdio's store and popen's in-page pipes give way to the kernel's. */
+export const hleEnv = (env = ['stdio']) => ['kernel', ...envNames(env).filter((n) => n !== 'stdio' && n !== 'popen' && n !== 'kernel')];
+
+/** An executable from C sources ({ file, source }). */
+export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {} } = {}) {
+  const program = compileProgram(units, { resolve: builtinHeaderResolver(envHeaders(env)), memory, extraBuiltins: envBuiltins(env), defines });
+  if (program.undefined.length) throw new Error(`${name}: unresolved ${program.undefined.map((u) => u.name).join(' ')}`);
+  return writeHle(snapshotProgram(program), { name, env, prism: prismHash(), commit: prismCommit() });
+}
+
+/** An executable from a target description. */
+export async function buildHleTarget(target) {
+  const { buildTarget } = await import('../src/target.js');
+  const env = hleEnv(target.env);
+  let snap = null;
+  // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
+  const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
+  buildTarget({ ...target, env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); } });
+  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit() });
+}
+
+if (process.argv[1] === SELF) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd === 'build') {
+    const o = rest.indexOf('-o');
+    const out = o >= 0 ? rest[o + 1] : null;
+    const inputs = rest.filter((a, i) => !a.startsWith('-') && (o < 0 || (i !== o + 1)));
+    const mem = rest.find((a) => a.startsWith('--memory='));
+    if (!out || !inputs.length) { console.error('usage: node tools/hle.mjs build <file.c>...|targets/<name>.json -o <out>'); process.exit(2); }
+    let bytes;
+    if (inputs.length === 1 && inputs[0].endsWith('.json')) {
+      const { loadTarget } = await import('../src/target.js');
+      bytes = await buildHleTarget(loadTarget(resolve(inputs[0])));
+    } else {
+      bytes = buildHle(inputs.map((f) => ({ file: basename(f), source: readFileSync(f, 'utf8') })),
+        { name: basename(out), memory: mem ? Number(mem.slice(9)) << 20 : 16 << 20 });
+    }
+    writeFileSync(out, bytes);
+    chmodSync(out, 0o755);
+    console.log(`${out}: ${bytes.length} bytes, PRISM ${prismHash().slice(0, 12)}`);
+  } else if (cmd === 'run') {
+    const [exe, ...args] = rest;
+    if (!exe) { console.error('usage: node tools/hle.mjs run <exe> [args...]'); process.exit(2); }
+    const tty = { 0: !!process.stdin.isTTY, 1: !!process.stdout.isTTY, 2: !!process.stderr.isTTY };
+    const kernel = nodeFsKernel({ argv: [exe, ...args], envp: Object.entries(process.env).map(([k, v]) => `${k}=${v}`), stdin: 'inherit', stdout: 'inherit', stderr: 'inherit', tty });
+    process.exitCode = runBundle(new Uint8Array(readFileSync(exe)), { kernel, expectPrism: prismHash() });
+  } else {
+    console.error('usage: node tools/hle.mjs build|run ...');
+    process.exit(2);
+  }
+}

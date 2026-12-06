@@ -891,12 +891,20 @@ export class CompileError extends Error {}
  */
 export function bindLateBuiltins(program) {
   let n = 0;
+  /*
+   * An environment that REPLACES a library function another installed first (src/env/kernel.js over
+   * stdio's file layer) names it in M.rtOverrides: a slot bound at load to the first one is bound again,
+   * or a pointer to fprintf would still reach stdio's store. The program's own functions are never touched.
+   */
+  const overrides = program.M.rtOverrides ?? null;
+  const emitted = overrides ? new Set(program.link?.emitted ?? program.threadLink?.emitted ?? []) : null;
   for (const [name, f] of program.mod.funcs) {
     // Inside a module an external name carries the module's prefix (`ref_gl$glGetString`); the
     // library function is the unprefixed one.
     const base = name.slice(name.lastIndexOf('$') + 1);
     const impl = program.M.rt[base];
-    if (f.fn || typeof impl !== 'function') continue;
+    const rebind = overrides?.has(base) && !emitted.has(name);
+    if ((f.fn && !rebind) || typeof impl !== 'function') continue;
     const b = BUILTINS.get(base);
     if (b?.variadic) {
       const fixed = b.params?.length ?? 0;

@@ -756,3 +756,131 @@ Three details are worth keeping, because each cost a diagnosis:
   ordinary XImage path; but `XShmDetach` reports
   *success*, because there is nothing attached and failing sent Doom into
   `I_Error -> I_ShutdownGraphics -> I_Error` until the stack ran out.
+
+## Being a process: the kernel interface (frozen)
+
+A PRISM program can run as one process among others: a process of MIRAGE-LINUX (the Linux kernel in
+JavaScript in the sibling MIRAGE project, which already runs WASI modules and an HLE `node` this way),
+or of `src/host/nodefs-kernel.js`, a kernel made of `node:fs` that runs it against the host's real
+files. Two pieces make that: the **`kernel` environment** (`src/env/kernel.js`), a C library whose
+system-level calls go to a kernel instead of to stdio's in-memory store; and the **PRISM executable**
+(`src/hle.js`), one file a kernel can exec. The interface between PRISM and a kernel is written down
+here and is **frozen**: MIRAGE implements it from this text, and a change to it is a change to both
+repositories, versioned (`format` below), never an edit on one side.
+
+### The kernel object
+
+The environment is installed with `buildEnv(M, ['kernel', ...], { kernel: { kernel: K } })`; `K` is:
+
+| member | type | meaning |
+|---|---|---|
+| `base` | number | the address, in the kernel's view, of the call window's first byte |
+| `size` | number | the window's size in bytes, at least 65,536 (MIRAGE: 1 MiB, its `NODE_BUF_SIZE`) |
+| `buf` | Uint8Array of `size` bytes | this side's view of the window (a SharedArrayBuffer view in MIRAGE) |
+| `sys(top, n, a, b, c, d, e, f)` | → int32 | i386 system call `n`, arguments as `ebx, ecx, edx, esi, edi, ebp` |
+| `exit(status)` | → (may not return) | the process ends with `status & 0xff`; called once, last |
+| `argv`, `envp` | arrays of strings | the process's arguments and environment (`NAME=value`) |
+
+This is MIRAGE's HLE bridge (`src/node/worker.js` `bridge`) member for member, so MIRAGE's prism worker
+passes its bridge as `K` unchanged.
+
+**A call.** Before `sys`, PRISM has written the call's input buffers into the window and passes their
+**window addresses** (`base + offset`) as the pointer arguments; `top` is how many bytes of the window,
+from its start, the call uses (inputs and room for outputs). The kernel copies `buf[0, top)` into the
+process's address space at `base`, performs system call `n` exactly as for an x86 process, copies
+`top` bytes back into `buf`, and `sys` returns its result: a value, or `-errno` with **Linux i386
+errno numbers**. `sys` is synchronous: a call that waits (a read of an empty pipe, nanosleep) returns
+when it is done. Arguments are 32-bit words; the kernel reads each as the system call does (an
+`lseek` offset as signed). Nothing else is shared: the program's memory is its own, and the kernel
+never sees a PRISM pointer. Reads and writes larger than the window are split by PRISM into pieces of
+at most `size - 4096` bytes, each a complete system call.
+
+**The calls PRISM makes** (`SYS` in src/env/kernel.js; numbers from `arch/x86/entry/syscalls/syscall_32.tbl`):
+
+| n | call | arguments (W = window address) | window bytes |
+|---|---|---|---|
+| 3 / 4 | read / write | fd, W, count | count |
+| 5 | open | W path, flags, mode | path + NUL |
+| 6 | close | fd | |
+| 10, 12, 33, 39, 40 | unlink, chdir, access, mkdir, rmdir | W path (, mode) | path + NUL |
+| 38 | rename | W from, W to | both paths |
+| 13 | time | 0 (the result is the time) | |
+| 19 | lseek | fd, offset (signed), whence | |
+| 20, 64 | getpid, getppid | | |
+| 41, 63 | dup, dup2 | fd (, newfd) | |
+| 42 | pipe | W int[2] out | 8 |
+| 54 | ioctl | fd, request, W | TCGETS/TCSETS* 36 (kernel termios), TIOCGWINSZ/TIOCSWINSZ 8, FIONREAD/FIONBIO 4 |
+| 78 | gettimeofday | W timeval out, 0 | 8 |
+| 85 | readlink | W path, W out, size | path + size |
+| 118 | fsync | fd | |
+| 162 | nanosleep | W req, W rem or 0 | 8 + 8 |
+| 180 / 181 | pread64 / pwrite64 | fd, W, count, offset low, offset high | count |
+| 183 | getcwd | W out, size → length with the NUL | size |
+| 194 | ftruncate64 | fd, length low, length high | |
+| 195 / 196 / 197 | stat64 / lstat64 / fstat64 | W path or fd, W stat64 out | 96 |
+| 220 | getdents64 | fd, W out, 32768 | 32768 |
+| 221 | fcntl64 | fd, F_DUPFD/GETFD/SETFD/GETFL/SETFL, int | |
+| 265 | clock_gettime | clock id, W timespec out | 8 |
+
+Phase 3 adds, by the same rules: `wait4` (114), `kill` (37), `poll`/`select`, and MIRAGE's own
+`SPAWN` (0x10000: path, argv, envp, cwd, fd map, as posix_spawn) for popen/system/posix_spawn.
+**Never sent**: fork (2), vfork (190), clone (120) -- a running C function's state lives in JavaScript
+frames and cannot be duplicated; the kernel should still refuse them (ENOSYS). **Not a system call**:
+the end of the process is `K.exit(status)`, made by the runner after the C library has flushed its
+streams (exit() and a return from main); `_exit` leaves without flushing. Memory (malloc, brk, mmap of
+anonymous memory) and threads stay inside PRISM: the kernel never sees the program's heap.
+
+**Layouts PRISM reads** (the kernel writes them as for an x86 process): `struct stat64`, 96 bytes --
+st_dev u64 @0, __st_ino u32 @12, st_mode @16, st_nlink @20, st_uid @24, st_gid @28, st_rdev u64 @32,
+st_size s64 @44, st_blksize @52, st_blocks u64 @56, atime/mtime/ctime as (sec, nsec) @64/72/80, st_ino
+u64 @88; `linux_dirent64` -- d_ino u64 @0, d_off s64 @8, d_reclen u16 @16, d_type u8 @18, d_name @19,
+records 8-aligned, `.` and `..` included; `timeval`/`timespec` two int32s. PRISM translates stat64 into
+its own `struct stat` (sixty-four bytes, headers.js), refusing with EOVERFLOW a size, inode or block
+count that does not fit, as glibc's 32-bit stat does, and a dirent into its `{ d_name[256]; d_type }`.
+
+**What the C library does on its side, as glibc does**: errno set from `-r`; a FILE * is a 148-byte
+object in the program's memory with its descriptor at offset 56 (`_fileno`); stdout line-buffered when
+`ioctl(1, TCGETS)` succeeds and fully buffered (8 KB) otherwise, stderr unbuffered, any stream on a
+terminal line-buffered; before a line-buffered or unbuffered stream reads, line-buffered output is
+flushed; end of file is sticky; `isatty` is TCGETS; `remove` is unlink then rmdir on EISDIR; paths are
+bytes, exact and case-sensitive; argv and the environment are UTF-8.
+
+### The executable file
+
+```
+"\0hle prism\n"   11 bytes -- MIRAGE's `\0hle <kind>\n` magic, kind "prism"
+<header>\n        one line of JSON: { format: 1, prism: <sha-256 of PRISM's src/ (src/build-cache.js
+                  prismHash)>, commit: <git commit or null>, name, env: [...'kernel'...],
+                  meta: <snapshotProgram's meta>, image: <bytes>, js: <bytes> }
+<image>           header.image bytes: the memory image's non-empty 64 KB pages, as meta.pages lists them
+<js>              header.js bytes, UTF-8: the emitted module ("use strict"; return function(M,F,D){...})
+```
+
+One file, so it can be copied, renamed and re-executed through argv[0]. It runs only on the PRISM
+runtime of the revision that emitted it: the emitted code names that revision's runtime services. A
+host that knows its runtime's revision passes it and a mismatch is refused by name.
+
+**The runner** (src/hle.js, browser-safe): `runBundle(bytes, { kernel, argv?, envp?, expectPrism? })`
+reads the file, loads the snapshot, installs `header.env` with the kernel, runs `main` with
+`kernel.argv`, calls `kernel.exit(status)` and returns the status. An exception that is not the program
+leaving (a trap, a defect of PRISM's) propagates to the caller. Built by `tools/hle.mjs build`
+(C sources, or a target with its stdio/popen replaced by `kernel`); `tools/hle.mjs run <exe> args...`
+runs one against this machine's files and terminal through nodefs-kernel.js. Held by
+`tools/gate-kernel-env.mjs` and `tools/gate-hle.mjs` (TESTING.md).
+
+### What MIRAGE implements
+
+1. **The exec hook.** Recognise a file beginning `\0hle prism\n` wherever `isHleNode` is tested today
+   (`lx.load`, `execve`, `spawnFor` in src/linux.js) -- generalised as the kind after `\0hle ` -- and
+   load it as `loadNode` loads a node: the trampoline, the window at `WASM_BUF` of `NODE_BUF_SIZE`
+   bytes, the handler, unchanged. The file's bytes go to the worker (a copy).
+2. **The worker** (`src/prism/worker.js`): the bridge as in src/node/worker.js, then
+   `runBundle(bytes, { kernel: bridge })` from `vendor/prism/src/hle.js`, with `expectPrism` = the
+   vendored PRISM's revision (prismHash of vendor/prism/src, stamped when the submodule moves). An
+   exception from runBundle is the worker's FAIL. A PRISM program in a page needs what the node needs
+   there (SharedArrayBuffer, a cross-origin isolated page).
+3. **The system call service**: nothing new -- the handler's `SYS[n]` already serves every call in the
+   table above (ftruncate as 194, not 93). It must refuse fork/vfork/clone (2, 190, 120) with ENOSYS
+   for an HLE process, and (phase 3) end the Worker after an `execve` it served for one.
+4. **Time** (open, MIRAGE's decision): a PRISM process computing between calls does not move the
+   guest's clock headless; a program that busy-waits on gettimeofday needs its time charged.
