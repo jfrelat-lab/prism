@@ -982,22 +982,144 @@ export function installStdio(M, {
    * program -- the clock moving on alone, or with the pthread environment a wait the scheduler gives
    * to other threads (a Python thread sleeping in a no-op loop starves the one it waits for).
    */
-  api.select = (_n, rd, wr, ex, tv) => {
-    if (!rd && !wr && !ex) {
-      if (tv) {
-        const dv = M.mod.dv;
-        const us = dv.getInt32(tv, true) * 1e6 + dv.getInt32(tv + 4, true);
-        if (us > 0) M.rt.usleep(Math.min(us, 0xffffffff) >>> 0);
+  /*
+   * ...except on a PIPE (below), which another thread can make ready while this one waits: a set
+   * holding one is waited on for real, to the timeout or for ever (NULL), in sleeps the scheduler
+   * gives to the other threads -- QuickJS's event loop waits so on the pipe its os.Worker posts to.
+   * The answer itself is POSIX's: a pipe's read end is ready with bytes in it or no writer left,
+   * its write end with room in it or no reader left; a regular file is always ready; fd 0 when
+   * stdinPending says so. A set with no pipe in it is answered at once, as before.
+   */
+  const selectNow = (n, rd, wr, ex) => {
+    flatShapeOnly('select');
+    const dv = M.mod.dv, words = Math.min((n + 31) >>> 5, 32);
+    let count = 0, waitable = false;
+    const scan = (set, ready) => {
+      if (!set) return [];
+      const out = [];
+      for (let w = 0; w < words; w++) {
+        const bits = dv.getUint32(set + w * 4, true);
+        let o = 0;
+        for (let b = 0; b < 32 && bits; b++) {
+          const fd = w * 32 + b;
+          if (!(bits & (1 << b)) || fd >= n) continue;
+          if (fileOf(fd)?.pipe) waitable = true;
+          if (ready(fd)) { o |= 1 << b; count++; }
+        }
+        out.push(o >>> 0);
       }
+      return out;
+    };
+    const r = scan(rd, (fd) => {
+      if (fd === 0) return !!stdinPending();
+      const h = fileOf(fd);
+      return h?.pipe ? h.end === 'r' && (h.pipe.len > 0 || h.pipe.writers === 0) : !!(h && h.read && !h.socket);
+    });
+    const w = scan(wr, (fd) => {
+      if (fd === 1 || fd === 2) return true;
+      const h = fileOf(fd);
+      return h?.pipe ? h.end === 'w' && (h.pipe.len < PIPE_BUF_BYTES || h.pipe.readers === 0) : !!(h && h.write && !h.socket);
+    });
+    const e = scan(ex, () => false);
+    return { count, waitable, write: () => {
+      for (const [set, bits] of [[rd, r], [wr, w], [ex, e]]) if (set) bits.forEach((v, k) => dv.setUint32(set + k * 4, v, true));
+    } };
+  };
+  // A zero-timeout select, for a thread's own waiting loop (threads.js): fills the sets only when
+  // something is ready, so the caller can ask again with the same ones. -1 when nothing in the sets
+  // could become ready by waiting (no pipe): the caller answers 0 at once.
+  api.__prism_select_poll = (n, rd, wr, ex) => {
+    const s = selectNow(n | 0, rd, wr, ex);
+    if (s.count || !s.waitable) { s.write(); return s.count || -1; }
+    return 0;
+  };
+  api.select = (n, rd, wr, ex, tv) => {
+    const dv = M.mod.dv;
+    const us = tv ? dv.getInt32(tv, true) * 1e6 + dv.getInt32(tv + 4, true) : Infinity;
+    if (!rd && !wr && !ex) {
+      if (tv && us > 0) M.rt.usleep(Math.min(us, 0xffffffff) >>> 0);
       return 0;
     }
-    if (!rd) return 0;
-    const ready = stdinPending() ? 1 : 0;
-    flatShapeOnly('select');
-    const dv = M.mod.dv;
-    if (!ready) { dv.setUint32(rd, 0, true); return 0; }
-    dv.setUint32(rd, 1, true);                       // fd 0 is bit 0 of the first word
-    return 1;
+    for (let waited = 0; ;) {
+      const r = api.__prism_select_poll(n, rd, wr, ex);
+      if (r !== 0) return Math.max(r, 0);
+      if (waited >= us) { selectNow(n | 0, rd, wr, ex).write(); return 0; }
+      const step = Math.min(PIPE_WAIT_US, us - waited);
+      M.rt.usleep(step);
+      waited += step;
+    }
+  };
+
+  /*
+   * pipe(): a byte channel between two descriptors of this process -- between its threads, since
+   * there is no fork. Its two ends are descriptors below FD_SETSIZE, the lowest free from 3, so
+   * FD_SET can name them (the i386 tokens of files are far above it). PIPE_BUF_BYTES is Linux's
+   * capacity (pipe(7): 65536). A read of an empty pipe with a writer left WAITS, as does a write to
+   * a full one with a reader left; O_NONBLOCK (fcntl F_SETFL) makes them EAGAIN instead. A read with
+   * no writer left is end of file; a write with no reader left is EPIPE (SIGPIPE is not raised).
+   *
+   * Waiting is a sleep the scheduler gives to other threads (M.rt.usleep). A forwarded call cannot
+   * sleep in the home thread, so a thread asks __prism_read_nb / __prism_write_nb, which answer
+   * PIPE_WOULD_BLOCK instead, and does its sleeping itself (threads.js).
+   */
+  const PIPE_BUF_BYTES = 65536, PIPE_WAIT_US = 1000, PIPE_WOULD_BLOCK = -0x40000000;
+  const smallFd = () => { if (small) return take(); let fd = 3; while (handles.has(fd)) fd++; return fd; };
+  api.pipe = (fds) => {
+    const p = { ring: new Uint8Array(PIPE_BUF_BYTES), head: 0, len: 0, readers: 1, writers: 1 };
+    const end = (e) => ({ pipe: p, end: e, nonblock: false, read: e === 'r', write: e === 'w', key: null, bytes: new Uint8Array(0), pos: 0, eof: false });
+    const r = smallFd(); handles.set(r, end('r'));
+    const w = smallFd(); handles.set(w, end('w'));
+    if (small) { M.mod.dv.setInt16(fds, r, true); M.mod.dv.setInt16(fds + 2, w, true); }
+    else { M.mod.dv.setInt32(fds, r, true); M.mod.dv.setInt32(fds + 4, w, true); }
+    return 0;
+  };
+  const pipeRead = (h, dst, n) => {
+    const p = h.pipe;
+    if (h.end !== 'r') { setErrno(9); return -1; }
+    if ((n | 0) <= 0) return 0;
+    if (!p.len) {
+      if (!p.writers) return 0;
+      if (h.nonblock) { setErrno(11); return -1; }
+      return PIPE_WOULD_BLOCK;
+    }
+    const got = Math.min(n | 0, p.len), mem = u8();
+    for (let i = 0; i < got; i++) mem[dst + i] = p.ring[(p.head + i) & (PIPE_BUF_BYTES - 1)];
+    p.head = (p.head + got) & (PIPE_BUF_BYTES - 1); p.len -= got;
+    return got;
+  };
+  // A write of at most PIPE_BUF_BYTES is atomic (all of it or, without room, none of it); a larger
+  // one goes in pieces. Here a write takes what fits and the caller comes back for the rest.
+  const pipeWrite = (h, src, n) => {
+    const p = h.pipe;
+    if (h.end !== 'w') { setErrno(9); return -1; }
+    if (!p.readers) { setErrno(32); return -1; }
+    if ((n | 0) <= 0) return 0;
+    const room = PIPE_BUF_BYTES - p.len;
+    if (!room || ((n | 0) <= PIPE_BUF_BYTES && room < (n | 0))) {
+      if (h.nonblock) { setErrno(11); return -1; }
+      return PIPE_WOULD_BLOCK;
+    }
+    const put = Math.min(n | 0, room), mem = u8();
+    for (let i = 0; i < put; i++) p.ring[(p.head + p.len + i) & (PIPE_BUF_BYTES - 1)] = mem[src + i];
+    p.len += put;
+    return put;
+  };
+  const blockingly = (op) => (h, buf, n) => {
+    for (;;) {
+      const r = op(h, buf, n);
+      if (r !== PIPE_WOULD_BLOCK) return r;
+      M.rt.usleep(PIPE_WAIT_US);
+    }
+  };
+  const readAll = blockingly(pipeRead), writeSome = blockingly(pipeWrite);
+  const writeAll = (h, src, n) => {
+    let done = 0;
+    while (done < (n | 0)) {
+      const r = writeSome(h, src + done, (n | 0) - done);
+      if (r < 0) return done || r;
+      done += r;
+    }
+    return done;
   };
 
   /*
@@ -1436,7 +1558,7 @@ export function installStdio(M, {
      * so that a program which checks its result -- Tcl's pipe and exec code, its socket options --
      * takes its own error path: ENOSYS for processes and links, ECHILD for a wait with no children.
      */
-    pipe: () => (setErrno(38), -1), fork: () => (setErrno(38), -1), execvp: () => (setErrno(38), -1), execv: () => (setErrno(38), -1),
+    fork: () => (setErrno(38), -1), execvp: () => (setErrno(38), -1), execv: () => (setErrno(38), -1),
     execve: () => (setErrno(38), -1),
     // The one process is this one (getpid answers 1): a signal to it is raise's, to any other ESRCH.
     kill: (pid, sig) => ((pid | 0) === 1 || (pid | 0) === 0 ? api.raise(sig) : (setErrno(3), -1)),
@@ -1668,6 +1790,29 @@ export function installStdio(M, {
       return 0;
     },
   });
+  // The descriptor calls a pipe answers itself, wrapped round the ones above (its blocking: see pipe()).
+  {
+    const read0 = api.read, write0 = api.write, close0 = api.close, fcntl0 = api.fcntl;
+    api.read = (fd, dst, n) => { const h = fileOf(fd); return h?.pipe ? readAll(h, dst, n) : read0(fd, dst, n); };
+    api.write = (fd, src, n) => { const h = fileOf(fd); return h?.pipe ? writeAll(h, src, n) : write0(fd, src, n); };
+    api.__prism_read_nb = (fd, dst, n) => { const h = fileOf(fd); return h?.pipe ? pipeRead(h, dst, n) : api.read(fd, dst, n); };
+    api.__prism_write_nb = (fd, src, n) => { const h = fileOf(fd); return h?.pipe ? pipeWrite(h, src, n) : api.write(fd, src, n); };
+    api.close = (fd) => {
+      const h = fileOf(fd);
+      if (!h?.pipe) return close0(fd);
+      if (h.end === 'r') h.pipe.readers--; else h.pipe.writers--;
+      handles.delete(fd | 0);
+      return 0;
+    };
+    // F_GETFL / F_SETFL (3 / 4) on a pipe: its access mode and O_NONBLOCK (0x800).
+    api.fcntl = (fd, cmd, arg) => {
+      const h = fileOf(fd);
+      if (!h?.pipe) return fcntl0(fd, cmd, arg);
+      if ((cmd | 0) === 3) return (h.end === 'w' ? 1 : 0) | (h.nonblock ? 0x800 : 0);
+      if ((cmd | 0) === 4) { h.nonblock = !!((arg | 0) & 0x800); return 0; }
+      return 0;
+    };
+  }
 
   // An internal helper, not a C name: taken out before the api becomes builtins.
   const openNamed = api.openNamed;

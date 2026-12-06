@@ -7,8 +7,10 @@
 //
 // --parallel: the same cases with threads truly at once (threads.js's opt-in PARALLEL MODE, 4 cores).
 //
-// --selftest: the mutation that must turn it red -- the main thread's mutex made a no-op, so its
-// increments race the other threads' across their usleep -- and mutex-counter must then FAIL.
+// --selftest: the mutations that must turn it red -- the main thread's mutex made a no-op, so its
+// increments race the other threads' across their usleep, and mutex-counter must then FAIL; a thread's
+// writes into a pipe dropped (the home thread answering them without storing the bytes), and
+// pipe-select must then FAIL.
 
 import { compileRun } from './oracle.mjs';
 import { compileProgram, threadImage } from '../src/compile.js';
@@ -18,7 +20,8 @@ import { nodeSpawn } from './threads-node.mjs';
 const VERBOSE = process.argv.includes('--verbose');
 const SELFTEST = process.argv.includes('--selftest');
 const PARALLEL = process.argv.includes('--parallel') ? 4 : 0;
-const FILTER = SELFTEST ? 'mutex-counter' : process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
+const SELFTESTED = ['mutex-counter', 'pipe-select'];
+const FILTER = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
 const cases = [];
 const C = (name, src, expect = null, opts = {}) => cases.push({ name, src, expect, ...opts });
 
@@ -318,10 +321,81 @@ int main(void)
 }
 `, null, { localInParallel: ['malloc', 'free', 'realloc'] });
 
+// PIPES between threads (src/env/stdio.js pipe()): a thread writes lines into one pipe, the main thread
+// waits for them in select() with a timeout and reads them; the main thread writes into a second pipe
+// that the thread reads with a BLOCKING read; then a write larger than the pipe's 64 KB, which waits
+// until the reader drains it. Around it: select on an empty pipe times out and empties the set, a
+// non-blocking read is EAGAIN, a closed writer is end of file, a closed reader is EPIPE. QuickJS's
+// os.Worker posts its messages through exactly this (a pipe per port, its event loop in select).
+C('pipe-select', `
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/select.h>
+static int up[2], down[2];
+static char big[100000];
+static void *worker(void *p)
+{
+    char buf[64]; int i, n;
+    for (i = 0; i < 5; i++) {
+        usleep(2000);
+        n = sprintf(buf, "line %d\\n", i);
+        write(up[1], buf, n);
+    }
+    n = read(down[0], buf, sizeof buf - 1);          /* blocks until main writes */
+    buf[n > 0 ? n : 0] = 0;
+    printf("worker read %d: %s\\n", n, buf);
+    memset(big, 'x', sizeof big);
+    n = write(up[1], big, sizeof big);               /* more than the pipe holds: waits for main */
+    printf("worker wrote %d\\n", n);
+    close(up[1]);
+    return p;
+}
+int main(void)
+{
+    pthread_t t; fd_set rd; struct timeval tv; char buf[256]; int got = 0, n, total, fl, r;
+    signal(SIGPIPE, SIG_IGN);
+    if (pipe(up) || pipe(down)) { printf("pipe failed %d\\n", errno); return 1; }
+    printf("distinct and small: %d\\n", up[0] != up[1] && up[0] < FD_SETSIZE && up[1] < FD_SETSIZE && down[0] < FD_SETSIZE);
+    FD_ZERO(&rd); FD_SET(up[0], &rd); tv.tv_sec = 0; tv.tv_usec = 1000;
+    r = select(up[0] + 1, &rd, NULL, NULL, &tv);
+    printf("empty: select %d, set %d\\n", r, FD_ISSET(up[0], &rd) != 0);
+    fl = fcntl(up[0], F_GETFL);
+    fcntl(up[0], F_SETFL, fl | O_NONBLOCK);
+    r = read(up[0], buf, 1);
+    printf("non-blocking empty read: %d %s\\n", r, r < 0 && errno == EAGAIN ? "EAGAIN" : "?");
+    fcntl(up[0], F_SETFL, fl);
+    pthread_create(&t, NULL, worker, NULL);
+    while (got < 35) {                                /* five lines of 7 bytes */
+        FD_ZERO(&rd); FD_SET(up[0], &rd); tv.tv_sec = 5; tv.tv_usec = 0;
+        r = select(up[0] + 1, &rd, NULL, NULL, &tv);
+        if (r != 1 || !FD_ISSET(up[0], &rd)) { printf("select %d: timed out\\n", r); return 2; }
+        n = read(up[0], buf + got, sizeof buf - 1 - got);
+        if (n <= 0) { printf("read %d\\n", n); return 3; }
+        got += n;
+    }
+    buf[got] = 0;
+    printf("main read:\\n%s", buf);
+    write(down[1], "hello", 5);
+    for (total = 0; (n = read(up[0], buf, sizeof buf)) > 0; ) total += n;
+    printf("main drained %d, then end of file %d\\n", total, n);
+    pthread_join(t, NULL);
+    close(down[0]);
+    r = write(down[1], "x", 1);
+    printf("write with no reader: %d %s\\n", r, r < 0 && errno == EPIPE ? "EPIPE" : "?");
+    return 0;
+}
+`);
+
 const ENVS = ['stdio', 'pthread'];
 let pass = 0, fail = 0;
 for (const k of cases) {
   if (FILTER && !k.name.includes(FILTER)) continue;
+  if (SELFTEST && !SELFTESTED.includes(k.name)) continue;
   const want = k.expect ?? compileRun(k.src, { extra: '-pthread' });
   let got;
   try {
@@ -329,7 +403,8 @@ for (const k of cases) {
     if (program.failures.length) throw new Error(`compile: ${program.failures.map((f) => f.message ?? f).join('; ')}`);
     if (program.undefined.length) throw new Error(`undefined: ${program.undefined.map((u) => u.name).join(' ')}`);
     const env = buildEnv(program.M, ENVS, { pthread: { spawn: nodeSpawn, image: threadImage(program), parallel: PARALLEL } });
-    if (SELFTEST) program.M.rt.pthread_mutex_lock = program.M.rt.pthread_mutex_unlock = () => 0;
+    if (SELFTEST && k.name === 'mutex-counter') program.M.rt.pthread_mutex_lock = program.M.rt.pthread_mutex_unlock = () => 0;
+    if (SELFTEST && k.name === 'pipe-select') program.M.rt.__prism_write_nb = (_fd, _src, n) => n;
     try {
       const r = program.run([k.name]);
       got = { code: r.code, stdout: r.stdout };
@@ -353,8 +428,9 @@ for (const k of cases) {
   }
 }
 if (SELFTEST) {
-  console.log(fail ? '\nselftest: the mutation is caught (red, as it must be)' : '\nselftest: the mutation went UNNOTICED -- the gate is vacuous');
-  process.exit(fail ? 0 : 1);
+  const all = fail === SELFTESTED.length;
+  console.log(all ? '\nselftest: every mutation is caught (red, as it must be)' : `\nselftest: ${SELFTESTED.length - fail} mutation(s) went UNNOTICED -- the gate is vacuous there`);
+  process.exit(all ? 0 : 1);
 }
 console.log(`\n${pass} of ${pass + fail} agree with gcc -pthread`);
 process.exit(fail ? 1 : 0);

@@ -64,6 +64,8 @@ const EPERM = 1, ESRCH = 3, EAGAIN = 11, EINVAL = 22, EBUSY = 16, EDEADLK = 35, 
 const PTHREAD_CANCELED = -1;
 const NORMAL = 0, RECURSIVE = 1, ERRORCHECK = 2;
 const DEFAULT_STACK = 1 << 20;
+// stdio.js pipe()'s answer to a thread's read or write that would wait, and the wait between polls
+const PIPE_WOULD_BLOCK = -0x40000000, PIPE_WAIT_US = 1000;
 
 class ThreadExit { constructor(value) { this.value = value; } }
 class ThreadKilled { }
@@ -908,10 +910,42 @@ export function runThread(init, attach) {
       Object.assign(rt, calls);
       // select() with no descriptors is a sleep (CPython's time.sleep), and a sleep is this thread's own: forwarded,
       // it would block the home thread. With descriptors it asks about fd 0, which the home thread owns.
+      // With descriptors it is a poll the home thread answers (it owns them) and a wait this thread does
+      // itself, between polls, until the timeout: a pipe another thread writes can become ready meanwhile.
       rt.select = (n, rd, wr, ex, tv) => {
-        if (rd || wr || ex) return rpc('select', [n, rd, wr, ex, tv]);
-        if (tv) { const d = M.mod.dv, us = d.getInt32(tv, true) * 1e6 + d.getInt32(tv + 4, true); if (us > 0) rt.usleep(Math.min(us, 0xffffffff) >>> 0); }
-        return 0;
+        const d = M.mod.dv, us = tv ? d.getInt32(tv, true) * 1e6 + d.getInt32(tv + 4, true) : Infinity;
+        if (!rd && !wr && !ex) { if (tv && us > 0) rt.usleep(Math.min(us, 0xffffffff) >>> 0); return 0; }
+        for (let waited = 0; ;) {
+          const r = rpc('__prism_select_poll', [n, rd, wr, ex]);
+          if (r !== 0) return Math.max(r, 0);
+          if (waited >= us) {   // timed out: every set comes back empty
+            for (const set of [rd, wr, ex]) if (set) for (let k = 0; k < Math.min((n + 31) >>> 5, 32); k++) d.setUint32(set + k * 4, 0, true);
+            return 0;
+          }
+          const step = Math.min(PIPE_WAIT_US, us - waited);
+          rt.usleep(step);
+          waited += step;
+        }
+      };
+      // A read of an empty pipe, a write to a full one: the home thread answers PIPE_WOULD_BLOCK rather
+      // than sleep inside a forwarded call, and this thread sleeps and asks again (stdio.js pipe()).
+      rt.read = (fd, buf, len) => {
+        for (;;) {
+          const r = rpc('__prism_read_nb', [fd, buf, len]);
+          if (r !== PIPE_WOULD_BLOCK) return r;
+          rt.usleep(PIPE_WAIT_US);
+        }
+      };
+      // a blocking write returns once ALL of it is written (a pipe takes what fits, then the rest)
+      rt.write = (fd, buf, len) => {
+        let done = 0;
+        for (;;) {
+          const r = rpc('__prism_write_nb', [fd, buf + done, len - done]);
+          if (r === PIPE_WOULD_BLOCK) { rt.usleep(PIPE_WAIT_US); continue; }
+          if (r < 0) return done || r;
+          done += r;
+          if (done >= len || r === 0) return done;
+        }
       };
       M.rt = rt;
       M.va = (p) => vaM(M, p);

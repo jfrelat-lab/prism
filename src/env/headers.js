@@ -1228,8 +1228,9 @@ int fchmod(int fd, mode_t mode);
 int fchown(int fd, uid_t owner, gid_t group);
 int rmdir(const char *path);
 int geteuid(void);
-/* Processes, descriptors and links. There is one process and no kernel: fork and pipe fail with
-   ENOSYS, as on a system without them, and a program that checks -- every one must -- goes on. */
+/* Processes, descriptors and links. There is one process and no kernel: fork fails with ENOSYS, as
+   on a system without it, and a program that checks -- every one must -- goes on. pipe works, between
+   the threads of the one process (src/env/stdio.js). */
 int pipe(int fd[2]);
 int fork(void);
 int dup(int fd);
