@@ -32,15 +32,33 @@
 //   shm              answer MIT-SHM present: XShmPutImage draws and queues its ShmCompletion
 //   wait()           XNextEvent has nothing to deliver: return a number to have XNextEvent return
 //                    it at once (a host's "block and restart" token), true to look again, anything
-//                    else for the idle Expose this file has always answered
+//                    else for the idle Expose this file has always answered. Every call that
+//                    blocks asks it: XNextEvent, XPeekEvent, XWindowEvent, XMaskEvent, XIfEvent,
+//                    XPeekIfEvent
 //   keycodes         'xfree86' (default: a PC scan code + 8, the extended keys at XFree86's own
-//                    numbers) or 'scan' (the scan code itself, PRISM's numbering until 2026-12-06)
+//                    numbers, with XFree86 3.3's keymap) or 'scan' (the scan code itself, PRISM's
+//                    numbering until 2026-12-06)
+//   windowManager    true (default): the host is the window manager of the top-level windows -- a
+//                    mapped one gets its synthetic ConfigureNotify (ICCCM 4.1.5), then the focus and
+//                    a FocusIn; false: a server with no window manager, as the Xvfb oracle runs
+//   frame(f)         every frame shown, publish block or not: { pixels, width, height, bpl, palette }
+//                    for an 8-bit image put whole (pixels: a Uint8Array over its bytes), { pixels,
+//                    width, height } for a window drawn with requests (pixels: a Uint32Array, ARGB)
+//   mutation         breaks one server rule on purpose, for a gate's red control (x11-windows.js)
+//   now()            the server's time in milliseconds, which events carry (default: the host clock)
 // and on the state it returns, push(event) queues a 96-byte XEvent (a Uint8Array) after the others.
+//
+// The window tree, event masks, input delivery and the Exposes are src/env/x11-windows.js; the keymap
+// and XLookupString's rules src/env/x11-keymap.js.
 
 import { keyNames } from './scancodes.js';
 import { SLOT } from './webhost.js';
 import { installX11Draw } from './x11-draw.js';
+import { createWindows, ROOT, MASK, eventMatchesMask } from './x11-windows.js';
+import { MIN_KEYCODE, MAX_KEYCODE, PER_KEYCODE, MODMAP, KEYMAP, keyboardState, keycodeToKeysym, keysymToKeycode, translateKey,
+  keysymChars, keysymName, keysymOf } from './x11-keymap.js';
 
+// The first top-level window a client makes (the root is x11-windows.js's ROOT).
 const WINDOW = 0x7200_0002;
 const COLORMAP = 0x7200_0003;
 
@@ -89,7 +107,7 @@ const PSEUDO_ID = 1, TRUECOLOR_ID = 2;
  * linux/input.cpp indexes its s_scantokey[] by these numbers (Home 0x61, Up 0x62...).
  */
 const XF86_EXTENDED = { 71: 97, 72: 98, 73: 99, 75: 100, 77: 102, 79: 103, 80: 104, 81: 105, 82: 106, 83: 107,
-  28: 108, 29: 109, 53: 112, 56: 113 };
+  28: 108, 29: 109, 53: 112, 56: 113, 55: 111, 91: 115, 92: 116, 93: 117 };
 const XF86_EXTENDED_SCAN = Object.fromEntries(Object.entries(XF86_EXTENDED).map(([s, k]) => [k, +s]));
 
 /**
@@ -132,10 +150,9 @@ const X_BUTTON_MASK = [0, 1 << 8, 1 << 9, 1 << 10];
 export function installX11(M, { publish = null, keyboard = null, mouse = null, onFrame = null, keys = keyNames(),
                                 font = null, windowed = false, onTitle = null, screen = [640, 480],
                                 alloc = null, imageFuncs = null, shm = false, wait = null, keycodes = 'xfree86',
-                                draw: drawOptions = {} } = {}) {
-  let peeked = null, errorHandler = 0, nextShmSeg = 0x7300_0001;
-  // Events a client put back (XPutBackEvent), the last one first: 96 bytes each, as given.
-  const putBack = [];
+                                draw: drawOptions = {}, windowManager = true, frame: frameHook = null, now = null,
+                                mutation = null } = {}) {
+  let errorHandler = 0, nextShmSeg = 0x7300_0001;
   const pointerCtl = [2, 1, 4];
   const dv = () => M.mod.dv;
 
@@ -152,8 +169,17 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   const xf86 = keycodes !== 'scan';
   const keycodeOf = (scan, extended) => !xf86 ? scan : (extended && XF86_EXTENDED[scan]) || scan + 8;
   const scanOf = (code) => !xf86 ? code : XF86_EXTENDED_SCAN[code] ?? (code >= 8 ? code - 8 : 0);
-  const symOf = (code) => { const scan = scanOf(code); return keys.sym(scan) || keysymFor(scan); };
-  const charOf = (code) => { const scan = scanOf(code); return keys.char(scan) || keysymFor(scan); };
+  /*
+   * A keycode's keysym in column `col`: what the visitor's layout typed on that key first (keys,
+   * 'typed' mode), then XFree86 3.3's keymap -- or, with the 'scan' numbering, PRISM's own one-column
+   * table.
+   */
+  const scanSyms = (code) => [keysymFor(scanOf(code)), 0];
+  const symAt = (code, col = 0) => (col === 0 && keys.sym(scanOf(code))) || keycodeToKeysym(code, col, xf86 ? undefined : scanSyms);
+  const symOf = (code) => symAt(code, 0);
+  // The keyboard's modifiers and keys down, as the server keeps them (XFree86's modifier map; with 'scan', the PC's keys).
+  const modmap = xf86 ? MODMAP : [[42, 54], [58, 0], [29, 0], [56, 0], [69, 0], [0, 0], [0, 0], [70, 0]];
+  const kbd = keyboardState({ modmap, locking: xf86 ? [66, 77] : [58, 69] });
 
   /*
    * THE DISPLAY a program can read: _XPrivDisplay, one Screen, the two Visuals with a Depth each, and
@@ -180,7 +206,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       w32(formats + i * F.size + F.depth, depth); w32(formats + i * F.size + F.bits_per_pixel, bpp); w32(formats + i * F.size + F.scanline_pad, pad);
     });
     const [w, h] = screen;
-    const screenFields = { display: d, root: WINDOW, width: w, height: h,
+    const screenFields = { display: d, root: ROOT, width: w, height: h,
       // millimetres at 90 dots an inch, which is what a server says when the monitor does not tell it
       mwidth: Math.round(w * 25.4 / 90), mheight: Math.round(h * 25.4 / 90),
       ndepths: 2, depths, root_depth: 8, root_visual: pseudo, default_gc: draw.api.XDefaultGC(), cmap: COLORMAP,
@@ -189,7 +215,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     const displayFields = { fd: api.XConnectionNumber(), proto_major_version: 11, proto_minor_version: 0, vendor: gstr('PRISM'),
       byte_order: 0 /* LSBFirst */, bitmap_unit: 32, bitmap_pad: 32, bitmap_bit_order: 0, nformats: 2, pixmap_format: formats,
       release: 3300, max_request_size: 65535, display_name: gstr(name || ':0'), default_screen: 0, nscreens: 1, screens: s,
-      motion_buffer: 256, min_keycode: xf86 ? 8 : 1, max_keycode: 255 };
+      motion_buffer: 256, min_keycode: xf86 ? MIN_KEYCODE : 1, max_keycode: xf86 ? MAX_KEYCODE : 255 };
     for (const [k, v] of Object.entries(displayFields)) w32(d + D[k], v);
     const parts = { d, s, pseudo, trueColor };
     displays.set(d, parts);
@@ -202,8 +228,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   // A Screen this file made, or null: the accessors read it, as the macros would.
   const isScreen = (s) => [...displays.values()].some((p) => p.s === (s >>> 0));
   const syncQlen = () => {
-    const n = putBack.length + (peeked ? 1 : 0) + events.length;
-    for (const p of displays.values()) dv().setInt32(p.d + XLIB_I386.display.qlen, n, true);
+    for (const p of displays.values()) dv().setInt32(p.d + XLIB_I386.display.qlen, queue.length, true);
   };
 
   /*
@@ -245,8 +270,10 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
                    * moved. So the position is kept here, advanced by each delta and reset by
                    * XWarpPointer -- which is exactly the loop both games run, and it means their
                    * "subtract the centre" arithmetic works out to the delta they wanted.
+                   * It is the server's pointer (x11-windows.js, on the root) seen from the window
+                   * the host shows, whose coordinates a page's pointer is in (defined below).
                    */
-                  pointer: { x: 0, y: 0 }, buttons: 0,
+                  pointer: null, buttons: 0,
                   // The top-level window's geometry, and the WM protocols it asked for (WM_DELETE_WINDOW).
                   win: { x: 0, y: 0, w: 0, h: 0 }, protocols: [],
                   dgaMouse: false,
@@ -266,12 +293,83 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
    *
    * With nothing ever delivered that loop never ends — 1.98 million XNextEvent calls before the
    * profiler caught it. Mapping the window enqueues the Expose the server would have sent.
+   *
+   * The queue is Xlib's: every event a 96-byte XEvent, complete when it is queued (as the server
+   * sent it), in order -- what XNextEvent takes from the front, XPutBackEvent puts there, and the
+   * searches (XCheckMaskEvent...) take from the middle. The page's input is read into it at each call
+   * that reads the connection (pump below), as Xlib reads the socket.
    */
-  const events = [];
+  const queue = [];
   M.x11 = state;
+  const raw96 = (ev) => { const raw = new Uint8Array(96); raw.set(ev.subarray ? ev.subarray(0, 96) : ev.slice(0, 96)); return raw; };
   // A host's event, 96 bytes as Xlib lays an XEvent out, delivered after those already queued.
-  const rawType = (b) => b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
-  state.push = (ev) => { const raw = new Uint8Array(96); raw.set(ev.subarray ? ev.subarray(0, 96) : ev.slice(0, 96)); events.push({ type: rawType(raw), raw }); syncQlen(); };
+  state.push = (ev) => { queue.push(raw96(ev)); syncQlen(); };
+  /*
+   * What the server sends. The page's motion is folded into a MotionNotify still waiting at the end
+   * of the queue (the same window, child and state): one per look at the queue, with the position
+   * of that moment, as PRISM always delivered it -- and, for the DGA mouse, the deltas added up.
+   */
+  const send = (raw, extra = {}) => {
+    const v = new DataView(raw.buffer);
+    if (extra.relative) { const [dx, dy] = extra.relative; for (const [o, d] of [[32, dx], [36, dy], [40, dx], [44, dy]]) v.setInt32(o, d, true); }
+    const tail = queue[queue.length - 1];
+    if (extra.host && tail && v.getInt32(0, true) === 6) {
+      const t = new DataView(tail.buffer);
+      if (t.getInt32(0, true) === 6 && [16, 24, 48].every((o) => t.getUint32(o, true) === v.getUint32(o, true))) {
+        if (extra.relative) for (const o of [32, 36, 40, 44]) v.setInt32(o, v.getInt32(o, true) + t.getInt32(o, true), true);
+        queue[queue.length - 1] = raw;
+        return;
+      }
+    }
+    queue.push(raw);
+    syncQlen();
+  };
+  // An event this file makes itself: its type, then [offset, value] for each int field.
+  const rawEvent = (type, fields, sent = false) => {
+    const raw = new Uint8Array(96), v = new DataView(raw.buffer);
+    v.setInt32(0, type, true); v.setInt32(8, sent ? 1 : 0, true); v.setUint32(12, (lastDisplay?.d ?? 0) >>> 0, true);
+    for (const [o, x] of fields) v.setInt32(o, x | 0, true);
+    return raw;
+  };
+  const clock = now ??(() => Math.floor(globalThis.performance?.now?.() ?? Date.now()) >>> 0);
+  /*
+   * An exposed part of a window, filled with its background before its Expose goes: a window shown for
+   * the first time gets its pixels (x11-draw.js makes them on the first use), one that had some has the
+   * part cleared.
+   */
+  const paint = (id, boxes, whole) => {
+    const d = draw.window(id);
+    if (!d) return;
+    if (whole && !draw.pixels(id)) { draw.map(id); return; }
+    for (const [x1, y1, x2, y2] of boxes) draw.api.XClearArea(0, id, x1, y1, x2 - x1, y2 - y1, 0);
+  };
+  const srv = createWindows({ screen, send, display: () => lastDisplay?.d ?? 0, now: () => clock(), paint, mutation });
+  srv.setMods(() => kbd.mods());
+  state.windows = srv;
+  /*
+   * THE WINDOW THE HOST SHOWS: the top-level window mapped last (or, before any is mapped, the first
+   * made). Its pixels are the frame, its place is the one a page frames, and a page's pointer is in its
+   * coordinates. The first top-level is WINDOW, the id this file gave its one window before the tree.
+   */
+  let frameId = 0;
+  const frameWin = () => srv.get(frameId);
+  srv.setFrame(frameWin);
+  const frameOrigin = () => { const w = frameWin(); return w ? srv.origin(w) : { x: 0, y: 0 }; };
+  state.pointer = {
+    get x() { return srv.pointer.x - frameOrigin().x; }, set x(v) { srv.pointer.x = (v | 0) + frameOrigin().x; },
+    get y() { return srv.pointer.y - frameOrigin().y; }, set y(v) { srv.pointer.y = (v | 0) + frameOrigin().y; },
+  };
+  let pointerPlaced = false;
+  function syncWin() {
+    const w = frameWin();
+    if (!w) return;
+    Object.assign(state.win, { x: w.x, y: w.y, w: w.w, h: w.h });
+    publishWindow();
+  }
+  function setFrame(id) { if (frameId === id) return; frameId = id; syncWin(); }
+  state.frameWindow = () => frameId;
+  // Whether the client holds the pointer (XGrabPointer, or the DGA mouse): a page then sends motion, not a place.
+  state.grabbed = () => !!(srv.grab && !srv.grab.implicit) || state.dgaMouse;
   // The Visual of that depth (8 PseudoColor, 24 TrueColor) on the display `d` opened, or 0.
   state.visualFor = (d, depth) => { const p = displayOf(d); return p ? ((depth | 0) > 8 ? p.trueColor : p.pseudo) : 0; };
   state.display = () => lastDisplay && { ...lastDisplay };
@@ -288,12 +386,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XScreenCount: () => 1,
     XScreenOfDisplay: (d, n) => screenOf(d, n),
     XDefaultScreenOfDisplay: (d) => screenOf(d, 0),
-    XDefaultRootWindow: () => WINDOW,
+    XDefaultRootWindow: () => ROOT,
     XDefaultDepth: () => 8,
     XDisplayPlanes: () => 8,
     XDisplayCells: () => 256,
     XDefaultDepthOfScreen: () => 8,
-    XRootWindowOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.root, true) : WINDOW),
+    XRootWindowOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.root, true) : ROOT),
     XDefaultVisualOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.root_visual, true) : 0),
     XDefaultColormapOfScreen: () => COLORMAP,
     XDefaultGCOfScreen: () => draw.api.XDefaultGC(),
@@ -301,7 +399,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XWhitePixelOfScreen: () => api.XWhitePixel(),
     XDisplayOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.display, true) : 0),
     XScreenNumberOfScreen: () => 0,
-    XQLength: () => putBack.length + (peeked ? 1 : 0) + events.length,
+    XQLength: () => queue.length,
     XProtocolVersion: () => 11,
     XProtocolRevision: () => 0,
     XVendorRelease: () => 3300,
@@ -311,11 +409,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XBitmapPad: () => 32,
     XBitmapBitOrder: () => 0,
     // The requests so far are on the screen: a frame, for a client that draws with requests.
-    XSync: () => { if (present()) onFrame?.(); return 0; },
+    // XSync reads what the server sent into the queue, and with discard drops the queue.
+    XSync: (_d, discard) => { pump(); if (discard) { queue.length = 0; syncQlen(); } if (present()) onFrame?.(); return 0; },
     XFlush: () => { if (present()) onFrame?.(); return 0; },
     XSynchronize: () => 0,
     XDefaultScreen: () => 0,
-    XRootWindow: () => WINDOW,
+    XRootWindow: () => ROOT,
     XCreateColormap: () => COLORMAP,
     XCreatePixmapCursor: () => 0,
     // A font cursor is named by its glyph; there is no pointer image to change, so the id is all it is.
@@ -329,7 +428,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XSetSelectionOwner: (_d, sel, owner) => { state.selections.set(sel >>> 0, owner >>> 0); return 1; },
     XGetSelectionOwner: (_d, sel) => state.selections.get(sel >>> 0) ?? 0,
     XConvertSelection: (_d, sel, target, _prop, requestor) => {
-      events.push({ type: 31, requestor: requestor >>> 0, selection: sel >>> 0, target: target >>> 0 });
+      send(rawEvent(31, [[16, requestor], [20, sel], [24, target], [28, 0], [32, clock()]]));
       return 1;
     },
     // No property is ever stored (XChangeProperty keeps nothing), so every read finds none.
@@ -338,8 +437,24 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 0;
     },
     XDeleteProperty: () => 0,
-    // There is no other client to deliver to: an event sent anywhere is accepted and goes nowhere.
-    XSendEvent: () => 1,
+    /*
+     * XSendEvent: the event as the client wrote it, send_event set, to the window (PointerWindow 0: the one
+     * under the pointer; InputFocus 1: the focus) -- with an empty mask to the window's creator, which is
+     * this client; else to a window that selected one of the mask's events, up its ancestors when
+     * propagate says so (and none stops it), as the protocol's SendEvent.
+     */
+    XSendEvent: (_d, w, propagate, mask, ev) => {
+      let win = (w >>> 0) === 0 ? srv.sprite : (w >>> 0) === 1 ? (srv.focus > 1 ? srv.get(srv.focus) : srv.sprite) : srv.get(w);
+      if (!win) return 0;
+      const raw = raw96(M.u8.subarray(ev, ev + 96));
+      new DataView(raw.buffer).setInt32(8, 1, true);
+      if (!(mask >>> 0)) { send(raw); return 1; }
+      for (; win; win = propagate ? win.parent : null) {
+        if (win.mask & mask) { send(raw); return 1; }
+        if (win.dnp & mask) break;
+      }
+      return 1;
+    },
     XFetchName: (_d, _w, name) => {
       if (!name) return 0;
       const n = state.windowName, t = n ? M.rt.malloc(n.length + 1) : 0;   // XFree releases it
@@ -348,20 +463,20 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return t ? 1 : 0;
     },
     XGetInputFocus: (_d, focus, revert) => {
-      if (focus) dv().setUint32(focus, state.focus, true);
+      if (focus) dv().setUint32(focus, srv.focus, true);
       if (revert) dv().setInt32(revert, 1 /* RevertToPointerRoot */, true);
       return 1;
     },
-    XSetInputFocus: (_d, w) => { state.focus = w >>> 0; return 1; },
-    XLowerWindow: () => 0,
+    XSetInputFocus: (_d, w) => { srv.focus = w >>> 0; state.focus = srv.focus; return 1; },
     // The keys held now, one bit per keycode.
     XQueryKeymap: (_d, out) => {
-      M.u8.fill(0, out, out + 32);
-      for (const k of state.keysDown) if (k >= 0 && k < 256) M.u8[out + (k >> 3)] |= 1 << (k & 7);
+      pump();
+      M.u8.set(kbd.down, out);
       return 1;
     },
-    // The extended keys first, so XK_Up is the arrow's keycode (98), not the keypad 8's (80).
+    // Xlib's search: column 0 of every keycode, then column 1 (so XK_Up is the arrow's 98, not the keypad's 80).
     XKeysymToKeycode: (_d, sym) => {
+      if (xf86) return keysymToKeycode(sym >>> 0);
       const want = sym >>> 0, lower = want >= 0x41 && want <= 0x5a ? want + 32 : want;
       const codes = xf86 ? [...Object.keys(XF86_EXTENDED_SCAN).map(Number), ...Array.from({ length: 248 }, (_, i) => i + 8)] : Array.from({ length: 255 }, (_, i) => i + 1);
       for (const k of codes) { const s = symOf(k); if (s && (s === want || s === lower)) return k; }
@@ -399,14 +514,45 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 0;
     },
     XDefineCursor: () => 0,
-    XGrabPointer: () => 0,
-    XUngrabPointer: () => 0,
-    // GLQuake's GLX layer (gl_vidlinuxglx.c) grabs the keyboard and places its window; there is one
-    // window and nothing else to take focus from, so each succeeds (GrabSuccess is 0).
-    XGrabKeyboard: () => 0,
-    XUngrabKeyboard: () => 0,
-    XMoveWindow: () => 0,
-    XRaiseWindow: () => 0,
+    /*
+     * Grabs: the pointer's events go to the grab window -- as usual first when owner_events, and then
+     * only those its event_mask names -- until the ungrab (x11-windows.js). GrabSuccess 0, or
+     * GrabNotViewable 3 for a window not on the screen. GLQuake's GLX layer grabs the keyboard too.
+     */
+    XGrabPointer: (_d, w, owner, mask) => srv.grabPointer(w, owner, mask),
+    XUngrabPointer: () => { srv.ungrabPointer(); return 1; },
+    XGrabKeyboard: (_d, w, owner) => srv.grabKeyboard(w, owner),
+    XUngrabKeyboard: () => { srv.ungrabKeyboard(); return 1; },
+    XAllowEvents: () => 1,
+    /*
+     * THE WINDOW TREE (x11-windows.js): a change to a window's place, size or stacking sends its
+     * ConfigureNotify and the Exposes of what it uncovered; one whose size changed is cleared and
+     * exposed whole, its pixels made anew at the new size.
+     */
+    XMoveWindow: (_d, w, x, y) => configureWindow(w, { x, y }),
+    XResizeWindow: (_d, w, width, height) => configureWindow(w, { w: width, h: height }),
+    XMoveResizeWindow: (_d, w, x, y, width, height) => configureWindow(w, { x, y, w: width, h: height }),
+    XSetWindowBorderWidth: (_d, w, bw) => configureWindow(w, { bw }),
+    XRaiseWindow: (_d, w) => configureWindow(w, { stackMode: 0 }),
+    XLowerWindow: (_d, w) => configureWindow(w, { stackMode: 1 }),
+    // XWindowChanges { x, y, width, height, border_width, sibling, stack_mode }, its fields by CWX..CWStackMode.
+    XConfigureWindow: (_d, w, mask, ch) => {
+      const c = {}, at = (o) => dv().getInt32(ch + o, true);
+      if (ch) [['x', 0], ['y', 4], ['w', 8], ['h', 12], ['bw', 16], ['sibling', 20], ['stackMode', 24]]
+        .forEach(([k, o], i) => { if (mask & (1 << i)) c[k] = at(o); });
+      return configureWindow(w, c);
+    },
+    XMapRaised: (d, w) => { configureWindow(w, { stackMode: 0 }); return api.XMapWindow(d, w); },
+    XMapSubwindows: (_d, w) => { srv.mapSubwindows(w); return 1; },
+    XUnmapWindow: (_d, w) => { srv.unmap(w); return 1; },
+    XUnmapSubwindows: (_d, w) => { srv.unmapSubwindows(w); return 1; },
+    XReparentWindow: (_d, w, parent, x, y) => { srv.reparent(w, parent, x, y); return 1; },
+    XDestroyWindow: (_d, w) => { forget(srv.destroy(w)); return 1; },
+    XDestroySubwindows: (_d, w) => { forget(srv.destroySubwindows(w)); return 1; },
+    // XSetWindowAttributes: CWBackPixel 1<<1 (background_pixel 4), CWEventMask 1<<11 (event_mask 40),
+    // CWDontPropagate 1<<12 (do_not_propagate_mask 44), CWOverrideRedirect 1<<9 (override_redirect 48).
+    XChangeWindowAttributes: (_d, w, vmask, attrs) => { setAttributes(w, vmask, attrs); return 1; },
+    XSetWindowBackground: (d, w, pixel) => { srv.setAttributes(w, { bgNone: false }); return draw.api.XSetWindowBackground(d, w, pixel); },
     /*
      * XWarpPointer MOVES THE POINTER, and here that is the whole mechanism rather than a courtesy.
      *
@@ -414,15 +560,18 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * get a delta, then warp back to the centre so the next one is a delta too. If the warp did
      * nothing -- as this stub did -- the position would keep drifting and the "delta" would grow
      * without bound until the pointer pinned itself to an edge. Quake even turns PointerMotionMask
-     * off around its warp (vid_x.c:889) precisely so the warp itself does not look like motion, so
-     * this does not synthesise an event for it either.
+     * off around its warp (vid_x.c:889) precisely because, on a server, the warp DOES look like motion:
+     * it makes the events the hand would (and Doom's i_video.c skips the one that lands on the centre).
+     * The destination is a place in dst, or with dst None a move by (x, y).
      */
-    XWarpPointer: (_dpy, _src, _dst, _sx, _sy, _sw, _sh, x, y) => {
-      state.pointer.x = x | 0;
-      state.pointer.y = y | 0;
+    // To dst's x,y, or by x,y when dst is None (XWarpPointer(3)); the host's motion is read later, when the client reads.
+    XWarpPointer: (_dpy, _src, dst, _sx, _sy, _sw, _sh, x, y) => {
+      const to = srv.get(dst);
+      if (to) { const o = srv.origin(to); srv.warp(o.x + (x | 0), o.y + (y | 0)); }
+      else srv.warp(srv.pointer.x + (x | 0), srv.pointer.y + (y | 0));
       return 0;
     },
-    XSelectInput: (_d, _w, mask) => { state.eventMask |= mask; return 0; },
+    XSelectInput: (_d, w, mask) => { state.eventMask |= mask; srv.select(w, mask); return 0; },
     XStoreName: (_d, _w, name) => { if (name) setTitle(M.mod.cstr(name)); return 0; },
 
     /*
@@ -451,7 +600,6 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       state.protocols = Array.from({ length: n | 0 }, (_, i) => dv().getUint32(atoms + i * 4, true));
       return 1;
     },
-    XConfigureWindow: () => 0,
     XUndefineCursor: () => 0,
     // Zeroed storage the caller owns, which is the whole contract. Quake writes flags into it and
     // frees it; handing back 0 would be a null dereference two lines later.
@@ -480,21 +628,23 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XAutoRepeatOn: () => 0,
     XAutoRepeatOff: () => 0,
     /*
-     * Mapped, the window is exposed and -- the window manager giving the new top-level the focus, as every
-     * desktop does -- focused: a FocusIn to a client that selected FocusChangeMask. Blender's GHOST takes
-     * it as the window's activation, and until then ignores the pointer (ghostwinlay.c: win->active).
+     * Mapped, the window gets its MapNotify and its Exposes (x11-windows.js). A top-level one is the
+     * window manager's too (`windowManager`): placed -- its synthetic ConfigureNotify first, as a
+     * reparenting manager sends it -- and, as every desktop does, given the focus: a FocusIn to a client
+     * that selected FocusChangeMask. Blender's GHOST takes that as the window's activation, and until
+     * then ignores the pointer (ghostwinlay.c: win->active).
      */
     XMapWindow: (_d, w) => {
-      draw.map(w);
-      events.push({ type: 12 /* Expose */, count: 0 });
-      if (state.eventMask & (1 << 21)) events.push({ type: 9 /* FocusIn */ });
+      const win = srv.get(w);
+      if (!win || win.mapped) return 0;
+      const top = win.parent === srv.root, managed = top && windowManager && !win.override;
+      if (top && win.cls !== 2) { setFrame(win.id); draw.map(win.id); }
+      if (managed) srv.configureNotifySent(win.id);
+      srv.map(win.id);
+      if (managed) { srv.focus = win.id; state.focus = win.id; srv.focusIn(win.id); }
       return 0;
     },
-    /*
-     * The one window's geometry, as XCreateWindow set it: depth 8 on the PseudoColor visual, mapped
-     * (map_state IsViewable), the root being the window itself as XRootWindow says.
-     */
-    XPutBackEvent: (_d, ev) => { putBack.push(M.u8.slice(ev, ev + 96)); return 0; },
+    XPutBackEvent: (_d, ev) => { queue.unshift(raw96(M.u8.subarray(ev, ev + 96))); syncQlen(); return 0; },
     // XCreateImage allocated both; a client that owns the pixels sets data to NULL first (Abuse does).
     XDestroyImage: (img) => {
       if (!img) return 0;
@@ -503,8 +653,6 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       M.rt.free(img);
       return 1;
     },
-    // The one window, at its new size: as XCreateWindow made it, the place kept.
-    XResizeWindow: (_d, _w, w, h) => { makeWindow(state.win.x, state.win.y, w, h, 0); return 0; },
     // No extension at all, as XInitExtension says: a MIT-SHM client takes its XPutImage path.
     // No extension at all -- but MIT-SHM when the host offers it (`shm`), at its XFree86 3.3 numbers.
     XQueryExtension: (_d, name, op, ev, err) => {
@@ -514,45 +662,42 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     },
     // A one-bit pixmap: only ever an icon here, handed to a window manager there is none of.
     XCreateBitmapFromData: (d, dr, _data, w, h) => M.rt.XCreatePixmap(d, dr, w, h, 1),
-    // The window is the root (XRootWindow), so a point is where it was, with no child under it.
-    XTranslateCoordinates: (_d, _src, _dst, x, y, dx, dy, child) => {
-      if (dx) dv().setInt32(dx, x | 0, true);
-      if (dy) dv().setInt32(dy, y | 0, true);
-      if (child) dv().setUint32(child, 0, true);
+    // Where a point of src is in dst, and the child of dst it is in (x11-windows.js). Same screen: True.
+    XTranslateCoordinates: (_d, src, dst, x, y, dx, dy, child) => {
+      const t = srv.translate(src, dst, x, y);
+      if (dx) dv().setInt32(dx, t.x, true);
+      if (dy) dv().setInt32(dy, t.y, true);
+      if (child) dv().setUint32(child, t.child, true);
       return 1;
     },
-    XQueryTree: (_d, _w, root, parent, children, n) => {
-      if (root) dv().setUint32(root, WINDOW, true);
-      if (parent) dv().setUint32(parent, WINDOW, true);
-      if (children) dv().setUint32(children, 0, true);
-      if (n) dv().setUint32(n, 0, true);
+    // The root, the parent and the children from the bottom of the stack up, in storage the caller XFrees.
+    XQueryTree: (_d, w, root, parent, children, n) => {
+      const win = srv.get(w) ?? srv.root, kids = win.kids.map((k) => k.id);
+      if (root) dv().setUint32(root, ROOT, true);
+      if (parent) dv().setUint32(parent, win.parent ? win.parent.id : 0, true);
+      if (children) {
+        const p = kids.length ? M.rt.malloc(4 * kids.length) : 0;
+        kids.forEach((k, i) => dv().setUint32(p + 4 * i, k, true));
+        dv().setUint32(children, p, true);
+      }
+      if (n) dv().setUint32(n, kids.length, true);
       return 1;
     },
     /*
-     * An event of one type, taken out of the queue if there is one: one put back, or a queued Expose
-     * or ConfigureNotify (written as XNextEvent writes it). Key and pointer events are made at the
-     * moment they are read, so they are not searched -- a gap to close when a client asks for them.
+     * THE QUEUE'S SEARCHES (Xlib's XCheck*Event, XWindowEvent, XMaskEvent, XIfEvent): the first event
+     * that matches, taken out of the queue wherever it is, the others left in their order. The window is
+     * XAnyEvent's; a mask matches as XWindowEvent.c tests it (x11-windows.js eventMatchesMask). The
+     * XCheck forms answer False at once; the others wait for one (wait()).
      */
-    XCheckTypedEvent: (d, type, ev) => {
-      for (let i = putBack.length - 1; i >= 0; i--) {
-        if (new DataView(putBack[i].buffer).getInt32(0, true) === (type | 0)) { M.u8.set(putBack.splice(i, 1)[0], ev); return 1; }
-      }
-      const i = events.findIndex((e) => e.type === (type | 0) && (e.raw || e.type === 12 || e.type === 22));
-      if (i < 0) return 0;
-      const [e] = events.splice(i, 1);
-      if (e.raw) { M.u8.set(e.raw, ev); return 1; }
-      M.u8.fill(0, ev, ev + 96);
-      dv().setInt32(ev, e.type, true);
-      if (e.type === 12) {
-        dv().setUint32(ev + XANY_WINDOW, WINDOW, true);
-        dv().setInt32(ev + XEXPOSE_WIDTH, state.win.w, true);
-        dv().setInt32(ev + XEXPOSE_HEIGHT, state.win.h, true);
-      } else {
-        dv().setUint32(ev + 20, WINDOW, true);
-        for (const [k, o] of [['x', 24], ['y', 28], ['w', 32], ['h', 36]]) dv().setInt32(ev + o, state.win[k], true);
-      }
-      return 1;
-    },
+    XCheckTypedEvent: (_d, type, ev) => check(ev, (r) => typeOf(r) === (type | 0)),
+    XCheckTypedWindowEvent: (_d, w, type, ev) => check(ev, (r) => typeOf(r) === (type | 0) && windowOf(r) === (w >>> 0)),
+    XCheckWindowEvent: (_d, w, mask, ev) => check(ev, (r) => windowOf(r) === (w >>> 0) && masked(r, mask)),
+    XCheckMaskEvent: (_d, mask, ev) => check(ev, (r) => masked(r, mask)),
+    XWindowEvent: (_d, w, mask, ev) => nextMatching(ev, (r) => windowOf(r) === (w >>> 0) && masked(r, mask), false, w, mask),
+    XMaskEvent: (_d, mask, ev) => nextMatching(ev, (r) => masked(r, mask), false, 0, mask),
+    XIfEvent: (d, ev, pred, arg) => nextMatching(ev, predicate(d, pred, arg), false, 0, 0),
+    XCheckIfEvent: (d, ev, pred, arg) => check(ev, predicate(d, pred, arg)),
+    XPeekIfEvent: (d, ev, pred, arg) => nextMatching(ev, predicate(d, pred, arg), true, 0, 0),
     XDefaultColormap: () => COLORMAP,
     // A colour's components from the colormap's pixel -- the palette XStoreColors filled.
     XQueryColor: (d, c, color) => M.rt.XQueryColors(d, c, color, 1),
@@ -575,31 +720,38 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 1;
     },
     XUnloadFont: () => 1,
-    XGetWindowAttributes: (_d, _w, a) => {
-      const A = XLIB_I386.windowAttributes;
+    // A window's attributes (XWindowAttributes, i386): its geometry, class, map state and event masks.
+    XGetWindowAttributes: (_d, w, a) => {
+      const A = XLIB_I386.windowAttributes, win = srv.get(w) ?? srv.root;
       M.u8.fill(0, a, a + A.size);
-      [state.win.x, state.win.y, state.win.w, state.win.h, 0, 8].forEach((v, i) => dv().setInt32(a + i * 4, v, true));
+      [win.x, win.y, win.w, win.h, win.bw, 8].forEach((v, i) => dv().setInt32(a + i * 4, v, true));
       dv().setUint32(a + A.visual, api.XDefaultVisual(_d, 0), true);
-      dv().setUint32(a + A.root, WINDOW, true);
-      dv().setInt32(a + A.class, 1, true);                 // InputOutput
+      dv().setUint32(a + A.root, ROOT, true);
+      dv().setInt32(a + A.class, win.cls, true);
       dv().setUint32(a + A.colormap, COLORMAP, true);
       dv().setInt32(a + A.map_installed, 1, true);
-      dv().setInt32(a + A.map_state, 2, true);             // IsViewable
+      dv().setInt32(a + A.map_state, !win.mapped ? 0 : srv.viewable(win) ? 2 : 1);   // IsUnmapped, IsUnviewable, IsViewable
+      // all_event_masks 72, your_event_mask 76, do_not_propagate_mask 80, override_redirect 84
+      for (const [o, v] of [[72, win.mask], [76, win.mask], [80, win.dnp], [84, win.override ? 1 : 0]]) dv().setInt32(a + o, v, true);
       dv().setUint32(a + A.screen, screenOf(_d, 0), true);
       return 1;
     },
-    XGetGeometry: (_d, _dr, root, x, y, w, h, border, depth) => {
-      if (root) dv().setUint32(root, WINDOW, true);
-      [[x, state.win.x], [y, state.win.y], [w, state.win.w], [h, state.win.h], [border, 0], [depth, 8]]
-        .forEach(([p, v]) => { if (p) dv().setInt32(p, v, true); });
+    // A window's place in its parent, size and border; a pixmap's size; the root's, the screen's.
+    XGetGeometry: (_d, dr, root, x, y, w, h, border, depth) => {
+      const win = srv.get(dr), pix = !win && draw.window(dr);
+      const g = win ? [win.x, win.y, win.w, win.h, win.bw] : pix ? [0, 0, pix.w, pix.h, 0] : [state.win.x, state.win.y, state.win.w, state.win.h, 0];
+      if (root) dv().setUint32(root, ROOT, true);
+      [[x, g[0]], [y, g[1]], [w, g[2]], [h, g[3]], [border, g[4]], [depth, 8]].forEach(([p, v]) => { if (p) dv().setInt32(p, v, true); });
       return 1;
     },
-    // Where the pointer is, in the window and on the screen alike (the window is the root here).
-    XQueryPointer: (_d, _w, root, child, rx, ry, wx, wy, mask) => {
-      if (root) dv().setUint32(root, WINDOW, true);
-      if (child) dv().setUint32(child, 0, true);
-      for (const [p, v] of [[rx, state.pointer.x], [ry, state.pointer.y], [wx, state.pointer.x], [wy, state.pointer.y]]) if (p) dv().setInt32(p, v, true);
-      if (mask) dv().setUint32(mask, (state.buttons & 7) << 8, true);   // Button1Mask is 1 << 8
+    // Where the pointer is, on the root and in w; the child of w it is in; the modifiers and buttons held.
+    XQueryPointer: (_d, w, root, child, rx, ry, wx, wy, mask) => {
+      pump();
+      const win = srv.get(w) ?? srv.root, o = srv.origin(win);
+      if (root) dv().setUint32(root, ROOT, true);
+      if (child) dv().setUint32(child, srv.pointerChild(win.id), true);
+      for (const [p, v] of [[rx, srv.pointer.x], [ry, srv.pointer.y], [wx, srv.pointer.x - o.x], [wy, srv.pointer.y - o.y]]) if (p) dv().setInt32(p, v, true);
+      if (mask) dv().setUint32(mask, srv.state(), true);
       return 1;
     },
     // The Visual's own id, read as Xlib reads it; 1 for something that is not one of ours.
@@ -607,7 +759,6 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       ? dv().getUint32(v + XLIB_I386.visual.visualid, true) : PSEUDO_ID),
     // The root's Visual, as DefaultVisual reads it; 1 (a non-null Visual *) before any display is open.
     XDefaultVisual: (d) => state.visualFor(d, 8) || 1,
-    XDestroyWindow: () => 0,
     XFreeColormap: () => 0,
 
     /*
@@ -660,17 +811,20 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     },
 
     /*
-     * ONE top-level window, whatever is asked: its size and background are kept (x11-draw.js gives it
-     * pixels when something draws into it) and its place, for a page that frames it. XCreateWindow's
-     * background is XSetWindowAttributes.background_pixel when CWBackPixel says it was set.
+     * A window in the tree (x11-windows.js), under its parent (the root for an unknown one); an
+     * InputOutput one gets pixels in x11-draw.js when something draws into it or it is shown. Its
+     * background is XSetWindowAttributes.background_pixel when CWBackPixel says it was set, else None:
+     * nothing is painted where it is exposed. Event masks, do_not_propagate and override_redirect come
+     * from the attributes as XChangeWindowAttributes takes them.
      */
-    XCreateWindow: (_d, _parent, x, y, w, h, _border, _depth, _class, _visual, mask, attrs) => {
-      // CWEventMask: XSetWindowAttributes.event_mask, at 40 on i386
-      if (attrs && (mask & (1 << 11))) state.eventMask |= dv().getInt32(attrs + 40, true);
-      return makeWindow(x, y, w, h, attrs && (mask & (1 << 1)) ? dv().getUint32(attrs + 4, true) : 0);
+    XCreateWindow: (_d, parent, x, y, w, h, bw, _depth, cls, _visual, mask, attrs) => {
+      const has = attrs && (mask & (1 << 1));
+      const id = createWindow(parent, x, y, w, h, bw, (cls | 0) === 2 ? 2 : 1, has ? dv().getUint32(attrs + 4, true) : 0, !has);
+      setAttributes(id, mask, attrs);
+      return id;
     },
-    // The convenience form: a window with a border and a background, the same one window here.
-    XCreateSimpleWindow: (_d, _parent, x, y, w, h, _bw, _border, background) => makeWindow(x, y, w, h, background),
+    // The convenience form: an InputOutput window with a border and a background pixel.
+    XCreateSimpleWindow: (_d, parent, x, y, w, h, bw, _border, background) => createWindow(parent, x, y, w, h, bw, 1, background, false),
 
     XCreateImage: (_dpy, vis, depth, _fmt, off, data, w, h, pad, bpl) => {
       // Deeper than 8 bits is a TrueColor image, 32 bits a pixel; only such a client draws with one.
@@ -703,7 +857,9 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
        */
       const target = draw.window(drawable);
       const whole = bpp === 8 && (!target?.window || (pw >>> 0) >= target.w && (ph >>> 0) >= target.h);
-      if (target && (target.addr || !target.window || bpp !== 8 || !whole) && !(whole && target.window)) {
+      // Only the window the host shows can be shown by its image; any other window holds the pixels.
+      const other = target?.window && (drawable >>> 0) !== frameId;
+      if (target && ((target.addr || target.px || !target.window || bpp !== 8 || !whole) && !(whole && target.window) || other)) {
         /*
          * The window's last whole frame went by the image path, so its pixels never saw it: put it
          * there first, as a server's one window would hold it, and this part over it. Abuse puts its
@@ -736,6 +892,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       state.shownWhole = { data, w, h, bpl: dv().getInt32(img + IMG_BYTES_PER_LINE, true) };
       publishGeometry();
       if (publish) Atomics.add(publish.ctrl, SLOT.FRAME, 1);
+      frameHook?.({ pixels: M.u8.subarray(data, data + state.shownWhole.bpl * h), width: w, height: h, bpl: state.shownWhole.bpl, palette: state.palette });
       // The frame boundary, which is where a host paces: XPutImage is exactly when an X client
       // presents, so blocking here is indistinguishable from a slower machine.
       if (onFrame) onFrame();
@@ -818,36 +975,25 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     },
 
     /*
-     * Input. The host has PC scan codes; a keycode is XFree86's number for that key (keycodeOf), and
-     * XKeycodeToKeysym turns it back into the scan code the keysym tables below are indexed by.
+     * Input. The host has PC scan codes; a keycode is XFree86's number for that key (keycodeOf). The
+     * page's keys and pointer are read into the queue first (pump), as Xlib reads its connection.
      */
     XPending: () => {
-      pollManager();
-      const n = putBack.length + (peeked ? 1 : 0) + events.length + (keyboard ? keyboard.pending() : 0) + (mousePending() ? 1 : 0);
+      pump();
+      const n = queue.length;
       // A client that draws and polls has finished a frame when nothing is waiting for it.
       if (!n && present()) onFrame?.();
       syncQlen();
       return n;
     },
-    // Every mode counts the same queue: there is no connection to flush or read from.
-    XEventsQueued: (dpy) => M.rt.XPending(dpy),
+    // QueuedAlready counts what is queued; the other modes read the connection first.
+    XEventsQueued: (dpy, mode) => ((mode | 0) === 0 ? queue.length : M.rt.XPending(dpy)),
     /*
-     * XPeekEvent: the next event WITHOUT removing it. It is taken the way XNextEvent takes it, and the
-     * 96 bytes kept, so the following XNextEvent hands back exactly what was peeked -- Quake III
-     * peeks after a KeyRelease to see whether a KeyPress of the same key follows (auto-repeat).
+     * XPeekEvent: the next event WITHOUT removing it, so the following XNextEvent hands back exactly
+     * what was peeked -- Quake III peeks after a KeyRelease to see whether a KeyPress of the same key
+     * follows (auto-repeat).
      */
-    XPeekEvent: (dpy, ev) => {
-      if (putBack.length) { M.u8.set(putBack[putBack.length - 1], ev); return 0; }
-      // Kept only once taken: XNextEvent hands back a kept event first, so it must not see one yet.
-      if (!peeked) {
-        const tmp = M.rt.calloc(1, 96), r = M.rt.XNextEvent(dpy, tmp);
-        // the host's wait() asked for the call to be made again later: nothing was taken
-        if (r) { M.rt.free(tmp); return r; }
-        peeked = M.u8.slice(tmp, tmp + 96); M.rt.free(tmp);
-      }
-      M.u8.set(peeked, ev);
-      return 0;
-    },
+    XPeekEvent: (_dpy, ev) => nextMatching(ev, null, true, 0, 0),
     /*
      * Errors: this server raises none, so a handler is recorded and never called; the text is what
      * Xlib prints for a code it has no name for.
@@ -874,105 +1020,14 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     // A window manager would read these; there is none, and the window's size is set by XCreateWindow.
     XSetWMNormalHints: () => {},
 
-    XNextEvent: (_dpy, ev) => {
-      for (;;) {
-        if (putBack.length) { M.u8.set(putBack.pop(), ev); syncQlen(); return 0; }
-        if (peeked) { M.u8.set(peeked, ev); peeked = null; syncQlen(); return 0; }
-        pollManager();
-        if (present()) onFrame?.();
-        /*
-         * Nothing to deliver: a real XNextEvent blocks here. A host that can block (`wait`) does, or
-         * hands back a token for XNextEvent to return so the call is made again later; without one,
-         * the idle Expose below stands in.
-         */
-        if (!wait || events.length || (keyboard && keyboard.pending()) || mousePending()) break;
-        const r = wait();
-        if (typeof r === 'number') return r;
-        if (r !== true) break;
-      }
-      M.u8.fill(0, ev, ev + 96);
-      dv().setUint32(ev + XANY_WINDOW, WINDOW, true);
-      /*
-       * The POINTER first, and before the keyboard, because a game reads its mouse every frame and
-       * its keys occasionally: leaving motion behind a queue of keystrokes would make aiming lag
-       * behind typing. A synthesised event is built here rather than pushed into `events` so that no
-       * motion is ever stale -- it carries the position as of the moment the client asked.
-       */
-      const m = takeMouseEvent();
-      if (m) {
-        dv().setInt32(ev, m.type, true);
-        /*
-         * Under the DGA mouse (XF86DGADirectMouse, src/env/glx.js) a MotionNotify carries how far
-         * the pointer MOVED, in x and y and in x_root and y_root alike -- GLQuake reads the first
-         * pair, Quake III and Enemy Territory the second -- and there is no position to keep.
-         */
-        if (m.relative) {
-          dv().setInt32(ev + XEV_X, m.dx, true); dv().setInt32(ev + XEV_Y, m.dy, true);
-          dv().setInt32(ev + XEV_X_ROOT, m.dx, true); dv().setInt32(ev + XEV_Y_ROOT, m.dy, true);
-          dv().setInt32(ev + XEV_STATE, m.state, true);
-          return 0;
-        }
-        dv().setInt32(ev + XEV_X, state.pointer.x, true);
-        dv().setInt32(ev + XEV_Y, state.pointer.y, true);
-        // ...and on the root window, which is the same place here (XQueryPointer says so too): Blender's
-        // GHOST builds its cursor events from x_root and y_root alone.
-        dv().setInt32(ev + XEV_X_ROOT, state.pointer.x, true);
-        dv().setInt32(ev + XEV_Y_ROOT, state.pointer.y, true);
-        dv().setInt32(ev + XEV_STATE, m.state, true);
-        if (m.button) dv().setInt32(ev + XEV_BUTTON, m.button, true);
-        return 0;
-      }
-      const e = events.shift() ?? (keyboard ? keyboard.next() : null)
-        // An Expose when there is nothing else: XNextEvent BLOCKS on a real system, and a client that
-        // waits for one must eventually get it. Returning a harmless redraw request is the closest
-        // truthful answer available without a server to wait for.
-        ?? idleExpose();
-      syncQlen();
-      // A host's event (push), or a ShmCompletion: its 96 bytes as they were given.
-      if (e.raw) { M.u8.set(e.raw, ev); return 0; }
-      if (e.type === 12) {
-        dv().setInt32(ev, 12, true);                    // Expose
-        dv().setInt32(ev + XEXPOSE_COUNT, 0, true);
-        dv().setInt32(ev + XEXPOSE_WIDTH, state.win.w, true);
-        dv().setInt32(ev + XEXPOSE_HEIGHT, state.win.h, true);
-        return 0;
-      }
-      if (e.type === 9) {                               // FocusIn: mode NotifyNormal, detail NotifyNonlinear
-        dv().setInt32(ev, 9, true);
-        dv().setInt32(ev + 20, 0, true);
-        dv().setInt32(ev + 24, 3, true);
-        return 0;
-      }
-      if (e.type === 22) {                              // ConfigureNotify, after a drag
-        dv().setInt32(ev, 22, true);
-        dv().setUint32(ev + 20, WINDOW, true);          // xconfigure.window
-        for (const [k, o] of [['x', 24], ['y', 28], ['w', 32], ['h', 36]]) dv().setInt32(ev + o, state.win[k], true);
-        return 0;
-      }
-      if (e.type === 31) {                              // SelectionNotify: refused, property None
-        dv().setInt32(ev, 31, true);
-        dv().setUint32(ev + 16, e.requestor, true);
-        dv().setUint32(ev + 20, e.selection, true);
-        dv().setUint32(ev + 24, e.target, true);
-        dv().setUint32(ev + 28, 0, true);
-        dv().setUint32(ev + 32, 0, true);
-        return 0;
-      }
-      if (e.type === 33) {                              // ClientMessage: WM_PROTOCOLS / WM_DELETE_WINDOW
-        dv().setInt32(ev, 33, true);
-        dv().setUint32(ev + 20, M.rt.XInternAtom(0, scratchString('WM_PROTOCOLS')), true);
-        dv().setInt32(ev + 24, 32, true);
-        dv().setUint32(ev + 28, e.atom, true);
-        return 0;
-      }
-      dv().setInt32(ev, e.down ? 2 : 3, true);          // KeyPress / KeyRelease
-      const code = keycodeOf(e.scan, !!e.extended);
-      dv().setInt32(ev + XKEY_KEYCODE, code, true);
-      keys.note(e.scan, e.ascii ?? 0, e.down);
-      if (e.down) state.keysDown.add(code); else state.keysDown.delete(code);
-      return 0;
-    },
-    XKeycodeToKeysym: (_dpy, code) => symOf(code & 255),
+    /*
+     * The next event, taken. The POINTER is read before the keyboard (pump), because a game reads its
+     * mouse every frame and its keys occasionally: motion left behind a queue of keystrokes would make
+     * aiming lag behind typing. Under the DGA mouse (XF86DGADirectMouse, src/env/glx.js) a MotionNotify
+     * carries how far the pointer MOVED, in x and y and in x_root and y_root alike -- GLQuake reads the
+     * first pair, Quake III and Enemy Territory the second.
+     */
+    XNextEvent: (_dpy, ev) => nextMatching(ev, null, false, 0, 0),
     /*
      * Extensions this server does not have (XInitExtension: none -- XQueryExtension says so too), and libXext's
      * bookkeeping a client library keeps of them: XExtensionInfo { head, cur, ndisplays } and per display
@@ -1009,7 +1064,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     // Only asked once XkbQueryExtension said yes, which it never does here: not supported.
     XkbSetDetectableAutoRepeat: (_d, _on, supported) => { if (supported) M.mod.dv.setInt32(supported, 0, true); return 0; },
     XkbGetState: (_dpy, _dev, st) => { if (st) for (let k = 0; k < 18; k++) M.u8[st + k] = 0; return 0; },
-    XkbKeycodeToKeysym: (_dpy, code) => symOf(code & 255),
+    XkbKeycodeToKeysym: (_dpy, code, _group, level) => symAt(code & 255, level | 0),
 
     /*
      * XLookupString, which is the OTHER way an X client asks what a key was -- and it was a stub
@@ -1025,94 +1080,179 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * the Latin-1 keysyms; anything else composes to no characters, and saying 0 there is not a
      * shortcut -- it is what a real Xlib answers for a function key.
      */
-    // The keysym of a key event's keycode, the same table XLookupString reads (index 0: unshifted).
-    XLookupKeysym: (ev) => symOf(ev ? dv().getInt32(ev + XKEY_KEYCODE, true) & 255 : 0),
+    XLookupKeysym: (ev, col) => (ev ? symAt(dv().getInt32(ev + XKEY_KEYCODE, true) & 255, col | 0) : 0),
+    /*
+     * The keysym and the characters a key event makes: what the visitor's layout typed on that key
+     * (keys, 'typed' mode), else Xlib's _XTranslateKey over the keymap with the event's state (Shift,
+     * Caps Lock, Num Lock on the keypad) and _XTranslateKeySym (Control making control characters)
+     * -- x11-keymap.js. With the 'scan' numbering, PRISM's one-column table and printable characters.
+     */
     XLookupString: (ev, buf, n, ksOut, _status) => {
-      // With the visitor's layout, what the key typed, shift included, as XLookupString composes it.
-      const ks = charOf(ev ? dv().getInt32(ev + XKEY_KEYCODE, true) & 255 : 0);
+      const code = ev ? dv().getInt32(ev + XKEY_KEYCODE, true) & 255 : 0, st = ev ? dv().getUint32(ev + XEV_STATE, true) : 0;
+      const typed = keys.char(scanOf(code));
+      let ks, chars;
+      if (typed || !xf86) {
+        ks = typed || keysymFor(scanOf(code));
+        chars = ks >= 0x20 && ks <= 0x7e ? [ks] : [];
+      } else {
+        ks = translateKey(code, st);
+        chars = keysymChars(ks, st);
+      }
       if (ksOut) dv().setInt32(ksOut, ks, true);
       if (!buf || (n | 0) <= 0) return 0;
-      const printable = ks >= 0x20 && ks <= 0x7e;
-      if (!printable) { M.u8[buf] = 0; return 0; }
-      M.u8[buf] = ks;
-      if ((n | 0) > 1) M.u8[buf + 1] = 0;
+      chars = chars.slice(0, n | 0);
+      chars.forEach((c, i) => { M.u8[buf + i] = c; });
+      if ((n | 0) > chars.length) M.u8[buf + chars.length] = 0;
+      return chars.length;
+    },
+    XKeycodeToKeysym: (_dpy, code, col) => symAt(code & 255, col | 0),
+    // The server's keycode range, its keymap (two keysyms a keycode, storage the caller XFrees) and modifier map.
+    XDisplayKeycodes: (_d, min, max) => {
+      if (min) dv().setInt32(min, xf86 ? MIN_KEYCODE : 1, true);
+      if (max) dv().setInt32(max, xf86 ? MAX_KEYCODE : 255, true);
       return 1;
     },
+    XGetKeyboardMapping: (_d, first, count, per) => {
+      const n = Math.max(1, count | 0), p = M.rt.malloc(4 * PER_KEYCODE * n);
+      for (let i = 0; i < n; i++) {
+        const code = ((first & 255) + i) & 255, s = xf86 ? (KEYMAP.get(code) ?? [0, 0]) : [keysymFor(code), 0];
+        for (let c = 0; c < PER_KEYCODE; c++) dv().setUint32(p + 4 * (PER_KEYCODE * i + c), s[c] || 0, true);
+      }
+      if (per) dv().setInt32(per, PER_KEYCODE, true);
+      return p;
+    },
+    // XModifierKeymap { int max_keypermod; KeyCode *modifiermap }: two keys for each of the eight modifiers.
+    XGetModifierMapping: () => {
+      const p = M.rt.malloc(8), map = M.rt.malloc(16);
+      dv().setInt32(p, 2, true); dv().setUint32(p + 4, map, true);
+      modmap.forEach(([a, b], i) => { M.u8[map + 2 * i] = a; M.u8[map + 2 * i + 1] = b; });
+      return p;
+    },
+    XFreeModifiermap: (p) => { if (p) { M.rt.free(dv().getUint32(p + 4, true)); M.rt.free(p); } return 1; },
+    XGetPointerMapping: (_d, map, n) => { for (let i = 0; i < Math.min(3, n | 0); i++) M.u8[map + i] = i + 1; return 3; },
+    XRefreshKeyboardMapping: () => 0,
+    // A keysym's name, in storage Xlib owns (kept here, one string a name); and back.
+    XKeysymToString: (ks) => {
+      const name = keysymName(ks >>> 0);
+      if (!name) return 0;
+      if (!keysymStrings.has(name)) keysymStrings.set(name, gstr(name));
+      return keysymStrings.get(name);
+    },
+    XStringToKeysym: (s) => (s ? keysymOf(M.mod.cstr(s)) : 0),
+    /*
+     * XTEST: input made by the client, as the devices would make it -- the same delivery as the page's
+     * (x11-windows.js), so a program, or tests/x11/xevents.c, can drive it exactly as on a real server.
+     */
+    XTestQueryExtension: (_d, ev, err, major, minor) => {
+      for (const [p, v] of [[ev, 0], [err, 0], [major, 2], [minor, 2]]) if (p) dv().setInt32(p, v, true);
+      return 1;
+    },
+    XTestFakeKeyEvent: (_d, code, press) => { pump(); key(code & 255, !!press); return 1; },
+    XTestFakeButtonEvent: (_d, b, press) => { pump(); srv.button(b | 0, !!press); return 1; },
+    XTestFakeMotionEvent: (_d, _screen, x, y) => { pump(); srv.motion(x | 0, y | 0); return 1; },
+    XTestFakeRelativeMotionEvent: (_d, x, y) => { pump(); srv.motion(srv.pointer.x + (x | 0), srv.pointer.y + (y | 0)); return 1; },
   };
 
   /*
-   * WHAT THE POINTER HAS TO SAY, as one event at a time.
+   * THE PAGE'S INPUT, read into the server (x11-windows.js) at each call that reads the connection.
    *
    * Buttons are edges here even though the channel carries a level, because X sends ButtonPress and
    * ButtonRelease and a client counts them (Doom's `event.data1` is built from the STATE mask, but
    * Quake's `case ButtonPress` is an edge). Comparing against the last mask turns one into the other,
-   * and one button changes per event because that is what a real server sends.
+   * one button a press, as a real server sends them. Where the page reports a POSITION (Live C, no
+   * capture), the pointer is brought there first: a server sends the MotionNotify that brings the
+   * pointer to a click before its ButtonPress, and a client that takes the place of a click from its
+   * last motion (Blender) clicked where the pointer had been. Otherwise the page's motion is a delta,
+   * added to the pointer, or under the DGA mouse sent as it is.
    */
-  function pendingButtonChange() {
-    if (!mouse) return 0;
-    const now = mouse.state();
-    return now ^ state.buttons;                 // bits that differ; 0 when nothing changed
+  const HOST = { host: true };
+  function pumpMouse() {
+    if (!mouse) return;
+    for (let guard = 0; guard < 64; guard++) {
+      const now = mouse.state(), changed = now ^ state.buttons, at = mouse.position?.();
+      if (at && (at.x !== state.pointer.x || at.y !== state.pointer.y)) {
+        const o = frameOrigin();
+        srv.motion(o.x + at.x, o.y + at.y, HOST);
+        continue;
+      }
+      if (changed) {
+        const bit = changed & -changed;               // one button at a time, the lowest first
+        state.buttons ^= bit;
+        srv.button(bit === 1 ? 1 : bit === 2 ? 3 : 2, (now & bit) !== 0, HOST);   // left, right, middle -> X's 1, 3, 2
+        continue;
+      }
+      const { dx, dy } = mouse.take();
+      if (!dx && !dy) return;
+      if (state.dgaMouse) srv.relativeMotion(dx, dy, HOST);
+      else srv.motion(srv.pointer.x + dx, srv.pointer.y + dy, HOST);
+    }
   }
-  const mousePending = () => !!mouse && (pendingButtonChange() !== 0 || pointerMoved() || mouseHasMotion());
-  /* A page that reports WHERE the pointer is (Live C, no capture): the position is the event. */
-  function pointerMoved() {
-    const at = mouse.position?.();
-    return !!at && (at.x !== state.pointer.x || at.y !== state.pointer.y);
+  // A key, down or up: sent with the modifiers as they were before it, then the keyboard's state changes.
+  function key(code, down, extra) {
+    srv.key(code, down, extra);
+    kbd.update(code, down);
+    if (down) state.keysDown.add(code); else state.keysDown.delete(code);
+  }
+  function pump() {
+    pollManager();
+    pumpMouse();
+    if (!keyboard) return;
+    for (let guard = 0; guard < 4096 && keyboard.pending() > 0; guard++) {
+      const e = keyboard.next();
+      if (!e) break;
+      keys.note(e.scan, e.ascii ?? 0, e.down);
+      key(keycodeOf(e.scan, !!e.extended), e.down, HOST);
+    }
   }
 
-  let carriedDx = 0, carriedDy = 0;
-  function mouseHasMotion() {
-    if (carriedDx || carriedDy) return true;
-    const { dx, dy } = mouse.take();
-    carriedDx += dx; carriedDy += dy;
-    return !!(carriedDx || carriedDy);
+  // ---- the queue's searches
+  const typeOf = (r) => new DataView(r.buffer).getInt32(0, true) & 0x7f;
+  const windowOf = (r) => new DataView(r.buffer).getUint32(16, true);
+  const masked = (r, mask) => eventMatchesMask(typeOf(r), new DataView(r.buffer).getUint32(48, true), mask >>> 0);
+  let predEvent = 0;
+  // XIfEvent's predicate, a C function the event is shown to in guest memory.
+  const predicate = (d, fn, arg) => (r) => {
+    if (!predEvent) predEvent = M.rt.malloc(96);
+    M.u8.set(r, predEvent);
+    return (M.icall(fn >>> 0, [d, predEvent, arg]) | 0) !== 0;
+  };
+  function check(ev, match) {
+    pump();
+    const i = queue.findIndex(match);
+    if (i < 0) return 0;
+    M.u8.set(queue.splice(i, 1)[0], ev);
+    syncQlen();
+    return 1;
   }
-
-  /** X's `state` mask for the buttons currently down, from the channel's INT 33h bit order. */
-  function stateMask(mask) {
-    return ((mask & 1) ? X_BUTTON_MASK[1] : 0)      // left  -> X button 1
-         | ((mask & 4) ? X_BUTTON_MASK[2] : 0)      // middle-> X button 2
-         | ((mask & 2) ? X_BUTTON_MASK[3] : 0);     // right -> X button 3
-  }
-
-  function takeMouseEvent() {
-    if (!mouse) return null;
-    // A button change first: a click that arrived with a movement must not be delayed behind it.
-    const changed = pendingButtonChange();
-    /*
-     * ...except where the page reports a POSITION and the pointer is not yet where the click is: a server
-     * sends the MotionNotify that brings the pointer there before the ButtonPress, and a client that takes
-     * the place of a click from its last motion (Blender) clicked where the pointer had been.
-     */
-    if (changed && pointerMoved()) {
-      const at = mouse.position();
-      state.pointer.x = at.x; state.pointer.y = at.y;
-      return { type: 6, button: 0, state: stateMask(state.buttons) };                 // MotionNotify
+  /*
+   * An event `match` accepts (the first one, when null), taken -- or with `keep` only copied. Nothing
+   * matches: a real Xlib blocks here. A host that can block (`wait`) does, or hands back a number for
+   * the call to return so it is made again later (MIRAGE's system-call restart), or true to look
+   * again; without one, the idle Expose below stands in, for the window asked about (`w`, else the
+   * one shown) when an Expose is what the call accepts.
+   */
+  function nextMatching(ev, match, keep, w, mask) {
+    for (;;) {
+      pump();
+      const i = match ? queue.findIndex(match) : queue.length ? 0 : -1;
+      if (i >= 0) {
+        M.u8.set(queue[i], ev);
+        if (!keep) queue.splice(i, 1);
+        syncQlen();
+        return 0;
+      }
+      if (present()) onFrame?.();
+      if (wait) {
+        const r = wait();
+        if (typeof r === 'number') return r;
+        if (r === true) continue;
+      }
+      const idle = idleExpose(w);
+      if (match && !(mask & MASK.Exposure) && !match(idle)) throw new Error('x11: a call that waits for an event would wait forever: no wait() hook, and nothing it accepts is coming');
+      M.u8.set(idle, ev);
+      if (keep) queue.unshift(idle);
+      return 0;
     }
-    if (changed) {
-      const bit = changed & -changed;             // lowest differing bit, one event at a time
-      const at = mouse.position?.();               // a click lands where the visible pointer is
-      if (at) { state.pointer.x = at.x; state.pointer.y = at.y; }
-      const now = mouse.state();
-      state.buttons ^= bit;
-      const button = bit === 1 ? 1 : bit === 2 ? 3 : 2;   // left, right, middle -> X's 1, 3, 2
-      return { type: (now & bit) ? 4 : 5, button, state: stateMask(state.buttons) };  // Press / Release
-    }
-    if (pointerMoved()) {
-      const at = mouse.position();
-      state.pointer.x = at.x; state.pointer.y = at.y;
-      return { type: 6, button: 0, state: stateMask(state.buttons) };                 // MotionNotify
-    }
-    if (!mouseHasMotion()) return null;
-    if (state.dgaMouse) {
-      const m = { type: 6, button: 0, state: stateMask(state.buttons), relative: true, dx: carriedDx, dy: carriedDy };
-      carriedDx = 0; carriedDy = 0;
-      return m;
-    }
-    state.pointer.x += carriedDx;
-    state.pointer.y += carriedDy;
-    carriedDx = 0; carriedDy = 0;
-    return { type: 6, button: 0, state: stateMask(state.buttons) };                   // MotionNotify
   }
 
   /*
@@ -1123,12 +1263,38 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   const draw = installX11Draw(M, { font, ...drawOptions });
   let surfaceMode = false, title = '';
   Object.assign(api, draw.api);
+  // A window's background colour is the server's (x11-windows.js paints its exposures) as well as the surface's.
+  api.XSetWindowBackground = (d, w, pixel) => { srv.setAttributes(w, { bgNone: false }); return draw.api.XSetWindowBackground(d, w, pixel); };
   // The top-level window's pixels, for a tool that wants the picture without a page (rosetta-run).
-  state.window = () => draw.window(WINDOW);
+  state.window = () => draw.window(frameId);
+  /*
+   * The children's pixels into the shown window's, each where it is seen (x11-windows.js visible):
+   * a server keeps one framebuffer, which a window's drawing reaches only where the window shows.
+   * A child with no pixels yet (background None, nothing drawn) shows what is under it.
+   */
+  let composeGC = 0;
+  function compose(f) {
+    const fo = srv.origin(f);
+    const each = (w) => {
+      for (const k of w.kids) {
+        if (!k.mapped) continue;
+        if (draw.pixels(k.id)) {
+          const o = srv.origin(k);
+          composeGC ||= draw.api.XCreateGC(0, 0, 0, 0);
+          for (const [x1, y1, x2, y2] of srv.visible(k)) draw.api.XCopyArea(0, k.id, f.id, composeGC, x1, y1, x2 - x1, y2 - y1, o.x - fo.x + x1, o.y - fo.y + y1);
+        }
+        each(k);
+      }
+    };
+    each(f);
+  }
   function present() {
     if (!draw.takeDirty()) return false;
-    const d = draw.window(WINDOW);
-    if (!publish || !d?.addr) return false;
+    const f = frameWin(), d = f && draw.window(f.id), px = f && draw.pixels(f.id);
+    if (!px) return false;
+    if (f.kids.length) { compose(f); draw.takeDirty(); }
+    frameHook?.({ pixels: px, width: d.w, height: d.h });
+    if (!publish || !d.addr) return false;
     surfaceMode = true;
     Atomics.store(publish.ctrl, SLOT.WIDTH, d.w);
     Atomics.store(publish.ctrl, SLOT.HEIGHT, d.h);
@@ -1138,11 +1304,46 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     Atomics.add(publish.ctrl, SLOT.FRAME, 1);
     return true;
   }
-  function makeWindow(x, y, w, h, background) {
-    Object.assign(state.win, { x: x | 0, y: y | 0, w: w >>> 0, h: h >>> 0 });
-    draw.addWindow(WINDOW, w >>> 0, h >>> 0, background >>> 0);
-    publishWindow();
-    return WINDOW;
+  /*
+   * A window made: in the tree, with pixels to come for an InputOutput one. The first top-level one is
+   * WINDOW (and again once that one is destroyed), and is shown until another top-level is mapped.
+   */
+  function createWindow(parent, x, y, w, h, bw, cls, bg, bgNone) {
+    const p = srv.get(parent) ?? srv.root, top = p === srv.root;
+    const id = srv.create(p.id, x, y, w, h, bw, { cls, bgNone, id: top && !srv.get(WINDOW) ? WINDOW : 0 });
+    if (cls !== 2) draw.addWindow(id, w >>> 0, h >>> 0, bg >>> 0);
+    if (top && !frameWin()) setFrame(id);
+    return id;
+  }
+  function setAttributes(id, vmask, attrs) {
+    if (!attrs) return;
+    const at = (o) => dv().getUint32(attrs + o, true);
+    if (vmask & (1 << 11)) { state.eventMask |= at(40); srv.select(id, at(40)); }
+    srv.setAttributes(id, {
+      ...(vmask & (1 << 12) ? { dnp: at(44) } : {}),
+      ...(vmask & (1 << 9) ? { override: at(48) !== 0 } : {}),
+    });
+    if (vmask & (1 << 1)) api.XSetWindowBackground(0, id, at(4));
+  }
+  // A change of place, size, border or stacking; a new size gets new pixels before the Exposes paint them.
+  function configureWindow(id, c) {
+    const w = srv.get(id);
+    if (!w) return 0;
+    const width = c.w !== undefined ? Math.max(1, c.w >>> 0) : w.w, height = c.h !== undefined ? Math.max(1, c.h >>> 0) : w.h;
+    const d = draw.window(id);
+    if (d && (width !== w.w || height !== w.h)) draw.addWindow(id, width, height, d.bg);
+    srv.configure(id, c);
+    if (id >>> 0 === frameId) syncWin();
+    return 1;
+  }
+  // Windows destroyed: their pixels go, and the shown window is the next top-level one still mapped.
+  function forget(ids) {
+    for (const id of ids) if (draw.window(id)) draw.api.XFreePixmap(0, id);
+    if (ids.includes(frameId)) {
+      const next = [...srv.root.kids].reverse().find((k) => k.mapped && k.cls !== 2) ?? srv.root.kids.find((k) => k.cls !== 2);
+      frameId = next ? next.id : 0;
+      syncWin();
+    }
   }
   function setTitle(name) {
     state.windowName = name;
@@ -1163,10 +1364,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     const gen = Atomics.load(publish.ctrl, SLOT.DRAG_GEN);
     if (gen !== lastDrag) {
       lastDrag = gen;
+      // The manager moved the window's frame: the window is elsewhere on the root, told by a synthetic ConfigureNotify.
+      const f = frameWin();
       state.win.x = Atomics.load(publish.ctrl, SLOT.DRAG_X);
       state.win.y = Atomics.load(publish.ctrl, SLOT.DRAG_Y);
+      if (f) { f.x = state.win.x; f.y = state.win.y; srv.configureNotifySent(f.id); }
       publishWindow();
-      events.push({ type: 22 });
     }
     if (Atomics.load(publish.ctrl, SLOT.WIN_CLOSE)) {
       Atomics.store(publish.ctrl, SLOT.WIN_CLOSE, 0);
@@ -1175,7 +1378,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
        * connection -- after which Xlib's I/O error handler exits the program. Both, as here.
        */
       const del = state.atoms.get('WM_DELETE_WINDOW');
-      if (del && state.protocols.includes(del)) events.push({ type: 33, atom: del });
+      // ClientMessage { window 16, message_type 20, format 24, data.l[0] 28 }, sent by the manager
+      if (del && state.protocols.includes(del)) send(rawEvent(33, [[16, frameId], [20, M.rt.XInternAtom(0, scratchString('WM_PROTOCOLS'))], [24, 32], [28, del]], true));
       else M.rt.exit(1);
     }
   }
@@ -1183,11 +1387,13 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
    * Nothing to deliver: a real XNextEvent blocks, so this one stands in an Expose -- and, for a client
    * that draws, waits a frame first, or its redraw-on-Expose loop would spin as fast as it could.
    */
-  function idleExpose() {
+  function idleExpose(w) {
     if (surfaceMode) onFrame?.();
-    return { type: 12, count: 0 };
+    const win = srv.get(w) ?? frameWin();
+    return rawEvent(12, [[16, win ? win.id : WINDOW], [28, win ? win.w : state.win.w], [32, win ? win.h : state.win.h]]);
   }
   let scratch = 0;
+  const keysymStrings = new Map();
   function scratchString(s) {
     if (!scratch) scratch = M.rt.malloc(64);
     for (let i = 0; i < s.length; i++) M.u8[scratch + i] = s.charCodeAt(i);
@@ -1200,11 +1406,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     if (surfaceMode) return;
     Atomics.store(publish.ctrl, SLOT.PIXFMT, 0);
     /*
-     * The pointer starts at the CENTRE, because that is where these games warp it to and what they
-     * subtract from. Starting at 0,0 would make the first MotionNotify report a delta of half the
-     * screen -- one enormous spin before anything settled.
+     * The pointer starts at the CENTRE of the first image, because that is where these games warp it
+     * to and what they subtract from. Anywhere else would make the first MotionNotify report a delta
+     * of half the screen -- one enormous spin before anything settled.
      */
-    if (!state.pointer.x && !state.pointer.y) {
+    if (!pointerPlaced) {
+      pointerPlaced = true;
       state.pointer.x = state.width >> 1;
       state.pointer.y = state.height >> 1;
     }

@@ -1847,6 +1847,26 @@ typedef struct { int type; unsigned long serial; Bool send_event; Display *displ
 
 /* The fields every event begins with (Xlib's i386 layout): XANY_WINDOW in x11.js is its window. */
 typedef struct { int type; unsigned long serial; Bool send_event; Display *display; Window window; } XAnyEvent;
+/* The pointer crossing a window's edge, and the window tree's structure events (src/env/x11-windows.js). */
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window, root, subwindow; Time time; int x, y, x_root, y_root;
+                 int mode, detail; Bool same_screen, focus; unsigned int state; } XCrossingEvent;
+typedef XCrossingEvent XEnterWindowEvent;
+typedef XCrossingEvent XLeaveWindowEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window event, window; } XDestroyWindowEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window event, window; Bool from_configure; } XUnmapEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window event, window; Bool override_redirect; } XMapEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window parent, window; } XMapRequestEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window event, window, parent; int x, y; Bool override_redirect; } XReparentEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window; char key_vector[32]; } XKeymapEvent;
+typedef struct { int type; unsigned long serial; Bool send_event; Display *display;
+                 Window window; int request; int first_keycode; int count; } XMappingEvent;
 typedef union _XEvent {
     int type;
     XAnyEvent xany;
@@ -1862,6 +1882,14 @@ typedef union _XEvent {
     XSelectionEvent xselection;
     XSelectionClearEvent xselectionclear;
     XPropertyEvent xproperty;
+    XCrossingEvent xcrossing;
+    XDestroyWindowEvent xdestroywindow;
+    XUnmapEvent xunmap;
+    XMapEvent xmap;
+    XMapRequestEvent xmaprequest;
+    XReparentEvent xreparent;
+    XKeymapEvent xkeymap;
+    XMappingEvent xmapping;
     long pad[24];
 } XEvent;
 
@@ -2217,6 +2245,89 @@ int XUngrabKeyboard(Display *d, Time t);
 int XMoveWindow(Display *d, Window w, int x, int y);
 int XRaiseWindow(Display *d, Window w);
 int XLookupString(XKeyEvent *ev, char *buf, int n, KeySym *ks, void *status);
+
+/*
+ * THE WINDOW TREE, the queue's searches and the keymap (src/env/x11-windows.js, x11-keymap.js):
+ * what an Xt-style client -- windows inside windows, each with its own event mask -- calls.
+ */
+#ifndef _PRISM_KEYCODE_DEFINED
+#define _PRISM_KEYCODE_DEFINED
+typedef unsigned char KeyCode;
+#endif
+typedef struct { int max_keypermod; KeyCode *modifiermap; } XModifierKeymap;
+#define CopyFromParent 0L
+#define InputOnly 2
+#define LockMask (1<<1)
+#define Mod1Mask (1<<3)
+#define Mod2Mask (1<<4)
+#define Mod3Mask (1<<5)
+#define Mod4Mask (1<<6)
+#define Mod5Mask (1<<7)
+#define Button4Mask (1<<11)
+#define Button5Mask (1<<12)
+#define AnyModifier (1<<15)
+#define CWBackPixmap (1L<<0)
+#define CWBorderPixmap (1L<<2)
+#define CWBitGravity (1L<<4)
+#define CWWinGravity (1L<<5)
+#define CWBackingPlanes (1L<<7)
+#define CWBackingPixel (1L<<8)
+#define CWDontPropagate (1L<<12)
+#define CWCursor (1L<<14)
+#define CWBorderWidth (1<<4)
+#define CWSibling (1<<5)
+#define CWStackMode (1<<6)
+#define NotifyNormal 0
+#define NotifyGrab 1
+#define NotifyUngrab 2
+#define NotifyWhileGrabbed 3
+#define NotifyAncestor 0
+#define NotifyVirtual 1
+#define NotifyInferior 2
+#define NotifyNonlinear 3
+#define NotifyNonlinearVirtual 4
+#define NotifyPointer 5
+#define NotifyPointerRoot 6
+#define NotifyDetailNone 7
+#define PointerWindow 0L
+#define InputFocus 1L
+#define QLength(d) XQLength(d)
+int XQLength(Display *d);
+int XMapSubwindows(Display *d, Window w);
+int XUnmapWindow(Display *d, Window w);
+int XUnmapSubwindows(Display *d, Window w);
+int XMapRaised(Display *d, Window w);
+int XDestroySubwindows(Display *d, Window w);
+int XReparentWindow(Display *d, Window w, Window parent, int x, int y);
+int XMoveResizeWindow(Display *d, Window w, int x, int y, unsigned int width, unsigned int height);
+int XSetWindowBorderWidth(Display *d, Window w, unsigned int width);
+int XChangeWindowAttributes(Display *d, Window w, unsigned long mask, XSetWindowAttributes *attrs);
+int XWindowEvent(Display *d, Window w, long mask, XEvent *ev);
+int XMaskEvent(Display *d, long mask, XEvent *ev);
+Bool XCheckWindowEvent(Display *d, Window w, long mask, XEvent *ev);
+Bool XCheckMaskEvent(Display *d, long mask, XEvent *ev);
+Bool XCheckTypedWindowEvent(Display *d, Window w, int type, XEvent *ev);
+int XIfEvent(Display *d, XEvent *ev, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg);
+Bool XCheckIfEvent(Display *d, XEvent *ev, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg);
+int XPeekIfEvent(Display *d, XEvent *ev, Bool (*predicate)(Display *, XEvent *, XPointer), XPointer arg);
+int XDisplayKeycodes(Display *d, int *min_keycodes, int *max_keycodes);
+KeySym *XGetKeyboardMapping(Display *d, KeyCode first, int count, int *keysyms_per_keycode);
+XModifierKeymap *XGetModifierMapping(Display *d);
+int XFreeModifiermap(XModifierKeymap *map);
+int XGetPointerMapping(Display *d, unsigned char *map, int n);
+int XRefreshKeyboardMapping(XMappingEvent *ev);
+char *XKeysymToString(KeySym ks);
+KeySym XStringToKeysym(const char *s);
+KeyCode XKeysymToKeycode(Display *d, KeySym ks);
+#define AsyncPointer 0
+#define SyncPointer 1
+#define ReplayPointer 2
+#define AsyncKeyboard 3
+#define SyncKeyboard 4
+#define ReplayKeyboard 5
+#define AsyncBoth 6
+#define SyncBoth 7
+int XAllowEvents(Display *d, int mode, Time t);
 
 /*
  * ICCCM: the properties a client sets so that a WINDOW MANAGER knows what to do with it -- a name,
@@ -3140,6 +3251,21 @@ Bool XkbQueryExtension(Display *dpy, int *opcode, int *event, int *error, int *m
 Status XkbGetState(Display *dpy, unsigned int device, XkbStatePtr state);
 KeySym XkbKeycodeToKeysym(Display *dpy, KeyCode kc, int group, int level);
 Bool XkbSetDetectableAutoRepeat(Display *dpy, Bool detectable, Bool *supported);
+#endif
+`,
+  /*
+   * <X11/extensions/XTest.h>: input made by a client, as the device would make it (src/env/x11.js routes it
+   * through the same delivery as the page's). tests/x11/xevents.c drives a real server and PRISM alike with it.
+   */
+  'X11/extensions/XTest.h': `
+#ifndef _PRISM_XTEST_H
+#define _PRISM_XTEST_H
+#include <X11/Xlib.h>
+Bool XTestQueryExtension(Display *d, int *event_base, int *error_base, int *major, int *minor);
+int XTestFakeKeyEvent(Display *d, unsigned int keycode, Bool is_press, unsigned long delay);
+int XTestFakeButtonEvent(Display *d, unsigned int button, Bool is_press, unsigned long delay);
+int XTestFakeMotionEvent(Display *d, int screen, int x, int y, unsigned long delay);
+int XTestFakeRelativeMotionEvent(Display *d, int x, int y, unsigned long delay);
 #endif
 `,
   'X11/Xatom.h': XATOM,

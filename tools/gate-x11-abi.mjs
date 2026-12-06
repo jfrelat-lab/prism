@@ -98,7 +98,7 @@ DefaultColormap = call DefaultGC = call
 DefaultVisual = call id 1 class 3 bits_per_rgb 8 map_entries 256
 DisplayPlanes 8 DisplayCells 256
 Protocol 11.0 release 3300 name :0
-BitmapUnit 32 BitmapPad 32 ImageByteOrder 0 keycodes 8..255 QLength 0
+BitmapUnit 32 BitmapPad 32 ImageByteOrder 0 keycodes 8..134 QLength 0
 depth 8: 1 visual(s), id 1 class 3 masks 000000 000000 000000
 depth 24: 1 visual(s), id 2 class 4 masks ff0000 00ff00 0000ff
 format depth 8 bpp 8 pad 32
@@ -118,9 +118,9 @@ QLength after the put 1
 ShmCompletion: drawable = window major 129 minor 3 shmseg = info offset 8
 keys: key press keycode 9 keysym 0xff1b
 keys: key press keycode 98 keysym 0xff52
-keys: key press keycode 80 keysym 0xff52
-keys: key release keycode 80 keysym 0xff52
-XKeysymToKeycode Escape 9 Up 98 KP_8-or-Up keycode 80 is 0xff52, keycode 98 is 0xff52
+keys: key press keycode 80 keysym 0xff97
+keys: key release keycode 80 keysym 0xff97
+XKeysymToKeycode Escape 9 Up 98 KP_8-or-Up keycode 80 is 0xff97, keycode 98 is 0xff52
 keymap: 9 1 98 1
 XNextEvent with nothing queued: 77
 pushed: client message 2

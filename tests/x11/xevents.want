@@ -1,0 +1,112 @@
+XTEST 1
+-- pointer parked outside
+-- created
+  CreateNotify parent T win C 30,40 100x60 border 0 override 0
+  CreateNotify parent T win S 150,10 40x40 border 2 override 0
+-- children mapped, T not yet
+  MapNotify event T win S override 0
+  MapNotify event C win C override 0
+  MapNotify event T win C override 0
+-- T mapped
+  MapNotify event T win T override 0
+  Expose win T 0,0 200x10 count 8
+  Expose win T 0,10 150x30 count 7
+  Expose win T 194,10 6x30 count 6
+  Expose win T 0,40 30x14 count 5
+  Expose win T 130,40 20x14 count 4
+  Expose win T 194,40 6x14 count 3
+  Expose win T 0,54 30x46 count 2
+  Expose win T 130,54 70x46 count 1
+  Expose win T 0,100 200x50 count 0
+  Expose win S 0,0 40x40 count 0
+  Expose win C 0,0 100x5 count 3
+  Expose win C 0,5 5x20 count 2
+  Expose win C 25,5 75x20 count 1
+  Expose win C 0,25 100x35 count 0
+-- into T
+  EnterNotify win T sub none at 20,20 root 30,40 mode 0 detail 0 same 1 focus 1 state 0x0
+  MotionNotify win T sub none at 20,20 root 30,40 state 0x0 hint 0 same 1
+-- into C
+  LeaveNotify win T sub none at 80,70 root 90,90 mode 0 detail 2 same 1 focus 1 state 0x0
+  EnterNotify win C sub none at 50,30 root 90,90 mode 0 detail 0 same 1 focus 1 state 0x0
+  MotionNotify win T sub C at 80,70 root 90,90 state 0x0 hint 0 same 1
+-- into G
+  LeaveNotify win C sub none at 8,8 root 48,68 mode 0 detail 2 same 1 focus 1 state 0x0
+  MotionNotify win T sub C at 38,48 root 48,68 state 0x0 hint 0 same 1
+-- Shift+a in G (KeyPress stopped by G's do_not_propagate_mask)
+  KeyRelease win T sub C at 38,48 root 48,68 state 0x1 keysym a text "A" same 1
+  KeyRelease win T sub C at 38,48 root 48,68 state 0x1 keysym Shift_L text "" same 1
+-- button 1 down in G
+  ButtonPress win C sub G at 8,8 root 48,68 state 0x0 button 1 same 1
+  EnterNotify win C sub none at 8,8 root 48,68 mode 1 detail 2 same 1 focus 1 state 0x100
+-- dragged into S
+  LeaveNotify win C sub G at 130,-20 root 170,40 mode 0 detail 4 same 1 focus 1 state 0x100
+-- button 1 up in S
+  ButtonRelease win C sub none at 130,-20 root 170,40 state 0x100 button 1 same 1
+  LeaveNotify win C sub none at 130,-20 root 170,40 mode 2 detail 3 same 1 focus 1 state 0x0
+  EnterNotify win S sub none at 8,8 root 170,40 mode 2 detail 3 same 1 focus 1 state 0x0
+-- b in S
+  KeyPress win S sub none at 8,8 root 170,40 state 0x0 keysym b text "b" same 1
+  KeyRelease win T sub S at 160,20 root 170,40 state 0x0 keysym b text "b" same 1
+keymap c 1
+-- searches
+XCheckWindowEvent T KeyRelease 1  KeyRelease win T sub S at 160,20 root 170,40 state 0x0 keysym c text "c" same 1
+XCheckMaskEvent KeyPress 1  KeyPress win S sub none at 8,8 root 170,40 state 0x0 keysym c text "c" same 1
+XCheckWindowEvent C KeyPress 0
+XCheckTypedEvent ButtonPress 0
+XPeekEvent  KeyPress win S sub none at 8,8 root 170,40 state 0x0 keysym d text "d" same 1
+QLength 3
+XWindowEvent S KeyPress  KeyPress win S sub none at 8,8 root 170,40 state 0x0 keysym d text "d" same 1
+-- the rest, in order
+  KeyPress win S sub none at 8,8 root 170,40 state 0x0 keysym d text "d" same 1
+  KeyRelease win T sub S at 160,20 root 170,40 state 0x0 keysym d text "d" same 1
+-- C unmapped
+  UnmapNotify event C win C from_configure 0
+  UnmapNotify event T win C from_configure 0
+  Expose win T 30,40 100x60 count 0
+-- S moved and resized away from the pointer
+  ConfigureNotify event T win S 100,50 60x30 border 2 above C override 0
+  Expose win T 150,10 44x40 count 1
+  Expose win T 164,50 30x4 count 0
+  Expose win S 0,0 60x30 count 0
+  LeaveNotify win S sub none at 58,-32 root 170,40 mode 0 detail 0 same 1 focus 1 state 0x0
+  EnterNotify win T sub none at 160,20 root 170,40 mode 0 detail 2 same 1 focus 1 state 0x0
+-- G reparented into T
+  ReparentNotify event T win G parent T at 0,0 override 0
+  MapNotify event T win G override 0
+-- C mapped again
+  MapNotify event C win C override 0
+  MapNotify event T win C override 0
+  Expose win C 0,0 100x10 count 2
+  Expose win C 0,10 70x34 count 1
+  Expose win C 0,44 100x16 count 0
+-- S destroyed
+  UnmapNotify event T win S from_configure 0
+  Expose win T 130,50 34x34 count 0
+  Expose win C 70,10 30x34 count 0
+  DestroyNotify event T win S
+XQueryTree T: root root parent root children C G
+XGetGeometry C: root root 30,40 100x60 border 0
+XTranslateCoordinates G 1,2 -> root 11,22 child T
+XTranslateCoordinates root 50,70 -> T 40,50 child C
+XQueryPointer T: root root child none root 170,40 win 160,20 mask 0x400
+-- button 3 clicked in T
+  ButtonPress win T sub none at 160,20 root 170,40 state 0x0 button 3 same 1
+  ButtonRelease win T sub none at 160,20 root 170,40 state 0x400 button 3 same 1
+-- XLookupString
+  lookup a state 0x0 -> a 61
+  lookup a state 0x1 -> A 41
+  lookup a state 0x2 -> A 41
+  lookup a state 0x3 -> A 41
+  lookup a state 0x4 -> a 01
+  lookup 1 state 0x0 -> 1 31
+  lookup 1 state 0x1 -> exclam 21
+  lookup 1 state 0x2 -> 1 31
+  lookup bracketleft state 0x4 -> bracketleft 1b
+  lookup Return state 0x0 -> Return 0d
+  lookup Escape state 0x0 -> Escape 1b
+  lookup Up state 0x0 -> Up
+  lookup KP_End state 0x0 -> KP_End
+  lookup KP_End state 0x10 -> KP_1 31
+  XKeycodeToKeysym a 0 a 1 A, mapping a A
+  XStringToKeysym Next 0xff56 BackSpace 0xff08

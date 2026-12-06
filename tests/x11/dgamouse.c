@@ -25,7 +25,7 @@ int main(void) {
   int major = -1, minor = -1, i;
   if (!XF86DGAQueryVersion(dpy, &major, &minor)) { printf("no DGA\n"); return 1; }
   printf("DGA %d.%d\n", major, minor);
-  XWarpPointer(dpy, None, None, 0, 0, 0, 0, 100, 80);
+  XWarpPointer(dpy, None, RootWindow(dpy, DefaultScreen(dpy)), 0, 0, 0, 0, 100, 80);
   for (i = 0; i < 3; i++) drain(dpy, "position");
   printf("direct mouse: %d\n", XF86DGADirectVideo(dpy, DefaultScreen(dpy), XF86DGADirectMouse));
   for (i = 0; i < 4; i++) drain(dpy, "dga");

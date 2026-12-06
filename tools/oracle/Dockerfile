@@ -36,6 +36,8 @@ FROM i386/debian:bookworm-slim
 # mesa-vulkan-drivers (lavapipe) and libvulkan1 carry the second Direct3D 9 reference, DXVK (below).
 # libopenal-dev, libx11-dev, libxmu-dev, libxi-dev (2026-12-04, SuperTuxKart): PLIB's configure finds GL
 # only through -lXmu -lXi, and STK's needs OpenAL (tools/stk-configure.mjs). Added with apt-get + docker commit.
+# libxtst-dev (2026-12-06, gate-x11-events): tests/x11/xevents.c makes its input with XTEST on Xvfb.
+# Added with apt-get + docker commit.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc g++ tcc libc6-dev make csmith m4 curl ca-certificates xz-utils \
       libsdl1.2-dev libsdl-mixer1.2-dev libsdl-net1.2-dev \
@@ -44,6 +46,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       wine wine32 xvfb libwine-dev \
       mesa-vulkan-drivers libvulkan1 vulkan-tools \
       libopenal-dev libx11-dev libxmu-dev libxi-dev \
+      libxtst-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # DXVK 1.10.3: Direct3D 9 on Vulkan, a lineage apart from wined3d; on lavapipe it is gate-d3d9-asm's second
