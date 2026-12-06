@@ -18,7 +18,7 @@
 // only the program's own memory, which this "server" reads anyway.
 //
 // What a binary reads WITHOUT calling is laid out as XFree86 3.3's Xlib lays it out on i386
-// (XLIB_I386 below, held to that header by tools/gate-x11-abi.mjs): XOpenDisplay returns a real
+// (XLIB_I386 in x11-layout.js, held to that header by tools/gate-x11-abi.mjs): XOpenDisplay returns a real
 // Display with its Screen, Visuals, Depths and ScreenFormats, so Xlib's macros (DefaultScreen,
 // RootWindow, DefaultVisual, BlackPixel, ConnectionNumber...) read the same answers the functions
 // give; an XImage is Xlib's 88 bytes, with the function table XDestroyImage, XGetPixel and XPutPixel
@@ -45,6 +45,11 @@
 //                    for an 8-bit image put whole (pixels: a Uint8Array over its bytes), { pixels,
 //                    width, height } for a window drawn with requests (pixels: a Uint32Array, ARGB)
 //   mutation         breaks one server rule on purpose, for a gate's red control (x11-windows.js)
+//   layout           'i386' (default: XFree86 3.3's ILP32 structures, PRISM's own headers) or 'lp64'
+//                    (Debian bookworm's x86-64 ones, for a 64-bit program MIRAGE runs: the Display,
+//                    Screen, Visual, XImage, XVisualInfo, window attributes, XEvent at 192 bytes, and
+//                    8-byte Window/Atom/KeySym out-parameters); src/env/x11-layout.js. Not covered:
+//                    x11-draw.js's structures (XGCValues, XColor in XAllocColor, fonts)
 //   now()            the server's time in milliseconds, which events carry (default: the host clock)
 // and on the state it returns, push(event) queues a 96-byte XEvent (a Uint8Array) after the others.
 //
@@ -54,6 +59,7 @@
 import { keyNames } from './scancodes.js';
 import { SLOT } from './webhost.js';
 import { installX11Draw } from './x11-draw.js';
+import { layoutOf, XLIB_I386 } from './x11-layout.js';
 import { createWindows, ROOT, MASK, eventMatchesMask } from './x11-windows.js';
 import { MIN_KEYCODE, MAX_KEYCODE, PER_KEYCODE, MODMAP, KEYMAP, keyboardState, keycodeToKeysym, keysymToKeycode, translateKey,
   keysymChars, keysymName, keysymOf } from './x11-keymap.js';
@@ -62,34 +68,7 @@ import { MIN_KEYCODE, MAX_KEYCODE, PER_KEYCODE, MODMAP, KEYMAP, keyboardState, k
 const WINDOW = 0x7200_0002;
 const COLORMAP = 0x7200_0003;
 
-/*
- * Xlib's structures as XFree86 3.3's <X11/Xlib.h> and <X11/extensions/XShm.h> lay them out on i386:
- * the offsets of the fields a program reads through a macro or directly. tools/gate-x11-abi.mjs
- * compiles offsetof for every entry with i386 gcc against those headers, and with PRISM against its
- * own, and fails on any difference.
- */
-export const XLIB_I386 = {
-  // _XPrivDisplay: what ConnectionNumber, DefaultScreen, ScreenCount, QLength... read
-  display: { size: 176, fd: 8, proto_major_version: 16, proto_minor_version: 20, vendor: 24, byte_order: 48, bitmap_unit: 52,
-    bitmap_pad: 56, bitmap_bit_order: 60, nformats: 64, pixmap_format: 68, release: 76, qlen: 88, last_request_read: 92, request: 96,
-    max_request_size: 116, display_name: 128, default_screen: 132, nscreens: 136, screens: 140, motion_buffer: 144,
-    min_keycode: 152, max_keycode: 156, xdefaults: 172 },
-  screen: { size: 80, display: 4, root: 8, width: 12, height: 16, mwidth: 20, mheight: 24, ndepths: 28, depths: 32, root_depth: 36,
-    root_visual: 40, default_gc: 44, cmap: 48, white_pixel: 52, black_pixel: 56, max_maps: 60, min_maps: 64, backing_store: 68,
-    save_unders: 72, root_input_mask: 76 },
-  visual: { size: 32, visualid: 4, class: 8, red_mask: 12, green_mask: 16, blue_mask: 20, bits_per_rgb: 24, map_entries: 28 },
-  depth: { size: 12, depth: 0, nvisuals: 4, visuals: 8 },
-  screenFormat: { size: 16, depth: 4, bits_per_pixel: 8, scanline_pad: 12 },
-  image: { size: 88, width: 0, height: 4, xoffset: 8, format: 12, data: 16, byte_order: 20, bitmap_unit: 24, bitmap_bit_order: 28,
-    bitmap_pad: 32, depth: 36, bytes_per_line: 40, bits_per_pixel: 44, red_mask: 48, green_mask: 52, blue_mask: 56, obdata: 60,
-    'f.create_image': 64, 'f.destroy_image': 68, 'f.get_pixel': 72, 'f.put_pixel': 76, 'f.sub_image': 80, 'f.add_pixel': 84 },
-  visualInfo: { size: 40, visual: 0, visualid: 4, screen: 8, depth: 12, class: 16, red_mask: 20, green_mask: 24, blue_mask: 28,
-    colormap_size: 32, bits_per_rgb: 36 },
-  windowAttributes: { size: 92, visual: 24, root: 28, class: 32, colormap: 60, map_installed: 64, map_state: 68, screen: 88 },
-  shmSegmentInfo: { size: 16, shmseg: 0, shmid: 4, shmaddr: 8, readOnly: 12 },
-  shmCompletionEvent: { size: 36, type: 0, serial: 4, send_event: 8, display: 12, drawable: 16, major_code: 20, minor_code: 24,
-    shmseg: 28, offset: 32 },
-};
+export { XLIB_I386, XLIB_LP64 } from './x11-layout.js';
 // An XImage's function table, in its order.
 const IMAGE_FUNCS = ['XCreateImage', 'XDestroyImage', 'XGetPixel', 'XPutPixel', 'XSubImage', 'XAddPixel'];
 const IMAGE_SLOTS = ['create_image', 'destroy_image', 'get_pixel', 'put_pixel', 'sub_image', 'add_pixel'];
@@ -114,30 +93,6 @@ const XF86_EXTENDED_SCAN = Object.fromEntries(Object.entries(XF86_EXTENDED).map(
  * `publish` is the same control block everything else uses. An XImage's pixel buffer lives in guest
  * memory, so the page reads it directly — no copy, and the same mechanism as Quake's vid_buffer.
  */
-/*
- * Where a keycode goes inside an XEvent. These are not free choices: the guest reads the field with
- * its own `offsetof`, from the XKeyEvent this header declares, so a shim that writes anywhere else
- * hands it whatever happens to be there.
- *
- * They are MEASURED, by compiling `offsetof(XEvent, xkey.keycode)` with PRISM and reading the answer,
- * because counting the fields by hand is what produced 36 -- which is xexpose.count, one union arm
- * over. Every key reached Doom with keycode 0, `XKeycodeToKeysym(0)` returned 0, and the menu ignored
- * it. The one key that looked like it worked was Escape, and it did not: during demo playback
- * G_Responder opens the menu on ANY keydown, so an undecoded key and a decoded Escape are the same
- * picture. A shim's offsets are part of the ABI, and the ABI has a gate for a reason.
- */
-const XKEY_KEYCODE = 52;
-const XEXPOSE_COUNT = 36;
-// XAnyEvent.window, and XExposeEvent's width and height (x and y at 20 and 24 stay 0).
-const XANY_WINDOW = 16, XEXPOSE_WIDTH = 28, XEXPOSE_HEIGHT = 32;
-/*
- * The pointer fields, from the same struct: `int x, y` at 32 and 36, `unsigned int state` at 48, and
- * at 52 either `keycode` (a key event) or `button` (a button event). XMotionEvent has a `char is_hint`
- * there instead, which nothing in this corpus reads.
- */
-const XEV_X = 32, XEV_Y = 36, XEV_X_ROOT = 40, XEV_Y_ROOT = 44, XEV_STATE = 48, XEV_BUTTON = 52;
-/* X numbers its buttons 1 left, 2 MIDDLE, 3 right, and its state mask starts at bit 8. */
-const X_BUTTON_MASK = [0, 1 << 8, 1 << 9, 1 << 10];
 
 /*
  * `font` is the VGA ROM's 8x16 glyphs, for the core drawing requests (src/env/x11-draw.js); without it
@@ -151,13 +106,20 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
                                 font = null, windowed = false, onTitle = null, screen = [640, 480],
                                 alloc = null, imageFuncs = null, shm = false, wait = null, keycodes = 'xfree86',
                                 draw: drawOptions = {}, windowManager = true, frame: frameHook = null, now = null,
-                                mutation = null } = {}) {
+                                mutation = null, layout = 'i386' } = {}) {
   let errorHandler = 0, nextShmSeg = 0x7300_0001;
   const pointerCtl = [2, 1, 4];
   const dv = () => M.mod.dv;
 
-  // XImage, in Xlib's layout (XLIB_I386.image), which PRISM's own X11/Xlib.h declares too.
-  const IMG = XLIB_I386.image;
+  /*
+   * The program's structures: i386's (XLIB_I386, PRISM's own headers), or x86-64's for an LP64
+   * program (`layout: 'lp64'`). Events stay i386 inside this file and are converted at the edge.
+   */
+  const LY = layoutOf(layout, { shmEvent: SHM_EVENT_BASE }), L = LY.L;
+  const put = (s, base, f, v) => LY.put(dv(), base, s, f, v);
+  const putWord = (at, v) => LY.putWord(dv(), at, v), getWord = (at) => LY.getWord(dv(), at), WORD = LY.word;
+  // XImage, in Xlib's layout (L.image), which PRISM's own X11/Xlib.h declares too.
+  const IMG = L.image;
   const IMG_WIDTH = IMG.width, IMG_HEIGHT = IMG.height, IMG_FORMAT = IMG.format, IMG_DATA = IMG.data,
         IMG_DEPTH = IMG.depth, IMG_BYTES_PER_LINE = IMG.bytes_per_line, IMG_BITS_PER_PIXEL = IMG.bits_per_pixel, IMG_SIZE = IMG.size;
 
@@ -191,32 +153,28 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   const zalloc = (n) => { const p = alloc ? alloc(n) : M.rt.malloc(n); M.u8.fill(0, p, p + n); return p; };
   const gstr = (s) => { const p = zalloc(s.length + 1); for (let i = 0; i < s.length; i++) M.u8[p + i] = s.charCodeAt(i) & 0xff; return p; };
   function openDisplay(name) {
-    const D = XLIB_I386.display, S = XLIB_I386.screen, V = XLIB_I386.visual, DP = XLIB_I386.depth, F = XLIB_I386.screenFormat;
+    const D = L.display, S = L.screen, V = L.visual, DP = L.depth, F = L.screenFormat;
     const d = zalloc(D.size), s = zalloc(S.size), pseudo = zalloc(V.size), trueColor = zalloc(V.size);
     const depths = zalloc(2 * DP.size), formats = zalloc(2 * F.size);
-    const w32 = (p, v) => dv().setUint32(p, v >>> 0, true);
-    w32(pseudo + V.visualid, PSEUDO_ID); w32(pseudo + V.class, 3 /* PseudoColor */); w32(pseudo + V.bits_per_rgb, 8); w32(pseudo + V.map_entries, 256);
-    w32(trueColor + V.visualid, TRUECOLOR_ID); w32(trueColor + V.class, 4 /* TrueColor */);
-    w32(trueColor + V.red_mask, 0xff0000); w32(trueColor + V.green_mask, 0xff00); w32(trueColor + V.blue_mask, 0xff);
-    w32(trueColor + V.bits_per_rgb, 8); w32(trueColor + V.map_entries, 256);
-    [[8, pseudo], [24, trueColor]].forEach(([depth, v], i) => {
-      w32(depths + i * DP.size + DP.depth, depth); w32(depths + i * DP.size + DP.nvisuals, 1); w32(depths + i * DP.size + DP.visuals, v);
-    });
-    [[8, 8, 32], [24, 32, 32]].forEach(([depth, bpp, pad], i) => {
-      w32(formats + i * F.size + F.depth, depth); w32(formats + i * F.size + F.bits_per_pixel, bpp); w32(formats + i * F.size + F.scanline_pad, pad);
-    });
+    const each = (st, base, fields) => { for (const [k, v] of Object.entries(fields)) put(st, base, k, v); };
+    each('visual', pseudo, { visualid: PSEUDO_ID, class: 3 /* PseudoColor */, bits_per_rgb: 8, map_entries: 256 });
+    each('visual', trueColor, { visualid: TRUECOLOR_ID, class: 4 /* TrueColor */, red_mask: 0xff0000, green_mask: 0xff00, blue_mask: 0xff,
+      bits_per_rgb: 8, map_entries: 256 });
+    [[8, pseudo], [24, trueColor]].forEach(([depth, v], i) => each('depth', depths + i * DP.size, { depth, nvisuals: 1, visuals: v }));
+    [[8, 8, 32], [24, 32, 32]].forEach(([depth, bpp, pad], i) =>
+      each('screenFormat', formats + i * F.size, { depth, bits_per_pixel: bpp, scanline_pad: pad }));
     const [w, h] = screen;
     const screenFields = { display: d, root: ROOT, width: w, height: h,
       // millimetres at 90 dots an inch, which is what a server says when the monitor does not tell it
       mwidth: Math.round(w * 25.4 / 90), mheight: Math.round(h * 25.4 / 90),
       ndepths: 2, depths, root_depth: 8, root_visual: pseudo, default_gc: draw.api.XDefaultGC(), cmap: COLORMAP,
       white_pixel: api.XWhitePixel(), black_pixel: api.XBlackPixel(), max_maps: 1, min_maps: 1 };
-    for (const [k, v] of Object.entries(screenFields)) w32(s + S[k], v);
+    each('screen', s, screenFields);
     const displayFields = { fd: api.XConnectionNumber(), proto_major_version: 11, proto_minor_version: 0, vendor: gstr('PRISM'),
       byte_order: 0 /* LSBFirst */, bitmap_unit: 32, bitmap_pad: 32, bitmap_bit_order: 0, nformats: 2, pixmap_format: formats,
       release: 3300, max_request_size: 65535, display_name: gstr(name || ':0'), default_screen: 0, nscreens: 1, screens: s,
       motion_buffer: 256, min_keycode: xf86 ? MIN_KEYCODE : 1, max_keycode: xf86 ? MAX_KEYCODE : 255 };
-    for (const [k, v] of Object.entries(displayFields)) w32(d + D[k], v);
+    each('display', d, displayFields);
     const parts = { d, s, pseudo, trueColor };
     displays.set(d, parts);
     lastDisplay = parts;
@@ -224,11 +182,11 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   }
   // The parts of the display `d` names, or of the last one opened when `d` is not one (a caller that passes 0).
   const displayOf = (d) => displays.get(d >>> 0) ?? lastDisplay;
-  const screenOf = (d, n = 0) => { const p = displayOf(d); return p ? p.s + XLIB_I386.screen.size * (n | 0) : 0; };
+  const screenOf = (d, n = 0) => { const p = displayOf(d); return p ? p.s + L.screen.size * (n | 0) : 0; };
   // A Screen this file made, or null: the accessors read it, as the macros would.
   const isScreen = (s) => [...displays.values()].some((p) => p.s === (s >>> 0));
   const syncQlen = () => {
-    for (const p of displays.values()) dv().setInt32(p.d + XLIB_I386.display.qlen, queue.length, true);
+    for (const p of displays.values()) dv().setInt32(p.d + L.display.qlen, queue.length, true);
   };
 
   /*
@@ -248,15 +206,20 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
    * and the table of the image's routines.
    */
   function fillImage(img, { w, h, depth, bpp, data, bpl, offset = 0, pad = 32, visual = 0 }) {
-    const set = (k, v) => dv().setUint32(img + IMG[k], v >>> 0, true);
+    const set = (k, v) => put('image', img, k, v);
     set('width', w); set('height', h); set('xoffset', offset); set('format', 2 /* ZPixmap */); set('data', data);
     set('byte_order', 0); set('bitmap_unit', 32); set('bitmap_bit_order', 0); set('bitmap_pad', pad || 32);
     set('depth', depth); set('bytes_per_line', bpl); set('bits_per_pixel', bpp);
-    const V = XLIB_I386.visual, ours = [...displays.values()].some((p) => p.pseudo === (visual >>> 0) || p.trueColor === (visual >>> 0));
+    const V = L.visual, ours = [...displays.values()].some((p) => p.pseudo === (visual >>> 0) || p.trueColor === (visual >>> 0));
     const masks = ours ? [V.red_mask, V.green_mask, V.blue_mask].map((o) => dv().getUint32(visual + o, true)) : bpp > 8 ? [0xff0000, 0xff00, 0xff] : [0, 0, 0];
     set('red_mask', masks[0]); set('green_mask', masks[1]); set('blue_mask', masks[2]);
     IMAGE_FUNCS.forEach((n, i) => set(`f.${IMAGE_SLOTS[i]}`, imageFunc(n)));
   }
+  // The PseudoColor visual's XVisualInfo; its masks, which the caller's memory may hold anything in, zero.
+  const pseudoInfo = (d, p) => {
+    for (const [f, v] of [['visual', state.visualFor(d, 8) || 1], ['visualid', PSEUDO_ID], ['screen', 0], ['depth', 8], ['class', 3],
+      ['red_mask', 0], ['green_mask', 0], ['blue_mask', 0], ['colormap_size', 256], ['bits_per_rgb', 8]]) put('visualInfo', p, f, v);
+  };
   const pixelAddr = (img, x, y) => {
     const data = dv().getUint32(img + IMG_DATA, true), bpl = dv().getInt32(img + IMG_BYTES_PER_LINE, true), bpp = dv().getInt32(img + IMG_BITS_PER_PIXEL, true);
     return { at: data + (y | 0) * bpl + (x | 0) * (bpp >> 3), bpp, data };
@@ -371,6 +334,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   // Whether the client holds the pointer (XGrabPointer, or the DGA mouse): a page then sends motion, not a place.
   state.grabbed = () => !!(srv.grab && !srv.grab.implicit) || state.dgaMouse;
   // The Visual of that depth (8 PseudoColor, 24 TrueColor) on the display `d` opened, or 0.
+  // The program's structure layout (x11-layout.js), for glx.js's XVisualInfo.
+  state.layout = LY;
   state.visualFor = (d, depth) => { const p = displayOf(d); return p ? ((depth | 0) > 8 ? p.trueColor : p.pseudo) : 0; };
   state.display = () => lastDisplay && { ...lastDisplay };
 
@@ -381,8 +346,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * Xlib's functions for what its macros read, for a client that calls them (a binary may: they are
      * exported by libX11 beside the macros). Each reads the Display or Screen as the macro would.
      */
-    XDisplayString: (d) => (displayOf(d) ? dv().getUint32(displayOf(d).d + XLIB_I386.display.display_name, true) : 0),
-    XDisplayName: (name) => name || (lastDisplay ? dv().getUint32(lastDisplay.d + XLIB_I386.display.display_name, true) : gstr(':0')),
+    XDisplayString: (d) => (displayOf(d) ? dv().getUint32(displayOf(d).d + L.display.display_name, true) : 0),
+    XDisplayName: (name) => name || (lastDisplay ? dv().getUint32(lastDisplay.d + L.display.display_name, true) : gstr(':0')),
     XScreenCount: () => 1,
     XScreenOfDisplay: (d, n) => screenOf(d, n),
     XDefaultScreenOfDisplay: (d) => screenOf(d, 0),
@@ -391,19 +356,19 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XDisplayPlanes: () => 8,
     XDisplayCells: () => 256,
     XDefaultDepthOfScreen: () => 8,
-    XRootWindowOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.root, true) : ROOT),
-    XDefaultVisualOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.root_visual, true) : 0),
+    XRootWindowOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + L.screen.root, true) : ROOT),
+    XDefaultVisualOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + L.screen.root_visual, true) : 0),
     XDefaultColormapOfScreen: () => COLORMAP,
     XDefaultGCOfScreen: () => draw.api.XDefaultGC(),
     XBlackPixelOfScreen: () => api.XBlackPixel(),
     XWhitePixelOfScreen: () => api.XWhitePixel(),
-    XDisplayOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + XLIB_I386.screen.display, true) : 0),
+    XDisplayOfScreen: (s) => (isScreen(s) ? dv().getUint32(s + L.screen.display, true) : 0),
     XScreenNumberOfScreen: () => 0,
     XQLength: () => queue.length,
     XProtocolVersion: () => 11,
     XProtocolRevision: () => 0,
     XVendorRelease: () => 3300,
-    XServerVendor: (d) => (displayOf(d) ? dv().getUint32(displayOf(d).d + XLIB_I386.display.vendor, true) : 0),
+    XServerVendor: (d) => (displayOf(d) ? dv().getUint32(displayOf(d).d + L.display.vendor, true) : 0),
     XImageByteOrder: () => 0,
     XBitmapUnit: () => 32,
     XBitmapPad: () => 32,
@@ -433,7 +398,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     },
     // No property is ever stored (XChangeProperty keeps nothing), so every read finds none.
     XGetWindowProperty: (_d, _w, _p, _o, _l, _del, _t, type, format, nitems, after, prop) => {
-      for (const p of [type, format, nitems, after, prop]) if (p) dv().setInt32(p, 0, true);
+      for (const p of [type, nitems, after, prop]) if (p) putWord(p, 0);
+      if (format) dv().setInt32(format, 0, true);
       return 0;
     },
     XDeleteProperty: () => 0,
@@ -446,7 +412,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XSendEvent: (_d, w, propagate, mask, ev) => {
       let win = (w >>> 0) === 0 ? srv.sprite : (w >>> 0) === 1 ? (srv.focus > 1 ? srv.get(srv.focus) : srv.sprite) : srv.get(w);
       if (!win) return 0;
-      const raw = raw96(M.u8.subarray(ev, ev + 96));
+      const raw = raw96(LY.eventIn(M.u8.subarray(ev, ev + L.event.size)));
       new DataView(raw.buffer).setInt32(8, 1, true);
       if (!(mask >>> 0)) { send(raw); return 1; }
       for (; win; win = propagate ? win.parent : null) {
@@ -459,11 +425,11 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       if (!name) return 0;
       const n = state.windowName, t = n ? M.rt.malloc(n.length + 1) : 0;   // XFree releases it
       if (t) { for (let i = 0; i < n.length; i++) M.u8[t + i] = n.charCodeAt(i) & 0xff; M.u8[t + n.length] = 0; }
-      dv().setUint32(name, t, true);
+      putWord(name, t);
       return t ? 1 : 0;
     },
     XGetInputFocus: (_d, focus, revert) => {
-      if (focus) dv().setUint32(focus, srv.focus, true);
+      if (focus) putWord(focus, srv.focus);
       if (revert) dv().setInt32(revert, 1 /* RevertToPointerRoot */, true);
       return 1;
     },
@@ -537,9 +503,9 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XLowerWindow: (_d, w) => configureWindow(w, { stackMode: 1 }),
     // XWindowChanges { x, y, width, height, border_width, sibling, stack_mode }, its fields by CWX..CWStackMode.
     XConfigureWindow: (_d, w, mask, ch) => {
-      const c = {}, at = (o) => dv().getInt32(ch + o, true);
-      if (ch) [['x', 0], ['y', 4], ['w', 8], ['h', 12], ['bw', 16], ['sibling', 20], ['stackMode', 24]]
-        .forEach(([k, o], i) => { if (mask & (1 << i)) c[k] = at(o); });
+      const c = {}, at = (f) => LY.get(dv(), ch, 'windowChanges', f) | 0;
+      if (ch) [['x', 'x'], ['y', 'y'], ['w', 'width'], ['h', 'height'], ['bw', 'border_width'], ['sibling', 'sibling'], ['stackMode', 'stack_mode']]
+        .forEach(([k, f], i) => { if (mask & (1 << i)) c[k] = at(f); });
       return configureWindow(w, c);
     },
     XMapRaised: (d, w) => { configureWindow(w, { stackMode: 0 }); return api.XMapWindow(d, w); },
@@ -592,20 +558,21 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XChangeProperty: () => 0,
     /* One display, of the size the host installed (`screen`), by either spelling: the DisplayWidth macro is XDisplayWidth. */
     ScreenOfDisplay: (d, n) => screenOf(d, n) || 1,
-    WidthOfScreen: (s) => (isScreen(s) ? dv().getInt32(s + XLIB_I386.screen.width, true) : screen[0]),
-    HeightOfScreen: (s) => (isScreen(s) ? dv().getInt32(s + XLIB_I386.screen.height, true) : screen[1]),
+    WidthOfScreen: (s) => (isScreen(s) ? dv().getInt32(s + L.screen.width, true) : screen[0]),
+    HeightOfScreen: (s) => (isScreen(s) ? dv().getInt32(s + L.screen.height, true) : screen[1]),
     XDisplayWidth: () => screen[0],
     XDisplayHeight: () => screen[1],
     XSetWMProtocols: (_d, _w, atoms, n) => {
-      state.protocols = Array.from({ length: n | 0 }, (_, i) => dv().getUint32(atoms + i * 4, true));
+      state.protocols = Array.from({ length: n | 0 }, (_, i) => getWord(atoms + i * WORD));
       return 1;
     },
     XUndefineCursor: () => 0,
     // Zeroed storage the caller owns, which is the whole contract. Quake writes flags into it and
     // frees it; handing back 0 would be a null dereference two lines later.
-    XAllocWMHints: () => M.rt.calloc(1, 40),
+    // XWMHints, XSizeHints, XClassHint: 36, 72 and 8 bytes on i386, 56, 80 and 16 on x86-64
+    XAllocWMHints: () => M.rt.calloc(1, WORD === 8 ? 56 : 40),
     XAllocSizeHints: () => M.rt.calloc(1, 80),
-    XAllocClassHint: () => M.rt.calloc(1, 8),
+    XAllocClassHint: () => M.rt.calloc(1, 2 * WORD),
     // Hints for a window manager there is not.
     XSetClassHint: () => 1,
     XSetWMHints: () => 1,
@@ -644,7 +611,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       if (managed) { srv.focus = win.id; state.focus = win.id; srv.focusIn(win.id); }
       return 0;
     },
-    XPutBackEvent: (_d, ev) => { queue.unshift(raw96(M.u8.subarray(ev, ev + 96))); syncQlen(); return 0; },
+    XPutBackEvent: (_d, ev) => { queue.unshift(raw96(LY.eventIn(M.u8.subarray(ev, ev + L.event.size)))); syncQlen(); return 0; },
     // XCreateImage allocated both; a client that owns the pixels sets data to NULL first (Abuse does).
     XDestroyImage: (img) => {
       if (!img) return 0;
@@ -667,18 +634,18 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       const t = srv.translate(src, dst, x, y);
       if (dx) dv().setInt32(dx, t.x, true);
       if (dy) dv().setInt32(dy, t.y, true);
-      if (child) dv().setUint32(child, t.child, true);
+      if (child) putWord(child, t.child);
       return 1;
     },
     // The root, the parent and the children from the bottom of the stack up, in storage the caller XFrees.
     XQueryTree: (_d, w, root, parent, children, n) => {
       const win = srv.get(w) ?? srv.root, kids = win.kids.map((k) => k.id);
-      if (root) dv().setUint32(root, ROOT, true);
-      if (parent) dv().setUint32(parent, win.parent ? win.parent.id : 0, true);
+      if (root) putWord(root, ROOT);
+      if (parent) putWord(parent, win.parent ? win.parent.id : 0);
       if (children) {
         const p = kids.length ? M.rt.malloc(4 * kids.length) : 0;
-        kids.forEach((k, i) => dv().setUint32(p + 4 * i, k, true));
-        dv().setUint32(children, p, true);
+        kids.forEach((k, i) => putWord(p + WORD * i, k));
+        putWord(children, p);
       }
       if (n) dv().setUint32(n, kids.length, true);
       return 1;
@@ -703,44 +670,46 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XQueryColor: (d, c, color) => M.rt.XQueryColors(d, c, color, 1),
     XQueryColors: (_d, _c, colors, n) => {
       for (let i = 0; i < (n | 0); i++) {
-        const c = colors + i * 12, p = dv().getUint32(c, true) & 0xff;
-        for (let k = 0; k < 3; k++) dv().setUint16(c + 4 + k * 2, state.palette[p * 3 + k] * 257, true);
-        M.u8[c + 10] = 7;                                 // DoRed | DoGreen | DoBlue
+        const c = colors + i * L.color.size, p = LY.get(dv(), c, 'color', 'pixel') & 0xff;
+        ['red', 'green', 'blue'].forEach((f, k) => put('color', c, f, state.palette[p * 3 + k] * 257));
+        put('color', c, 'flags', 7);                                 // DoRed | DoGreen | DoBlue
       }
       return 1;
     },
     // XTextProperty { value, encoding, format, nitems }: the strings NUL-separated, STRING, 8 bits.
     XStringListToTextProperty: (list, count, prop) => {
-      const strs = []; for (let i = 0; i < (count | 0); i++) strs.push(M.mod.cstr(dv().getUint32(list + i * 4, true)));
+      const strs = []; for (let i = 0; i < (count | 0); i++) strs.push(M.mod.cstr(getWord(list + i * WORD)));
       const bytes = new TextEncoder().encode(strs.join('\0'));
       const v = M.rt.malloc(bytes.length + 1);
       M.u8.set(bytes, v); M.u8[v + bytes.length] = 0;
-      dv().setUint32(prop, v, true); dv().setUint32(prop + 4, 31, true);   // XA_STRING
-      dv().setInt32(prop + 8, 8, true); dv().setUint32(prop + 12, bytes.length, true);
+      // value, encoding (XA_STRING), format, nitems: the int is padded to 8 before nitems on x86-64
+      putWord(prop, v); putWord(prop + WORD, 31);
+      dv().setInt32(prop + 2 * WORD, 8, true); putWord(prop + (WORD === 8 ? 24 : 12), bytes.length);
       return 1;
     },
     XUnloadFont: () => 1,
     // A window's attributes (XWindowAttributes, i386): its geometry, class, map state and event masks.
     XGetWindowAttributes: (_d, w, a) => {
-      const A = XLIB_I386.windowAttributes, win = srv.get(w) ?? srv.root;
+      const A = L.windowAttributes, win = srv.get(w) ?? srv.root;
       M.u8.fill(0, a, a + A.size);
-      [win.x, win.y, win.w, win.h, win.bw, 8].forEach((v, i) => dv().setInt32(a + i * 4, v, true));
-      dv().setUint32(a + A.visual, api.XDefaultVisual(_d, 0), true);
-      dv().setUint32(a + A.root, ROOT, true);
-      dv().setInt32(a + A.class, win.cls, true);
-      dv().setUint32(a + A.colormap, COLORMAP, true);
-      dv().setInt32(a + A.map_installed, 1, true);
-      dv().setInt32(a + A.map_state, !win.mapped ? 0 : srv.viewable(win) ? 2 : 1, true);   // IsUnmapped, IsUnviewable, IsViewable
+      const set = (f, v) => put('windowAttributes', a, f, v);
+      [['x', win.x], ['y', win.y], ['width', win.w], ['height', win.h], ['border_width', win.bw], ['depth', 8]].forEach(([f, v]) => set(f, v));
+      set('visual', api.XDefaultVisual(_d, 0));
+      set('root', ROOT);
+      set('class', win.cls);
+      set('colormap', COLORMAP);
+      set('map_installed', 1);
+      set('map_state', !win.mapped ? 0 : srv.viewable(win) ? 2 : 1);   // IsUnmapped, IsUnviewable, IsViewable
       // all_event_masks 72, your_event_mask 76, do_not_propagate_mask 80, override_redirect 84
-      for (const [o, v] of [[72, win.mask], [76, win.mask], [80, win.dnp], [84, win.override ? 1 : 0]]) dv().setInt32(a + o, v, true);
-      dv().setUint32(a + A.screen, screenOf(_d, 0), true);
+      for (const [f, v] of [['all_event_masks', win.mask], ['your_event_mask', win.mask], ['do_not_propagate_mask', win.dnp], ['override_redirect', win.override ? 1 : 0]]) set(f, v);
+      set('screen', screenOf(_d, 0));
       return 1;
     },
     // A window's place in its parent, size and border; a pixmap's size; the root's, the screen's.
     XGetGeometry: (_d, dr, root, x, y, w, h, border, depth) => {
       const win = srv.get(dr), pix = !win && draw.window(dr);
       const g = win ? [win.x, win.y, win.w, win.h, win.bw] : pix ? [0, 0, pix.w, pix.h, 0] : [state.win.x, state.win.y, state.win.w, state.win.h, 0];
-      if (root) dv().setUint32(root, ROOT, true);
+      if (root) putWord(root, ROOT);
       [[x, g[0]], [y, g[1]], [w, g[2]], [h, g[3]], [border, g[4]], [depth, 8]].forEach(([p, v]) => { if (p) dv().setInt32(p, v, true); });
       return 1;
     },
@@ -748,15 +717,15 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XQueryPointer: (_d, w, root, child, rx, ry, wx, wy, mask) => {
       pump();
       const win = srv.get(w) ?? srv.root, o = srv.origin(win);
-      if (root) dv().setUint32(root, ROOT, true);
-      if (child) dv().setUint32(child, srv.pointerChild(win.id), true);
+      if (root) putWord(root, ROOT);
+      if (child) putWord(child, srv.pointerChild(win.id));
       for (const [p, v] of [[rx, srv.pointer.x], [ry, srv.pointer.y], [wx, srv.pointer.x - o.x], [wy, srv.pointer.y - o.y]]) if (p) dv().setInt32(p, v, true);
       if (mask) dv().setUint32(mask, srv.state(), true);
       return 1;
     },
     // The Visual's own id, read as Xlib reads it; 1 for something that is not one of ours.
     XVisualIDFromVisual: (v) => ([...displays.values()].some((p) => p.pseudo === (v >>> 0) || p.trueColor === (v >>> 0))
-      ? dv().getUint32(v + XLIB_I386.visual.visualid, true) : PSEUDO_ID),
+      ? dv().getUint32(v + L.visual.visualid, true) : PSEUDO_ID),
     // The root's Visual, as DefaultVisual reads it; 1 (a non-null Visual *) before any display is open.
     XDefaultVisual: (d) => state.visualFor(d, 8) || 1,
     XFreeColormap: () => 0,
@@ -774,17 +743,11 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       // struct XVisualInfo { Visual *visual; VisualID visualid; int screen, depth, class;
       //                      unsigned long red_mask, green_mask, blue_mask;
       //                      int colormap_size, bits_per_rgb; }
-      const SIZE = 40;
+      const SIZE = L.visualInfo.size;
       const p = M.rt.malloc(SIZE);
       if (!p) return 0;
       M.u8.fill(0, p, p + SIZE);
-      dv().setInt32(p + 0, state.visualFor(_dpy, 8) || 1, true);   // the PseudoColor Visual
-      dv().setInt32(p + 4, 1, true);        // visualid
-      dv().setInt32(p + 8, 0, true);        // screen
-      dv().setInt32(p + 12, 8, true);       // depth
-      dv().setInt32(p + 16, 3, true);       // class = PseudoColor
-      dv().setInt32(p + 32, 256, true);     // colormap_size
-      dv().setInt32(p + 36, 8, true);       // bits_per_rgb
+      pseudoInfo(_dpy, p);
       if (nitemsPtr) dv().setInt32(nitemsPtr, 1, true);
       return p;
     },
@@ -794,19 +757,13 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XMatchVisualInfo: (_dpy, _screen, depth, _class, vinfo) => {
       if ((depth | 0) !== 8) return 0;
       // struct XVisualInfo { Visual *visual; VisualID visualid; int screen, depth; int class; ... }
-      dv().setInt32(vinfo, state.visualFor(_dpy, 8) || 1, true);   // the PseudoColor Visual
-      dv().setInt32(vinfo + 4, 1, true);      // visualid
-      dv().setInt32(vinfo + 8, 0, true);      // screen
-      dv().setInt32(vinfo + 12, 8, true);     // depth
       /*
        * `class` matters and was the thing left unset. Doom uploads its palette only under
        *   if (X_visualinfo.class == PseudoColor && X_visualinfo.depth == 8)
        * so a zero here meant XStoreColors was never called, PENS stayed 0, and the game rendered
        * into a canvas with no colours — 213 fps of black.
        */
-      dv().setInt32(vinfo + 16, 3, true);      // class = PseudoColor
-      dv().setInt32(vinfo + 32, 256, true);    // colormap_size
-      dv().setInt32(vinfo + 36, 8, true);      // bits_per_rgb
+      pseudoInfo(_dpy, vinfo);
       return 1;
     },
 
@@ -819,7 +776,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      */
     XCreateWindow: (_d, parent, x, y, w, h, bw, _depth, cls, _visual, mask, attrs) => {
       const has = attrs && (mask & (1 << 1));
-      const id = createWindow(parent, x, y, w, h, bw, (cls | 0) === 2 ? 2 : 1, has ? dv().getUint32(attrs + 4, true) : 0, !has);
+      const id = createWindow(parent, x, y, w, h, bw, (cls | 0) === 2 ? 2 : 1, has ? LY.get(dv(), attrs, 'setWindowAttributes', 'background_pixel') : 0, !has);
       setAttributes(id, mask, attrs);
       return id;
     },
@@ -926,7 +883,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       if (!shm) return 0;
       const bpp = (depth | 0) > 8 ? 32 : 8, bpl = ((((w >>> 0) * bpp) + 31) >>> 5) << 2;
       const img = api.XCreateImage(d, vis, depth, fmt, 0, data, w, h, 32, bpl);
-      dv().setUint32(img + IMG.obdata, info >>> 0, true);
+      put('image', img, 'obdata', info);
       return img;
     },
     /*
@@ -935,12 +892,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * I_Error -> I_ShutdownGraphics -> I_Error until the stack ran out. Attaching names the segment
      * (XShmSegmentInfo.shmseg, an XID), as Xlib's XShmAttach does.
      */
-    XShmAttach: (_d, info) => { if (info && !dv().getUint32(info + XLIB_I386.shmSegmentInfo.shmseg, true)) dv().setUint32(info + XLIB_I386.shmSegmentInfo.shmseg, nextShmSeg++, true); return 1; },
+    XShmAttach: (_d, info) => { if (info && !LY.get(dv(), info, 'shmSegmentInfo', 'shmseg')) put('shmSegmentInfo', info, 'shmseg', nextShmSeg++); return 1; },
     XShmDetach: () => 1,
     XShmPutImage: (d, dr, gc, img, sx, sy, dx, dy, w, h, sendEvent) => {
       api.XPutImage(d, dr, gc, img, sx, sy, dx, dy, w, h);
       if (sendEvent) {
-        const E = XLIB_I386.shmCompletionEvent, I = XLIB_I386.shmSegmentInfo, info = dv().getUint32(img + IMG.obdata, true);
+        const E = XLIB_I386.shmCompletionEvent, I = L.shmSegmentInfo, info = dv().getUint32(img + IMG.obdata, true);
         const ev = new Uint8Array(96), v = new DataView(ev.buffer);
         v.setInt32(E.type, SHM_EVENT_BASE + 0 /* ShmCompletion */, true);
         v.setUint32(E.display, d >>> 0, true); v.setUint32(E.drawable, dr >>> 0, true);
@@ -1034,13 +991,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * XExtDisplayInfo { next, display, codes, data }, codes NULL for an extension that is absent.
      */
     XInitExtension: () => 0,
-    XextCreateExtension: () => { const p = M.rt.malloc(12); for (let k = 0; k < 12; k++) M.u8[p + k] = 0; return p; },
+    XextCreateExtension: () => M.rt.calloc(1, 3 * WORD),
     XextDestroyExtension: () => {},
     XextFindDisplay: () => 0,
     XextAddDisplay: (_info, dpy, _name, _hooks, _nevents, data) => {
-      const p = M.rt.malloc(16);
-      for (let k = 0; k < 16; k++) M.u8[p + k] = 0;
-      M.mod.dv.setInt32(p + 4, dpy, true); M.mod.dv.setInt32(p + 12, data, true);
+      const p = M.rt.calloc(1, 4 * WORD);
+      putWord(p + WORD, dpy); putWord(p + 3 * WORD, data);
       return p;
     },
     XextRemoveDisplay: () => 1,
@@ -1080,7 +1036,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * the Latin-1 keysyms; anything else composes to no characters, and saying 0 there is not a
      * shortcut -- it is what a real Xlib answers for a function key.
      */
-    XLookupKeysym: (ev, col) => (ev ? symAt(dv().getInt32(ev + XKEY_KEYCODE, true) & 255, col | 0) : 0),
+    XLookupKeysym: (ev, col) => (ev ? symAt(dv().getInt32(ev + L.event['xkey.keycode'], true) & 255, col | 0) : 0),
     /*
      * The keysym and the characters a key event makes: what the visitor's layout typed on that key
      * (keys, 'typed' mode), else Xlib's _XTranslateKey over the keymap with the event's state (Shift,
@@ -1088,7 +1044,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
      * -- x11-keymap.js. With the 'scan' numbering, PRISM's one-column table and printable characters.
      */
     XLookupString: (ev, buf, n, ksOut, _status) => {
-      const code = ev ? dv().getInt32(ev + XKEY_KEYCODE, true) & 255 : 0, st = ev ? dv().getUint32(ev + XEV_STATE, true) : 0;
+      const code = ev ? dv().getInt32(ev + L.event['xkey.keycode'], true) & 255 : 0, st = ev ? dv().getUint32(ev + L.event['xkey.state'], true) : 0;
       const typed = keys.char(scanOf(code));
       let ks, chars;
       if (typed || !xf86) {
@@ -1098,7 +1054,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
         ks = translateKey(code, st);
         chars = keysymChars(ks, st);
       }
-      if (ksOut) dv().setInt32(ksOut, ks, true);
+      if (ksOut) putWord(ksOut, ks);
       if (!buf || (n | 0) <= 0) return 0;
       chars = chars.slice(0, n | 0);
       chars.forEach((c, i) => { M.u8[buf + i] = c; });
@@ -1116,7 +1072,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       const n = Math.max(1, count | 0), p = M.rt.malloc(4 * PER_KEYCODE * n);
       for (let i = 0; i < n; i++) {
         const code = ((first & 255) + i) & 255, s = xf86 ? (KEYMAP.get(code) ?? [0, 0]) : [keysymFor(code), 0];
-        for (let c = 0; c < PER_KEYCODE; c++) dv().setUint32(p + 4 * (PER_KEYCODE * i + c), s[c] || 0, true);
+        for (let c = 0; c < PER_KEYCODE; c++) putWord(p + WORD * (PER_KEYCODE * i + c), s[c] || 0);
       }
       if (per) dv().setInt32(per, PER_KEYCODE, true);
       return p;
@@ -1124,11 +1080,11 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     // XModifierKeymap { int max_keypermod; KeyCode *modifiermap }: two keys for each of the eight modifiers.
     XGetModifierMapping: () => {
       const p = M.rt.malloc(8), map = M.rt.malloc(16);
-      dv().setInt32(p, 2, true); dv().setUint32(p + 4, map, true);
+      dv().setInt32(p, 2, true); putWord(p + WORD, map);
       modmap.forEach(([a, b], i) => { M.u8[map + 2 * i] = a; M.u8[map + 2 * i + 1] = b; });
       return p;
     },
-    XFreeModifiermap: (p) => { if (p) { M.rt.free(dv().getUint32(p + 4, true)); M.rt.free(p); } return 1; },
+    XFreeModifiermap: (p) => { if (p) { M.rt.free(getWord(p + WORD)); M.rt.free(p); } return 1; },
     XGetPointerMapping: (_d, map, n) => { for (let i = 0; i < Math.min(3, n | 0); i++) M.u8[map + i] = i + 1; return 3; },
     XRefreshKeyboardMapping: () => 0,
     // A keysym's name, in storage Xlib owns (kept here, one string a name); and back.
@@ -1212,15 +1168,15 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   let predEvent = 0;
   // XIfEvent's predicate, a C function the event is shown to in guest memory.
   const predicate = (d, fn, arg) => (r) => {
-    if (!predEvent) predEvent = M.rt.malloc(96);
-    M.u8.set(r, predEvent);
+    if (!predEvent) predEvent = M.rt.malloc(L.event.size);
+    M.u8.set(LY.eventOut(r), predEvent);
     return (M.icall(fn >>> 0, [d, predEvent, arg]) | 0) !== 0;
   };
   function check(ev, match) {
     pump();
     const i = queue.findIndex(match);
     if (i < 0) return 0;
-    M.u8.set(queue.splice(i, 1)[0], ev);
+    M.u8.set(LY.eventOut(queue.splice(i, 1)[0]), ev);
     syncQlen();
     return 1;
   }
@@ -1236,7 +1192,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       pump();
       const i = match ? queue.findIndex(match) : queue.length ? 0 : -1;
       if (i >= 0) {
-        M.u8.set(queue[i], ev);
+        M.u8.set(LY.eventOut(queue[i]), ev);
         if (!keep) queue.splice(i, 1);
         syncQlen();
         return 0;
@@ -1249,7 +1205,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       }
       const idle = idleExpose(w);
       if (match && !(mask & MASK.Exposure) && !match(idle)) throw new Error('x11: a call that waits for an event would wait forever: no wait() hook, and nothing it accepts is coming');
-      M.u8.set(idle, ev);
+      M.u8.set(LY.eventOut(idle), ev);
       if (keep) queue.unshift(idle);
       return 0;
     }
@@ -1317,13 +1273,13 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   }
   function setAttributes(id, vmask, attrs) {
     if (!attrs) return;
-    const at = (o) => dv().getUint32(attrs + o, true);
-    if (vmask & (1 << 11)) { state.eventMask |= at(40); srv.select(id, at(40)); }
+    const at = (f) => LY.get(dv(), attrs, 'setWindowAttributes', f);
+    if (vmask & (1 << 11)) { state.eventMask |= at('event_mask'); srv.select(id, at('event_mask')); }
     srv.setAttributes(id, {
-      ...(vmask & (1 << 12) ? { dnp: at(44) } : {}),
-      ...(vmask & (1 << 9) ? { override: at(48) !== 0 } : {}),
+      ...(vmask & (1 << 12) ? { dnp: at('do_not_propagate_mask') } : {}),
+      ...(vmask & (1 << 9) ? { override: at('override_redirect') !== 0 } : {}),
     });
-    if (vmask & (1 << 1)) api.XSetWindowBackground(0, id, at(4));
+    if (vmask & (1 << 1)) api.XSetWindowBackground(0, id, at('background_pixel'));
   }
   // A change of place, size, border or stacking; a new size gets new pixels before the Exposes paint them.
   function configureWindow(id, c) {

@@ -11,6 +11,8 @@
 // refuse, because a program that called them after that answer would be relying on something no X
 // server here offers.
 
+import { layoutOf } from './x11-layout.js';
+
 /*
  * Host options: `procAddress(name)` answers glXGetProcAddressARB with an entry address of the host's
  * (MIRAGE's stubs) or 0, in place of binding gl.js's function through M.mod.bindFunc (PRISM's own way,
@@ -74,16 +76,14 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
         if (name === 6) return 0;
         p += name === 1 || name === 4 || name === 5 ? 4 : 8;
       }
-      const vi = M.rt.malloc(40);                    // XVisualInfo, i386: 40 bytes, depth at 12
-      for (let k = 0; k < 40; k += 4) dv().setInt32(vi + k, 0, true);
+      // XVisualInfo in the program's layout (x11.js's: i386's 40 bytes, or x86-64's 64)
+      const ly = xs()?.layout ?? layoutOf('i386'), size = ly.L.visualInfo.size;
+      const vi = M.rt.malloc(size);
+      M.u8.fill(0, vi, vi + size);
       // The display's 24-bit TrueColor Visual (x11.js), which a program reads for its XCreateWindow and colormap.
-      dv().setUint32(vi, xs()?.visualFor?.(_d, 24) ?? 0, true);
-      dv().setInt32(vi + 4, 2, true);               // visualid: that Visual's
-      dv().setInt32(vi + 8, _screen | 0, true);
-      dv().setInt32(vi + 12, 24, true);             // depth
-      dv().setInt32(vi + 16, 4, true);              // class TrueColor
-      dv().setUint32(vi + 20, 0xff0000, true); dv().setUint32(vi + 24, 0x00ff00, true); dv().setUint32(vi + 28, 0x0000ff, true);
-      dv().setInt32(vi + 32, 256, true); dv().setInt32(vi + 36, 8, true);
+      for (const [f, v] of [['visual', xs()?.visualFor?.(_d, 24) ?? 0], ['visualid', 2], ['screen', _screen | 0], ['depth', 24],
+        ['class', 4 /* TrueColor */], ['red_mask', 0xff0000], ['green_mask', 0x00ff00], ['blue_mask', 0x0000ff], ['colormap_size', 256],
+        ['bits_per_rgb', 8]]) ly.put(dv(), vi, 'visualInfo', f, v);
       return vi;
     },
     glXCreateContext: () => 1,
