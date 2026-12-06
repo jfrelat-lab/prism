@@ -92,6 +92,9 @@ const vidioms = [
   ['attribute, a built-in matrix, an output no stage reads', 'attribute float a;void main(){gl_Position=gl_ProjectionMatrix*gl_Vertex;gl_BackColor=vec4(a);}',
     'in float a;void prism_main(){gl_Position=prism_ProjectionMatrix*prism_Vertex;prism_discard=vec4(a);}'],
 ];
+vidioms.push(['GLSL 3.30\'s layout(location = N): the location stays an integer, the declaration where it is (it has an \'=\', not an initialiser)',
+  '#version 330 core\nlayout(location = 0) in vec2 p;\nlayout(location = 1) in vec3 c;\nflat out int n;\nvoid main(){n=2;gl_Position=vec4(p,c.x,1);}',
+  '\nlayout(location = 0) in vec2 p;\nlayout(location = 1) in vec3 c;\nflat out int n;\nvoid prism_main(){n=2;gl_Position=vec4(p,c.x,1.0);}']);
 for (const [what, src, want] of vidioms) { const got = TV(src); check(got === want, `translate (vertex): ${what}`, `got  ${got}\n        want ${want}`); }
 check(translateFragment('void main(){gl_FragColor=gl_ModelViewMatrixInverse[3];}').source.includes('uniform mat4 prism_ModelViewMatrixInverse;'),
   'translate: a built-in matrix read by a fragment shader is a uniform it declares');

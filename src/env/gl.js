@@ -246,8 +246,12 @@ function baseFormat(internal) {
  * `version` is what glGetString(GL_VERSION) says. A program may pick its path by it -- Mesa's texobj
  * uses texture objects on "1.1" and display lists otherwise -- so a gate can ask for either, as
  * MESA_GL_VERSION_OVERRIDE does on the reference side.
+ * `ptrSize` is the width of a pointer IN THE PROGRAM's memory, 4 (PRISM's ILP32) or 8 (an LP64 guest,
+ * MIRAGE's x86-64 Linux): what an entry point that takes an array of pointers -- glShaderSource's
+ * strings -- steps by. A pointer passed as an argument arrives as a number either way.
  */
-export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 PRISM', onLost = null, extensions = [], tnl = true } = {}) {
+export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 PRISM', onLost = null, extensions = [], tnl = true, ptrSize = 4 } = {}) {
+  if (ptrSize !== 4 && ptrSize !== 8) throw new Error(`gl: ptrSize ${ptrSize}`);
   for (const e of extensions) if (!OPTIONAL_EXTENSIONS.has(e)) throw new Error(`gl: extension ${e} is not implemented`);
   const vertexPrograms = extensions.includes('GL_ARB_vertex_program');   // see vertexWork
   const extensionString = [EXTENSIONS, ...extensions].join(' ');
@@ -398,7 +402,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // The colour index state an RGBA window keeps and does not draw with, the edge flag, and the ten pixel maps (GL 1.1 tables 6.5, 6.17).
     index: 1, clearIndex: 0, indexMask: 0xffffffff, edgeFlag: true, pixelMaps: Array.from({ length: 10 }, () => [0]),
   };
-  const glsl = makeGLSL(M);
+  const glsl = makeGLSL(M, { ptrSize });
   const arb = makeArbPrograms({
     s, M, gpuState: () => gpuState(), triangleIndices: (...a) => triangleIndices(...a),
     layout: (...a) => layout(...a), inBuffer: (p) => inBuffer(p), webgl: () => webgl,
@@ -2987,7 +2991,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // outside the wrapper that records exec's calls.
     glDrawArrays: (mode, first, count) => {
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawArrays([mode, first, count])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
-      if (glsl.current()?.attributes.length) { arb.drawGeneric(glsl.current(), mode, count, (i) => first + i); return; }
+      if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, (i) => first + i); return; }
       if (arb.active()) { arb.draw(mode, count, (i) => first + i); return; }
       if (gpuArrays(mode, count, (i) => first + i)) return;
       exec.glBegin(mode);
@@ -3000,7 +3004,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
       if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
       const indexAt = size === 4 ? (i) => dv().getUint32(ptr + 4 * i, true) : size === 2 ? (i) => dv().getUint16(ptr + 2 * i, true) : (i) => M.u8[ptr + i];
-      if (glsl.current()?.attributes.length) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
+      if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
       if (arb.active()) { arb.draw(mode, count, indexAt); return; }
       if (gpuArrays(mode, count, indexAt)) return;
       exec.glBegin(mode);

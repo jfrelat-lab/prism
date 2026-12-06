@@ -244,9 +244,9 @@ export function makeArbPrograms(ctx) {
   }
 
   /*
-   * A draw under a GLSL program that declares its own attributes (glsl.js): each fed from the generic
-   * array at its location, or that array's current value when it is off, and drawn by WebGL with the
-   * program and gl.js's raster state, as draw() does for an ARB pair.
+   * A draw under a GLSL program whose vertex shader is a core one (glsl.js `generic`): each attribute it
+   * declares fed from the generic array at its location, or that array's current value when it is off,
+   * and drawn by WebGL with the program and gl.js's raster state, as draw() does for an ARB pair.
    */
   function drawGeneric(program, mode, count, indexAt) {
     const webgl = ctx.webgl();
@@ -258,6 +258,9 @@ export function makeArbPrograms(ctx) {
     if (!tri.length) return;
     let lo = Infinity, hi = -1;
     for (const i of tri) { if (i < lo) lo = i; if (i > hi) hi = i; }
+    // The indices go to WebGL less the lowest, so that only the span drawn is uploaded -- unless the shader
+    // reads gl_VertexID, which is the index itself (GL 3.3, 11.1.3.9).
+    if (program.vertexId) lo = 0;
     const consts = [], spans = [];
     for (const { loc } of program.attributes) {
       const a = st.attribs[loc];

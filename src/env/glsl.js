@@ -36,7 +36,9 @@ function tokens(src) {
 
 const isIntLiteral = (v) => /^(\d+|0[xX][0-9a-fA-F]+)[uU]?$/.test(v);
 
-const QUALIFIERS = new Set(['const', 'uniform', 'in', 'out', 'varying', 'attribute', 'precision', 'struct']);
+// GLSL 1.30-3.30's layout and interpolation qualifiers among them: `layout(location = 1) in vec3 c;` is a
+// declaration with no initialiser, though it has an '='.
+const QUALIFIERS = new Set(['const', 'uniform', 'in', 'out', 'varying', 'attribute', 'precision', 'struct', 'layout', 'flat', 'smooth', 'noperspective', 'centroid', 'invariant']);
 
 /** A global's initialiser that is not a constant expression — `vec2 v=(gl_FragCoord.xy-...)/...;`, which
  *  desktop drivers ran once per fragment before main and GLSL ES refuses — becomes an assignment at the
@@ -144,7 +146,14 @@ function translate(src, stage) {
   const declTypes = new Set(DECL_TYPES);
   for (let k = 0; k + 1 < sig.length; k++) if (at(k).v === 'struct' && at(k + 1).t === 'id') declTypes.add(at(k + 1).v);
   // A fragment shader of GLSL 1.30 that declares its own output writes that one, not gl_FragColor.
-  const ownOutput = !vertex && sig.some((_, k) => at(k).v === 'out' && (k === 0 || at(k - 1).t === 'pp' || [';', '}'].includes(at(k - 1).v)));
+  // A global `out` of the shader's own, after a statement, or after its qualifiers: layout(location = 0).
+  const afterLayout = (k) => {
+    if (at(k).v !== ')') return false;
+    let j = k - 1;
+    for (let d = 0; j >= 0 && !(d === 0 && at(j).v === '('); j--) { if (at(j).v === ')') d++; else if (at(j).v === '(') d--; }
+    return j > 0 && at(j - 1).v === 'layout';
+  };
+  const ownOutput = !vertex && sig.some((_, k) => at(k).v === 'out' && (k === 0 || at(k - 1).t === 'pp' || [';', '}'].includes(at(k - 1).v) || afterLayout(k - 1)));
   // WHICH TYPE EACH NAME HAS, scope by scope: each use of a name is the declaration it sees -- a
   // global, a function's parameter in its body, a local -- so `int k` in one function and `float k` in
   // another are two (Valleyball 2009: R(vec3 n, vec3 m, int k) and F's float k).
@@ -265,6 +274,7 @@ function translate(src, stage) {
         if (depth) { depth--; continue; }
         if (y === '[') return true;
         const f = at(j - 1);
+        if (f && f.v === 'layout') return true;              // layout(location = 1): a location is an integer
         // an int constructor's argument is integer unless the literal sits in float arithmetic there:
         // Valleyball (2009) hashes with int(j.x*40+j.y*6400), where 40 and 6400 multiply floats
         if (f && f.t === 'id' && INT_TYPES.has(f.v)) return !besideFloat(k);
@@ -467,6 +477,8 @@ out vec4 prism_Color; out vec4 prism_TexCoord0; out float prism_FogFragCoord;
 uniform int zFlip;
 void main() { gl_Position = vec4(pos.xy, zFlip == 1 ? -pos.z : pos.z, pos.w); prism_Color = col; prism_TexCoord0 = vec4(tc, 0.0, 1.0); prism_FogFragCoord = ez; }`;
 
+const COMPAT_VERTEX_IN = /\b(gl_Vertex|gl_Color|gl_Normal|gl_MultiTexCoord\d|gl_SecondaryColor|gl_FogCoord|ftransform)\b/;
+
 // ---- the objects and the entry points (OpenGL 2.0 chapter 2.15, and ARB_shader_objects' names) ----
 const FRAGMENT_SHADER = 0x8b30, VERTEX_SHADER = 0x8b31;
 const COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82, VALIDATE_STATUS = 0x8b83, INFO_LOG_LENGTH = 0x8b84, SHADER_TYPE = 0x8b4f,
@@ -482,8 +494,18 @@ const COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82, VALIDATE_STATUS = 0x8b83, I
  * shader knows where a vertex lands. The software rasteriser refuses GLSL altogether: it would need a
  * GLSL interpreter.
  */
-export function makeGLSL(M) {
+export function makeGLSL(M, { ptrSize = 4 } = {}) {
   const dv = () => M.mod.dv;
+  /*
+   * Element i of an array of pointers in the program's memory (const GLchar *const *), at the program's
+   * pointer width (installGL's ptrSize). An LP64 guest's pointer is 8 bytes, little-endian; the memory
+   * gl.js addresses is 32-bit, so its high half must be zero.
+   */
+  const ptrAt = (base, i) => {
+    const p = dv().getUint32(base + ptrSize * i, true);
+    if (ptrSize === 8 && dv().getUint32(base + 8 * i + 4, true)) throw new Error(`gl: GLSL: a 64-bit pointer above 4 GiB at 0x${(base + 8 * i).toString(16)}`);
+    return p;
+  };
   const cstr = (p) => (M.cstr ? M.cstr(p) : M.mod.cstr(p));
   const objects = new Map();                      // id -> shader { kind: 'shader', type, source, es } | program
   let next = 1, current = null, currentId = 0, version = 0;
@@ -505,7 +527,7 @@ export function makeGLSL(M) {
     glShaderSource: (sh, count, strings, lengths) => {
       let src = '';
       for (let i = 0; i < count; i++) {
-        const p = dv().getUint32(strings + 4 * i, true), len = lengths ? dv().getInt32(lengths + 4 * i, true) : -1;
+        const p = ptrAt(strings, i), len = lengths ? dv().getInt32(lengths + 4 * i, true) : -1;
         src += len >= 0 ? new TextDecoder('latin1').decode(M.u8.slice(p, p + len)) : cstr(p);
       }
       shaderOf(sh).source = src;
@@ -534,6 +556,13 @@ export function makeGLSL(M) {
       o.attributes = own.map((a) => ({ ...a, loc: a.loc >= 0 ? a.loc : o.bindings.get(a.name) ?? -1 }));
       for (const a of o.attributes) if (a.loc >= 0) taken.add(a.loc);
       for (const a of o.attributes) if (a.loc < 0) { let l = 0; while (taken.has(l)) l++; a.loc = l; taken.add(l); }
+      /*
+       * A vertex shader that reads none of the compatibility profile's vertex inputs -- a core profile
+       * one, attributes of its own or none at all (a 4K intro's full-screen triangle from gl_VertexID and
+       * an empty vertex array object) -- is drawn from the generic arrays (glarb.js drawGeneric).
+       */
+      o.generic = !!o.vertex && (o.attributes.length > 0 || !COMPAT_VERTEX_IN.test(o.vertex.source));
+      o.vertexId = !!o.vertex && /\bgl_VertexID\b/.test(o.vertex.source);
       // The built-in matrices either stage reads: gl.js sends them with every draw that uses the program.
       o.matrices = [...new Set([o.fragment, o.vertex].flatMap((x) => (x && x.es ? x.es.matrices : [])))];
     },
@@ -571,6 +600,12 @@ export function makeGLSL(M) {
       const v = { [LINK_STATUS]: 1, [VALIDATE_STATUS]: 1, [INFO_LOG_LENGTH]: 0, [DELETE_STATUS]: 0, [ATTACHED_SHADERS]: o.shaders.length }[pname];
       if (v === undefined) throw new Error(`gl: glGetProgramiv 0x${pname.toString(16)}`);
       dv().setInt32(out, v, true);
+    },
+    // GL 2.0 6.1.15: the source as given, at most bufSize - 1 characters and a NUL; length without it.
+    glGetShaderSource: (sh, bufSize, lenPtr, out) => {
+      const src = shaderOf(sh).source, n = Math.max(0, Math.min(src.length, bufSize - 1));
+      if (bufSize > 0 && out) { for (let k = 0; k < n; k++) M.u8[out + k] = src.charCodeAt(k) & 0xff; M.u8[out + n] = 0; }
+      if (lenPtr) dv().setInt32(lenPtr, bufSize > 0 ? n : 0, true);
     },
     glGetShaderInfoLog: (sh, max, len, log) => writeLog(max, len, log),
     glGetProgramInfoLog: (p, max, len, log) => writeLog(max, len, log),
