@@ -79,14 +79,15 @@ const s16 = (v) => (v << 16) >> 16, u16 = (v) => v & 0xffff;
 
 /*
  * miline.h: a line's octant as three bits, and the bias that breaks a Bresenham tie (the error term
- * exactly 0) by NOT stepping in the octants it names. miline.h's DEFAULTZEROLINEBIAS is
- * OCTANT2|OCTANT3|OCTANT4|OCTANT6 under #ifdef XFREE86 -- every XFree86 server, 3.3's XF86_SVGA among
- * them -- and 0 otherwise: X.org's Xvfb, the gate's oracle, draws with 0 (the gate measured it).
+ * exactly 0) by NOT stepping in the octants it names. XFree86 3.3's XF86_SVGA breaks ties as these four
+ * octants (216 in this encoding): ico on the real server in MIRAGE, 100 of 100 frames pixel-identical,
+ * where the OCTANT2|3|4|6 recalled from miline.h left 92 frames up to 34 pixels off. X.org's Xvfb, the
+ * gate's oracle, draws with 0 (the gate measured it).
  */
 const XDECREASING = 4, YDECREASING = 2, YMAJOR = 1;
 const OCTANT = (bits) => 1 << bits;
 export const XFREE86_ZERO_LINE_BIAS = OCTANT(YDECREASING | YMAJOR) | OCTANT(XDECREASING | YDECREASING | YMAJOR) |
-  OCTANT(XDECREASING | YDECREASING) | OCTANT(XDECREASING | YMAJOR);
+  OCTANT(XDECREASING | YDECREASING) | OCTANT(XDECREASING);
 
 /* The VGA ROM's 8x16 glyphs as a font of x11-font.js's shape: every cell 8 wide, ascent 12, descent 4. */
 function vgaFont(rom) {
