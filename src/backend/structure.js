@@ -30,15 +30,18 @@ let seq = 0;
 const fresh = (hint) => `_s${seq++}_${hint.replace(/\W/g, '_')}`;
 
 const STOP = Symbol('not structured');
-const giveUp = () => { throw STOP; };
+// Why the last structureGotos call gave up, for the size report (emit.js PRISM_BIG_FUNCTIONS).
+let reason = null;
+const giveUp = (why) => { reason = why; throw STOP; };
 
 /** The rewritten body, or null when its gotos are not of the shapes above. */
-export function structureGotos(body, { intType = null } = {}) {
+export function structureGotos(body, { intType = null, why = null } = {}) {
+  reason = null;
   try {
     let b = liftElseLabels(body);
     if (intType) b = hopForward(enterBlocks(b, intType), intType);
     return structure(b);
-  } catch (e) { if (e === STOP) return null; throw e; }
+  } catch (e) { if (e === STOP) { if (why) why.reason = reason; return null; } throw e; }
 }
 
 /*
@@ -304,8 +307,8 @@ function structure(body) {
   const findLabels = (s, list, k, sw) => {
     if (!s || typeof s !== 'object') return;
     if (s.n === 'label') {
-      if (!list) giveUp();
-      if (labels.has(s.name)) giveUp();
+      if (!list) giveUp('a label on a statement that is not in a list (`if (c) L: s;`)');
+      if (labels.has(s.name)) giveUp(`label '${s.name}' defined twice`);
       labels.set(s.name, { list, k, sw });
       findLabels(s.body, list, k, sw);  // `A: B: stmt` -- both at this place
       return;
@@ -341,12 +344,12 @@ function structure(body) {
   };
   const findGotos = (s, chain) => {
     if (!s || typeof s !== 'object') return;
-    if (s.n === 'gotoexpr' || s.n === 'labeladdr') giveUp();
+    if (s.n === 'gotoexpr' || s.n === 'labeladdr') giveUp('a computed goto');
     if (s.n === 'goto') {
       const l = labels.get(s.label);
-      if (!l) giveUp();
+      if (!l) giveUp(`goto '${s.label}' with no label of that name`);
       const at = chain.find((c) => c.list === l.list);
-      if (!at) giveUp();                 // a jump into a block
+      if (!at) giveUp(`goto '${s.label}' into a block`);
       const e = entry(s.label);
       if (!l.sw) (at.i < l.k ? e.fwd : e.bwd).push(at.i);
       return;
@@ -402,7 +405,7 @@ function structure(body) {
       if (a === b) continue;
       const disjoint = a.e <= b.s || b.e <= a.s;
       const inside = (a.s >= b.s && a.e <= b.e) || (b.s >= a.s && b.e <= a.e);
-      if (!disjoint && !inside) giveUp();
+      if (!disjoint && !inside) giveUp('wrapped label ranges that cross');
     }
     ranges.set(list, rs);
   }
@@ -435,7 +438,7 @@ function structure(body) {
         const j = jumps.get(s.label);
         if (j.kind === 'redispatch') {
           const r = switchOfLabel.get(s.label);
-          if (!r) giveUp();              // not inside its switch
+          if (!r) giveUp(`goto '${s.label}' into a switch from outside it`);
           return { n: 'jump', kind: 'redispatch', label: r.loop, rdVar: r.var, value: j.js, back: true };
         }
         if (j.kind === 'both') {

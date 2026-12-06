@@ -23,7 +23,7 @@ import { FUNC_TAG } from '../link/module.js';
 import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos } from './structure.js';
-import { outlineSwitches, countNodes } from './outline.js';
+import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, REGISTER_DECLS, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
 import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DECLS, MsvcAsmError } from '../asm/msvc.js';
@@ -619,11 +619,19 @@ export class FunctionEmitter {
      * where that does not apply is the body flattened into the state machine below, or its top-level
      * labels made the arms of one (planLabels). Not with setjmp: its resume points need the machine.
      */
-    if (findGoto(d.body) && findSetjmpCall(d.body, this.ctx.builtins) === null) {
-      const st = structureGotos(d.body, { intType: this.ty.INT });
-      if (st && !needsFlattening(st) && !findGoto(st)) { d = { ...d, body: st }; this.decl = d; }
+    // Why this function ends up a state machine, if it does: the size report says it (PRISM_BIG_FUNCTIONS).
+    this.machineWhy = null;
+    if (findGoto(d.body)) {
+      if (findSetjmpCall(d.body, this.ctx.builtins) !== null) this.machineWhy = 'setjmp';
+      else {
+        const why = {};
+        const st = structureGotos(d.body, { intType: this.ty.INT, why });
+        if (st && !needsFlattening(st) && !findGoto(st)) { d = { ...d, body: st }; this.decl = d; }
+        else this.machineWhy = st ? 'gotos left after structuring' : `structure.js gave up: ${why.reason ?? 'no reason recorded'}`;
+      }
     }
     if (needsFlattening(d.body) || nestedSetjmp(d.body, this.ctx.builtins)) {
+      this.machineWhy ??= needsFlattening(d.body) ? 'a label below the top level' : 'setjmp below the top level';
       let sw = 0;
       const newTemp = (disc) => {
         // The discriminant is evaluated ONCE, into a real local, because the dispatch chain that
@@ -674,22 +682,46 @@ export class FunctionEmitter {
      * function above --max-optimized-bytecode-size without a word, and an interpreter's dispatch switch
      * is that function. Not with a static link, varargs, asm, goto machinery or setjmp: the arm's frame
      * would not be the one they need. The thresholds are AST nodes (outline.js countNodes).
+     * If what is left is still that big, runs of its statements are moved out as REGIONS (outline.js
+     * outlineRegions), whose locals are copied in and out rather than pinned -- not across a C++ try,
+     * whose catch would see the copies a throw left behind, nor with Borland's register file.
      */
-    if (!this.parent && !d.type.variadic && !this.asm && this.ctx.outline !== false && d.body?.n === 'block' &&
-        !findGoto(d.body) && findSetjmpCall(d.body, this.ctx.builtins) === null && countNodes(d.body) >= OUTLINE.fn) {
+    this.outlineWhy = null;
+    const bigBody = d.body?.n === 'block' && countNodes(d.body) >= OUTLINE.fn;
+    if (bigBody && !this.parent) {
+      this.outlineWhy = d.type.variadic ? 'variadic' : this.asm ? 'inline assembly' : this.ctx.outline === false ? 'outlining off'
+        : findGoto(d.body) ? 'goto state machine' : findSetjmpCall(d.body, this.ctx.builtins) !== null ? 'setjmp' : null;
+    }
+    if (bigBody && !this.parent && !this.outlineWhy) {
       const localNames = new Set(d.type.params.map((p) => p.name).filter(Boolean));
       collectDeclNames(d.body, localNames);
+      let oret = false;
       const o = outlineSwitches(d.body, { minSwitch: OUTLINE.sw, minArm: OUTLINE.arm, localNames, retType: d.type.ret,
         intType: this.ty.INT, fnType: d.type, name: (k) => `__prism_arm${k}` });
       if (o) {
-        let b = o.body;
         for (const a of o.arms) for (const r of a.refs) escaped.add(r);
-        if (o.oret) {
-          escaped.add('__prism_oret');
-          b = { ...b, items: [{ n: 'decls', decls: [{ n: 'vardecl', name: '__prism_oret', type: d.type.ret, storage: null, init: null }] }, ...b.items] };
+        oret = o.oret;
+        d = { ...d, body: o.body }; this.decl = d;
+        if (globalThis.process?.env?.PRISM_OUTLINE_DEBUG) console.error(`outline: ${d.name}: ${o.arms.length} arms, ${countNodes(o.body)} nodes left`);
+      }
+      const why = callsName(d.body, '__prism_try_setjmp') ? 'a C++ try' : this.usesRegs ? 'the register file' : null;
+      if (why) this.outlineWhy = `regions: ${why}`;
+      else {
+        // what cannot be copied as one value: a structure parameter, a variable-length array
+        const noTransfer = new Set(d.type.params.filter((p) => p.name && T.isRecord(p.type)).map((p) => p.name));
+        walkDecls(d.body, (v) => { if (v.type?.k === 'array' && v.type.vla) noTransfer.add(v.name); });
+        const r = outlineRegions(d.body, { target: OUTLINE.rgn, min: OUTLINE.rmin, localNames, noTransfer, retType: d.type.ret,
+          intType: this.ty.INT, fnType: d.type, name: (k) => `__prism_rgn${k}` });
+        if (r) {
+          oret ||= r.oret;
+          d = { ...d, body: r.body }; this.decl = d;
+          if (globalThis.process?.env?.PRISM_OUTLINE_DEBUG) console.error(`outline: ${d.name}: ${r.regions.length} regions, ${r.left} nodes left`);
         }
-        d = { ...d, body: b }; this.decl = d;
-        if (globalThis.process?.env?.PRISM_OUTLINE_DEBUG) console.error(`outline: ${d.name}: ${o.arms.length} arms, ${countNodes(b)} nodes left`);
+      }
+      if (oret) {
+        escaped.add('__prism_oret');
+        d = { ...d, body: { ...d.body, items: [{ n: 'decls', decls: [{ n: 'vardecl', name: '__prism_oret', type: d.type.ret, storage: null, init: null }] }, ...d.body.items] } };
+        this.decl = d;
       }
     }
     /*
@@ -756,6 +788,20 @@ export class FunctionEmitter {
       }
     }
 
+    // A region's copies of the enclosing function's variables, loaded from the cells the caller filled.
+    // Every way out of a region is a `return` of its exit code; each leaves through one labelled block,
+    // after which the ones the region may assign are stored back, once.
+    if (this.parent && this.ctx.transfer) {
+      const back = [];
+      for (const x of this.ctx.transfer) {
+        const js = `_v_${this.#uniq(x.name)}`;
+        this.locals.set(x.name, { kind: 'var', js, type: x.type });
+        this.out.push(`var ${js}=${x.cell};`);
+        if (x.write) back.push(`${x.cell}=${js};`);
+      }
+      this.xferOut = back.join('');
+    }
+
     // `goto` is emitted as a state machine over the function's TOP-LEVEL statements: a labelled
     // `for(;;) switch(_pc)`, where a jump sets _pc and `continue`s. JS switch fallthrough reproduces
     // C label fallthrough exactly, and `continue _top` from inside a nested loop unwinds it — which
@@ -785,7 +831,11 @@ export class FunctionEmitter {
         this.out.push('} break _top; }');
       }
     } else {
-      this.#block(d.body, escaped);
+      if (this.xferOut != null) {
+        this.out.push('var _xr=0;_xo:{');
+        this.#block(d.body, escaped);
+        this.out.push(`}${this.xferOut}`, FRAME_RESTORE, 'return _xr;');
+      } else this.#block(d.body, escaped);
     }
     if (this.ctx.poolTemps !== false && !globalThis.process?.env?.PRISM_NO_POOL_TEMPS) this.out = poolTemps(this.out);
 
@@ -833,13 +883,21 @@ export class FunctionEmitter {
      * They are siblings in the emitted JavaScript, not closures: a closure would capture the JS
      * variables, and what a nested C function needs is the FRAME.
      */
-    for (const { jsName, decl, scope } of this.nested.values()) {
-      if (this.parent) unsup('a nested function inside a nested function');
+    for (const { jsName, decl, scope, transfer } of this.nested.values()) {
+      if (this.parent && !transfer) unsup('a nested function inside a nested function');
       const child = new FunctionEmitter(this.mod, { ...decl, name: jsName },
-        { ...this.ctx, parentEmitter: this, parentScope: scope });
+        { ...this.ctx, parentEmitter: this, parentScope: scope, transfer: transfer ?? null });
       this.extra.push(child.emit());
       for (const x of child.extra) this.extra.push(x);
     }
+    if (!this.parent) this.#sizeReport(d.name, self);
+    if (this.xferCells) {
+      const A = { i: 'Int32Array', f: 'Float64Array', b: 'BigInt64Array', u: 'BigUint64Array' };
+      const decls = Object.entries(this.xferCells.n).filter(([, n]) => n).map(([k, n]) => `$x${k}$${jsIdent(d.name)}=new ${A[k]}(${n})`);
+      this.extra.push(`var ${decls.join(',')};`);
+    }
+    // a nested function's own nested ones go up through `extra`, which its parent collects
+    if (this.parent) return self;
     return this.extra.length ? [self, ...this.extra].join('\n') : self;
   }
 
@@ -847,6 +905,52 @@ export class FunctionEmitter {
    * Split a function body at its top-level labels. Returns null when the function has no labels, and
    * throws when a label sits inside a nested block — that case needs control-flow flattening.
    */
+  /**
+   * Where a region's copy of local `l` passes: a cell of a typed array of this function's, at module
+   * level -- one per worker, so per thread. A cell is live only from its store to the load that
+   * immediately follows it (the region's entry, or the caller right after the call returns), so a
+   * recursive call through the region cannot disturb one in use. A value of a local's type is the
+   * same number after the round trip: ints are int32 (unsigned too), floats are doubles.
+   */
+  #xferCell(l) {
+    const cells = (this.xferCells ??= { map: new Map(), n: { i: 0, f: 0, b: 0, u: 0 } });
+    let c = cells.map.get(l);
+    if (!c) {
+      const t = l.type;
+      const kind = is64(t) ? (t.signed ? 'b' : 'u') : T.isFloat(t) ? 'f' : 'i';
+      c = `$x${kind}$${jsIdent(this.decl.name)}[${cells.n[kind]++}]`;
+      cells.map.set(l, c);
+    }
+    return c;
+  }
+
+  /**
+   * The size report: V8 never optimises a function whose bytecode is above --max-optimized-bytecode-size
+   * (60 KB), and says nothing. Emitted JavaScript is about one byte of bytecode a character (MIRAGE's
+   * recompiled Lode Runner: 0.95, from --print-bytecode), so the JS size is the estimate. Every piece
+   * of at least 60 KB -- the function and each arm or region moved out of it -- goes to mod.bigFunctions;
+   * PRISM_BIG_FUNCTIONS=<KB> also prints a line for each piece of at least that many KB to stderr.
+   */
+  #sizeReport(name, self) {
+    const env = globalThis.process?.env?.PRISM_BIG_FUNCTIONS;
+    const print = env ? (Number(env) || 60) : Infinity;
+    const pieces = [[name, self], ...this.extra.map((x) => [/^function ([^(]+)\(/.exec(x)?.[1] ?? '?', x])];
+    const arms = this.extra.filter((x) => /^function \S*__prism_arm\d+\(/.test(x)).length;
+    const regions = this.extra.filter((x) => /^function \S*__prism_rgn\d+\(/.test(x)).length;
+    for (const [n, text] of pieces) {
+      const kb = text.length / 1024;
+      if (kb < Math.min(60, print)) continue;
+      const row = { name: n, of: name, kb: +kb.toFixed(1), machine: n === name ? this.machineWhy ?? (this.labels ? 'labels' : null) : null,
+        arms: n === name ? arms : 0, regions: n === name ? regions : 0, why: n === name ? this.outlineWhy ?? null : null };
+      if (kb >= 60) (this.mod.bigFunctions ??= []).push(row);
+      if (kb >= print) {
+        globalThis.process?.stderr?.write(`prism-size: ${n} ${row.kb} KB${row.machine ? `, state machine (${row.machine})` : ''}` +
+          `${row.arms ? `, ${row.arms} switch arms outlined` : ''}${row.regions ? `, ${row.regions} regions outlined` : ''}` +
+          `${row.why ? `, not split: ${row.why}` : ''}${n !== name ? ` (moved out of ${name})` : ''}\n`);
+      }
+    }
+  }
+
   #planLabels(body) {
     // A `label` node wraps the statement that follows it, so flatten it back into a marker plus
     // that statement before splitting.
@@ -1756,15 +1860,33 @@ export class FunctionEmitter {
         // An arm outline.js moved into a nested function: call it with this frame, then take the
         // way out its code names, as the arm itself would have.
         const jsName = `${this.decl.name}${s.name}`;
-        if (!this.nested.has(s.name)) this.nested.set(s.name, { jsName, decl: s.decl, scope: new Map(this.locals) });
-        const call = `${jsIdent(jsName)}(_fp)`;
-        if (!s.exits.length) { this.out.push(call + ';'); return; }
+        /*
+         * A region (outline.js outlineRegions) names this function's JS variables, which it cannot
+         * reach: each is stored in a slot of this frame for the call, loaded into the region's own
+         * variable, and the ones the region may assign are stored back by it and reloaded here.
+         */
+        const transfer = [];
+        if (s.transfer) {
+          for (const name of s.transfer.refs) {
+            const l = this.locals.get(name);
+            if (!l || l.kind !== 'var') continue;     // a slot or a global: reached through _up
+            transfer.push({ name, type: l.type, cell: this.#xferCell(l), js: l.js, write: s.transfer.writes.includes(name) });
+          }
+          this.out.push(transfer.map((x) => `${x.cell}=${x.js};`).join(''));
+        }
+        // A region inside a region: the frame it reaches is still the function's (_up here), and the
+        // names it resolves are the function's scope with this region's own on top.
+        const scope = this.parent ? new Map([...(this.ctx.parentScope ?? []), ...this.locals]) : new Map(this.locals);
+        if (!this.nested.has(s.name)) this.nested.set(s.name, { jsName, decl: { ...s.decl, cname: this.decl.cname ?? this.decl.name }, scope, transfer: s.transfer ? transfer : null });
+        const call = `${jsIdent(jsName)}(${this.parent ? '_up' : '_fp'})`;
+        const back = transfer.filter((x) => x.write).map((x) => `${x.js}=${x.cell};`).join('');
+        if (!s.exits.length) { this.out.push(call + ';' + back); return; }
         const t = this.newTmp(); this.#declareTmp(t);
-        this.out.push(`${t}=${call};`);
+        this.out.push(`${t}=${call};${back}`);
         const ret = this.decl.type.ret;
         s.exits.forEach((x, i) => {
           this.out.push(`if(${t}===${i + 1}){`);
-          this.#stmt(x.n !== 'return' ? x : ret.k === 'void' ? { n: 'return' } : { n: 'return', expr: { n: 'ident', name: '__prism_oret', type: ret } }, escaped);
+          this.#stmt(!x.fromC ? x : ret.k === 'void' ? { n: 'return' } : { n: 'return', expr: { n: 'ident', name: '__prism_oret', type: ret } }, escaped);
           this.out.push('}');
         });
         return;
@@ -1930,6 +2052,7 @@ export class FunctionEmitter {
         }
         const v = this.#rvalCoerced(s.expr, ret);
         const t = this.newTmp(); this.#declareTmp(t);
+        if (this.xferOut != null) { this.out.push(`_xr=${v};break _xo;`); return; }
         this.out.push(`${t}=${v};`);
         this.out.push(FRAME_RESTORE);
         this.out.push(`return ${t};`);
@@ -2362,7 +2485,8 @@ export class FunctionEmitter {
           unsup(`the pseudo-register ${e.name}, ${PSEUDO_REFUSED.get(e.name)}`);
         }
         if (/^(__func__|__FUNCTION__|__PRETTY_FUNCTION__)$/.test(e.name)) {
-          const bytes = [...this.decl.name].map(c => c.charCodeAt(0) & 0xff);
+          // an arm or region moved out (outline.js) answers with the name of the function it came from
+          const bytes = [...(this.decl.cname ?? this.decl.name)].map(c => c.charCodeAt(0) & 0xff);
           return { addr: String(this.mod.intern(bytes)), type: T.array(this.ty.CHAR, bytes.length + 1) };
         }
         throw new EmitError(`undeclared identifier '${e.name}'`);
@@ -3943,14 +4067,23 @@ function collectGotoTargets(node, out = new Set()) {
  */
 /*
  * When switch arms are outlined (outline.js), in AST nodes: a function of at least `fn`, a switch of at
- * least `sw`, an arm of at least `arm`. PRISM_OUTLINE=fn,sw,arm overrides them, for measuring.
+ * least `sw`, an arm of at least `arm`; then regions of at most `rgn` nodes, each of at least `rmin`.
+ * PRISM_OUTLINE=fn,sw,arm,rgn,rmin overrides them, for measuring.
  * Emitted JavaScript runs about 15 bytes a node, and V8's limit falls between 85 KB (DOSBox's core
  * once outlined: TurboFan) and 128 KB (CPython's PyEval_EvalFrameEx: Sparkplug): 6000 nodes is ~88 KB.
  */
 const OUTLINE = (() => {
-  const [fn, sw, arm] = (globalThis.process?.env?.PRISM_OUTLINE ?? '').split(',').map(Number);
-  return { fn: fn || 6000, sw: sw || 3000, arm: arm || 24 };
+  const [fn, sw, arm, rgn, rmin] = (globalThis.process?.env?.PRISM_OUTLINE ?? '').split(',').map(Number);
+  return { fn: fn || 6000, sw: sw || 3000, arm: arm || 24, rgn: rgn || 3000, rmin: rmin || 200 };
 })();
+
+/** Each local declaration in a body, at whatever depth. */
+function walkDecls(node, fn) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) { for (const x of node) walkDecls(x, fn); return; }
+  if (node.n === 'vardecl' && node.name) fn(node);
+  for (const k of Object.keys(node)) if (k !== 'type' && k !== 'loc' && k !== 'sym') walkDecls(node[k], fn);
+}
 
 /** Every nested function definition in a body, at whatever block depth it sits. */
 function nestedDefs(node, out = []) {

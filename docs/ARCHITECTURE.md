@@ -701,6 +701,30 @@ function scope would silently share one slot), and `break`/`continue` with no en
 It moved gcc's torture corpus from 1218 to 1243 and c-testsuite from 193 to 196, and it is what let
 Quake's renderer run.
 
+## Functions too big for V8 (`src/backend/outline.js`)
+
+V8 never optimises a function above `--max-optimized-bytecode-size` (60 KB of bytecode, about 60 KB
+of emitted JavaScript) and says nothing: it runs in Sparkplug, many times slower. A function of at
+least 6000 AST nodes is split, in two passes:
+
+* **switch arms** (an interpreter's dispatch) become nested functions returning how the arm ended; the
+  locals they name are pinned to the frame, reached through `_up`;
+* **regions**, for what is left: runs of statements of at most 3000 nodes, chosen top down so a loop
+  that fits stays whole, regions inside regions where one level is not enough. A region's locals are
+  NOT pinned (that would slow every access in the function): the call copies the ones it names into
+  cells of a module-level typed array, the region loads them into its own variables, and its single
+  exit block stores back the ones it may assign, which the caller reloads. A cell lives only from a
+  store to the load right after it, so recursion through a region is safe. Not across a C++ try, nor
+  with Borland's register file; a structure parameter or a VLA keeps its region in place.
+
+MIRAGE's statically recompiled programs are this shape (guest routines of 100-400 KB of nested ifs):
+Lode Runner's demo 2.2x faster, qblove's `rc_main` (run once, never optimised whole) 60x.
+
+`PRISM_BIG_FUNCTIONS=<KB>` prints, at emission, each function or piece of at least that many KB of
+JavaScript, with why it is a state machine (structure.js's reason for giving up) or why it was not
+split; `mod.bigFunctions` lists the pieces of 60 KB or more. A cached build is not emitted: set
+`PRISM_BUILD_CACHE=0`. `PRISM_OUTLINE=fn,sw,arm,rgn,rmin` overrides the thresholds.
+
 ## Being a UNIX host: Doom
 
 Doom's only published source is `linuxdoom-1.10`, so compiling it unmodified means being an X client,
