@@ -144,8 +144,22 @@ async function run({ files, argv, control, stdinText, language }) {
    * at the end: a program that prints a line and then loops for ever would show nothing at all, and
    * the loop is exactly when you want to see the line.
    */
+  // M.write carries one character per byte (stdio writes bytes); the terminal shows UTF-8 text, so the
+  // bytes are decoded here, as a stream: a character split across two writes must still come out whole.
   const write = prog.M.write;
-  prog.M.write = (text) => { post('out', { text: String(text) }); return write(text); };
+  const utf8 = new TextDecoder();
+  prog.M.write = (text) => {
+    const s = String(text);
+    let shown;
+    if (/[^\x00-\xff]/.test(s)) shown = utf8.decode() + s;          // already text (a runtime message)
+    else {
+      const b = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+      shown = utf8.decode(b, { stream: true });
+    }
+    if (shown) post('out', { text: shown });
+    return write(text);
+  };
 
   /*
    * STOP (P2b.4): every loop that is not proved to end has a safepoint, so the program leaves whatever

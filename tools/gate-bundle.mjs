@@ -65,8 +65,9 @@ const run = (program) => {
   try { return String(program.run(['lua', 'gate.lua'])?.stdout ?? ''); }
   catch (e) { return `THREW ${String(e.message).split('\n')[0]}`; }
 };
+// stdout is one character per byte, as the C library wrote the bytes: the UTF-8 text is decoded here.
 const same = (out) => {
-  const text = out.trimEnd().split('\n');
+  const text = Buffer.from(out, 'latin1').toString('utf8').trimEnd().split('\n');
   return text.length === EXPECTED.length && EXPECTED.every((want, i) => text[i] === want);
 };
 
