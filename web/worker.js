@@ -805,6 +805,11 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       },
       /* The same channel the DOS host reads through INT 33h, delivered here as X events instead. */
       mouse,
+      /*
+       * A call that blocks for an event (XNextEvent, XWindowEvent...) with none queued parks the thread
+       * for up to a frame, cut short by the page's input; still nothing, and it gets the idle Expose.
+       */
+      wait: () => (park(16) && keyboard.pending() > 0) || undefined,
       onFrame: () => { reader.endFrame(); pace(); },
       // The core font, for a client that draws text with requests (src/env/x11-draw.js).
       font: vgaFont,
@@ -860,6 +865,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       keys: keyNames(options.keys),
       keyboard: { pending: () => keyboard.pending(), next: () => keyboard.nextEvent() },
       mouse,
+      wait: () => (park(16) && keyboard.pending() > 0) || undefined,   // as the x11 host's
       // the display's size, which a client that sizes its window to the screen reads (Blender's GHOST)
       ...(program.screen ? { screen: program.screen } : {}),
     });
