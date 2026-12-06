@@ -2605,6 +2605,33 @@ int main(void)
 }
 `);
 
+/*
+ * A call gives the caller's stack pointer back EXACTLY. odd() and even() have 8-aligned frames (a
+ * variadic call's buffer) of sizes 13 and 27, not multiples of 8: restoring "frame + size" instead of the
+ * entry value let each round the pointer down a little more, and a loop calling them in turn walked
+ * it down without bound -- QuickJS's stack guard fired in a flat loop. dyn() has no frame of its own
+ * but alloca's: its allocation must be given back too. main's frame address is the shadow stack
+ * pointer here, a constant under gcc.
+ */
+C('stack-pointer-restored', `#include <stdio.h>
+#include <stdarg.h>
+#include <alloca.h>
+static void use(volatile void *p) { (void)p; }
+static int vfirst(int n, ...) { va_list ap; int r; va_start(ap, n); r = va_arg(ap, int); va_end(ap); return r + n; }
+static int odd(int x) { int r = vfirst(1, x); { char b[5]; use(b); } return r; }
+static int even(int x) { int r = vfirst(2, x); { char b[19]; use(b); } return r; }
+static int dyn(int n) { char *p = (char *)alloca(n); p[0] = (char)n; return p[0]; }
+int main(void)
+{
+    char *before = (char *)__builtin_frame_address(0), *after;
+    long i, s = 0;
+    for (i = 0; i < 1000000; i++) s += odd((int)i & 7) + even((int)i & 3) + dyn(16 + ((int)i & 15));
+    after = (char *)__builtin_frame_address(0);
+    printf("sum %ld drift %ld\\n", s, (long)(before - after));
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);

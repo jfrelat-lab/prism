@@ -43,6 +43,70 @@ import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DEC
 const FRAME_RESTORE = '\u0000FRAME_RESTORE\u0000';
 
 /*
+ * Temporaries share variables. Every `_tN` the emitter asks for is a `var` of its own, and V8 gives
+ * each one a register in the function's interpreter (and baseline) frame -- which is not shrunk by
+ * the variable being dead: QuickJS's JS_CallInternal declared 786 of them, ~9 KB of V8 stack per
+ * JavaScript call level, so a recursion of 100 needed the whole of Node's default stack.
+ *
+ * A temporary that appears in ONE emitted line, and is written there before it is read, is live
+ * only while that line runs, so the temporaries of different lines can be the same variable. Kept
+ * out: a line that is a loop header (`for(` `while(` `do{`: its parts run at different times, with
+ * the body in between, and the body's lines reuse the pool), a line with a closure (`=>`: it may run
+ * later), and every temporary that spans lines (a return value carried past the frame restore, a
+ * re-dispatch value): those keep their own names.
+ */
+const TMP_RE = /\b_t\d+\b/g, POOL_MIN_TEMPS = +(globalThis.process?.env?.PRISM_POOL_MIN ?? 256);
+function poolTemps(out) {
+  const lines = new Map();   // temporary -> the index of the one line it appears in, or -1
+  const decl = new Set();
+  for (const [i, line] of out.entries()) {
+    const s = String(line);
+    const dm = /^var (_t\d+)=0;$/.exec(s);
+    if (dm) { decl.add(dm[1]); continue; }
+    for (const m of s.matchAll(TMP_RE)) {
+      const was = lines.get(m[0]);
+      lines.set(m[0], was === undefined || was === i ? i : -1);
+    }
+  }
+  // Only where the frame is the problem: a function with many registers, which is also one V8 will
+  // not optimise anyway (TurboFan sizes its own frame from live values, whatever the variables).
+  if (decl.size < POOL_MIN_TEMPS) return out;
+  const pooled = new Map();   // line index -> Map(temporary -> pool name)
+  let poolSize = 0;
+  for (const [i, line] of out.entries()) {
+    const s = String(line);
+    if (/^var _t\d+=0;$/.test(s) || /\b(for|while)\s*\(|\bdo\s*\{|=>/.test(s)) continue;
+    let map = null;
+    const seen = new Set();
+    for (const m of s.matchAll(TMP_RE)) {
+      const t = m[0];
+      if (seen.has(t)) continue;
+      seen.add(t);
+      if (lines.get(t) !== i || !decl.has(t)) continue;
+      // first appearance must be a plain assignment
+      const after = s.slice(m.index + t.length);
+      if (!after.startsWith('=') || after.startsWith('==')) continue;
+      map ??= new Map();
+      map.set(t, `_q${map.size}`);
+    }
+    if (map) { pooled.set(i, map); poolSize = Math.max(poolSize, map.size); }
+  }
+  if (!pooled.size) return out;
+  const gone = new Set();
+  for (const m of pooled.values()) for (const t of m.keys()) gone.add(t);
+  const res = [];
+  if (poolSize) res.push(`var ${Array.from({ length: poolSize }, (_, k) => `_q${k}=0`).join(',')};`);
+  for (const [i, line] of out.entries()) {
+    const s = String(line);
+    const dm = /^var (_t\d+)=0;$/.exec(s);
+    if (dm && gone.has(dm[1])) continue;
+    const map = pooled.get(i);
+    res.push(map ? s.replace(TMP_RE, (t) => map.get(t) ?? t) : line);
+  }
+  return res;
+}
+
+/*
  * C identifiers that JavaScript reserves. A C program is entitled to a variable called `in`, `new` or
  * `class`, and Quake has one: the emitted module died with "Unexpected token 'in'".
  *
@@ -723,11 +787,17 @@ export class FunctionEmitter {
     } else {
       this.#block(d.body, escaped);
     }
+    if (this.ctx.poolTemps !== false && !globalThis.process?.env?.PRISM_NO_POOL_TEMPS) this.out = poolTemps(this.out);
 
     const body = [];
-    // Aligning DOWN is always safe: it only moves the frame further from the stack pointer.
-    body.push(this.frameAlign > 4
-      ? `var _fp=(M.sp-${this.frameSize})&${~(this.frameAlign - 1)}|0;`
+    // Aligning DOWN is always safe: it only moves the frame further from the stack pointer. But then
+    // _fp+frameSize is NOT the caller's stack pointer, and the epilogue must give back exactly that one:
+    // two callees of different sizes called in turn would otherwise each round it down a little more,
+    // and a loop of such calls walks the stack pointer down without bound (QuickJS: 7 bytes per
+    // charCodeAt, its stack guard firing after ~150000 calls with no recursion at all).
+    const aligned = this.frameAlign > 4;
+    body.push(aligned
+      ? `var _sp=M.sp|0,_fp=(_sp-${this.frameSize})&${~(this.frameAlign - 1)}|0;`
       : `var _fp=M.sp-${this.frameSize}|0;`);
     if (this.frameSize) body.push(`M.sp=_fp;`);
     // Under a 16-bit model the stack is a few kilobytes of DGROUP with the near heap right below it:
@@ -747,11 +817,15 @@ export class FunctionEmitter {
 
     // Now the frame's final size is known, so every epilogue marker becomes the one right value.
     // With no frame at all the restore is a no-op assignment and is dropped rather than emitted.
-    const restore = this.frameSize ? `M.sp=_fp+${this.frameSize}|0;` : '';
+    // alloca (and a VLA, which is alloca'd) moves M.sp below the frame, so a function that calls it
+    // must restore M.sp at exit even when it has no frame of its own -- otherwise every call leaks
+    // its allocation (QuickJS's js_call_bound_function, which copies its arguments with alloca).
+    const usesAlloca = this.out.some(l => String(l).includes('M.rt.alloca('));
+    const restore = !this.frameSize && !usesAlloca ? '' : aligned ? 'M.sp=_sp;' : `M.sp=_fp+${this.frameSize}|0;`;
     // With no frame, `var _fp=M.sp-0|0` is dropped too when nothing else reads _fp (a setjmp, an alloca,
     // a nested function or an asm block still does): one load and one variable fewer on every call.
     const rest = body.slice(1).join('\n').split(FRAME_RESTORE).join(restore);
-    const text = !this.frameSize && !/\b_fp\b/.test(rest) ? rest : `${body[0]}\n${rest}`;
+    const text = !this.frameSize && !/\b_[fs]p\b/.test(rest) ? rest : `${body[0]}\n${rest}`;
     const self = `function ${jsIdent(d.name)}(${params.join(',')}){\n${text}\n}`;
 
     /*
