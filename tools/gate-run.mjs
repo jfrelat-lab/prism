@@ -67,6 +67,46 @@ int main(void)
  * got whatever it held -- Lua's os.time copies it into the caller's table, and files.lua's date
  * round trip failed on garbage weekdays. January 32nd, 25:61, is February 2nd, 02:01.
  */
+// C99's hexadecimal floats through strtod, as Lua's POSIX build reads back every "%a" that
+// string.format("%q") writes. PRISM's parsed "0x1.921fb54442d18p+1" as 1: parseInt stopped at the point.
+C('strtod-hex-float', `
+#include <stdio.h>
+#include <stdlib.h>
+int main(void)
+{
+    static const char *in[] = { "0x1.921fb54442d18p+1", "-0x1.4p+1", "0x.8", "0X1P-1074", "0x1p-1075",
+        "0x1.8p-1075", "0x0.012688b70e62bp-1022", "0x1.fffffffffffff8p0", "0x1.00000000000008p0",
+        "0x1.000000000000081p0", "0x1p1024", "0x1.7e43c8800759cp+996 tail", "0x10", "0xg" };
+    double v[] = { 3.141592653589793, 0.1, -2.5, 1e-310, 1e300 };
+    char b[64], *end;
+    int i;
+    for (i = 0; i < (int)(sizeof in / sizeof *in); i++) {
+        double d = strtod(in[i], &end);
+        printf("%-28s %a used=%d\\n", in[i], d, (int)(end - in[i]));
+    }
+    for (i = 0; i < 5; i++) {
+        snprintf(b, sizeof b, "%a", v[i]);
+        printf("%s %s\\n", b, strtod(b, 0) == v[i] ? "round-trips" : "DIFFERS");
+    }
+    return 0;
+}
+`);
+// POSIX's _setjmp/_longjmp, which Lua's POSIX build throws its errors with (ldo.c LUAI_THROW).
+C('posix-underscore-setjmp', `
+#define _XOPEN_SOURCE 600
+#include <stdio.h>
+#include <setjmp.h>
+static jmp_buf jb;
+static void deep(int k) { if (k) deep(k - 1); else _longjmp(jb, 42); }
+int main(void)
+{
+    volatile int n = 0;
+    int r = _setjmp(jb);
+    printf("r=%d n=%d\\n", r, n);
+    if (n++ < 2) deep(3);
+    return 0;
+}
+`);
 C('mktime-normalises', `
 #include <stdio.h>
 #include <time.h>

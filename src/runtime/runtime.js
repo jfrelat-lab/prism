@@ -29,6 +29,38 @@ function twoProdErr(a, b, p) {
   return ((ah * bh - p) + ah * bl + al * bh) + al * bl;
 }
 
+/*
+ * A C99 hexadecimal floating constant ("0x1.921fb54442d18p+1", 7.20.1.3), correctly rounded. JS has
+ * no parser for it: Number() refuses the '.' and the 'p', and parseInt stops at the point -- which
+ * read every %a that printf writes back as its integer part. The significand is exact as a BigInt;
+ * it is rounded once, to nearest-even, at the precision the result has (fewer bits when subnormal).
+ */
+function parseHexFloat(text) {
+  const m = /^([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?(?:[pP]([+-]?\d+))?/.exec(text);
+  const neg = m[1] === '-';
+  const digits = (m[2] + (m[3] ?? '')).replace(/^0+/, '');
+  let e2 = (m[4] ? parseInt(m[4], 10) : 0) - 4 * (m[3] ?? '').length;
+  if (!digits) return neg ? -0 : 0;
+  let mant = BigInt('0x' + digits);
+  const bits = mant.toString(2).length;
+  const msb = bits - 1 + e2;                          // the exponent of the leading 1
+  if (msb > 1023) return neg ? -Infinity : Infinity;
+  const prec = msb >= -1022 ? 53 : 53 - (-1022 - msb);
+  if (prec < 0) return neg ? -0 : 0;                  // below half the smallest subnormal
+  const drop = bits - Math.max(prec, 0);
+  if (drop > 0) {
+    const d = BigInt(drop);
+    const kept = mant >> d, rest = mant & ((1n << d) - 1n), half = 1n << (d - 1n);
+    mant = (rest > half || (rest === half && (kept & 1n))) ? kept + 1n : kept;
+    e2 += drop;
+  }
+  let x = Number(mant);                               // exact: at most 54 bits, a power of two if 54
+  for (; e2 > 1000; e2 -= 1000) x *= 2 ** 1000;
+  for (; e2 < -1000; e2 += 1000) x *= 2 ** -1000;
+  x *= 2 ** e2;
+  return neg ? -x : x;
+}
+
 export class Trap extends Error {}
 export class ExitCalled extends Error {
   // `quick` is _exit: the program leaves without its atexit handlers and without flushing.
@@ -1139,8 +1171,7 @@ function makeLibc(M) {
       let m = /^[+-]?0[xX][0-9a-fA-F]*(\.[0-9a-fA-F]*)?([pP][+-]?\d+)?/.exec(text);
       let value, used;
       if (m && /[0-9a-fA-F]/.test(m[0].replace(/^[+-]?0[xX]/, ''))) {
-        value = Number(m[0].includes('p') || m[0].includes('P') ? m[0] : m[0]);
-        if (Number.isNaN(value)) value = parseInt(m[0], 16);
+        value = parseHexFloat(m[0]);
         used = m[0].length;
       } else {
         m = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(text);

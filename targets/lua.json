@@ -47,9 +47,9 @@
     "memory": 512,
     "collect": true
   },
-  "_defines": "LUA_USE_C89 keeps it to what PRISM's tier-0 already promises. The default build reaches for POSIX (dlopen for require, popen, locale) through LUA_USE_LINUX; C89 is Lua's own switch for a host without those, which is exactly this one.",
+  "_defines": "LUA_USE_POSIX: Lua as its Linux build makes it minus dlopen and readline (luaconf.h LUA_USE_LINUX), because its test suite's defaults are for Linux. It brings _setjmp/_longjmp, popen/pclose with wait-status decoding, mkstemp, the C99 strftime options, %a and hex strtod, 64-bit lua_Integer. LUA_USE_C89 was used before; it compiled no popen at all and rejected %Ex, so files.lua could never pass its non-portable half.",
   "defines": {
-    "LUA_USE_C89": "1"
+    "LUA_USE_POSIX": "1"
   },
   "env": [
     "stdio"

@@ -93,12 +93,12 @@ const data = {};
  *
  * files.lua's `if not _port` blocks assume a Linux host (all.lua: "defaults are for Linux").
  * The first to fail is at line 717: popen and os.execute of `cat`, `ls`, `kill` and the
- * interpreter itself -- the HOST's shell, which is why main.lua is skipped by name above, and
- * which targets/lua.json's LUA_USE_C89 build does not even compile popen for. (After it, line 843
- * asks for POSIX strftime modifiers, which the C89 option list, loslib.c:37, rejects by itself.)
+ * interpreter itself through `sh -c` -- a shell and other processes, which is why main.lua is
+ * skipped by name above. targets/lua.json builds Lua for POSIX, so popen is compiled and called;
+ * it answers NULL because PRISM has no process to run the command in yet.
  */
 const KNOWN = {
-  'files.lua': { at: 'files.lua:732', why: 'io.popen("cat ..."): the host shell, and no popen in the C89 build' },
+  'files.lua': { at: 'files.lua:732', why: 'io.popen("cat ..."): popen needs sh -c, and PRISM has no shell process yet' },
 };
 /*
  * ...and what the known stop hides is still run: files.lua again with `_port = true`, the suite's

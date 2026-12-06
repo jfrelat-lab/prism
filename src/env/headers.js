@@ -958,6 +958,13 @@ typedef int jmp_buf[8];
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val);
 #define setjmp setjmp
+/*
+ * POSIX's pair, which differs from ISO's only in not saving the signal mask -- and there is no mask
+ * here to save. Macros, not functions: setjmp must stay the name the emitter intercepts. Lua's
+ * POSIX build uses these (ldo.c LUAI_TRY).
+ */
+#define _setjmp(env) setjmp(env)
+#define _longjmp(env, val) longjmp(env, val)
 #endif
 `;
 

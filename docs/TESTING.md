@@ -3469,3 +3469,14 @@ a second time with `_port = true`, the suite's own switch for a non-Linux host, 
 line.
 
 Found in passing, not fixed here: `atexit` records its handlers and nothing runs them (ROADMAP P8.12).
+
+**Lua is now built for POSIX** (`LUA_USE_POSIX` in targets/lua.json, in place of `LUA_USE_C89`), as
+its Linux build is minus dlopen and readline: the suite's defaults are for Linux, and the C89 build
+could never reach the non-portable half of files.lua (no `popen` at all, and `%Ex` refused by its
+strftime option list). The switch cost two gaps, each now a `gate-run` case red without its fix:
+`_setjmp`/`_longjmp` were undeclared (ldo.c throws with them; `posix-underscore-setjmp`), and
+`strtod` read a C99 hex float such as `0x1.921fb54442d18p+1` as its integer part, so every `%q` of a
+float failed to round-trip (`strtod-hex-float`, against gcc, including subnormals and ties). With
+both, the gate's result is unchanged (17 pass, 0 fail, 1 known) and strings.lua gets past its `%a`
+modifier tests to the testC ones. The pin stays at line 732 for a different reason: `popen` is now
+compiled and called, and answers NULL because PRISM has no `sh -c` to run the command in.
