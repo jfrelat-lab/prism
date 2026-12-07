@@ -20,8 +20,11 @@
 // 3. KEYCODES. Keys sent as a PC keyboard sends them, E0 prefix included, must reach the client at
 //    XFree86's keycodes (xkb/keycodes/xfree86: <UP> = 98, <PRSC> = 111, <KPMU> = 63) with XFree86
 //    3.3's keysyms.
+// 4. XLIB. Three things Xlib does around the server, which MIRAGE's ico, xmodmap and xev showed: an
+//    XCheck*Event with nothing queued flushes the output; XKeysymToString's names live in each
+//    display's storage; the pointer starts where the host has it, with no MotionNotify for it.
 // Controls, each shown red: do_not_propagate_mask ignored, an Expose series in the wrong order, a
-// window manager present (its synthetic ConfigureNotify), and the 'scan' keycodes.
+// window manager present (its synthetic ConfigureNotify), the 'scan' keycodes, and one for each of 4.
 import { join, dirname } from 'node:path';
 import { readFileSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +116,54 @@ const keys = hostKeys('xfree86');
 report(keys === KEYS, 'E0 keys at XFree86\'s keycodes: Up 98, Print 111, and keypad * 63', keys);
 const scanKeys = hostKeys('scan');
 report(scanKeys !== KEYS, 'control: the \'scan\' keycodes are told apart', scanKeys);
+
+// ---- 4. what Xlib does around the server (MIRAGE's ico, xmodmap and xev)
+function xlib(mutation, { at = null, alloc = null } = {}) {
+  const M = makeMachine(new Module({ memory: 8 * 1024 * 1024 }));
+  installStdio(M, {});
+  let frames = 0;
+  const mouse = { state: () => 0, take: () => ({ dx: 0, dy: 0 }), position: () => at };
+  installX11(M, { mutation, mouse, alloc: alloc && ((n) => alloc(M, n)), frame: () => { frames++; } });
+  return { M, frames: () => frames, move: (p) => { at = p; } };
+}
+const T = { MotionNotify: 6 }, PointerMotionMask = 1 << 6, ExposureMask = 1 << 15;
+// XCheckWindowEvent with nothing queued flushes what was drawn: ico draws and only ever calls it.
+function checkFlushes(mutation) {
+  const { M, frames } = xlib(mutation), d = M.rt.XOpenDisplay(0), ev = M.rt.malloc(96);
+  const w = M.rt.XCreateSimpleWindow(d, M.rt.XRootWindow(d, 0), 0, 0, 64, 64, 0, 0, 0);
+  M.rt.XMapWindow(d, w); M.rt.XSync(d, 1);
+  const before = frames(), gc = M.rt.XCreateGC(d, w, 0, 0);
+  M.rt.XFillRectangle(d, w, gc, 4, 4, 8, 8);
+  M.rt.XCheckWindowEvent(d, w, ExposureMask, ev);
+  return frames() - before;
+}
+report(checkFlushes(null) === 1, 'XCheckWindowEvent with nothing queued shows what was drawn (ChkWinEv.c)', `${checkFlushes(null)} frame(s)`);
+report(checkFlushes('checkNoFlush') === 0, 'control: an XCheck that does not flush is told apart', `${checkFlushes('checkNoFlush')} frame(s)`);
+// Two programs, one after the other, each with its own heap: the second's names are in the second's.
+function keysymTwice(mutation) {
+  let top = 0x400000;
+  const { M } = xlib(mutation, { alloc: (_M, n) => { const p = top; top += (n + 7) & ~7; return p; } });
+  M.rt.XOpenDisplay(0);
+  M.rt.XKeysymToString(0xffe1);                                    // Shift_L
+  M.u8.fill(0, 0x400000, top); top = 0x500000;                     // the first program is gone
+  M.rt.XOpenDisplay(0);
+  const p = M.rt.XKeysymToString(0xffe1);
+  return p ? M.mod.cstr(p) : '(null)';
+}
+report(keysymTwice(null) === 'Shift_L', 'XKeysymToString in a second program names the key (xmodmap -pm twice)', JSON.stringify(keysymTwice(null)));
+report(keysymTwice('keysymShared') !== 'Shift_L', 'control: one copy of the names for every display is told apart', JSON.stringify(keysymTwice('keysymShared')));
+// The pointer is where the host has it when the first window is made, with no MotionNotify; then it moves.
+function firstMotion(mutation) {
+  const x = xlib(mutation, { at: { x: 20, y: 30 } }), { M } = x, d = M.rt.XOpenDisplay(0), ev = M.rt.malloc(96);
+  const w = M.rt.XCreateSimpleWindow(d, M.rt.XRootWindow(d, 0), 0, 0, 64, 64, 0, 0, 0);
+  M.rt.XSelectInput(d, w, PointerMotionMask); M.rt.XMapWindow(d, w); M.rt.XSync(d, 0);
+  const motions = () => { let n = 0; while (M.rt.XCheckTypedWindowEvent(d, w, T.MotionNotify, ev)) n++; return n; };
+  const first = motions();
+  x.move({ x: 21, y: 30 });
+  return `${first} then ${motions()}`;
+}
+report(firstMotion(null) === '0 then 1', 'no MotionNotify for where the pointer starts, one when it moves (xev)', firstMotion(null));
+report(firstMotion('initialMotion') !== '0 then 1', 'control: a MotionNotify for the start is told apart', firstMotion('initialMotion'));
 
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log('\nPRISM\'s X server sends what a real one sends, where a client can tell.');

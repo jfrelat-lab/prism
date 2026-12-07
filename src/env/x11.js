@@ -45,6 +45,7 @@
 //                    for an 8-bit image put whole (pixels: a Uint8Array over its bytes), { pixels,
 //                    width, height } for a window drawn with requests (pixels: a Uint32Array, ARGB)
 //   mutation         breaks one server rule on purpose, for a gate's red control (x11-windows.js)
+//                    -- and three of Xlib's here: 'checkNoFlush', 'keysymShared', 'initialMotion'
 //   layout           'i386' (default: XFree86 3.3's ILP32 structures, PRISM's own headers) or 'lp64'
 //                    (Debian bookworm's x86-64 ones, for a 64-bit program MIRAGE runs: the Display,
 //                    Screen, Visual, XImage, XVisualInfo, window attributes, XEvent at 192 bytes, and
@@ -175,7 +176,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       release: 3300, max_request_size: 65535, display_name: gstr(name || ':0'), default_screen: 0, nscreens: 1, screens: s,
       motion_buffer: 256, min_keycode: xf86 ? MIN_KEYCODE : 1, max_keycode: xf86 ? MAX_KEYCODE : 255 };
     each('display', d, displayFields);
-    const parts = { d, s, pseudo, trueColor };
+    // keysyms: XKeysymToString's names, in this display's storage -- a program run after another gets its own.
+    const parts = { d, s, pseudo, trueColor, keysyms: mutation === 'keysymShared' ? keysymStrings : new Map() };
     displays.set(d, parts);
     lastDisplay = parts;
     return d;
@@ -1109,8 +1111,9 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XKeysymToString: (ks) => {
       const name = keysymName(ks >>> 0);
       if (!name) return 0;
-      if (!keysymStrings.has(name)) keysymStrings.set(name, gstr(name));
-      return keysymStrings.get(name);
+      const names = lastDisplay?.keysyms ?? keysymStrings;
+      if (!names.has(name)) names.set(name, gstr(name));
+      return names.get(name);
     },
     XStringToKeysym: (s) => (s ? keysymOf(M.mod.cstr(s)) : 0),
     /*
@@ -1140,6 +1143,19 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
    * added to the pointer, or under the DGA mouse sent as it is.
    */
   const HOST = { host: true };
+  /*
+   * Where the host's pointer already is when the first window is made is where the server's pointer
+   * starts: it was there all along, so no MotionNotify brings it (xev on a real server gets none).
+   */
+  let pointerStarted = false;
+  function placePointer() {
+    if (pointerStarted || mutation === 'initialMotion') return;
+    pointerStarted = true;
+    const at = mouse?.position?.();
+    if (!at) return;
+    const o = frameOrigin();
+    srv.pointer.x = o.x + (at.x | 0); srv.pointer.y = o.y + (at.y | 0);
+  }
   function pumpMouse() {
     if (!mouse) return;
     for (let guard = 0; guard < 64; guard++) {
@@ -1190,9 +1206,15 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     M.u8.set(LY.eventOut(r), predEvent);
     return (M.icall(fn >>> 0, [d, predEvent, arg]) | 0) !== 0;
   };
+  // As ChkWinEv.c: what is queued, then what was read, then the output flushed and read again.
   function check(ev, match) {
     pump();
-    const i = queue.findIndex(match);
+    let i = queue.findIndex(match);
+    if (i < 0 && mutation !== 'checkNoFlush') {
+      if (present()) onFrame?.();
+      pump();
+      i = queue.findIndex(match);
+    }
     if (i < 0) return 0;
     M.u8.set(LY.eventOut(queue.splice(i, 1)[0]), ev);
     syncQlen();
@@ -1286,7 +1308,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     const p = srv.get(parent) ?? srv.root, top = p === srv.root;
     const id = srv.create(p.id, x, y, w, h, bw, { cls, bgNone, id: top && !srv.get(WINDOW) ? WINDOW : 0 });
     if (cls !== 2) draw.addWindow(id, w >>> 0, h >>> 0, bg >>> 0);
-    if (top && !frameWin()) setFrame(id);
+    if (top && !frameWin()) { setFrame(id); placePointer(); }
     return id;
   }
   function setAttributes(id, vmask, attrs) {
