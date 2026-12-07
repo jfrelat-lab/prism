@@ -1812,10 +1812,16 @@ export function snapshotProgram(program) {
    * the bottom of an address space of hundreds, and what the linker did not write is zero.
    */
   const PAGE = 65536, u8 = mod.u8, pages = [];
-  for (let at = 0; at < u8.length; at += PAGE) {
-    const page = u8.subarray(at, Math.min(at + PAGE, u8.length));
-    if (page.some((b) => b !== 0)) pages.push(at / PAGE);
-  }
+  // Read as 32-bit words where the view allows: `some` with a callback per byte over a 512 MB space
+  // was 2.6 s of Blender's bundle build.
+  const words = u8.byteOffset % 4 === 0 ? new Uint32Array(u8.buffer, u8.byteOffset, u8.length >>> 2) : null;
+  const holds = (at, end) => {
+    let i = at;
+    if (words) for (const last = end & ~3; i < last; i += 4) if (words[i >>> 2] !== 0) return true;
+    for (; i < end; i++) if (u8[i] !== 0) return true;
+    return false;
+  };
+  for (let at = 0; at < u8.length; at += PAGE) if (holds(at, Math.min(at + PAGE, u8.length))) pages.push(at / PAGE);
   const image = new Uint8Array(pages.length * PAGE);
   pages.forEach((p, i) => image.set(u8.subarray(p * PAGE, Math.min((p + 1) * PAGE, u8.length)), i * PAGE));
   const meta = {
@@ -1924,12 +1930,26 @@ export function attachThread(init, prepare) {
   return { M, F, mod };
 }
 
-/** A per-unit view: the unit's own statics shadow the shared names. */
-function overlay(shared, own) {
-  const m = new Map(shared);
-  for (const [k, v] of own) m.set(k, v);
-  return m;
+/**
+ * A per-unit view: the unit's own statics shadow the shared names. A VIEW, not a copy: copying the
+ * program's whole name table for each unit was 2.4% of Blender's build and more of its garbage,
+ * 903 copies of tens of thousands of entries. The view answers what the emitter asks -- get, has,
+ * set, delete -- and a write or a delete stays in the unit, as it did in the copy; `shared` does not
+ * change while a unit is emitted.
+ */
+class Overlay {
+  constructor(shared, own) { this.shared = shared; this.own = new Map(own); this.gone = null; }
+  get(k) { return this.own.has(k) ? this.own.get(k) : this.gone?.has(k) ? undefined : this.shared.get(k); }
+  has(k) { return this.own.has(k) || (!this.gone?.has(k) && this.shared.has(k)); }
+  set(k, v) { this.own.set(k, v); this.gone?.delete(k); return this; }
+  delete(k) {
+    const was = this.has(k);
+    this.own.delete(k);
+    if (this.shared.has(k)) (this.gone ??= new Set()).add(k);
+    return was;
+  }
 }
+const overlay = (shared, own) => new Overlay(shared, own);
 
 /** The longest directory prefix (with its slash) of every path, or '' when they share none. */
 function commonDir(files) {
