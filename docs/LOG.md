@@ -324,6 +324,16 @@ Each entry is a row of [ROADMAP.md](ROADMAP.md), verbatim, as it stood when the 
 - **Compact, same behaviour.** The module returns its functions as an array in emission order and the rebinder switches on an index (`case 3:f=fn;return;`); `F` is filled outside. Roughly halves the epilogue; the emitted bodies do not change, so the speed should not either -- to be checked on the hash and pixel gates.
 - **A generic setter**, `(n, fn) => eval(n + '=fn')` (legal in strict mode). The epilogue all but disappears, but a direct `eval` forces every module binding into a context and may cost the 2–2.5× the direct calls bought: only with a before/after bench (`tools/bench.mjs`, Quake's timedemo).
 
+**Measured 2026-12-07** on the 65 bundles in dist/ (a scratch script that classifies each line as `F["n"]=n;`, a rebinder `case`, or anything else, and gzips at level 6, as a static host serves them):
+
+| | raw | gzip |
+|---|---|---|
+| all 65 bundles | 433 MB | 35.6 MB |
+| the epilogue | 57.6 MB (13.3%) | 4.1 MB (11.4%) |
+| saved by the compact form (index switch) | 27.3 MB (6.3%) | 0.94 MB (2.6%) |
+
+Per bundle: SuperTuxKart 22.6% of its raw bytes (8.0 of 35.7 MB, 21,711 functions), Blender 14.1% (10.9 of 77.5 MB, 30,018), MAME 0.34's drivers 7-12%, jumpnbump 1.4%. The epilogue is large in C++ because each mangled name is written four times, at about 360 bytes a function in Blender. gzip already removes most of the repetition: the compact form halves the raw epilogue but saves only 2-4% of what is downloaded. What it would still save is PARSE: V8 reads the raw text, and 13% of it is epilogue. That number is not measured yet, and it decides whether this is worth doing: time the import of dist/supertuxkart.js before and after, on its own.
+
 **Effort:** S
 
 **Why / unblocks:** Smaller bundles and emitted JS; Live C already folds the epilogue, so readability is not the reason.
