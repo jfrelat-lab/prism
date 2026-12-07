@@ -144,6 +144,23 @@ try {
   check(none.fast === 0, 'control: with no rtNames the fast copy holds none of them', `${none.fast}`);
 
   /*
+   * ---- instrumentation. `prog.F[name] = wrapper` must reach the calls the emitted code makes
+   * DIRECTLY, through the module's rebinder (moduleEpilogue): luaH_getshortstr is called by name from
+   * the VM, never through F. Control: a plain property put on F, past the accessor, sees no call.
+   */
+  const wrapped = async (put) => {
+    const p = await load();
+    const orig = p.F.luaH_getshortstr;
+    let calls = 0;
+    put(p.F, 'luaH_getshortstr', (...a) => { calls++; return orig(...a); });
+    return { out: run(p), calls };
+  };
+  const through = await wrapped((F, n, fn) => { F[n] = fn; });
+  check(same(through.out) && through.calls > 0, `prog.F["luaH_getshortstr"] = wrapper reaches its direct calls (${through.calls}), and the output is the same`, through.out.slice(0, 120));
+  const past = await wrapped((F, n, fn) => Object.defineProperty(F, n, { value: fn }));
+  check(past.calls === 0, 'control: a property put past the accessor sees none of them', `${past.calls}`);
+
+  /*
    * ---- controls: the same bundle, damaged, must not pass. Each runs in a process of its own with
    * a time limit, because a damaged program is as likely to spin for ever as to stop -- the first
    * version of this gate hung on its own control.

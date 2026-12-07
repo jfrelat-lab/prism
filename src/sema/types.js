@@ -84,7 +84,7 @@ export function makeTypes(model = 'i386', { signedChar, enums, longDouble } = {}
     segPtr: (to, m) => (m === 'seg' && table.nearPointer
       ? { k: 'ptr', to, size: 2, align: 2, signed: false, model: 'seg', real: true }
       : m === 'huge' && table.farPointer ? { ...ptr(to, 'far'), qual: 'huge' }
-        : { ...ptr(to), model: m }),
+        : (unrealSegPtrs++, { ...ptr(to), model: m })),
     enumType: (tag, consts) => {
       const vals = (consts ?? []).map((c) => BigInt(c.value));
       const signed = vals.some((v) => v < 0n);
@@ -190,8 +190,17 @@ export const { ptr } = I386;
  */
 export const { segPtr } = I386;
 
+/*
+ * How many pointers segPtr has marked with a model segModel reports, in this process. While none
+ * has, no type can hold one, and segModel answers without walking: the emitter asks it of every
+ * typed node of every body, each walk following every struct reachable, which was 8.5% of
+ * Blender's compile for an answer that is always null outside a Borland program.
+ */
+let unrealSegPtrs = 0;
+
 /** The first segmented-model pointer reachable from `t`, or null. Follows members and signatures. */
 export function segModel(t, seen = new Set()) {
+  if (unrealSegPtrs === 0) return null;
   if (!t || typeof t !== 'object' || seen.has(t)) return null;
   seen.add(t);
   switch (t.k) {

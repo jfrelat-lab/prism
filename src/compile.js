@@ -968,7 +968,7 @@ function bindBuiltinAddr(mod, M, name) {
  * @returns {{M, F, src, run: (argv?: string[]) => {code: number, stdout: string}}}
  */
 /*
- * The module epilogue: every emitted function published on `F`, plus a rebinder.
+ * The module epilogue: every emitted function handed out, plus a rebinder.
  *
  * `F` is how every harness in tools/ instruments a program -- replace `prog.F["R_DrawColumn"]` and
  * the next call goes to the wrapper. A DIRECT call cannot see that: it names the emitted function's
@@ -977,18 +977,37 @@ function bindBuiltinAddr(mod, M, name) {
  * binding, and `F`'s properties become accessors that drive it. Instrumentation keeps working,
  * unchanged, and the calls stay direct.
  *
+ * The module returns `[functions, set]`, both in `emitted`'s order, and names nothing: the caller
+ * holds `emitted` and fills `F` itself, so a C++ mangled name is not written twice more per function.
  * A function DECLARATION creates a MUTABLE binding, in strict mode too, so `foo = wrapper` is legal
- * and no `let` is needed. A switch rather than an object of setters: the latter would allocate one
+ * and no `let` is needed. A switch rather than an array of setters: the latter would allocate one
  * closure per function at start-up, a cost every program pays to serve the few that instrument.
  */
 const moduleEpilogue = (emitted) =>
-  emitted.map(n => `F[${JSON.stringify(n)}]=${jsIdent(n)};`).join('\n') +
-  '\nreturn function(n,fn){switch(n){\n' +
-  emitted.map(n => `case ${JSON.stringify(n)}:${jsIdent(n)}=fn;return true;`).join('\n') +
-  '\n}\nreturn false;};\n';
+  `return[[${emitted.map(jsIdent).join(',')}],function(i,fn){switch(i){\n` +
+  emitted.map((n, i) => `case ${i}:${jsIdent(n)}=fn;return;`).join('\n') +
+  '\n}}];\n';
 
-/** Make `prog.F[name] = fn` reach the module-scope binding a direct call resolves to. */
-function wireRebind(F, mod, emitted, rebind) {
+/**
+ * Publish what the module returned on `F`, bind it, and make `prog.F[name] = fn` reach the
+ * module-scope binding a direct call resolves to. `out` is `[functions, set]`; a bundle built before
+ * 2026-12-07 filled `F` itself and returned the rebinder alone, keyed by name.
+ */
+function wireRebind(F, mod, emitted, out) {
+  let rebind = out;
+  if (Array.isArray(out)) {
+    const [fns, set] = out;
+    for (let i = 0; i < emitted.length; i++) F[emitted[i]] = fns[i];
+    let index = null;   // built on the first rebind: most programs never instrument
+    rebind = (name, fn) => {
+      index ??= new Map(emitted.map((n, i) => [n, i]));
+      const i = index.get(name);
+      if (i === undefined) return false;
+      set(i, fn);
+      return true;
+    };
+  }
+  for (const name of emitted) mod.bindFunc(name, F[name]);
   if (typeof rebind !== 'function') return;
   mod.rebindEmitted = rebind;
   for (const name of emitted) {
@@ -1088,8 +1107,8 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   finalizeHeap(M);
 
   const src = `"use strict";\nreturn function(M,F,D){\n${MATH_HEAD}${pieces.join('\n')}\n` +
-    // The KEY is the C name; the value is the JavaScript identifier, which differs whenever the C
-    // name is a JS reserved word (`in`, `new`, `class`…).
+    // `emitted` holds the C names; the module writes the JavaScript identifiers, which differ
+    // whenever the C name is a JS reserved word (`in`, `new`, `class`…).
     `${moduleEpilogue(emitted)}};`;
 
   let factory;
@@ -1100,7 +1119,6 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   }
   const F = Object.create(null);
   const rebind = factory(M, F, mod.dv);
-  for (const name of emitted) mod.bindFunc(name, F[name]);
   wireRebind(F, mod, emitted, rebind);
   // A builtin whose ADDRESS was taken needs its table slot filled with the runtime's own function,
   // so a call through the pointer lands where a direct call would.
@@ -1723,7 +1741,6 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
    */
   const memmap = paged ? installMemMap(M) : null;
   const rebind = paged ? factory(M, F, mod.dv, memmap.xr, memmap.xw) : factory(M, F, mod.dv);
-  for (const name of emitted) mod.bindFunc(name, F[name]);
   wireRebind(F, mod, emitted, rebind);
   // A builtin whose ADDRESS was taken needs its table slot filled with the runtime's own function,
   // so a call through the pointer lands where a direct call would.
@@ -1847,7 +1864,6 @@ export function loadSnapshot({ meta, image, src = null, factory = null }, { shar
   // As compileProgram does: the emitted code of a paged build takes the map's two translations.
   const memmap = meta.paged ? installMemMap(M) : null;
   const rebind = meta.paged ? make(M, F, mod.dv, memmap.xr, memmap.xw) : make(M, F, mod.dv);
-  for (const name of meta.emitted) mod.bindFunc(name, F[name]);
   wireRebind(F, mod, meta.emitted, rebind);
   for (const name of meta.builtinRefs) bindBuiltinAddr(mod, M, name);
   installStdio(M);
@@ -1896,7 +1912,6 @@ export function attachThread(init, prepare) {
   prepare(M);
   const F = Object.create(null);
   const rebind = (init.factory ?? new Function(src)())(M, F, mod.dv);
-  for (const name of meta.emitted) mod.bindFunc(name, F[name]);
   wireRebind(F, mod, meta.emitted, rebind);
   for (const name of meta.builtinRefs) bindBuiltinAddr(mod, M, name);
   const emitted = new Set(meta.emitted);
