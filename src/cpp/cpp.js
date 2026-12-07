@@ -33,9 +33,17 @@ export class Preprocessor {
    * @param opts.resolve   (name, angled, fromFile, skipUntilAfter) => {path, text} | null
    * @param opts.trigraphs enable phase-1 trigraph replacement (OFF in -std=gnu*, as in gcc)
    * @param opts.onError   (msg) => void  — #error/#warning and recoverable problems
+   * @param opts.tokenCache a Map shared by the units of one build: path -> a header's tokens
    */
   constructor(opts = {}) {
     this.macros = new Map();
+    /*
+     * A header's tokens, lexed once per BUILD rather than once per unit that includes it: lexing
+     * headers again was 45% of what Blender's 903 units allocate, and most of its garbage collection.
+     * Sharing is safe because nothing changes a token once made -- expansion clones (token.js) -- and
+     * an entry is used only for the same text under the same trigraph setting.
+     */
+    this.tokenCache = opts.tokenCache ?? null;
     this.resolve = opts.resolve ?? (() => null);
     this.trigraphs = opts.trigraphs ?? false;
     // sizeof(T) in #if, answered from the build's own statement of the size (see expr.js).
@@ -73,8 +81,13 @@ export class Preprocessor {
     return out;
   }
 
-  #runInto(source, file, emit) {
-    const { tokens, errors } = tokenize(source, { file, trigraphs: this.trigraphs });
+  #runInto(source, file, emit, cache = null) {
+    let hit = cache?.get(file);
+    if (!(hit && hit.source === source && hit.trigraphs === this.trigraphs)) {
+      hit = { source, trigraphs: this.trigraphs, ...tokenize(source, { file, trigraphs: this.trigraphs }) };
+      cache?.set(file, hit);
+    }
+    const { tokens, errors } = hit;
     for (const e of errors) this.diagnostics.push(e);
     this.#process(tokens, { file, emit });
   }
@@ -303,7 +316,7 @@ export class Preprocessor {
     if (this.pragmaOnce.has(found.path)) return;
 
     this.includeDepth++;
-    try { this.#runInto(found.text, found.path, ctx.emit); }
+    try { this.#runInto(found.text, found.path, ctx.emit, this.tokenCache); }
     finally { this.includeDepth--; }
   }
 

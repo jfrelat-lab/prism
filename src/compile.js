@@ -1253,6 +1253,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       seen.set(t, u.file);
     }
   }
+  const tokenCache = new Map();   // a header's tokens, shared by the units that include it (cpp.js)
   for (const u of units) {
     /*
      * Per-unit defines, layered over the program's -- and a per-unit `signedChar` and `longDouble`,
@@ -1271,6 +1272,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, u.signedChar ?? signedChar), ...longDoubleDefines(u.longDouble ?? longDouble) }),
         defines), u.defines ?? {}),
       resolve: resolver,
+      tokenCache,
     });
     const tokens = unitTokens(pp, u.source, u.file, cxx);
     const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
