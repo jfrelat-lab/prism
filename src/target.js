@@ -465,6 +465,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     // ...and the order its code evaluates a call's arguments in, which C leaves unspecified. 'rtl'
     // is Watcom's (see backend/emit.js #callArgs); absent is left to right.
     argOrder: c.argOrder,
+    // ...and which side of an assignment it designated first (see backend/emit.js #assign).
+    assignOrder: c.assignOrder,
     // ...and whether it sized enums as ints (Borland's -b) or by their constants (the model's rule).
     enums: c.enums,
     // ...and, for a compiler that could answer sizeof inside #if, the sizes it would have given.

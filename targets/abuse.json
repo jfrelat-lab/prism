@@ -150,9 +150,10 @@
         "HAVE_ATEXIT": "1",
         "__linux__": "1"
       },
-      "_compile": "A call's arguments right to left, as gcc on i386 evaluates them (gcc 12 does in all 8 cases of .oracle/argorder.c, at -O0 to -O2, C and C++). Abuse can see it: cop.c's sgun_ai puts a spark at create(S_EXPLODE5, o->x+jrand()%4, o->y+jrand()%4), two draws from one random table, and the order decides which lands on x. Measured against Debian's own abuse.x11R6 (abuse_2.00-11.deb, gcc 2.7.2) by tools/gate-abuse-pixels.mjs: left to right parts from it at the first spark, right to left shows its pictures exactly.",
+      "_compile": "The orders gcc 2.7.2.3 chose where C leaves them open -- Debian built its abuse.x11R6 with it (the .comment of all 99 objects). tools/gate-evalorder.mjs measured it: a call's arguments right to left, and an assignment's right side before the left side's address. Abuse sees both. cop.c's sgun_ai puts a spark at create(S_EXPLODE5, o->x+jrand()%4, o->y+jrand()%4), two draws from one random table; lisp.c's cur->car = compile(s) collects inside compile(), which moves cur (gcc 12 stores into the old cell and the Lisp loses forms). tools/gate-abuse-pixels.mjs holds the result to Debian's binary picture by picture.",
       "compile": {
-        "argOrder": "rtl"
+        "argOrder": "rtl",
+        "assignOrder": "rhs"
       },
       "_args": "debian/wrapper's: -nosound when /var/lib/games/abuse/sfx is absent, which it is (abuse-sfx is non-free).",
       "args": "-nosound",

@@ -3028,25 +3028,47 @@ export class FunctionEmitter {
     throw new EmitError(`binary '${op}'`);
   }
 
+  /*
+   * Which side of an assignment is designated first is unspecified, and the compiler a program was
+   * built with decided it. tools/gate-evalorder.mjs measured every Debian i386 gcc (C):
+   *
+   *                    `p->x = f()`   `p->s = g()` (struct)   `p->x += f()`
+   *   gcc 2.7, 2.95     right first    right first             right first     assignOrder 'rhs'
+   *   gcc 4.9 .. 12     left first     left first              right first     assignOrder 'lhs'
+   *   absent            right first    left first              left first      (PRISM's own, older)
+   *
+   * Abuse sees it: lisp.c's `cur->car = compile(s)` collects garbage inside compile(), which moves
+   * `cur`. Built by gcc 2.7.2.3, as Debian shipped it, the store follows the cell; built by gcc 12
+   * it lands in the old one and the Lisp silently loses forms. In every order a compound
+   * assignment still READS its lvalue after the right side; that part is not negotiable (below).
+   */
   #assign(e) {
     const l = this.#lval(e.lhs);
     if (l.bitfield) return this.#assignBitfield(l, e);
     const rhsType = l.type;
+    const order = this.ctx.assignOrder;
+    if (order !== undefined && order !== 'rhs' && order !== 'lhs') throw new EmitError(`assignOrder must be 'rhs' or 'lhs', not ${JSON.stringify(order)}`);
+    // Whether this assignment takes the left side's address before running the right side.
+    const leftFirst = order === 'lhs' ? e.op === '=' : order === 'rhs' ? false : e.op !== '=' || null;
 
     if (e.op === '=') {
-      if (T.isComplex(rhsType)) {
-        const v = this.#cxConvert(this.#rval(e.rhs), rhsType);
-        return { js: `M.copy(${l.addr},${v.js},${rhsType.size})`, type: rhsType };
-      }
-      if (T.isRecord(rhsType) || rhsType.k === 'array') {
+      if (T.isComplex(rhsType) || T.isRecord(rhsType) || rhsType.k === 'array') {
         // Struct assignment is a byte copy; C allows it and game code uses it constantly.
-        const r = this.#lval(e.rhs);
-        return { js: `M.copy(${l.addr},${r.addr},${rhsType.size})`, type: rhsType };
+        const src = T.isComplex(rhsType) ? this.#cxConvert(this.#rval(e.rhs), rhsType).js : this.#lval(e.rhs).addr;
+        if (order === undefined) return { js: `M.copy(${l.addr},${src},${rhsType.size})`, type: rhsType };
+        const at = this.newTmp(); this.#declareTmp(at);
+        const st = this.newTmp(); this.#declareTmp(st);
+        const first = leftFirst ? `${at}=${l.addr},${st}=${src}` : `${st}=${src},${at}=${l.addr}`;
+        return { js: `(${first},M.copy(${at},${st},${rhsType.size}))`, type: rhsType };
       }
       const v = this.#rvalCoerced(e.rhs, rhsType);
       if (l.varJs) return { js: `(${l.varJs}=${v})`, type: rhsType };
       const t = this.newTmp();
       this.#declareTmp(t);
+      if (leftFirst) {
+        const at = this.newTmp(); this.#declareTmp(at);
+        return { js: `(${at}=${l.addr},${t}=${v},${storeExpr(at, rhsType, t)},${t})`, type: rhsType };
+      }
       return { js: `(${t}=${v},${storeExpr(l.addr, rhsType, t)},${t})`, type: rhsType };
     }
 
@@ -3075,7 +3097,7 @@ export class FunctionEmitter {
       const combined = this.#cxBinary({ js: at, type: l.type }, rhsVal, op);
       const back = this.#cxConvert(combined, rhsType);
       return {
-        js: `(${at}=${l.addr},${rt}=${rv.js},M.copy(${at},${back.js},${rhsType.size}),${at})`,
+        js: `(${leftFirst ? `${at}=${l.addr},${rt}=${rv.js}` : `${rt}=${rv.js},${at}=${l.addr}`},M.copy(${at},${back.js},${rhsType.size}),${at})`,
         type: rhsType,
       };
     }
@@ -3090,9 +3112,10 @@ export class FunctionEmitter {
     const at = this.newTmp(); this.#declareTmp(at);
     const t = this.newTmp(); this.#declareTmp(t);
     const combined = this.#binaryWithValue({ js: loadExpr(at, l.type), type: l.type }, rhsVal, op);
-    // The address is computed once, before the right-hand side, so the lvalue is designated once.
+    // The address is computed once, so the lvalue is designated once; before the right-hand side
+    // unless the program's compiler took it after (assignOrder above).
     return {
-      js: `(${at}=${l.addr},${rt}=${rv.js},${t}=${coerce(this.ty, combined.js, combined.type, rhsType)},` +
+      js: `(${leftFirst ? `${at}=${l.addr},${rt}=${rv.js}` : `${rt}=${rv.js},${at}=${l.addr}`},${t}=${coerce(this.ty, combined.js, combined.type, rhsType)},` +
         `${storeExpr(at, rhsType, t)},${t})`,
       type: rhsType,
     };

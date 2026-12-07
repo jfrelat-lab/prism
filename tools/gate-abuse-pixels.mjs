@@ -242,6 +242,9 @@ report(lead(run.shown) === golden.screens.length && run.shown.length === golden.
 // Controls: each must part from the reference.
 const ltr = prism({ compile: { argOrder: 'ltr' } });
 report(lead(ltr.shown) < golden.screens.length, 'control: arguments left to right are told apart (the first spark)', `parts at picture ${lead(ltr.shown)}`);
+// gcc 12's assignment order: lisp.c's cur->car = compile(s) stores into the cell the collector left.
+const lhs = prism({ compile: { argOrder: 'rtl', assignOrder: 'lhs' } });
+report(lead(lhs.shown) < golden.screens.length, 'control: the left side designated first (gcc 12) is told apart', `parts at picture ${lead(lhs.shown)}`);
 const swapped = prism({
   stop: 400,
   mutate: (M, wrap) => wrap('XStoreColors', (inner, a) => {

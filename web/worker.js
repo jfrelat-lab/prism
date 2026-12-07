@@ -588,6 +588,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       longDouble: program.compile?.longDouble,
       floatToInt: program.compile?.floatToInt,
       argOrder: program.compile?.argOrder ?? toolchainCompile(program.env).argOrder,
+      assignOrder: program.compile?.assignOrder ?? toolchainCompile(program.env).assignOrder,
       enums: program.compile?.enums,
       ppSizeof: program.compile?.ppSizeof ?? null,
       // Registers a Borland caller leaves at entry, read off the shipped binary, and the functions whose

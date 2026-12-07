@@ -1,0 +1,149 @@
+{
+ "source": "tools/oracle/evalorder.c",
+ "md5": "3e602f1a7ae5bd0a52dd16594159e5c1",
+ "compilers": {
+  "8": {
+   "release": "buster",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  },
+  "10": {
+   "release": "bullseye",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  },
+  "12": {
+   "release": "bookworm",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  },
+  "2.7.2.3": {
+   "release": "hamm",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign R R R R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign R R R R R R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign R R R R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign R R R R R R"
+   }
+  },
+  "2.95.2": {
+   "release": "potato",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign R R R R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign R R R R R R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 132 assign R R L R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 132 assign R R L R R R"
+   }
+  },
+  "2.95.4": {
+   "release": "woody",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign R R R R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign R R R R R R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 132 assign R R L R R R",
+    "-O2": "args 21 321 54321 321 31 321 21 132 assign R R L R R R"
+   }
+  },
+  "3.3.5": {
+   "release": "sarge",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L R L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L R L"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L R L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L R L"
+   }
+  },
+  "4.1.2": {
+   "release": "etch",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   }
+  },
+  "4.3.2": {
+   "release": "lenny",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   }
+  },
+  "4.4.5": {
+   "release": "squeeze",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   }
+  },
+  "4.7": {
+   "release": "wheezy",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L L",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L L"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  },
+  "4.9.2": {
+   "release": "jessie",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  },
+  "6.3.0": {
+   "release": "stretch",
+   "c": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   },
+   "c++": {
+    "-O0": "args 21 321 54321 321 31 321 21 321 assign L L L L L R",
+    "-O2": "args 21 321 54321 321 31 321 21 321 assign L L L L L R"
+   }
+  }
+ }
+}
