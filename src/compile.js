@@ -7,7 +7,7 @@ import { cxxToC, cxxDefines, cxxStd11, MSVC_DEFINES, cxxCompiler, unitLanguage, 
 import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
-import { makeMachine, finalizeHeap, fastRuntime, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
+import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
 import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD } from './backend/emit.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
 import { HEADERS } from './env/headers.js';
@@ -1810,6 +1810,8 @@ export function snapshotProgram(program) {
     funcs: [...mod.funcs].sort((a, b) => a[1].index - b[1].index).map(([name, f]) => [name, f.index, typeForRuntime(f.type)]),
     funcTable: mod.funcTable.length,
     emitted: link.emitted, builtinRefs: link.builtinRefs,
+    // the runtime services the code names, for fastRuntime: a bundle is loaded with no source to read them from
+    rtNames: rtNamesOf(src),
     safepointNames: mod.safepoints,
     // Where each assembly module's segments were placed, and the C prototypes of what the C declares
     // and does not define -- its PROCs: tasm-link binds them at load and lays their arguments by type.
@@ -1852,7 +1854,7 @@ export function loadSnapshot({ meta, image, src = null, factory = null }, { shar
   installPIT(installPorts(M), M);
   return { M, F, src, mod, failures: [], duplicates: [], undefined: [], undefinedVars: [],
            externPlaced: new Map(meta.externPlaced ?? []), funcTypes: new Map(meta.externFuncTypes ?? []),
-           safepoints: meta.safepoints, run: makeRunner(M, F, mod, meta.model, src), bundled: true,
+           safepoints: meta.safepoints, run: makeRunner(M, F, mod, meta.model, src ?? meta.rtNames ?? factory?.toString()), bundled: true,
            threadLink: { emitted: meta.emitted, builtinRefs: meta.builtinRefs, paged: !!meta.paged } };
 }
 

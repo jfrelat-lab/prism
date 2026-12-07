@@ -123,6 +123,27 @@ try {
     bundled.slice(0, 300));
 
   /*
+   * ---- past V8's descriptor limit. An OpenGL program's runtime has more than 1000 services, and
+   * fastRuntime then copies only those the emitted code names into a fast object. A bundle has no
+   * source to read them from, so it carries them (meta.rtNames); Blender's and SuperTuxKart's bundles
+   * died on `null.matchAll` without it. Padded here to the same size. Control: an empty list leaves
+   * the services out of the fast object.
+   */
+  const { snapshot: snap } = await readBundle(dir, 'lua');
+  const used = snap.meta.rtNames ?? [];
+  const padded = async (edit) => {
+    const p = await load(edit);
+    for (let i = 0; i < 1100; i++) p.M.rt[`$pad${i}`] = () => 0;
+    let out; try { out = run(p); } catch (e) { out = `threw: ${e.message}`; }
+    return { out, fast: used.filter((n) => Object.hasOwn(p.M.rt, n)).length };
+  };
+  const wide = await padded();
+  check(same(wide.out) && used.length > 0 && wide.fast === used.length,
+    `with a runtime of 1100 more services, it prints the same and the fast copy holds the ${used.length} services the code names`, `${wide.fast} of ${used.length}; ${wide.out.slice(0, 120)}`);
+  const none = await padded((s) => ({ ...s, meta: { ...s.meta, rtNames: [] } }));
+  check(none.fast === 0, 'control: with no rtNames the fast copy holds none of them', `${none.fast}`);
+
+  /*
    * ---- controls: the same bundle, damaged, must not pass. Each runs in a process of its own with
    * a time limit, because a damaged program is as likely to spin for ever as to stop -- the first
    * version of this gate hung on its own control.

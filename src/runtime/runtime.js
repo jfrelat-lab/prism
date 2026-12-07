@@ -414,6 +414,7 @@ export function makeMachine(mod = new Module()) {
  * kept the old object (src/env/glu.js's `rt`) only calls through it, and its functions are the same.
  */
 export function fastRuntime(M, src = '') {
+  // `src`: the emitted JavaScript, or a bundle's list of the names it uses (rtNames).
   const rt = M.rt;
   if (Object.getPrototypeOf(rt) !== Object.prototype || Object.getOwnPropertyNames(rt).length !== Object.keys(rt).length) return rt;
   const names = Object.keys(rt);
@@ -425,10 +426,16 @@ export function fastRuntime(M, src = '') {
    * environment calls, or one added later, is still found, through the slower lookup.
    */
   const hot = {};
-  for (const m of src.matchAll(/M\.rt\.([A-Za-z_$][\w$]*)/g)) if (Object.hasOwn(rt, m[1])) hot[m[1]] = rt[m[1]];
+  for (const n of Array.isArray(src) ? src : rtNamesOf(src ?? '')) if (Object.hasOwn(rt, n)) hot[n] = rt[n];
   return (M.rt = Object.setPrototypeOf({ ...hot }, rt));
 }
 const RT_FAST_LIMIT = 1000;
+/** The M.rt services the emitted code names, once each: what a bundle keeps for fastRuntime. */
+export function rtNamesOf(src) {
+  const names = new Set();
+  for (const m of src.matchAll(/M\.rt\.([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
+  return [...names];
+}
 
 export function finalizeHeap(M) {
   // Room for every string a shim may intern while running. From the model, because on a 64K
