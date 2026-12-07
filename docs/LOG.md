@@ -334,6 +334,8 @@ Each entry is a row of [ROADMAP.md](ROADMAP.md), verbatim, as it stood when the 
 
 Per bundle: SuperTuxKart 22.6% of its raw bytes (8.0 of 35.7 MB, 21,711 functions), Blender 14.1% (10.9 of 77.5 MB, 30,018), MAME 0.34's drivers 7-12%, jumpnbump 1.4%. The epilogue is large in C++ because each mangled name is written four times, at about 360 bytes a function in Blender. gzip already removes most of the repetition: the compact form halves the raw epilogue but saves only 2-4% of what is downloaded. What it would still save is PARSE: V8 reads the raw text, and 13% of it is epilogue. That number is not measured yet, and it decides whether this is worth doing: time the import of dist/supertuxkart.js before and after, on its own.
 
+**Parse measured the same day, and the answer is no.** dist/supertuxkart.js loaded in a fresh Node 22 process, three runs each: the import (parse and module evaluation) 370-373 ms as emitted, 368-369 ms with a compact epilogue (the names once as a JSON array, the functions as one array, F filled by a loop, the rebinder on an index through a Map); factory(M,F,D) 53 ms against 46 ms. That is about 11 of 425 ms, 2.5%. V8 does not compile the rebinder's switch until it is called, so its 21,711 cases cost almost nothing to load. Left as it is: 2.5% of the load and 2.6% of the gzip'd download do not justify a second form of the epilogue.
+
 **Effort:** S
 
 **Why / unblocks:** Smaller bundles and emitted JS; Live C already folds the epilogue, so readability is not the reason.
