@@ -587,8 +587,10 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       signedChar: program.compile?.signedChar,
       longDouble: program.compile?.longDouble,
       floatToInt: program.compile?.floatToInt,
-      argOrder: program.compile?.argOrder ?? toolchainCompile(program.env).argOrder,
-      assignOrder: program.compile?.assignOrder ?? toolchainCompile(program.env).assignOrder,
+      // The orders C leaves open, as the program's own compiler chose them (src/toolchain.js).
+      argOrder: toolchainCompile(program.env, program.compile ?? {}).argOrder,
+      assignOrder: toolchainCompile(program.env, program.compile ?? {}).assignOrder,
+      compoundOrder: toolchainCompile(program.env, program.compile ?? {}).compoundOrder,
       enums: program.compile?.enums,
       ppSizeof: program.compile?.ppSizeof ?? null,
       // Registers a Borland caller leaves at entry, read off the shipped binary, and the functions whose

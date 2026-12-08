@@ -3030,12 +3030,15 @@ export class FunctionEmitter {
 
   /*
    * Which side of an assignment is designated first is unspecified, and the compiler a program was
-   * built with decided it. tools/gate-evalorder.mjs measured every Debian i386 gcc (C):
+   * built with decided it. tools/gate-evalorder.mjs measured every Debian i386 gcc (C), and
+   * src/toolchain.js turns a target's compile.gcc into these two options:
    *
    *                    `p->x = f()`   `p->s = g()` (struct)   `p->x += f()`
-   *   gcc 2.7, 2.95     right first    right first             right first     assignOrder 'rhs'
-   *   gcc 4.9 .. 12     left first     left first              right first     assignOrder 'lhs'
+   *   gcc 2.7, 2.95     right first    right first             right first     rhs / rhs
+   *   gcc 4.1 .. 4.7    left first     left first              left first      lhs / lhs
+   *   gcc 4.9 .. 12     left first     left first              right first     lhs / rhs
    *   absent            right first    left first              left first      (PRISM's own, older)
+   *                                                                            assignOrder / compoundOrder
    *
    * Abuse sees it: lisp.c's `cur->car = compile(s)` collects garbage inside compile(), which moves
    * `cur`. Built by gcc 2.7.2.3, as Debian shipped it, the store follows the cell; built by gcc 12
@@ -3046,10 +3049,12 @@ export class FunctionEmitter {
     const l = this.#lval(e.lhs);
     if (l.bitfield) return this.#assignBitfield(l, e);
     const rhsType = l.type;
-    const order = this.ctx.assignOrder;
-    if (order !== undefined && order !== 'rhs' && order !== 'lhs') throw new EmitError(`assignOrder must be 'rhs' or 'lhs', not ${JSON.stringify(order)}`);
-    // Whether this assignment takes the left side's address before running the right side.
-    const leftFirst = order === 'lhs' ? e.op === '=' : order === 'rhs' ? false : e.op !== '=' || null;
+    const name = e.op === '=' ? 'assignOrder' : 'compoundOrder';
+    const order = this.ctx[name];
+    if (order !== undefined && order !== 'rhs' && order !== 'lhs') throw new EmitError(`${name} must be 'rhs' or 'lhs', not ${JSON.stringify(order)}`);
+    // Whether this assignment takes the left side's address before running the right side; absent,
+    // a compound assignment does and a plain one leaves it to the shape (struct first, scalar after).
+    const leftFirst = order === undefined ? e.op !== '=' || null : order === 'lhs';
 
     if (e.op === '=') {
       if (T.isComplex(rhsType) || T.isRecord(rhsType) || rhsType.k === 'array') {

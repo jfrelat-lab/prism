@@ -150,10 +150,9 @@
         "HAVE_ATEXIT": "1",
         "__linux__": "1"
       },
-      "_compile": "The orders gcc 2.7.2.3 chose where C leaves them open -- Debian built its abuse.x11R6 with it (the .comment of all 99 objects). tools/gate-evalorder.mjs measured it: a call's arguments right to left, and an assignment's right side before the left side's address. Abuse sees both. cop.c's sgun_ai puts a spark at create(S_EXPLODE5, o->x+jrand()%4, o->y+jrand()%4), two draws from one random table; lisp.c's cur->car = compile(s) collects inside compile(), which moves cur (gcc 12 stores into the old cell and the Lisp loses forms). tools/gate-abuse-pixels.mjs holds the result to Debian's binary picture by picture.",
+      "_compile": "The orders gcc 2.7.2.3 chose where C leaves them open -- Debian built its abuse.x11R6 with it (the .comment of all 99 objects). tools/gate-evalorder.mjs measured it, and src/toolchain.js maps the version to its orders: a call's arguments right to left, and an assignment's right side before the left side's address. Abuse sees both. cop.c's sgun_ai puts a spark at create(S_EXPLODE5, o->x+jrand()%4, o->y+jrand()%4), two draws from one random table; lisp.c's cur->car = compile(s) collects inside compile(), which moves cur (gcc 12 stores into the old cell and the Lisp loses forms). tools/gate-abuse-pixels.mjs holds the result to Debian's binary picture by picture.",
       "compile": {
-        "argOrder": "rtl",
-        "assignOrder": "rhs"
+        "gcc": "2.7.2.3"
       },
       "_args": "debian/wrapper's: -nosound when /var/lib/games/abuse/sfx is absent, which it is (abuse-sfx is non-free).",
       "args": "-nosound",

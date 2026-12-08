@@ -417,7 +417,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
   const missing = new Set();
   const dosPaths = new Set();
   const casePaths = new Set();
-  const c = { ...toolchainCompile(target.env), ...(target.compile ?? {}), ...overrides };
+  const c = toolchainCompile(target.env, { ...(target.compile ?? {}), ...overrides });
   // What each extra module makes visible to the main one, from the program's own .def file.
   const moduleExports = moduleExportsOf(target, dir);
   /*
@@ -467,6 +467,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     argOrder: c.argOrder,
     // ...and which side of an assignment it designated first (see backend/emit.js #assign).
     assignOrder: c.assignOrder,
+    compoundOrder: c.compoundOrder,
     // ...and whether it sized enums as ints (Borland's -b) or by their constants (the model's rule).
     enums: c.enums,
     // ...and, for a compiler that could answer sizeof inside #if, the sizes it would have given.

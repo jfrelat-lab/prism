@@ -11,16 +11,18 @@
 //   node tools/gate-evalorder.mjs --capture F...  rebuild the golden from evalorder.sh's output
 //
 // Checks: the golden is the one evalorder.c wrote (its own md5), -O0 and -O2 agree in every row
-// (else a single line per compiler would be a lie), PRISM with argOrder 'rtl' and assignOrder
-// 'rhs' prints gcc 2.7.2.3's C line exactly, and with 'lhs' gcc 12's. Red controls: without
-// assignOrder PRISM prints neither, with left-to-right arguments not 2.7.2.3's, and the two gcc
-// lines differ (a matrix of equal rows could not tell PRISM anything).
+// (else a single line per compiler would be a lie), and every measured gcc, C and C++, has a row in
+// src/toolchain.js's GCC_ORDERS with which PRISM prints that gcc's line -- or, where the row
+// declares PRISM cannot follow, prints something else. Red controls: an unmeasured series is
+// refused, argOrder alone and left-to-right arguments print neither gcc line, and the gcc 2.7.2.3
+// and gcc 12 lines differ (a matrix of equal rows could not tell PRISM anything).
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileProgram, builtinHeaderResolver } from '../src/compile.js';
+import { GCC_ORDERS, gccSeries, gccOrders } from '../src/toolchain.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = join(ROOT, 'tools/oracle/evalorder.c');
@@ -67,21 +69,34 @@ const ref = golden.compilers['2.7.2.3']?.c?.['-O0'];
 const modern = golden.compilers['12']?.c?.['-O0'];
 check(ref && modern && ref !== modern, `red: gcc 12 and gcc 2.7.2.3 print different lines`);
 
-const run = (argOrder, assignOrder) => {
-  const m = compileProgram([{ file: "evalorder.c", source: src }], { resolve: builtinHeaderResolver(), argOrder, assignOrder });
+const run = (opts, lang = "c") => {
+  const m = compileProgram([{ file: "evalorder.c", source: src }], { resolve: builtinHeaderResolver(), ...opts, ...(lang === "c++" ? { cxx: true } : {}) });
   return m.run().stdout.trim();
 };
-const runs = { "rtl rhs": run("rtl", "rhs"), "rtl lhs": run("rtl", "lhs"), "rtl": run("rtl"), "default": run() };
-check(runs["rtl rhs"] === ref, `PRISM argOrder rtl + assignOrder rhs prints gcc 2.7.2.3's C line\n       prism: ${runs["rtl rhs"]}\n       gcc:   ${ref}`);
-check(runs["rtl lhs"] === modern, `PRISM argOrder rtl + assignOrder lhs prints gcc 12's C line\n       prism: ${runs["rtl lhs"]}\n       gcc:   ${modern}`);
-// Red: each option must be what moves the line, so dropping either one must lose the match.
-check(runs["rtl"] !== ref && runs["rtl"] !== modern, `red: without assignOrder neither line\n       prism: ${runs["rtl"]}`);
-check(runs["default"] !== ref, `red: left-to-right arguments do not print gcc 2.7.2.3's line\n       prism: ${runs["default"]}`);
 
-// Not a check: which compilers each PRISM setting equals, so a target can pick its era.
-for (const [name, line] of Object.entries(runs)) {
-  const same = Object.entries(golden.compilers).filter(([, c]) => c.c?.["-O0"] === line).map(([v]) => v);
-  console.log(`     PRISM ${name.padEnd(8)} = C line of gcc ${same.join(", ") || "(none)"}`);
+// Every row of src/toolchain.js's map, in both languages, against the line its gcc printed.
+const series = new Map();
+for (const [v, c] of Object.entries(golden.compilers)) {
+  const key = gccSeries(v);
+  check(GCC_ORDERS[key], `gcc ${v} has a row in src/toolchain.js (${key})`);
+  if (!GCC_ORDERS[key]) continue;
+  series.set(key, (series.get(key) ?? 0) + 1);
+  for (const lang of ["c", "c++"]) {
+    const want = c[lang]["-O0"], got = run(gccOrders(v, lang), lang);
+    const gap = GCC_ORDERS[key].inexact?.[lang];
+    if (gap) check(got !== want, `gcc ${v} ${lang}: differs where the map says PRISM cannot follow (${gap})\n       prism: ${got}\n       gcc:   ${want}`);
+    else check(got === want, `gcc ${v} ${lang}: compile.gcc "${v}" prints the gcc's line${got === want ? "" : `\n       prism: ${got}\n       gcc:   ${want}`}`);
+  }
 }
+// Red: a row nobody measured must not sit in the map, nor a version be guessed into one.
+const unmeasured = Object.keys(GCC_ORDERS).filter((k) => !series.has(k));
+check(unmeasured.length === 0, `every row of the map was measured${unmeasured.length ? " (not: " + unmeasured.join(", ") + ")" : ""}`);
+let refused = false; try { gccOrders("4.8"); } catch { refused = true; }
+check(refused, "red: an unmeasured series (gcc 4.8) is refused, not guessed");
+
+// Red: each option must be what moves the line.
+const plain = run({ argOrder: "rtl" }), ltr = run({});
+check(plain !== ref && plain !== modern, `red: argOrder alone prints neither gcc line\n       prism: ${plain}`);
+check(ltr !== ref, `red: left-to-right arguments do not print gcc 2.7.2.3's line\n       prism: ${ltr}`);
 console.log(fail ? `FAIL: ${fail}` : 'PASS');
 process.exit(fail ? 1 : 0);
