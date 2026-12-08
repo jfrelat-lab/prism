@@ -117,6 +117,18 @@ export const GAMES = {
     golden: 'goldens/scummvm-agidemo.json', title: 'Sierra AGI demo pack 1 (agi-dos-pack1-demo-en)' },
   sword2: { env: 'PRISM_SCUMMVM_SWORD2', home: 'scummvm-demos/sword2-win-demo-en/files', folder: 'sword2', id010: 'sword2demo', only010: true, input: [],
     golden: 'goldens/scummvm-sword2.json', title: 'Broken Sword 2, demo (sword2-win-demo-en)' },
+  // The demo keeps its data where the CD did, in CLUSTERS/, SPEECH/ (cows.mad, which is how 0.10.0
+  // tells the demo) and MUSIC/; its Smacker films 0.10.0 cannot play, and does without.
+  sword1: { env: 'PRISM_SCUMMVM_SWORD1', home: 'scummvm-demos/sword1-win-demo-en/files', folder: 'sword1', id010: 'sword1demo', only010: true, input: [
+    ...click(8000, 470, 240, 4),          // look at the advertising column (right button)
+    ...click(25000, 500, 330),            // walk to the right
+    ...click(45000, 420, 200, 4),         // look at the lamp post
+    ...click(60000, 150, 330),            // walk back towards the cafe
+    ...click(80000, 80, 150, 4),          // look at the cafe
+    ...move(100000, 320, 10),             // the pointer at the top: the inventory bar
+  ].sort((a, b) => a[0] - b[0]),
+    subdirs: ['CLUSTERS', 'SPEECH', 'MUSIC'],
+    golden: 'goldens/scummvm-sword1.json', title: 'Broken Sword 1, demo (sword1-win-demo-en)' },
   kyra1: { env: 'PRISM_SCUMMVM_KYRA1', home: 'scummvm-demos/kyra1-dos-ni-demo-en/files', folder: 'kyra1', id010: 'kyra1', only010: true, input: [],
     // The Kyra engine reads KYRA.DAT, the data file 0.10.0's release shipped (~/games/scummvm-engine-data-0.10.0).
     extra010: ['scummvm-engine-data-0.10.0/KYRA.DAT'],
@@ -152,15 +164,30 @@ export const VERSIONS = {
     // --disable-touche here only: g++ 12 refuses its `template<> static void saveOrLoad(...)`, which the
     // gccs of 2007 took; no game compared here is Touche's.
     configure: '--disable-alsa --disable-vorbis --disable-tremor --disable-mad --disable-flac --disable-zlib --disable-mpeg2 --disable-fluidsynth --disable-nasm --disable-touche',
-    cflags: '-U__i386__ -Ui386', golden: (g) => g.golden.replace('goldens/scummvm', 'goldens/scummvm010'), id: (g) => g.id010 ?? g.name,
+    // -msse2 -mfpmath=sse, as the other gcc references are built: PRISM rounds every double operation
+    // to double, and the x87 keeps the product wider. Broken Sword 1 scrolls its foreground by
+    // (uint16)(33 * (192 / 144.0)): 44 in double, 43 on the x87 at -O0 -- a one-pixel shift from frame 2.
+    cflags: '-U__i386__ -Ui386 -msse2 -mfpmath=sse', golden: (g) => g.golden.replace('goldens/scummvm', 'goldens/scummvm010'), id: (g) => g.id010 ?? g.name,
   },
 };
 const VERSION = VERSIONS[arg('version', '0.6.1')] ?? (console.error(`no version ${arg('version')}: ${Object.keys(VERSIONS).join(', ')}`), process.exit(2));
 export const gameArgs = (g, v = VERSION) => [...(v === VERSIONS['0.10.0'] ? g.args010 ?? [] : []), `-p${g.folder}`, v.id(g)];
 /** Files a release needs beside the game's own: absolute paths. */
 export const gameExtras = (g, v = VERSION) => (v === VERSIONS['0.10.0'] ? (g.extra010 ?? []) : []).map((f) => join(homedir(), 'games', f));
-/** Every file of a game's directory, by name. */
-const gameFiles = (dir, exclude = []) => readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile() && !exclude.includes(f));
+/**
+ * Every file of a game's directory, by its path under it -- and those of the `subdirs` named, which
+ * are given in the one folder beside the rest: ScummVM finds a game's files there whatever folder
+ * its engine would also look in (Broken Sword 1's CLUSTERS/, SPEECH/ and MUSIC/).
+ */
+const gameFiles = (dir, exclude = [], subdirs = []) => {
+  const files = ['', ...subdirs].flatMap((s) => readdirSync(join(dir, s)).map((f) => (s ? `${s}/${f}` : f)))
+    .filter((f) => statSync(join(dir, f)).isFile() && !exclude.includes(f));
+  const names = files.map(baseName);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) throw new Error(`${dir}: two files named ${twice} once flattened`);
+  return files;
+};
+const baseName = (f) => f.replace(/^.*\//, '');
 
 /** The script as wrap.c reads it, each key's symbol resolved by the shim itself. */
 async function scriptFile(input) {
@@ -173,11 +200,11 @@ async function scriptFile(input) {
  * buffer the audio callback filled until then -- and, given `audio`, how many of the buffers the
  * page would hear were not silence (audio.buffers, audio.loud).
  */
-export async function prismFrames(data, frames = FRAMES, args = ARGS, audio = null, { input = INPUT, pngAt = [], folder = 'sky', png = 'scummvm', exclude = [], debugOut = null, target = 'targets/scummvm.json', extra = [] } = {}) {
+export async function prismFrames(data, frames = FRAMES, args = ARGS, audio = null, { input = INPUT, pngAt = [], folder = 'sky', png = 'scummvm', exclude = [], subdirs = [], debugOut = null, target = 'targets/scummvm.json', extra = [] } = {}) {
   const { loadTarget, buildTarget } = await import('../src/target.js');
   const { virtualClock } = await import('../src/env/clock.js');
   const files = {};
-  if (data) for (const f of gameFiles(data, exclude)) files[`${folder}/${f}`] = new Uint8Array(readFileSync(join(data, f)));
+  if (data) for (const f of gameFiles(data, exclude, subdirs)) files[`${folder}/${baseName(f)}`] = new Uint8Array(readFileSync(join(data, f)));
   if (data) for (const f of extra) files[`${folder}/${f.replace(/^.*\//, '')}`] = new Uint8Array(readFileSync(f));
   const b = buildTarget(loadTarget(join(ROOT, target)), {
     root: ROOT, compile: { safepoints: true }, envExtra: { stdio: { files }, sdl12: { clock: virtualClock() } },
@@ -255,7 +282,7 @@ async function nativeFrames(game, data, frames = FRAMES, { args = gameArgs(game)
   mkdirSync(join(ROOT, '.oracle', game.folder), { recursive: true });
   rmSync(join(ROOT, '.oracle', game.folder), { recursive: true, force: true });
   mkdirSync(join(ROOT, '.oracle', game.folder), { recursive: true });
-  for (const f of gameFiles(data, game.exclude)) if (!existsSync(join(ROOT, '.oracle', game.folder, f))) copyFileSync(join(data, f), join(ROOT, '.oracle', game.folder, f));
+  for (const f of gameFiles(data, game.exclude, game.subdirs)) if (!existsSync(join(ROOT, '.oracle', game.folder, baseName(f)))) copyFileSync(join(data, f), join(ROOT, '.oracle', game.folder, baseName(f)));
   for (const f of gameExtras(game, v)) copyFileSync(f, join(ROOT, '.oracle', game.folder, f.replace(/^.*\//, '')));
   writeFileSync(join(ROOT, '.oracle/scummvm-events.txt'), await scriptFile(game.input));
   const r = sh(`cd /work && EVENTS=/work/scummvm-events.txt SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy FRAMES=${frames} HOME=/tmp ./${v.native}/scummvm ${args.join(' ')} 2>/dev/null`, { timeout: 1200000 });
@@ -278,7 +305,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // -- the diff of the two names the first decision that went differently, frames before a pixel does.
   const debug = arg('debug', ''), args = [...(debug ? [`-d${debug}`] : []), ...gameArgs(game)];
   const debugOut = (side) => (debug ? join(ROOT, `.oracle/scummvm-${side}-debug.txt`) : null);
-  const ours = await prismFrames(data, FRAMES, args, null, { debugOut: debugOut('prism'), pngAt, folder: game.folder, png: `scummvm${VERSION === VERSIONS['0.6.1'] ? '' : '010'}-${arg('game', 'sky')}`, target: VERSION.target, extra: gameExtras(game), exclude: game.exclude ?? [], input: inputFile ? JSON.parse(readFileSync(inputFile, 'utf8')) : game.input });
+  const ours = await prismFrames(data, FRAMES, args, null, { debugOut: debugOut('prism'), pngAt, folder: game.folder, png: `scummvm${VERSION === VERSIONS['0.6.1'] ? '' : '010'}-${arg('game', 'sky')}`, target: VERSION.target, extra: gameExtras(game), exclude: game.exclude ?? [], subdirs: game.subdirs ?? [], input: inputFile ? JSON.parse(readFileSync(inputFile, 'utf8')) : game.input });
   // --prism-only: PRISM's run alone (with --png-at), to write or look at an input script.
   if (process.argv.includes('--prism-only')) { console.log(`PRISM ${ours.length} frames, the last ${ours.at(-1)}`); process.exit(0); }
   let theirs;

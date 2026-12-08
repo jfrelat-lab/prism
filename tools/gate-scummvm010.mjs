@@ -38,7 +38,7 @@ if (process.argv[2] === '--run') {
   let report;
   try {
     // Arguments after the frame count go before the game's own: a control's.
-    const frames = await prismFrames(gameData(g), +process.argv[4], [...process.argv.slice(5), ...gameArgs(g, v)], null, { input: g.input, folder: g.folder, exclude: g.exclude ?? [], target: v.target, extra: gameExtras(g, v) });
+    const frames = await prismFrames(gameData(g), +process.argv[4], [...process.argv.slice(5), ...gameArgs(g, v)], null, { input: g.input, folder: g.folder, exclude: g.exclude ?? [], subdirs: g.subdirs ?? [], target: v.target, extra: gameExtras(g, v) });
     report = { frames, audio: frames.audio };
   } catch (e) { report = { frames: [], error: e.message.split('\n')[0] }; }
   process.stdout.write(JSON.stringify(report) + '\n', () => process.exit(0));
