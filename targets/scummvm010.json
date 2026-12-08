@@ -564,6 +564,8 @@
   },
   "_defines": "config.mk's DEFINES (-DUNIX -DDATA_PATH -DSDL_BACKEND), engines.mk's DISABLE_* for the engines configure leaves off, Makefile.common's -DHAVE_CONFIG_H, and what sdl-config --cflags adds. __i386__ and i386 are UNDEFINED, as for Quake: the release reads them as 'the MMX scaler and the MT-32 emulator's x86 assembly are available' (graphics/scaler/scale2x.h, sound/softsynth/mt32/mt32emu.h), which for PRISM they are not, and takes its C paths without them.",
   "compile": {
+    "_gcc": "The reference these pictures are held to is g++ 12 in the oracle (tools/scummvmdiff.mjs --version=0.10.0), so the orders C leaves open are its (src/toolchain.js).",
+    "gcc": "12",
     "cxx": {
       "std": "c++98"
     },
