@@ -2896,7 +2896,17 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glCopyTexSubImage2D: (target, level, xo, yo, x, y, w, h) => {
       const t = texture(), L = t.levels[level];
       if (!L) throw new Error(`gl: glCopyTexSubImage2D into level ${level}, which has no image`);
-      if (webgl && t.gpuOwned) { webgl.copyTexSubImage(s.activeUnit ? s.units[s.activeUnit].bound : s.bound, level, xo, yo, x, y, w, h, s.readFbo); gpuCache = null; return; }
+      /*
+       * On the WebGL path the copy stays on the GPU even into a texture the program specified itself: Doom 3
+       * makes its _currentRender a power-of-two glTexImage2D of zeros and copies the frame into it every frame
+       * (idImage::CopyFramebuffer), and the read-back of the whole frame was a quarter of its time. Its own
+       * texels go up first; from then on the texture is the GPU's, as glCopyTexImage2D leaves it.
+       */
+      if (webgl && !L.float && !L.d) {
+        const id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound;
+        if (!t.gpuOwned) { webgl.upload(id, t); t.dirty = false; t.gpuOwned = true; }
+        webgl.copyTexSubImage(id, level, xo, yo, x, y, w, h, s.readFbo); gpuCache = null; return;
+      }
       copyFramebuffer(L, xo, yo, x, y, w, h);
       written(t, level);
       t.dirty = true; gpuCache = null;
