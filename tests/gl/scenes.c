@@ -138,6 +138,10 @@
  *   arb-depth-equal  Doom 3's interaction passes: a large and a small mesh under a perspective, their
  *                 depth laid by the fixed function, then drawn again by an ARB_position_invariant
  *                 program with GL_EQUAL -- every covered pixel must pass the second time
+ *   arb-vbo       an ARB program pair fed from buffer objects, as Doom 3's vertex cache feeds its
+ *                 interactions: the dome's positions (at an offset) and colours, half the triangles
+ *                 drawn, the other half's colours rewritten by glBufferSubData, that half drawn, then the colour
+ *                 buffer given new storage by glBufferData and the dome drawn again, smaller
  *   dot3          ARB_texture_env_dot3: DOT3_RGB and DOT3_RGBA of a texture against the primary colour
  *
  * Every level of a mip chain is a different colour, so a wrong level choice is a wrong colour.
@@ -683,6 +687,54 @@ static void display(void) {
     glDeleteTextures(2, tx);
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "arb-vbo")) {
+    static const char *vp =
+      "!!ARBvp1.0\n"
+      "OPTION ARB_position_invariant;\n"
+      "MOV result.color, vertex.color;\n"
+      "END\n";
+    static const char *fp =
+      "!!ARBfp1.0\n"
+      "MOV result.color, fragment.color;\n"
+      "END\n";
+    static GLfloat col[17 * 17][4];
+    GLuint b[2], prog[2];
+    arbProcs();
+    dome();
+    for (int i = 0; i < 17 * 17; i++) { col[i][0] = (i % 17) / 16.0f; col[i][1] = (i / 17) / 16.0f; col[i][2] = 0.5f; col[i][3] = 1; }
+    glGenProgramsARB(2, prog);
+    glBindProgramARB(GL_VERTEX_PROGRAM_ARB, prog[0]);
+    glProgramStringARB(GL_VERTEX_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei)strlen(vp), vp);
+    glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, prog[1]);
+    glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei)strlen(fp), fp);
+    glGenBuffersARB(2, b);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[0]);
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, 64 + sizeof domeV, NULL, GL_STATIC_DRAW_ARB);
+    glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 64, sizeof domeV, domeV);
+    glVertexPointer(3, GL_FLOAT, 0, (const void *)64);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[1]);
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof col, col, GL_STATIC_DRAW_ARB);
+    glColorPointer(4, GL_FLOAT, 0, 0);
+    glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    glEnable(GL_VERTEX_PROGRAM_ARB); glEnable(GL_FRAGMENT_PROGRAM_ARB);
+    glPushMatrix();
+    glTranslatef(0, 0, -4); glRotatef(-40, 1, 0, 0);
+    /* the first half of the triangles; then the last eight rows white (what the second half reads), from
+       the buffer still bound */
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 3, GL_UNSIGNED_INT, domeI);
+    for (int i = 17 * 9; i < 17 * 17; i++) { col[i][0] = 1; col[i][1] = 1; col[i][2] = 1; }
+    glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 17 * 9 * 4 * sizeof (GLfloat), 17 * 8 * 4 * sizeof (GLfloat), col[17 * 9]);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 3, GL_UNSIGNED_INT, domeI + 16 * 16 * 3);
+    /* new storage, every colour blue-green, and the dome again in front, a third of its size */
+    for (int i = 0; i < 17 * 17; i++) { col[i][0] = 0.1f; col[i][1] = 0.8f; col[i][2] = 0.6f; }
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof col, col, GL_STATIC_DRAW_ARB);
+    glTranslatef(0, -0.3f, 1.5f); glScalef(0.33f, 0.33f, 0.33f);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 6, GL_UNSIGNED_INT, domeI);
+    glPopMatrix();
+    glDisable(GL_VERTEX_PROGRAM_ARB); glDisable(GL_FRAGMENT_PROGRAM_ARB);
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
+    glDeleteBuffersARB(2, b);
   } else if (!strcmp(scene, "arb-depth-equal")) {
     /* Doom 3's two passes: the depth laid by the fixed function, then light drawn by a position-invariant
        vertex program with GL_EQUAL -- every pixel the first pass covered must pass the second */

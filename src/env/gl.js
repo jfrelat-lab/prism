@@ -462,6 +462,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   // An array pointer: into the bound array buffer, or the program's memory as it stands.
   // What an array's elements take: its component size and its step, worked out once per gl*Pointer.
   const layout = (type, size, stride) => ({ n: TYPE_BYTES[type], step: stride || size * TYPE_BYTES[type] });
+  // A buffer object: its storage in the program's memory, a generation per glBufferData and the bytes glBufferSubData changed since WebGL last copied them.
+  const newBuffer = () => ({ ptr: 0, size: 0, gen: 0, lo: Infinity, hi: 0 });
   const inBuffer = (ptr) => (s.arrayBuffer
     ? { ptr: s.buffers.get(s.arrayBuffer).ptr + ptr, buffer: s.arrayBuffer, offset: ptr }
     : { ptr, buffer: 0, offset: 0 });
@@ -3014,6 +3016,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
       if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
       const indexAt = size === 4 ? (i) => dv().getUint32(ptr + 4 * i, true) : size === 2 ? (i) => dv().getUint16(ptr + 2 * i, true) : (i) => M.u8[ptr + i];
+      indexAt.raw = { ptr, size };
       if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
       if (arb.active()) { arb.draw(mode, count, indexAt); return; }
       if (gpuArrays(mode, count, indexAt)) return;
@@ -3041,12 +3044,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glGenBuffersARB: (n, out) => {
       for (let k = 0; k < n; k++) {
         while (s.buffers.has(s.nextBuffer)) s.nextBuffer++;
-        s.buffers.set(s.nextBuffer, { ptr: 0, size: 0 });
+        s.buffers.set(s.nextBuffer, newBuffer());
         dv().setUint32(out + 4 * k, s.nextBuffer++, true);
       }
     },
     glBindBufferARB: (target, id) => {
-      if (id && !s.buffers.has(id)) s.buffers.set(id, { ptr: 0, size: 0 });
+      if (id && !s.buffers.has(id)) s.buffers.set(id, newBuffer());
       if (target === 0x8892) s.arrayBuffer = id; else if (target === 0x8893) s.elementBuffer = id;
       else if ((target === 0x88eb || target === 0x88ec) && !id) return;   // PIXEL_PACK/UNPACK_BUFFER: none, as here
       else throw new Error(`gl: buffer target 0x${target.toString(16)}`);
@@ -3057,7 +3060,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (!b) throw new Error('gl: glBufferData with no buffer bound');
       const old = b.ptr;
       if (old) M.rt.free(old);
-      b.ptr = size ? M.rt.calloc(1, size) : 0; b.size = size;
+      b.ptr = size ? M.rt.calloc(1, size) : 0; b.size = size; b.gen++;
       if (data && size) M.u8.copyWithin(b.ptr, data, data + size);
       for (const a of Object.values(s.arrays)) if (a.buffer === id) a.ptr = b.ptr + a.offset;
     },
@@ -3065,6 +3068,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const b = s.buffers.get(target === 0x8892 ? s.arrayBuffer : s.elementBuffer);
       if (!b || offset + size > b.size) throw new Error('gl: glBufferSubData outside the buffer');
       M.u8.copyWithin(b.ptr + offset, data, data + size);
+      if (offset < b.lo) b.lo = offset;
+      if (offset + size > b.hi) b.hi = offset + size;
     },
     glDeleteBuffersARB: (n, ids) => {
       for (let k = 0; k < n; k++) {
@@ -3072,6 +3077,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         if (!b) continue;
         if (b.ptr) M.rt.free(b.ptr);
         s.buffers.delete(id);
+        webgl?.dropBuffer(id);
         if (s.arrayBuffer === id) s.arrayBuffer = 0;
         if (s.elementBuffer === id) s.elementBuffer = 0;
       }
@@ -3633,7 +3639,27 @@ void main() {
   // ARB programs (drawProgram): cube textures, the linked programs by their pair, and their buffers
   const gpuTexCube = new Map(), arbProgs = new Map(), arbBuffers = [];
   const cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
-  let arbVao = null, arbIndexBuffer = null, genVao = null;   // the same for GL_TEXTURE_3D (its default object is id 0)
+  let arbVao = null, arbIndexBuffer = null, genVao = null;
+  /*
+   * The program's buffer objects as WebGL buffers, for the draws that point at them as they are (glarb.js):
+   * the whole storage again when glBufferData gave it new storage (`gen`), else the bytes glBufferSubData
+   * wrote since the last draw (`lo`..`hi`). A context made again starts with none and uploads each whole.
+   */
+  const progBuffers = new Map();
+  function resident({ id, b, M }) {
+    let r = progBuffers.get(id);
+    if (!r) { r = { buf: g.createBuffer(), gen: -1, size: -1 }; progBuffers.set(id, r); }
+    if (r.gen !== b.gen || r.size !== b.size) {
+      g.bindBuffer(g.ARRAY_BUFFER, r.buf);
+      g.bufferData(g.ARRAY_BUFFER, M.u8.slice(b.ptr, b.ptr + b.size), g.DYNAMIC_DRAW);
+      r.gen = b.gen; r.size = b.size; b.lo = Infinity; b.hi = 0;
+    } else if (b.lo < b.hi) {
+      g.bindBuffer(g.ARRAY_BUFFER, r.buf);
+      g.bufferSubData(g.ARRAY_BUFFER, b.lo, M.u8.slice(b.ptr + b.lo, b.ptr + b.hi));
+      b.lo = Infinity; b.hi = 0;
+    }
+    return r.buf;
+  }   // the same for GL_TEXTURE_3D (its default object is id 0)
   const put = (k, v, send) => { if (applied[k] !== v) { applied[k] = v; send(); } };
   function apply(st, tnlKey = null) {
     // The program first: a GLSL program's (its uniforms, and the depth range's flip, which its vertex
@@ -3941,7 +3967,7 @@ void main() {
       for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
       uploads.forEach((bytes, i) => { g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[i] ??= g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, bytes, g.STREAM_DRAW); });
       for (const a of attribs) {
-        g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[a.range]);
+        g.bindBuffer(g.ARRAY_BUFFER, a.resident ? resident(a.resident) : arbBuffers[a.range]);
         g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
       }
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
@@ -3952,6 +3978,8 @@ void main() {
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
     },
+    /** A program buffer object's copy here gone with it. */
+    dropBuffer(id) { const r = progBuffers.get(id); if (r) { g.deleteBuffer(r.buf); progBuffers.delete(id); } },
     /*
      * A draw under a GLSL program with its own attributes (glarb.js drawGeneric): the raster state and the
      * program as apply() sets them for any GLSL draw -- its uniforms, the bound texture on unit 0 -- then

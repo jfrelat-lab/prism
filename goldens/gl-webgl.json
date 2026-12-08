@@ -43,5 +43,6 @@
   "arb-depth-equal": 12,
   "cube-fixed": 17,
   "texgen-projective": 23,
-  "fog-pass": 6
+  "fog-pass": 6,
+  "arb-vbo": 17
 }

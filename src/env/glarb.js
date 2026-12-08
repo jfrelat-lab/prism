@@ -194,21 +194,43 @@ export function makeArbPrograms(ctx) {
     const key = `${vp ? `${st.bound[VP]}.${vp.version}` : '-'}|${fp ? `${st.bound[FP]}.${fp.version}` : '-'}`;
     let link = st.links.get(key);
     if (!link) { link = linkPrograms(vp?.ir ?? null, fp?.ir ?? null); link.key = key; st.links.set(key, link); }
-    const el = new Uint32Array(count);
-    for (let i = 0; i < count; i++) el[i] = indexAt(i);
-    const tri = ctx.triangleIndices(mode, el, false);
+    // A triangle list's indices are the program's own, read in one copy (glDrawElements passes where they are).
+    const raw = indexAt.raw;
+    let tri;
+    if (mode === 4 && raw) {
+      const n = count - count % 3, bytes = M.u8.slice(raw.ptr, raw.ptr + n * raw.size);
+      tri = raw.size === 4 ? new Uint32Array(bytes.buffer) : raw.size === 2 ? new Uint16Array(bytes.buffer) : Uint16Array.from(bytes);
+    } else {
+      const el = new Uint32Array(count);
+      for (let i = 0; i < count; i++) el[i] = indexAt(i);
+      tri = ctx.triangleIndices(mode, el, false);
+    }
     if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
     if (!tri.length) return;
     let lo = Infinity, hi = -1;
-    for (const i of tri) { if (i < lo) lo = i; if (i > hi) hi = i; }
-    // Each array's span for those elements; neighbouring spans (interleaved arrays) uploaded once.
-    const consts = [], spans = [];
+    for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    const consts = [], arrays = [];
     link.inputs.forEach((name, loc) => {
       const src = sourceOf(name);
-      if (src.c) { consts.push({ loc, value: src.c }); return; }
-      const a = src.a, base = where(a);
-      spans.push({ loc, a, norm: src.norm, start: base + lo * a.step, end: base + hi * a.step + a.size * a.n });
+      if (src.c) consts.push({ loc, value: src.c }); else arrays.push({ loc, a: src.a, norm: src.norm });
     });
+    /*
+     * Every array in a buffer object WebGL can point at as it is: the buffers' copies on the GPU, brought up to
+     * date where glBufferData/glBufferSubData changed them, and the indices unchanged. Doom 3's vertex cache is
+     * such buffers, and copying each draw's span of them up again was most of what its draws cost.
+     */
+    if (arrays.length && arrays.every(({ a }) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255)) {
+      const attribs = arrays.map(({ loc, a, norm }) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
+      const indices = tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
+      finish(webgl, link, [], attribs, consts, indices, tri.length);
+      return;
+    }
+    // Each array's span for those elements; neighbouring spans (interleaved arrays) uploaded once.
+    const spans = [];
+    for (const { loc, a, norm } of arrays) {
+      const base = where(a);
+      spans.push({ loc, a, norm, start: base + lo * a.step, end: base + hi * a.step + a.size * a.n });
+    }
     spans.sort((x, y) => x.start - y.start);
     const ranges = [];
     for (const sp of spans) {
@@ -223,6 +245,11 @@ export function makeArbPrograms(ctx) {
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
     for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
+    finish(webgl, link, uploads, attribs, consts, indices, tri.length);
+  }
+  // The rest of a program draw: textures, uniforms, and the draw itself.
+  function finish(webgl, link, uploads, attribs, consts, indices, n) {
+    const vp = current(VP), fp = current(FP);
     // the textures of the fragment program's units, uploaded first if they changed
     const textures = [];
     for (const [u, target] of link.samplers) {
@@ -240,7 +267,7 @@ export function makeArbPrograms(ctx) {
     };
     webgl.drawProgram(ctx.gpuState(), link, uploads, attribs, consts, indices, uniforms, textures,
       s.caps.has(ctx.CULL_FACE) ? [s.cullFace, s.frontFace] : null);
-    s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+    s.stats.triangles += n / 3; s.stats.gpuDraws++;
   }
 
   /*
