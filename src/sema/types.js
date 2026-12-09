@@ -216,8 +216,9 @@ export function segModel(t, seen = new Set()) {
 
 export const array = (of, n) => ({
   k: 'array', of, n,
-  // An incomplete array (`[]`) has no size. Callers that need one must complete it first.
-  size: n === null ? null : of.size * n,
+  // An incomplete array (`[]`) has no size. Callers that need one must complete it first. Nor has an
+  // array of rows whose size is known only at run time (`T a[2][n]`): null * 2 made it 0.
+  size: n === null || of.size == null ? null : of.size * n,
   align: of.align,
 });
 

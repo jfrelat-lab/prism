@@ -511,6 +511,14 @@ export const BUILTINS = new Map(Object.entries({
   __atomic_store_n: { ret: V, params: [P, I, I] },
   __atomic_fetch_add: { ret: I, params: [P, I, I] },
   strcasecmp: { ret: I, params: [P, P] },
+  strcasestr: { ret: P, params: [P, P] },
+  at_quick_exit: { ret: I, params: [P] },
+  quick_exit: { ret: V, params: [I] },
+  getentropy: { ret: I, params: [P, U] },
+  getrandom: { ret: I, params: [P, U, U] },
+  iconv_open: { ret: P, params: [P, P] },
+  iconv: { ret: U, params: [P, P, P, P, P] },
+  iconv_close: { ret: I, params: [P] },
   strncasecmp: { ret: I, params: [P, P, U] },
   /*
    * MSVC's spellings. A runtime function needs THREE things to exist for a program: a declaration in

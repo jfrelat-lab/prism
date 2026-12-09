@@ -76,6 +76,7 @@ int Mix_HaltMusic(void);
 void Mix_PauseMusic(void);
 void Mix_ResumeMusic(void);
 int Mix_FadeOutMusic(int ms);
+void Mix_HookMusicFinished(void (*music_finished)(void));
 int Mix_PlayingMusic(void);
 int Mix_PausedMusic(void);
 int Mix_SetMusicCMD(const char *command);
@@ -601,6 +602,9 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     Mix_PauseMusic: () => {}, Mix_ResumeMusic: () => {},
     Mix_PausedMusic: () => 0,
     Mix_FadeOutMusic: () => { state.musicPlaying = false; return 1; },
+    // Kept, never called: no music loads here (Mix_LoadMUS), so none ever finishes -- the library's own
+    // behaviour when nothing is playing.
+    Mix_HookMusicFinished: (fn) => { state.musicFinished = fn >>> 0; },
     Mix_VolumeMusic: (v) => {
       const was = state.musicVolume;
       if ((v | 0) >= 0) state.musicVolume = v | 0;
@@ -649,6 +653,7 @@ export function mixerBuiltins(T) {
     Mix_PlayingMusic: f(I), Mix_PausedMusic: f(I),
     Mix_HaltMusic: f(I), Mix_PauseMusic: f(V), Mix_ResumeMusic: f(V),
     Mix_FadeOutMusic: f(I, I),
+    Mix_HookMusicFinished: f(V, P),
     Mix_VolumeMusic: f(I, I),
     Mix_SetMusicCMD: f(I, P),
   };

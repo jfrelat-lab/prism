@@ -67,6 +67,70 @@ int main(void)
  * got whatever it held -- Lua's os.time copies it into the caller's table, and files.lua's date
  * round trip failed on garbage weekdays. January 32nd, 25:61, is February 2nd, 02:01.
  */
+// What FreeCiv 2.6.11's configure finds in glibc and calls: iconv between UTF-8, ISO-8859-1 (its stand-in
+// for the C locale's ASCII) and UTF-16 (the sdl2 client's), with every error and the resumption a
+// caller does after E2BIG; strcasestr; getentropy/getrandom; at_quick_exit, whose handlers run last
+// first and without the atexit ones. Printed through write(2) from the handlers: quick_exit flushes
+// nothing.
+C('glibc-iconv-quick-exit', `
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <iconv.h>
+#include <unistd.h>
+#include <sys/random.h>
+
+static void conv(const char *to, const char *from, const char *in, size_t inlen, size_t room) {
+    char out[64], *ip = (char *)in, *op = out;
+    size_t il = inlen, ol = room, r, i;
+    iconv_t cd = iconv_open(to, from);
+    if (cd == (iconv_t)-1) { printf("%s<-%s: open errno %d\\n", to, from, errno); return; }
+    errno = 0;
+    r = iconv(cd, &ip, &il, &op, &ol);
+    printf("%s<-%s: r %d errno %d in %d left %d out %d:", to, from, (int)r, r == (size_t)-1 ? errno : 0,
+           (int)(ip - in), (int)il, (int)(op - out));
+    for (i = 0; i < (size_t)(op - out); i++) printf(" %02x", (unsigned char)out[i]);
+    printf("\\n");
+    if (r == (size_t)-1 && errno == E2BIG) {            /* resume into fresh room */
+        op = out; ol = sizeof out;
+        r = iconv(cd, &ip, &il, &op, &ol);
+        printf("  resumed: r %d left %d out %d\\n", (int)r, (int)il, (int)(op - out));
+    }
+    iconv(cd, NULL, NULL, NULL, NULL);
+    iconv_close(cd);
+}
+static void h1(void) { write(1, "quick 1\\n", 8); }
+static void h2(void) { write(1, "quick 2\\n", 8); }
+static void never(void) { write(1, "atexit ran\\n", 11); }
+
+int main(void) {
+    const char *u = "Caf\\xc3\\xa9 \\xe2\\x82\\xac \\xf0\\x9f\\x98\\x80!";
+    unsigned char b[300];
+    conv("ISO-8859-1", "UTF-8", "Caf\\xc3\\xa9", 5, 64);
+    conv("ISO-8859-1", "UTF-8", u, strlen(u), 64);          /* the euro sign: EILSEQ */
+    conv("UTF-16LE", "UTF-8", u, strlen(u), 64);            /* a surrogate pair */
+    conv("UTF-16BE", "UTF-8", u, strlen(u), 64);
+    conv("UTF-8", "UTF-16LE", "A\\0\\x3d\\xd8\\x00\\xde", 6, 64);
+    conv("UTF-8", "UTF-8", "ab\\xe2\\x82", 4, 64);          /* cut short: EINVAL */
+    conv("UTF-8", "UTF-8", "ab\\xc0\\xaf", 4, 64);          /* overlong: EILSEQ */
+    conv("UTF-8", "ISO-8859-1", "\\xe9t\\xe9", 3, 3);       /* no room: E2BIG, then resume */
+    conv("UTF-32BE", "latin1", "\\xff", 1, 64);
+    conv("ascii", "ANSI_X3.4-1968", "\\x80", 1, 64);
+    conv("UTF-8", "KLINGON", "x", 1, 64);
+    printf("%s|%s|%d\\n", strcasestr("Members of TEAM red", "team R"), strcasestr("abc", "x") ? "?" : "null",
+           (int)(strcasestr("abc", "") - "abc"));
+    printf("entropy %d %d errno %d\\n", getentropy(b, 256), getentropy(b, 257), errno);
+    printf("getrandom %d\\n", (int)getrandom(b, 300, 0));
+    atexit(never);
+    at_quick_exit(h1);
+    at_quick_exit(h2);
+    fflush(stdout);
+    quick_exit(3);
+}
+`);
+
 // sizeof of a variable-length array is the size its declaration computed, each time it runs:
 // FreeCiv's `char buf2[buf_len]; team_pretty_name(pteam, buf2, sizeof(buf2));` (common/research.c).
 C('vla-sizeof', `
@@ -81,6 +145,60 @@ int main(void) {
         size_t s = sizeof a;
         printf("%u %u %u %d\\n", (unsigned)s, (unsigned)sizeof(w), (unsigned)(sizeof w / sizeof w[0]), fill(a, sizeof(a)));
     }
+    return 0;
+}
+`);
+
+// Variable-length arrays with a run-time row size, FreeCiv's two shapes: `struct terrain *lake_for_ocean[2][n]`
+// (server/generator/utilities.c) and `bool could_switch[players][governments]` (server/techtools.c) --
+// indexed, measured with sizeof row by row, cleared with memset, walked by address, in a loop
+// whose extents change every turn.
+C('vla-runtime-rows', `
+#include <stdio.h>
+#include <string.h>
+static int cells(int n, int m) {
+    char b[n][m];
+    int i, j, sum = 0;
+    char *p;
+    memset(b, 0, sizeof b);
+    for (i = 0; i < n; i++) for (j = 0; j < m; j++) b[i][j] = (char)(i * 10 + j);
+    for (p = &b[0][0]; p < &b[0][0] + n * m; p++) sum += *p;
+    printf("b %dx%d: sizeof %u row %u b[1] at +%d last %d sum %d\\n", n, m, (unsigned)sizeof b, (unsigned)sizeof b[0],
+           (int)((char *)b[1] - (char *)b), b[n - 1][m - 1], sum);
+    return sum;
+}
+/* A case label below a switch's own statement list sends the function through flatten.js, which
+   renames block locals and copies their types: the run-time sizes must reach the types the
+   expressions still carry. */
+static int relabelled(int n) {
+    int got = 0;
+    if (n > 0) {
+        int r[2][n + 0];
+        struct { int a, b, c; } s[n * 1];
+        int i;
+        for (i = 0; i < n; i++) { r[0][i] = i; r[1][i] = 100 + i; s[i].b = i * 7; }
+        switch (n & 1) {
+        case 0: {
+            got += 1000;
+        case 1:
+            got += r[1][n - 1] + s[n - 1].b + (int)(sizeof r + sizeof r[1] + sizeof s);
+        }
+        }
+    }
+    return got;
+}
+int main(void) {
+    int n, k, total = 0;
+    static const char *names[] = { "ocean", "deep", "lake", "swamp", "glacier" };
+    for (n = 1; n <= 4; n++) {
+        const char *pick[2][n];
+        for (k = 0; k < n; k++) { pick[0][k] = names[k % 5]; pick[1][k] = names[(k + 2) % 5]; }
+        printf("n %d: sizeof %u row %u count %u: %s %s %s\\n", n, (unsigned)sizeof pick, (unsigned)sizeof pick[1],
+               (unsigned)(sizeof pick[1] / sizeof pick[1][0]), pick[0][n - 1], pick[1][0], pick[1][n - 1]);
+        total += cells(n, n + 2);
+    }
+    printf("total %d\\n", total);
+    printf("relabelled %d %d\\n", relabelled(3), relabelled(5));
     return 0;
 }
 `);

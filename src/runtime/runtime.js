@@ -125,6 +125,84 @@ const MACHINE_PROTO = {
   get x86() { return this._x86 ??= makeX86(); },
 };
 
+/*
+ * iconv's codecs, by glibc's name or alias (case ignored). decode(u8, at, left) reads one character:
+ * { cp, len }, or { err } -- 84 (EILSEQ) for an invalid sequence, 22 (EINVAL) for one cut short by
+ * the end of the input. encode(cp) gives its bytes, or null when the encoding cannot hold it.
+ */
+function utf16(le) {
+  const get = (u8, i) => (le ? u8[i] | (u8[i + 1] << 8) : (u8[i] << 8) | u8[i + 1]);
+  const put = (u) => (le ? [u & 255, u >> 8] : [u >> 8, u & 255]);
+  return {
+    decode(u8, at, left) {
+      if (left < 2) return { err: 22 };
+      const u = get(u8, at);
+      if (u >= 0xdc00 && u < 0xe000) return { err: 84 };
+      if (u < 0xd800 || u >= 0xe000) return { cp: u, len: 2 };
+      if (left < 4) return { err: 22 };
+      const v = get(u8, at + 2);
+      if (v < 0xdc00 || v >= 0xe000) return { err: 84 };
+      return { cp: 0x10000 + ((u - 0xd800) << 10) + (v - 0xdc00), len: 4 };
+    },
+    encode(cp) {
+      if (cp < 0x10000) return Uint8Array.from(put(cp));
+      const c = cp - 0x10000;
+      return Uint8Array.from([...put(0xd800 + (c >> 10)), ...put(0xdc00 + (c & 0x3ff))]);
+    },
+  };
+}
+function utf32(le) {
+  return {
+    decode(u8, at, left) {
+      if (left < 4) return { err: 22 };
+      const b = [u8[at], u8[at + 1], u8[at + 2], u8[at + 3]];
+      const cp = (le ? (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0] : (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000)) return { err: 84 };
+      return { cp, len: 4 };
+    },
+    encode(cp) {
+      const b = [cp >>> 24, (cp >> 16) & 255, (cp >> 8) & 255, cp & 255];
+      return Uint8Array.from(le ? b.reverse() : b);
+    },
+  };
+}
+const ICONV_UTF8 = {
+  decode(u8, at, left) {
+    const b = u8[at];
+    if (b < 0x80) return { cp: b, len: 1 };
+    const n = b >= 0xc2 && b < 0xe0 ? 2 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xf0 && b < 0xf5 ? 4 : 0;
+    if (!n) return { err: 84 };
+    let cp = b & (0xff >> (n + 1));
+    for (let k = 1; k < n; k++) {
+      if (k >= left) return { err: 22 };
+      const c = u8[at + k];
+      if ((c & 0xc0) !== 0x80) return { err: 84 };
+      cp = (cp << 6) | (c & 0x3f);
+    }
+    // overlong forms, surrogates and past U+10FFFF
+    if ((n === 3 && cp < 0x800) || (n === 4 && (cp < 0x10000 || cp > 0x10ffff)) || (cp >= 0xd800 && cp < 0xe000)) return { err: 84 };
+    return { cp, len: n };
+  },
+  encode(cp) {
+    if (cp < 0x80) return Uint8Array.of(cp);
+    if (cp < 0x800) return Uint8Array.of(0xc0 | (cp >> 6), 0x80 | (cp & 63));
+    if (cp < 0x10000) return Uint8Array.of(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+    return Uint8Array.of(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+  },
+};
+const byteCodec = (max) => ({
+  decode(u8, at) { const b = u8[at]; return b > max ? { err: 84 } : { cp: b, len: 1 }; },
+  encode(cp) { return cp > max ? null : Uint8Array.of(cp); },
+});
+const ICONV_CODECS = new Map([
+  [['UTF-8', 'UTF8'], ICONV_UTF8],
+  [['ISO-8859-1', 'ISO8859-1', 'ISO_8859-1', 'LATIN1', 'L1', 'CP819', 'IBM819'], byteCodec(0xff)],
+  [['ANSI_X3.4-1968', 'ASCII', 'US-ASCII', 'US', 'CP367', 'IBM367', 'ISO646-US'], byteCodec(0x7f)],
+  [['UTF-16LE', 'UTF16LE'], utf16(true)], [['UTF-16BE', 'UTF16BE'], utf16(false)],
+  [['UTF-32LE', 'UTF32LE', 'UCS-4LE'], utf32(true)], [['UTF-32BE', 'UTF32BE', 'UCS-4BE', 'UCS-4', 'UCS4'], utf32(false)],
+].flatMap(([names, codec]) => names.map((n) => [n, codec])));
+const iconvCodec = (name) => ICONV_CODECS.get(name.toUpperCase()) ?? null;
+
 export function makeMachine(mod = new Module()) {
   // A function's declared type by its table index, rebuilt when the table grows.
   let typeByIndex = null;
@@ -879,6 +957,69 @@ function makeLibc(M) {
      * is registered this way.
      */
     atexit: (fn) => { (M.atexitList ??= []).push(fn >>> 0); return 0; },
+    // C11's quick_exit: its own handlers, last registered first, then _exit -- no atexit list, no flush.
+    at_quick_exit: (fn) => { (M.quickExitList ??= []).push(fn >>> 0); return 0; },
+    quick_exit: (code) => {
+      const list = M.quickExitList ?? [];
+      while (list.length) M.icall(list.pop(), []);
+      throw new ExitCalled(code | 0, true);
+    },
+    /*
+     * iconv (<iconv.h>, POSIX) between the encodings this host knows: UTF-8, ISO-8859-1, ASCII and
+     * UTF-16/UTF-32 of a stated byte order -- glibc's names and aliases for them. Any other name, and
+     * a //TRANSLIT or //IGNORE suffix, is EINVAL at iconv_open: refused, not approximated. A character
+     * the target cannot hold is EILSEQ, as glibc without //TRANSLIT answers; a truncated one at the end
+     * of the input is EINVAL; no room is E2BIG. The pointers and counts advance past each whole
+     * character converted, so a caller can resume where it stopped.
+     */
+    iconv_open: (to, from) => {
+      const t = iconvCodec(M.cstr(to)), f = iconvCodec(M.cstr(from));
+      if (!t || !f) { lib.__setErrno(22); return -1 >>> 0; }
+      const h = (M.iconvNext = (M.iconvNext ?? 0) + 1) * 16;
+      (M.iconvOpen ??= new Map()).set(h, { t, f });
+      return h;
+    },
+    iconv_close: (cd) => {
+      if (!M.iconvOpen?.delete(cd >>> 0)) { lib.__setErrno(9); return -1; }
+      return 0;
+    },
+    iconv: (cd, inbuf, inleft, outbuf, outleft) => {
+      const c = M.iconvOpen?.get(cd >>> 0);
+      if (!c) { lib.__setErrno(9); return -1 >>> 0; }
+      const dv = M.mod.dv;
+      // A null input is a reset; these codecs keep no shift state, so there is nothing to emit.
+      if (!inbuf || !dv.getUint32(inbuf, true)) return 0;
+      let ip = dv.getUint32(inbuf, true), il = dv.getUint32(inleft, true);
+      let op = dv.getUint32(outbuf, true), ol = dv.getUint32(outleft, true);
+      let err = 0;
+      while (il > 0) {
+        const d = c.f.decode(M.u8, ip, il);
+        if (d.err) { err = d.err; break; }
+        const bytes = c.t.encode(d.cp);
+        if (!bytes) { err = 84; break; }
+        if (bytes.length > ol) { err = 7; break; }
+        M.u8.set(bytes, op);
+        ip += d.len; il -= d.len; op += bytes.length; ol -= bytes.length;
+      }
+      dv.setUint32(inbuf, ip, true); dv.setUint32(inleft, il, true);
+      dv.setUint32(outbuf, op, true); dv.setUint32(outleft, ol, true);
+      if (err) { lib.__setErrno(err); return -1 >>> 0; }
+      return 0;
+    },
+    /*
+     * getentropy (glibc 2.25, <unistd.h> and <sys/random.h>): at most 256 bytes, from the host's
+     * cryptographic source; more is EINVAL -- what Debian 12's glibc 2.36 answers (gate-run), not the EIO its manual names.
+     */
+    getentropy: (buf, len) => {
+      if ((len >>> 0) > 256) { lib.__setErrno(22); return -1; }
+      globalThis.crypto.getRandomValues(M.u8.subarray(buf, buf + (len >>> 0)));
+      return 0;
+    },
+    // getrandom (<sys/random.h>): the same source; it never blocks here, so the flags change nothing.
+    getrandom: (buf, len, _flags) => {
+      for (let o = 0, n = len >>> 0; o < n; o += 65536) globalThis.crypto.getRandomValues(M.u8.subarray(buf + o, buf + Math.min(n, o + 65536)));
+      return len | 0;
+    },
     /*
      * sbrk, over the same brk the guest malloc uses -- so a program that mixes them (Quake asks
      * sbrk(0) to find the heap top) sees one consistent heap rather than two.
@@ -1463,6 +1604,12 @@ function makeLibc(M) {
     strstr: (h, n) => {
       const hs = M.cstr(h), ns = M.cstr(n);
       const i = hs.indexOf(ns);
+      return i < 0 ? 0 : h + i;
+    },
+    // glibc's GNU extension; case folded as the C locale folds it, ASCII letters only
+    strcasestr: (h, n) => {
+      const fold = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) | 32));
+      const i = fold(M.cstr(h)).indexOf(fold(M.cstr(n)));
       return i < 0 ? 0 : h + i;
     },
     /*

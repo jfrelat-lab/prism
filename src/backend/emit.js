@@ -196,9 +196,13 @@ const unsup = (what) => { throw new EmitError(`tier-0 does not support ${what} y
  * decomposition read rows 1 and 2 from inside row 0). Refused, as a VLA of VLAs is.
  */
 function stride(t) {
+  // a level of a variable-length array this function declared: the variable holding its size (emit's VLA declaration)
+  if (t.k === 'array' && t.vlaSize) return t.vlaSize;
   if (t.k === 'array' && (t.vla || t.size == null)) unsup('arithmetic through a pointer to a variable-length array');
   return t.size ?? 1;
 }
+/** Whether some level of an array type has a run-time extent. */
+const hasVla = (t) => { for (; t?.k === 'array'; t = t.of) if (t.vla) return true; return false; };
 
 // ---------------------------------------------------------------- load / store
 
@@ -710,7 +714,7 @@ export class FunctionEmitter {
       else {
         // what cannot be copied as one value: a structure parameter, a variable-length array
         const noTransfer = new Set(d.type.params.filter((p) => p.name && T.isRecord(p.type)).map((p) => p.name));
-        walkDecls(d.body, (v) => { if (v.type?.k === 'array' && v.type.vla) noTransfer.add(v.name); });
+        walkDecls(d.body, (v) => { if (hasVla(v.type)) noTransfer.add(v.name); });
         const r = outlineRegions(d.body, { target: OUTLINE.rgn, min: OUTLINE.rmin, localNames, noTransfer, retType: d.type.ret,
           intType: this.ty.INT, fnType: d.type, name: (k) => `__prism_rgn${k}` });
         if (r) {
@@ -1079,17 +1083,32 @@ export class FunctionEmitter {
      * The local is then recorded as an ADDRESS IN A VARIABLE, which is the shape a by-value struct
      * parameter already uses, so indexing, decay and `&x` all work without another case.
      *
-     * ONLY THE OUTERMOST extent may vary. `int a[n][m]` needs a row stride that is itself a runtime
-     * value, and every index expression would have to carry it; that is a different feature and it
-     * is refused rather than half-built.
+     * ANY extent may vary (`int a[n][m]`, `T a[2][n]`): each is evaluated once, here, and the size in
+     * bytes of every level whose size is not a constant goes into a variable named on that level's
+     * type (vlaSize) -- the row stride indexing and pointer arithmetic step by (stride), and what
+     * `sizeof` reports. The type is this declaration's own (the parser makes one per declarator).
      */
-    if (d.type.k === 'array' && d.type.vla) {
-      if (d.type.of.size == null || (d.type.of.k === 'array' && d.type.of.vla)) {
-        unsup('a variable-length array of variable-length arrays');
-      }
+    if (d.type.k === 'array' && hasVla(d.type)) {
       if (d.init) unsup('an initialiser on a variable-length array');
-      const count = this.#rval(d.type.vla);
       const js = `_vla${this.tmp++}`;
+      const levels = [];
+      for (let t = d.type; t.k === 'array'; t = t.of) levels.push(t);
+      const elem = levels[levels.length - 1].of;
+      if (elem.size == null) unsup('a variable-length array of an element with no size');
+      let size = String(elem.size);
+      for (let k = levels.length - 1; k >= 0; k--) {
+        const lv = levels[k];
+        if (lv.vla) {
+          const c = this.#rval(lv.vla);
+          this.out.push(`var ${js}_c${k}=(${c.js})|0;`);
+          size = `Math.imul(${js}_c${k},${size})`;
+        } else size = `Math.imul(${lv.n},${size})`;
+        if (lv.size == null) {
+          this.out.push(`var ${js}_s${k}=${size}|0;`);
+          size = lv.vlaSize = `${js}_s${k}`;
+          if (lv.origin) lv.origin.vlaSize = size;   // flatten.js renamed the variable and copied its type
+        } else size = String(lv.size);
+      }
       /*
        * Re-executing the declaration ends the PREVIOUS object's lifetime -- that is what a loop or
        * a backward `goto` does -- so the previous instance is popped, but only when it is still the
@@ -1103,10 +1122,8 @@ export class FunctionEmitter {
       this.out.unshift(`var ${js}_a=0,${js}_e=0;`);
       this.out.push(`if(${js}_a===M.sp)M.sp=${js}_e;`);
       this.out.push(`${js}_e=M.sp;`);
-      // _n: its size in bytes, fixed at the declaration as `sizeof` must report it (C99 6.5.3.4)
-      this.out.push(`var ${js}_n=Math.imul((${count.js})|0,${d.type.of.size})|0;`);
-      this.out.push(`var ${js}=${js}_a=M.rt.alloca(${js}_n);`);
-      this.locals.set(d.name, { kind: 'aggparam', js, type: d.type, vlaBytes: `${js}_n` });
+      this.out.push(`var ${js}=${js}_a=M.rt.alloca(${d.type.vlaSize});`);
+      this.locals.set(d.name, { kind: 'aggparam', js, type: d.type });
       return;
     }
     const isAggregate = d.type.k === 'array' || T.isRecord(d.type);
@@ -1629,7 +1646,8 @@ export class FunctionEmitter {
         if (bt.k !== 'ptr') return null;
         let n;
         try { n = evalConstNumber(this.ty, e.index); } catch { return null; }
-        return base + n * (stride(bt.to));
+        const s = stride(bt.to);
+        return typeof s === 'number' ? base + n * s : null;   // a run-time row size is no constant
       }
       case 'str': return this.#stringAddr(e);
     }
@@ -1850,8 +1868,8 @@ export class FunctionEmitter {
          * pr43220.c). Only the fall-through exit restores; a `break` or `goto` out of the block
          * leaves the storage until the function returns, which leaks but never frees too early.
          */
-        const vla = s.items.some(it => it.n === 'vardecl' && it.type?.vla)
-          || s.items.some(it => it.n === 'decls' && it.decls?.some(d => d.type?.vla));
+        const vla = s.items.some(it => it.n === 'vardecl' && hasVla(it.type))
+          || s.items.some(it => it.n === 'decls' && it.decls?.some(d => hasVla(d.type)));
         const mark = vla ? `_bsp${this.tmp++}` : null;
         this.out.push(mark ? `{var ${mark}=M.sp;` : '{');
         this.#scoped(() => this.#block(s, escaped));
@@ -2831,8 +2849,8 @@ export class FunctionEmitter {
       case 'sizeoftype': return { js: String(e.target.size), type: this.ty.UINT };
       case 'sizeofexpr': {
         const t = e.expr.type;
-        // A variable-length array: the size its declaration computed, not its type's (which has none)
-        if (e.expr.n === 'ident' && t?.vla) { const l = this.locals.get(e.expr.name); if (l?.vlaBytes) return { js: `(${l.vlaBytes}>>>0)`, type: this.ty.UINT }; }
+        // A variable-length array, or a row of one: the size its declaration computed (C99 6.5.3.4)
+        if (t?.vlaSize) return { js: `(${t.vlaSize}>>>0)`, type: this.ty.UINT };
         if (!t || t.size == null) throw new EmitError('sizeof an expression of unknown type');
         return { js: String(t.size), type: this.ty.UINT };
       }

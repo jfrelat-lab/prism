@@ -161,7 +161,9 @@ function uniquifyLocals(body) {
     if (!t || typeof t !== 'object' || t.k !== 'array') return t;
     const of = cloneType(t.of);
     const vla = t.vla ? clone(t.vla) : t.vla;
-    return of === t.of && vla === t.vla ? t : { ...t, of, vla };
+    // origin: the type the expressions naming this variable still carry, which emit's VLA declaration
+    // annotates with the run-time size too (vlaSize)
+    return of === t.of && vla === t.vla ? t : { ...t, of, vla, origin: t.origin ?? t };
   };
 
   const clone = (node) => {

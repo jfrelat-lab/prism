@@ -368,6 +368,9 @@ long atol(const char *s);
 int abs(int v);
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstdlib> names them) */
 int atexit(void (*fn)(void));
+/* C11 */
+int at_quick_exit(void (*fn)(void));
+void quick_exit(int status);
 int rand(void);
 void srand(unsigned seed);
 int mblen(const char *s, size_t n);
@@ -432,6 +435,7 @@ void *memmove(void *d, const void *s, size_t n);
 void *memset(void *d, int v, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 int strcasecmp(const char *a, const char *b);
+char *strcasestr(const char *haystack, const char *needle);   /* GNU, as glibc declares it */
 /*
  * MSVC spells these with a leading underscore, and a program built for Windows uses that spelling
  * even in files that include no Windows header at all -- Quake II's q_shared.c is one. So the alias
@@ -1250,6 +1254,7 @@ int execlp(const char *file, const char *arg, ...);
 int getuid(void);
 int getgid(void);
 int getpid(void);
+int getentropy(void *buf, size_t len);
 int getpagesize(void);
 int readlink(const char *path, char *buf, size_t n);
 int usleep(unsigned int usec);
@@ -3743,6 +3748,85 @@ struct statvfs {
 #define ST_NOSUID 2
 int statvfs(const char *path, struct statvfs *buf);
 int fstatvfs(int fd, struct statvfs *buf);
+#endif
+`,
+  /*
+   * <curl/curl.h>: the part of libcurl 7.88.1's easy interface src/env/curl.c implements -- a host with
+   * no network, where every transfer fails to resolve its host. Numbers as that release has them.
+   */
+  'curl/curl.h': `
+#ifndef _PRISM_CURL_H
+#define _PRISM_CURL_H
+#include <stddef.h>
+#define LIBCURL_VERSION "7.88.1"
+#define LIBCURL_VERSION_NUM 0x075801
+typedef void CURL;
+typedef long long curl_off_t;
+typedef enum {
+  CURLE_OK = 0, CURLE_UNSUPPORTED_PROTOCOL = 1, CURLE_FAILED_INIT = 2, CURLE_URL_MALFORMAT = 3,
+  CURLE_NOT_BUILT_IN = 4, CURLE_COULDNT_RESOLVE_PROXY = 5, CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_OUT_OF_MEMORY = 27,
+  CURLE_BAD_FUNCTION_ARGUMENT = 43
+} CURLcode;
+typedef enum {
+  CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_ERRORBUFFER = 10010, CURLOPT_HTTPHEADER = 10023,
+  CURLOPT_HTTPPOST = 10024, CURLOPT_INTERFACE = 10062, CURLOPT_CAINFO = 10065, CURLOPT_MIMEPOST = 10269,
+  CURLOPT_WRITEFUNCTION = 20011, CURLOPT_FAILONERROR = 45
+} CURLoption;
+#define CURLINFO_STRING 0x100000
+#define CURLINFO_LONG 0x200000
+#define CURLINFO_DOUBLE 0x300000
+#define CURLINFO_SLIST 0x400000
+#define CURLINFO_PTR 0x400000
+#define CURLINFO_SOCKET 0x500000
+#define CURLINFO_OFF_T 0x600000
+#define CURLINFO_TYPEMASK 0xf00000
+typedef enum { CURLINFO_RESPONSE_CODE = CURLINFO_LONG + 2 } CURLINFO;
+#define CURL_ERROR_SIZE 256
+#define CURL_ZERO_TERMINATED ((size_t)-1)
+#define CURL_GLOBAL_ALL 3
+#define CURL_GLOBAL_DEFAULT CURL_GLOBAL_ALL
+struct curl_slist { char *data; struct curl_slist *next; };
+typedef struct curl_mime curl_mime;
+typedef struct curl_mimepart curl_mimepart;
+CURLcode curl_global_init(long flags);
+void curl_global_cleanup(void);
+CURL *curl_easy_init(void);
+void curl_easy_cleanup(CURL *curl);
+void curl_easy_reset(CURL *curl);
+CURLcode curl_easy_setopt(CURL *curl, CURLoption option, ...);
+CURLcode curl_easy_perform(CURL *curl);
+CURLcode curl_easy_getinfo(CURL *curl, CURLINFO info, ...);
+const char *curl_easy_strerror(CURLcode code);
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *data);
+void curl_slist_free_all(struct curl_slist *list);
+curl_mime *curl_mime_init(CURL *easy);
+curl_mimepart *curl_mime_addpart(curl_mime *mime);
+CURLcode curl_mime_name(curl_mimepart *part, const char *name);
+CURLcode curl_mime_data(curl_mimepart *part, const char *data, size_t datasize);
+void curl_mime_free(curl_mime *mime);
+#endif
+`,
+  // <iconv.h>, glibc's prototypes (no const on the input pointer: FreeCiv's configure finds ICONV_CONST empty).
+  'iconv.h': `
+#ifndef _PRISM_ICONV_H
+#define _PRISM_ICONV_H
+#include <stddef.h>
+typedef void *iconv_t;
+iconv_t iconv_open(const char *tocode, const char *fromcode);
+size_t iconv(iconv_t cd, char **inbuf, size_t *inbytesleft, char **outbuf, size_t *outbytesleft);
+int iconv_close(iconv_t cd);
+#endif
+`,
+  // <sys/random.h> (glibc 2.25): the host's cryptographic source.
+  'sys/random.h': `
+#ifndef _PRISM_SYS_RANDOM_H
+#define _PRISM_SYS_RANDOM_H
+#include <stddef.h>
+#include <sys/types.h>
+#define GRND_NONBLOCK 0x01
+#define GRND_RANDOM 0x02
+ssize_t getrandom(void *buf, size_t len, unsigned int flags);
+int getentropy(void *buf, size_t len);
 #endif
 `,
   // <langinfo.h>: the C locale's answers. CODESET is glibc's item number, and its value glibc's name for ASCII.
