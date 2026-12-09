@@ -176,15 +176,23 @@ export function makeArbPrograms(ctx) {
 
   const f32 = (m) => Float32Array.from(m);
   const transpose = (m) => { const t = new Float64Array(16); for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) t[c * 4 + r] = m[r * 4 + c]; return t; };
+  /*
+   * A matrix a program reads, worked out again only when a stack top it depends on is another: the stacks'
+   * tops are replaced, never written in place (gl.js setTop), and Doom 3 reads the same mvp for many draws.
+   */
+  const matMemo = new Map();
   function matrixValue(name) {
-    const m = /^(modelview|projection|mvp|texture)(\d*)(?:_(inverse|transpose|invtrans))?$/.exec(name);
     const mv = s.stacks[ctx.MODELVIEW].at(-1), pr = s.stacks[ctx.PROJECTION].at(-1);
-    let v = m[1] === 'modelview' ? mv : m[1] === 'projection' ? pr : m[1] === 'mvp' ? ctx.mul(pr, mv)
-      : (+m[2] ? s.units[+m[2]].matrix.at(-1) : s.stacks[ctx.TEXTURE_MATRIX].at(-1));
+    let e = matMemo.get(name);
+    if (!e) { e = { re: /^(modelview|projection|mvp|texture)(\d*)(?:_(inverse|transpose|invtrans))?$/.exec(name), mv: null, pr: null, tm: null, v: null }; matMemo.set(name, e); }
+    const m = e.re, tm = +m[2] ? s.units[+m[2]].matrix.at(-1) : s.stacks[ctx.TEXTURE_MATRIX].at(-1);
+    if (e.v && e.mv === mv && e.pr === pr && e.tm === tm) return e.v;
+    let v = m[1] === 'modelview' ? mv : m[1] === 'projection' ? pr : m[1] === 'mvp' ? ctx.mul(pr, mv) : tm;
     if (m[3] === 'inverse') v = ctx.invert4(v);
     else if (m[3] === 'transpose') v = transpose(v);
     else if (m[3] === 'invtrans') v = transpose(ctx.invert4(v));
-    return f32(v);
+    e.mv = mv; e.pr = pr; e.tm = tm;
+    return e.v = f32(v);
   }
 
   function draw(mode, count, indexAt) {
@@ -194,17 +202,7 @@ export function makeArbPrograms(ctx) {
     const key = `${vp ? `${st.bound[VP]}.${vp.version}` : '-'}|${fp ? `${st.bound[FP]}.${fp.version}` : '-'}`;
     let link = st.links.get(key);
     if (!link) { link = linkPrograms(vp?.ir ?? null, fp?.ir ?? null); link.key = key; st.links.set(key, link); }
-    // A triangle list's indices are the program's own, read in one copy (glDrawElements passes where they are).
-    const raw = indexAt.raw;
-    let tri;
-    if (mode === 4 && raw) {
-      const n = count - count % 3, bytes = M.u8.slice(raw.ptr, raw.ptr + n * raw.size);
-      tri = raw.size === 4 ? new Uint32Array(bytes.buffer) : raw.size === 2 ? new Uint16Array(bytes.buffer) : Uint16Array.from(bytes);
-    } else {
-      const el = new Uint32Array(count);
-      for (let i = 0; i < count; i++) el[i] = indexAt(i);
-      tri = ctx.triangleIndices(mode, el, false);
-    }
+    const tri = ctx.elementTriangles(mode, count, indexAt, false);
     if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
     if (!tri.length) return;
     let lo = Infinity, hi = -1;
@@ -265,7 +263,7 @@ export function makeArbPrograms(ctx) {
       localV: vp ? vp.local.subarray(0, 4 * link.local.vertex) : null, localF: fp ? fp.local.subarray(0, 4 * link.local.fragment) : null,
       matrices: Object.fromEntries(link.matrices.map((m) => [m, matrixValue(m)])),
     };
-    webgl.drawProgram(ctx.gpuState(), link, uploads, attribs, consts, indices, uniforms, textures,
+    webgl.drawProgram(ctx.rasterState(), link, uploads, attribs, consts, indices, uniforms, textures,
       s.caps.has(ctx.CULL_FACE) ? [s.cullFace, s.frontFace] : null);
     s.stats.triangles += n / 3; s.stats.gpuDraws++;
   }

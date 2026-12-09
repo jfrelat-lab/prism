@@ -141,7 +141,9 @@
  *   arb-vbo       an ARB program pair fed from buffer objects, as Doom 3's vertex cache feeds its
  *                 interactions: the dome's positions (at an offset) and colours, half the triangles
  *                 drawn, the other half's colours rewritten by glBufferSubData, that half drawn, then the colour
- *                 buffer given new storage by glBufferData and the dome drawn again, smaller
+ *                 buffer given new storage by glBufferData and the dome drawn again, smaller, then
+ *                 once more with the colour array off (the current colour)
+ *   ffp-vbo       arb-vbo's draws and buffer writes with the fixed function's arrays
  *   dot3          ARB_texture_env_dot3: DOT3_RGB and DOT3_RGBA of a texture against the primary colour
  *
  * Every level of a mip chain is a different colour, so a wrong level choice is a wrong colour.
@@ -730,8 +732,42 @@ static void display(void) {
     glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof col, col, GL_STATIC_DRAW_ARB);
     glTranslatef(0, -0.3f, 1.5f); glScalef(0.33f, 0.33f, 0.33f);
     glDrawElements(GL_TRIANGLES, 16 * 16 * 6, GL_UNSIGNED_INT, domeI);
+    /* the colour array off: the current colour, orange, for the small dome again to the left */
+    glDisableClientState(GL_COLOR_ARRAY);
+    glColor3f(1, 0.5f, 0);
+    glTranslatef(-3.5f, 0, 0);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 6, GL_UNSIGNED_INT, domeI);
     glPopMatrix();
     glDisable(GL_VERTEX_PROGRAM_ARB); glDisable(GL_FRAGMENT_PROGRAM_ARB);
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
+    glDeleteBuffersARB(2, b);
+  } else if (!strcmp(scene, "ffp-vbo")) {
+    /* arb-vbo's draws without the programs: the fixed function's arrays in the same buffers */
+    static GLfloat col[17 * 17][4];
+    GLuint b[2];
+    dome();
+    for (int i = 0; i < 17 * 17; i++) { col[i][0] = (i % 17) / 16.0f; col[i][1] = (i / 17) / 16.0f; col[i][2] = 0.5f; col[i][3] = 1; }
+    glGenBuffersARB(2, b);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[0]);
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, 64 + sizeof domeV, NULL, GL_STATIC_DRAW_ARB);
+    glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 64, sizeof domeV, domeV);
+    glVertexPointer(3, GL_FLOAT, 0, (const void *)64);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[1]);
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof col, col, GL_STATIC_DRAW_ARB);
+    glColorPointer(4, GL_FLOAT, 0, 0);
+    glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    glPushMatrix();
+    glTranslatef(0, 0, -4); glRotatef(-40, 1, 0, 0);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 3, GL_UNSIGNED_INT, domeI);
+    for (int i = 17 * 9; i < 17 * 17; i++) { col[i][0] = 1; col[i][1] = 1; col[i][2] = 1; }
+    glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 17 * 9 * 4 * sizeof (GLfloat), 17 * 8 * 4 * sizeof (GLfloat), col[17 * 9]);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 3, GL_UNSIGNED_INT, domeI + 16 * 16 * 3);
+    for (int i = 0; i < 17 * 17; i++) { col[i][0] = 0.1f; col[i][1] = 0.8f; col[i][2] = 0.6f; }
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof col, col, GL_STATIC_DRAW_ARB);
+    glTranslatef(0, -0.3f, 1.5f); glScalef(0.33f, 0.33f, 0.33f);
+    glDrawElements(GL_TRIANGLES, 16 * 16 * 6, GL_UNSIGNED_INT, domeI);
+    glPopMatrix();
     glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
     glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
     glDeleteBuffersARB(2, b);

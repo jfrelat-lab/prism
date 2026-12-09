@@ -404,7 +404,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   };
   const glsl = makeGLSL(M, { ptrSize });
   const arb = makeArbPrograms({
-    s, M, gpuState: () => gpuState(), triangleIndices: (...a) => triangleIndices(...a),
+    s, M, gpuState: () => gpuState(), rasterState: () => rasterState(), triangleIndices: (...a) => triangleIndices(...a), elementTriangles: (...a) => elementTriangles(...a),
     layout: (...a) => layout(...a), inBuffer: (p) => inBuffer(p), webgl: () => webgl,
     upload: (id, t) => (t.cube ? webgl.uploadCube(id, t) : webgl.upload(id, t)),
     mul, invert4, MODELVIEW, PROJECTION, TEXTURE_MATRIX, CULL_FACE: CAP.CULL_FACE,
@@ -844,6 +844,17 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
     return out;
   }
+  // A draw's triangles; a triangle list's indices read in one copy where glDrawElements says where they are.
+  function elementTriangles(mode, count, indexAt, flat) {
+    const raw = indexAt.raw;
+    if (mode === 4 && raw) {
+      const n = count - count % 3, bytes = M.u8.slice(raw.ptr, raw.ptr + n * raw.size);
+      return raw.size === 4 ? new Uint32Array(bytes.buffer) : raw.size === 2 ? new Uint16Array(bytes.buffer) : Uint16Array.from(bytes);
+    }
+    const el = new Uint32Array(count);
+    for (let i = 0; i < count; i++) el[i] = indexAt(i);
+    return triangleIndices(mode, el, flat);
+  }
   // What the fixed-function vertex shader needs of the state, as typed arrays (makeWebGL's drawArrays).
   function tnlUniforms() {
     const mv = s.stacks[MODELVIEW].at(-1), lit = s.caps.has(CAP.LIGHTING), fl = new Int32Array(20);
@@ -993,13 +1004,24 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (s.arrays.normal.on) list.push([4, s.arrays.normal, true]);
     for (let k = 1; k < UNITS; k++) if (s.units[k].array.on) list.push([4 + k, s.units[k].array, false]);
     for (const [, a] of list) if (!ARRAY_TYPES.has(a.type) || a.ptr % a.n || a.step % a.n) return false;
-    const el = new Uint32Array(count);
-    for (let i = 0; i < count; i++) el[i] = indexAt(i);
-    const tri = triangleIndices(mode, el, flat);
+    const tri = elementTriangles(mode, count, indexAt, flat);
     if (!tri) return false;
     if (!tri.length) return true;
     let lo = Infinity, hi = -1;
-    for (const i of tri) { if (i < lo) lo = i; if (i > hi) hi = i; }
+    for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    const t0 = s.tex, u = s.units;
+    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
+    const st = gpuState();
+    const key = `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`;
+    const cull = s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null;
+    // Every array in a buffer object WebGL can point at as it is: that buffer's copy on the GPU (see glarb.js's draw).
+    if (list.every(([, a]) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step <= 255)) {
+      const attribs = list.map(([loc, a, norm]) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
+      const indices = tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
+      webgl.drawArrays(st, key, tnlCached(), [], attribs, consts, indices, cull);
+      s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+      return true;
+    }
     // The bytes each array spans for those elements, neighbouring spans (interleaved arrays) uploaded once.
     const spans = list.map(([loc, a, norm]) => ({ loc, a, norm, start: a.ptr + lo * a.step, end: a.ptr + hi * a.step + a.size * a.n }))
       .sort((x, y) => x.start - y.start);
@@ -1017,11 +1039,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
     for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
-    const t0 = s.tex, u = s.units;
-    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
-    const st = gpuState();
-    const key = `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`;
-    webgl.drawArrays(st, key, tnlCached(), uploads, attribs, consts, indices, s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null);
+    webgl.drawArrays(st, key, tnlCached(), uploads, attribs, consts, indices, cull);
     s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
     return true;
   }
@@ -1784,6 +1802,24 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       case 0x0000: for (const p of v) point(p); break;
       default: throw new Error(`gl: primitive 0x${mode.toString(16)} is not implemented`);
     }
+  }
+  /*
+   * The raster state alone (blend, depth, stencil, masks, scissor, offset), for an ARB program draw: its
+   * textures and colour are the program's, so the fixed function's units -- the dearest part of gpuState,
+   * which Doom 3's units invalidate between nearly every draw -- are not worked out for it.
+   */
+  function rasterState() {
+    if (gpuCache) return gpuCache;
+    if (s.caps.has(0x0bf2) && s.logicOp !== 0x1503) throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`);
+    return {
+      blend: s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
+      depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
+      range: `${s.depthRange[0]},${s.depthRange[1]}`,
+      scissor: s.caps.has(CAP.SCISSOR_TEST) ? s.scissor.join(',') : '',
+      mask: s.colorMask.join(','),
+      stencil: s.stencil && s.caps.has(CAP.STENCIL_TEST) ? `${s.stencilFunc.join(',')},${s.stencilOp.join(',')},${s.stencilWriteMask}` : '',
+      offset: s.caps.has(CAP.POLYGON_OFFSET_FILL) ? s.polygonOffset.join(',') : '',
+    };
   }
   /** What the GPU path needs of the fragment state, as one comparable value. */
   function gpuState() {
@@ -3635,11 +3671,11 @@ void main() {
    */
   let applied = { program: 'fixed' }, culling = false;
   const texParams = new Map();                // texture id -> its min, mag and wraps as last set
-  const gpuTex3 = new Map(), texParams3 = new Map();
+  const gpuTex3 = new Map(), texParams3 = new Map();   // the same for GL_TEXTURE_3D (its default object is id 0)
   // ARB programs (drawProgram): cube textures, the linked programs by their pair, and their buffers
   const gpuTexCube = new Map(), arbProgs = new Map(), arbBuffers = [];
   const cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
-  let arbVao = null, arbIndexBuffer = null, genVao = null;
+  let arbVao = null, arbOn = 0, arbIndexBuffer = null, genVao = null;   // arbOn: the attribute arrays on in arbVao, a bit each
   /*
    * The program's buffer objects as WebGL buffers, for the draws that point at them as they are (glarb.js):
    * the whole storage again when glBufferData gave it new storage (`gen`), else the bytes glBufferSubData
@@ -3659,7 +3695,7 @@ void main() {
       b.lo = Infinity; b.hi = 0;
     }
     return r.buf;
-  }   // the same for GL_TEXTURE_3D (its default object is id 0)
+  }
   const put = (k, v, send) => { if (applied[k] !== v) { applied[k] = v; send(); } };
   function apply(st, tnlKey = null) {
     // The program first: a GLSL program's (its uniforms, and the depth range's flip, which its vertex
@@ -3711,50 +3747,58 @@ void main() {
     put('textured', st.tex >= 0 || st.cube >= 0, () => g.uniform1i(U.textured, st.tex >= 0 || st.cube >= 0 ? 1 : 0));
     put('base', st.base, () => g.uniform1i(U.base, BASES[st.base] ?? 0));
     put('env', st.env, () => g.uniform1i(U.env, ENVS[st.env] ?? 0));
-    put('blend', st.blend, () => {
-      if (!st.blend) { g.disable(g.BLEND); return; }
-      const f = st.blend.split(',').map(Number);
-      g.enable(g.BLEND);
-      if (f.length === 4) { g.blendFuncSeparate(f[0], f[1], f[2], f[3]); }
-      else g.blendFunc(f[0], f[1]);
-    });
+    sendBlend(st);
     put('stipple', st.stipple, () => {
       g.uniform1i(U.stipOn, st.stipple ? 1 : 0);
       if (st.stipple) g.uniform1uiv(U.stip, Uint32Array.from(st.stipple.split(','), Number));
     });
     put('alpha', st.alpha, () => { if (st.alpha) { const [f, r] = st.alpha.split(','); g.uniform1i(U.alphaFn, f - 0x200); g.uniform1f(U.alphaRef, +r); } else g.uniform1i(U.alphaFn, -1); });
-    put('depth', st.depth, () => { if (st.depth) { const [f, m] = st.depth.split(','); g.enable(g.DEPTH_TEST); g.depthFunc(+f); g.depthMask(m === 'true'); } else g.disable(g.DEPTH_TEST); });
-    /*
-     * A REVERSED depth range. GL 1.1 lets near exceed far, and GLQuake's family lives on it: with
-     * gl_ztrick (the default) it never clears the depth buffer, and instead draws even frames into
-     * [0, 0.5] with GL_LEQUAL and odd ones into [1, 0.5] with GL_GEQUAL. WebGL refuses such a range
-     * outright (INVALID_OPERATION), so every other frame kept the previous one's range and failed
-     * its depth test: Hexen II flickered. Window z is linear in clip z, so the reversed range is the
-     * ordinary one with z negated -- which the vertex shader does.
-     */
-    put('range', st.range, () => {
-      const [dn, df] = st.range.split(',').map(Number), flip = dn > df ? 1 : 0;
-      g.depthRange(flip ? df : dn, flip ? dn : df);
-      if (flip !== zFlip) { zFlip = flip; if (!st.glsl) g.uniform1i(U.zFlip, flip); }
-    });
-    put('scissor', st.scissor, () => { if (st.scissor) { const [x, y, sw, sh] = st.scissor.split(',').map(Number); g.enable(g.SCISSOR_TEST); g.scissor(x, y, sw, sh); } else g.disable(g.SCISSOR_TEST); });
+    sendDepth(st); sendRange(st); sendScissor(st);
     put('fog', st.fog, () => {
       if (st.fog) {
         const [m, d, s0, e0, r, gg, b, a] = st.fog.split(',').map(Number);
         g.uniform1i(U.fogMode, m === 0x2601 ? 1 : m === 0x0800 ? 2 : 3); g.uniform1f(U.fogDensity, d); g.uniform1f(U.fogStart, s0); g.uniform1f(U.fogEnd, e0); g.uniform4f(U.fogColour, r, gg, b, a);
       } else g.uniform1i(U.fogMode, 0);
     });
-    put('mask', st.mask, () => { const cm = st.mask.split(',').map((v) => v === 'true'); g.colorMask(cm[0], cm[1], cm[2], cm[3]); });
-    // Only a program that uses the stencil test sends WebGL stencil calls (WebGL's initial state is off).
-    if (st.stencil !== (applied.stencil ?? '')) {
-      applied.stencil = st.stencil;
-      if (st.stencil) {
-        const [fn, ref, mask, f0, f1, f2, wm] = st.stencil.split(',').map(Number);
-        g.enable(g.STENCIL_TEST); g.stencilFunc(fn, ref, mask); g.stencilOp(f0, f1, f2); g.stencilMask(wm);
-      } else g.disable(g.STENCIL_TEST);
-    }
-    put('offset', st.offset, () => { if (st.offset) { const [f, u] = st.offset.split(',').map(Number); g.enable(g.POLYGON_OFFSET_FILL); g.polygonOffset(f, u); } else g.disable(g.POLYGON_OFFSET_FILL); });
+    sendMask(st); sendStencil(st); sendOffset(st);
   }
+  // The raster state's parts, each sent when it is not what WebGL already has (apply, applyRaster).
+  const sendBlend = (st) => put('blend', st.blend, () => {
+    if (!st.blend) { g.disable(g.BLEND); return; }
+    const f = st.blend.split(',').map(Number);
+    g.enable(g.BLEND);
+    if (f.length === 4) { g.blendFuncSeparate(f[0], f[1], f[2], f[3]); }
+    else g.blendFunc(f[0], f[1]);
+  });
+  const sendDepth = (st) => put('depth', st.depth, () => { if (st.depth) { const [f, m] = st.depth.split(','); g.enable(g.DEPTH_TEST); g.depthFunc(+f); g.depthMask(m === 'true'); } else g.disable(g.DEPTH_TEST); });
+  /*
+   * A REVERSED depth range. GL 1.1 lets near exceed far, and GLQuake's family lives on it: with
+   * gl_ztrick (the default) it never clears the depth buffer, and instead draws even frames into
+   * [0, 0.5] with GL_LEQUAL and odd ones into [1, 0.5] with GL_GEQUAL. WebGL refuses such a range
+   * outright (INVALID_OPERATION), so every other frame kept the previous one's range and failed
+   * its depth test: Hexen II flickered. Window z is linear in clip z, so the reversed range is the
+   * ordinary one with z negated -- which the vertex shader does.
+   */
+  const sendRange = (st, fixedBound = true) => put('range', st.range, () => {
+    const [dn, df] = st.range.split(',').map(Number), flip = dn > df ? 1 : 0;
+    g.depthRange(flip ? df : dn, flip ? dn : df);
+    if (flip !== zFlip) { zFlip = flip; if (!st.glsl && fixedBound) g.uniform1i(U.zFlip, flip); }
+  });
+  const sendScissor = (st) => put('scissor', st.scissor, () => { if (st.scissor) { const [x, y, sw, sh] = st.scissor.split(',').map(Number); g.enable(g.SCISSOR_TEST); g.scissor(x, y, sw, sh); } else g.disable(g.SCISSOR_TEST); });
+  const sendMask = (st) => put('mask', st.mask, () => { const cm = st.mask.split(',').map((v) => v === 'true'); g.colorMask(cm[0], cm[1], cm[2], cm[3]); });
+  // Only a program that uses the stencil test sends WebGL stencil calls (WebGL's initial state is off).
+  function sendStencil(st) {
+    if (st.stencil === (applied.stencil ?? '')) return;
+    applied.stencil = st.stencil;
+    if (st.stencil) {
+      const [fn, ref, mask, f0, f1, f2, wm] = st.stencil.split(',').map(Number);
+      g.enable(g.STENCIL_TEST); g.stencilFunc(fn, ref, mask); g.stencilOp(f0, f1, f2); g.stencilMask(wm);
+    } else g.disable(g.STENCIL_TEST);
+  }
+  const sendOffset = (st) => put('offset', st.offset, () => { if (st.offset) { const [f, u] = st.offset.split(',').map(Number); g.enable(g.POLYGON_OFFSET_FILL); g.polygonOffset(f, u); } else g.disable(g.POLYGON_OFFSET_FILL); });
+  // An ARB program draw's state (drawProgram): the raster state alone, its program and textures being its own.
+  // The fixed program's zFlip is left for its next binding, which sends it (drawProgram unbinds it).
+  function applyRaster(st) { sendBlend(st); sendDepth(st); sendRange(st, false); sendScissor(st); sendMask(st); sendStencil(st); sendOffset(st); }
   /*
    * The units of a multitexture batch (gpuState's multiKey): units 1 and 2 bound on WebGL units 2 and 3
    * with their filters, then every unit's uniforms. Unit 0's texture is bound above, as always.
@@ -3789,6 +3833,7 @@ void main() {
       g.uniform4fv(r.kc, kc); g.uniform2fv(r.sc, sc);
     });
   }
+  const sameValues = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
   /*
    * The program, its vertex-shader uniforms and the culling, for a draw with the fixed-function
    * vertex shader. The uniforms are sent when the state object is not the one last sent (the front end
@@ -3801,7 +3846,7 @@ void main() {
       rec.lastVu = vu;
       for (const nm of TNL_UNIFORMS) {
         const v = vu[nm], was = last[nm];
-        if (was && was.length === v.length && was.every((x, i) => x === v[i])) continue;
+        if (was && sameValues(was, v)) continue;
         last[nm] = v;
         const l = rec.vs[nm];
         if (nm === 'mv' || nm === 'proj' || nm === 'tm') g.uniformMatrix4fv(l, false, v);
@@ -3923,7 +3968,7 @@ void main() {
      */
     drawProgram(st, link, uploads, attribs, consts, indices, uniforms, textures, cull) {
       flush();
-      apply(st);
+      applyRaster(st);
       let p = arbProgs.get(link.key);
       if (!p) {
         const prog = g.createProgram();
@@ -3949,12 +3994,16 @@ void main() {
         g.activeTexture(g.TEXTURE0 + unit);
         const tx = t.id ? (t.cube ? gpuTexCube : gpuTex).get(t.id) : null;
         g.bindTexture(target, tx ?? null);
+        // A texture object's filters and wraps are its own, whoever sets them: the fixed function's cache of them too.
         if (tx && t.params) {
-          const [mn, mg, ws, wt] = t.params;
-          g.texParameteri(target, g.TEXTURE_MIN_FILTER, FILT[mn]); g.texParameteri(target, g.TEXTURE_MAG_FILTER, FILT[mg]);
-          g.texParameteri(target, g.TEXTURE_WRAP_S, WRAP[ws]); g.texParameteri(target, g.TEXTURE_WRAP_T, WRAP[wt]);
-          if (t.cube) g.texParameteri(target, g.TEXTURE_WRAP_R, WRAP[ws]);
-          (t.cube ? cubeParams : texParams).delete(t.id);   // the fixed function sets its own again
+          const [mn, mg, ws, wt] = t.params, sent = t.cube ? cubeParams : texParams;
+          const pk = t.cube ? `${mn},${mg},${ws},${wt},${ws}` : `${mn},${mg},${ws},${wt}`;
+          if (sent.get(t.id) !== pk) {
+            sent.set(t.id, pk);
+            g.texParameteri(target, g.TEXTURE_MIN_FILTER, FILT[mn]); g.texParameteri(target, g.TEXTURE_MAG_FILTER, FILT[mg]);
+            g.texParameteri(target, g.TEXTURE_WRAP_S, WRAP[ws]); g.texParameteri(target, g.TEXTURE_WRAP_T, WRAP[wt]);
+            if (t.cube) g.texParameteri(target, g.TEXTURE_WRAP_R, WRAP[ws]);
+          }
         }
         const l = p.tex.get(t.unit);
         if (l) g.uniform1i(l, unit);
@@ -3962,14 +4011,19 @@ void main() {
       g.activeTexture(g.TEXTURE0);
       if (cull) { g.enable(g.CULL_FACE); g.cullFace(cull[0]); g.frontFace(cull[1]); culling = true; }
       else if (culling) { g.disable(g.CULL_FACE); culling = false; }
-      arbVao ??= g.createVertexArray();
+      if (!arbVao) { arbVao = g.createVertexArray(); arbOn = 0; }
       g.bindVertexArray(arbVao);
-      for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
       uploads.forEach((bytes, i) => { g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[i] ??= g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, bytes, g.STREAM_DRAW); });
+      // Only the arrays the last draw left on and this one does not use are turned off (the VAO keeps them).
+      let on = 0;
       for (const a of attribs) {
         g.bindBuffer(g.ARRAY_BUFFER, a.resident ? resident(a.resident) : arbBuffers[a.range]);
-        g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
+        if (!(arbOn & 1 << a.loc)) g.enableVertexAttribArray(a.loc);
+        g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
+        on |= 1 << a.loc;
       }
+      for (let i = 0, off = arbOn & ~on; off; i++, off >>= 1) if (off & 1) g.disableVertexAttribArray(i);
+      arbOn = on;
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
       g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, arbIndexBuffer ??= g.createBuffer());
       g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
@@ -4030,7 +4084,7 @@ void main() {
       uploads.forEach((bytes, i) => { g.bindBuffer(g.ARRAY_BUFFER, tnlBuffers[i] ??= g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, bytes, g.STREAM_DRAW); });
       const on = new Set();
       for (const a of attribs) {
-        g.bindBuffer(g.ARRAY_BUFFER, tnlBuffers[a.range]);
+        g.bindBuffer(g.ARRAY_BUFFER, a.resident ? resident(a.resident) : tnlBuffers[a.range]);
         g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
         on.add(a.loc);
       }
