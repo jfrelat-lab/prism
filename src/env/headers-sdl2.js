@@ -421,6 +421,9 @@ typedef struct SDL_Keysym {
 #define SDL_CONTROLLERBUTTONUP      0x652
 #define SDL_CONTROLLERDEVICEADDED   0x653
 #define SDL_CONTROLLERDEVICEREMOVED 0x654
+#define SDL_FINGERDOWN        0x700
+#define SDL_FINGERUP          0x701
+#define SDL_FINGERMOTION      0x702
 #define SDL_USEREVENT         0x8000
 #define SDL_LASTEVENT         0xFFFF
 #define SDL_WINDOWEVENT_EXPOSED       3
@@ -473,6 +476,11 @@ typedef struct { Uint32 type, timestamp; SDL_JoystickID which; Uint8 axis, paddi
 typedef struct { Uint32 type, timestamp; SDL_JoystickID which;
                  Uint8 button, state, padding1, padding2; } SDL_ControllerButtonEvent;
 typedef struct { Uint32 type, timestamp; Sint32 which; } SDL_ControllerDeviceEvent;
+/* SDL_touch.h and SDL_events.h (2.26): FreeCiv's sdl2 client handles them; this host has no touch device and sends none. */
+typedef Sint64 SDL_TouchID;
+typedef Sint64 SDL_FingerID;
+typedef struct { Uint32 type, timestamp; SDL_TouchID touchId; SDL_FingerID fingerId;
+                 float x, y, dx, dy, pressure; Uint32 windowID; } SDL_TouchFingerEvent;
 typedef struct { Uint32 type, timestamp, windowID; Sint32 code; void *data1, *data2; } SDL_UserEvent;
 typedef union SDL_Event {
     Uint32 type;
@@ -487,6 +495,7 @@ typedef union SDL_Event {
     SDL_ControllerAxisEvent caxis;
     SDL_ControllerButtonEvent cbutton;
     SDL_ControllerDeviceEvent cdevice;
+    SDL_TouchFingerEvent tfinger;
     SDL_UserEvent user;
     Uint8 padding[56];
 } SDL_Event;

@@ -34,6 +34,8 @@ export const KEYWORDS = new Set(['auto', 'break', 'case', 'char', 'const', 'cont
   '__extension__', '__typeof__', 'typeof', '__asm__', '__asm', 'asm', '__alignof__', '__alignof',
   '__builtin_offsetof', '__label__', '__complex__',
   '__real__', '__real', '__imag__', '__imag',
+  // C11
+  '_Static_assert',
   /*
    * Watcom's memory-model and calling-convention keywords, which Raven's Heretic and Hexen use.
    *
@@ -162,6 +164,7 @@ export class Parser {
     while (!this.done) {
       if (this.eatP(';')) continue;                       // stray semicolon, GNU-tolerated
       if (this.eatKw('__extension__')) continue;
+      if (this.isKw('_Static_assert')) { this.#staticAssert(); continue; }
       if (this.isKw('asm') || this.isKw('__asm__') || this.isKw('__asm')) { decls.push(this.#topLevelAsm()); continue; }
       if (this.isP('#')) { this.#pragma(); decls.push(...this.pendingDecls.splice(0)); continue; }
       decls.push(...this.#declarationOrFunction());
@@ -790,6 +793,7 @@ export class Parser {
     const members = [];
     while (!this.isP('}') && !this.done) {
       if (this.eatP(';')) continue;
+      if (this.isKw('_Static_assert')) { this.#staticAssert(); continue; }
       const s = this.#declSpecifiers();
       // `struct { struct S; };` — an anonymous member (GNU) or just a tag declaration.
       if (this.eatP(';')) {
@@ -1276,6 +1280,7 @@ export class Parser {
          * callback this host does not make.
          */
         if (this.isP('#')) { this.#pragma(); continue; }
+        if (this.isKw('_Static_assert')) { this.#staticAssert(); continue; }
         if (this.#startsDeclaration()) items.push(...this.#declarationOrFunction());
         else items.push(this.statement());
       }
@@ -1663,6 +1668,23 @@ export class Parser {
   }
 
   /** An integer constant expression, evaluated now. Used by array sizes, bitfields, enums, cases. */
+  /**
+   * C11's `_Static_assert(constant-expression, string-literal);` (6.7.10), at file scope, in a block or
+   * among a struct's members: it declares nothing, and a false condition stops the compile with its
+   * message, as gcc does. FreeCiv writes one wherever its configure found the compiler takes them.
+   */
+  #staticAssert() {
+    const at = this.next();
+    this.expectP('(');
+    const v = this.#constExpr();
+    this.expectP(',');
+    const msg = this.#primary();
+    if (msg.n !== 'str') throw new ParseError('_Static_assert needs a string literal', at);
+    this.expectP(')');
+    this.expectP(';');
+    if (v === 0n) throw new ParseError(`static assertion failed: ${msg.parts.map((p) => p.v).join(" ")}`, at);
+  }
+
   #constExpr() {
     const e = this.conditional();
     return constEval(e);

@@ -67,6 +67,43 @@ int main(void)
  * got whatever it held -- Lua's os.time copies it into the caller's table, and files.lua's date
  * round trip failed on garbage weekdays. January 32nd, 25:61, is February 2nd, 02:01.
  */
+// sizeof of a variable-length array is the size its declaration computed, each time it runs:
+// FreeCiv's `char buf2[buf_len]; team_pretty_name(pteam, buf2, sizeof(buf2));` (common/research.c).
+C('vla-sizeof', `
+#include <stdio.h>
+#include <string.h>
+static int fill(char *buf, size_t len) { memset(buf, 'x', len - 1); buf[len - 1] = 0; return (int)strlen(buf); }
+int main(void) {
+    int n;
+    for (n = 1; n <= 4; n++) {
+        char a[n * 3];
+        int w[n];
+        size_t s = sizeof a;
+        printf("%u %u %u %d\\n", (unsigned)s, (unsigned)sizeof(w), (unsigned)(sizeof w / sizeof w[0]), fill(a, sizeof(a)));
+    }
+    return 0;
+}
+`);
+
+// C11's _Static_assert at file scope, in a block and among a struct's members, on an enum constant
+// and a sizeof -- FreeCiv's FC_STATIC_ASSERT (utility/log.h) once its configure finds gcc takes it.
+C('c11-static-assert', `
+#include <stdio.h>
+enum cause { EC_NONE, EC_A, EC_B, EC_COUNT };
+_Static_assert(EC_COUNT < 8, "extra_causes_over_limit");
+struct packet {
+    int kind;
+    _Static_assert(sizeof(int) == 4, "int is" " four bytes");
+    char body[EC_COUNT];
+};
+int main(void) {
+    _Static_assert(sizeof(struct packet) == 8, "packet layout");
+    struct packet p = { EC_B, { 1, 2, 3 } };
+    printf("%d %d %d\\n", p.kind, (int)sizeof p, p.body[2]);
+    return 0;
+}
+`);
+
 // C99's hexadecimal floats through strtod, as Lua's POSIX build reads back every "%a" that
 // string.format("%q") writes. PRISM's parsed "0x1.921fb54442d18p+1" as 1: parseInt stopped at the point.
 C('strtod-hex-float', `

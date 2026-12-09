@@ -1103,8 +1103,10 @@ export class FunctionEmitter {
       this.out.unshift(`var ${js}_a=0,${js}_e=0;`);
       this.out.push(`if(${js}_a===M.sp)M.sp=${js}_e;`);
       this.out.push(`${js}_e=M.sp;`);
-      this.out.push(`var ${js}=${js}_a=M.rt.alloca(Math.imul((${count.js})|0,${d.type.of.size})|0);`);
-      this.locals.set(d.name, { kind: 'aggparam', js, type: d.type });
+      // _n: its size in bytes, fixed at the declaration as `sizeof` must report it (C99 6.5.3.4)
+      this.out.push(`var ${js}_n=Math.imul((${count.js})|0,${d.type.of.size})|0;`);
+      this.out.push(`var ${js}=${js}_a=M.rt.alloca(${js}_n);`);
+      this.locals.set(d.name, { kind: 'aggparam', js, type: d.type, vlaBytes: `${js}_n` });
       return;
     }
     const isAggregate = d.type.k === 'array' || T.isRecord(d.type);
@@ -2829,6 +2831,8 @@ export class FunctionEmitter {
       case 'sizeoftype': return { js: String(e.target.size), type: this.ty.UINT };
       case 'sizeofexpr': {
         const t = e.expr.type;
+        // A variable-length array: the size its declaration computed, not its type's (which has none)
+        if (e.expr.n === 'ident' && t?.vla) { const l = this.locals.get(e.expr.name); if (l?.vlaBytes) return { js: `(${l.vlaBytes}>>>0)`, type: this.ty.UINT }; }
         if (!t || t.size == null) throw new EmitError('sizeof an expression of unknown type');
         return { js: String(t.size), type: this.ty.UINT };
       }
