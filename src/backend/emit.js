@@ -20,6 +20,7 @@
 import * as T from '../sema/types.js';
 import { findField, constEval } from '../parse/parser.js';
 import { FUNC_TAG } from '../link/module.js';
+import { argShape } from '../sema/abi.js';
 import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos } from './structure.js';
@@ -3510,6 +3511,16 @@ export class FunctionEmitter {
     // Through a VARIADIC pointer type the last argument is the packed tail, which the runtime unpacks
     // when the function actually called is not variadic (M.icall). Any other call is direct (M.fp).
     if (ft?.variadic) return { js: `M.icall(${p.js},[${args.join(',')}],1)`, type: ft?.ret ?? this.ty.INT };
+    /*
+     * Through a pointer CAST at the call, the function called may take other types than the cast says,
+     * and i386 code relies on what cdecl then does: Doom 3's CPU_EASYARGS calls every script event's
+     * handler as `void (idClass::*)(int, ...)` with the floats' bits in the ints. M.fpa compares the two
+     * parameter shapes and, when they differ, reads the arguments back as the callee's own stack would.
+     */
+    if (e.fn.n === 'cast' && ft?.params?.length) {
+      const shape = argShape(ft.params);
+      if (shape > 0) return { js: `M.fpa(${p.js},${shape})(${args.join(',')})`, type: ft?.ret ?? this.ty.INT };
+    }
     return { js: `M.fp(${p.js})(${args.join(',')})`, type: ft?.ret ?? this.ty.INT };
   }
 

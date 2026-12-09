@@ -493,6 +493,45 @@ int main() {
 }
 `);
 
+// A handler called through a pointer CAST to another parameter list, as Doom 3's CPU_EASYARGS calls
+// every script event's (gamesys/Class.cpp): kept as void (Base::*)(), called as (int, int) with the
+// floats' bits in the ints -- cdecl lays both out alike, so the float handler reads its floats. A plain
+// function pointer the same way, and an int, a pointer and a double among them.
+C('easyargs-cast-call', `
+#include <stdio.h>
+#include <string.h>
+class Base { public: virtual ~Base() {} int tag; };
+typedef void (Base::*callback_t)();
+class Mover : public Base {
+public:
+    void SetTime(float t) { printf("time %g tag %d\\n", t, tag); }
+    void MoveDir(float angle, float distance) { printf("move %g %g tag %d\\n", angle, distance, tag); }
+    void Lock(int n) { printf("lock %d\\n", n); }
+};
+static void dispatch(Base *self, callback_t cb, int n, int *data) {
+    switch (n) {
+    case 1: { typedef void (Base::*cb1)(const int); (self->*(cb1)cb)(data[0]); break; }
+    case 2: { typedef void (Base::*cb2)(const int, const int); (self->*(cb2)cb)(data[0], data[1]); break; }
+    }
+}
+static void mixed(unsigned char c, const char *s, double d, float f) { printf("mixed %u %s %g %g\\n", c, s, d, f); }
+typedef void (*five_ints)(int, int, int, int, int);
+int main() {
+    Mover m; m.tag = 42;
+    int d[2];
+    *(float *)&d[0] = 5.0f;
+    dispatch(&m, (callback_t)&Mover::SetTime, 1, d);
+    *(float *)&d[0] = -1.0f; *(float *)&d[1] = 320.0f;
+    dispatch(&m, (callback_t)&Mover::MoveDir, 2, d);
+    d[0] = 2;
+    dispatch(&m, (callback_t)&Mover::Lock, 1, d);
+    double x = 0.375; float y = 2.5f; int w[2], z;
+    memcpy(w, &x, 8); memcpy(&z, &y, 4);
+    ((five_ints)mixed)(0x141, (int)(long)"slot", w[0], w[1], z);
+    return 0;
+}
+`);
+
 // Pointers to member functions, the way ScummVM 0.6.1 has them: Sky::Logic's static table of
 // actions called through this->*, and the CRTP Debugger<T> that keeps its commands in a struct.
 C('member-pointers', `

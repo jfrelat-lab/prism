@@ -1795,7 +1795,8 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
 // out the arguments, and its return, for `call reg` (runtime asmCall) to put the result in EAX, EDX:EAX or ST(0).
 const typeForRuntime = (t) => (t && t.k === 'func' ? {
   k: 'func', variadic: !!t.variadic,
-  params: (t.params ?? []).map((p) => ({ type: { k: p.type?.k, name: p.type?.name, size: p.type?.size } })),
+  // signed: what runtime.js fpa reads an integer argument back as
+  params: (t.params ?? []).map((p) => ({ type: { k: p.type?.k, name: p.type?.name, size: p.type?.size, signed: p.type?.signed } })),
   ret: t.ret ? { k: t.ret.k, name: t.ret.name, size: t.ret.size } : null,
 } : null);
 

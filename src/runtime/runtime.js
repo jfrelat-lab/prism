@@ -5,7 +5,7 @@
 // the unresolved-symbol list is the worklist, never anticipation.
 
 import { Module, isFuncPtr, funcIndex } from '../link/module.js';
-import { MODELS } from '../sema/abi.js';
+import { MODELS, argShape, ARG_FLOAT, ARG_DOUBLE, ARG_LONG, ARG_OTHER } from '../sema/abi.js';
 import { makeX86, sig24 } from '../asm/msvc-rt.js';
 import * as T from '../sema/types.js';
 
@@ -134,6 +134,41 @@ export function makeMachine(mod = new Module()) {
       for (const f of mod.funcs.values()) typeByIndex[f.index] = f.type;
     }
     return typeByIndex[i];
+  };
+  // fpa's: each function's parameter shape by table index, and the adapters made, by index and caller shape
+  const shapeByIndex = [], adapters = new Map();
+  const cdeclAdapter = (f, from, i) => {
+    const digits = (s) => { const d = []; for (; s > 1; s = Math.floor(s / 8)) d.unshift(s % 8); return d; };
+    const caller = digits(from), params = funcType(i).params;
+    const callee = digits(argShape(params));
+    if (caller.includes(ARG_OTHER) || callee.includes(ARG_OTHER)) return f;
+    const width = (k) => (k === ARG_DOUBLE || k === ARG_LONG ? 8 : 4);
+    const room = Math.max(caller.reduce((n, k) => n + width(k), 0), callee.reduce((n, k) => n + width(k), 0));
+    return (...args) => {
+      const dv = new DataView(new ArrayBuffer(room));
+      let o = 0;
+      caller.forEach((k, j) => {
+        const v = args[j];
+        if (k === ARG_FLOAT) dv.setFloat32(o, v, true);
+        else if (k === ARG_DOUBLE) dv.setFloat64(o, v, true);
+        else if (k === ARG_LONG) dv.setBigInt64(o, BigInt.asIntN(64, BigInt(v)), true);
+        else dv.setInt32(o, v | 0, true);
+        o += width(k);
+      });
+      o = 0;
+      const out = callee.map((k, j) => {
+        const at = o, t = params[j].type;
+        o += width(k);
+        if (k === ARG_FLOAT) return dv.getFloat32(at, true);
+        if (k === ARG_DOUBLE) return dv.getFloat64(at, true);
+        if (k === ARG_LONG) return t.signed ? dv.getBigInt64(at, true) : dv.getBigUint64(at, true);
+        if (t.k !== 'scalar') return t.k === 'ptr' ? dv.getUint32(at, true) : dv.getInt32(at, true);   // a pointer as emit.js fits one: >>>0
+        // an integer at its own width and signedness, as the callee reads its parameter (abi.js: only signed types say so)
+        const b = 32 - 8 * t.size, v = dv.getInt32(at, true);
+        return t.signed ? (v << b) >> b : b ? v & (2 ** (32 - b) - 1) : v >>> 0;
+      });
+      return f(...out);
+    };
   };
   const M = {
     __proto__: MACHINE_PROTO,
@@ -305,6 +340,26 @@ export function makeMachine(mod = new Module()) {
      */
     fp(p) {
       return (isFuncPtr(p) && M.funcs[funcIndex(p)]) || M.fpMiss(p);
+    },
+    /*
+     * The function a pointer CAST at the call designates (emit.js), called with arguments of shape
+     * `shape` (abi.js argShape). A function whose own parameters have that shape is returned as M.fp
+     * would; another gets them as its i386 stack would hold them -- the caller's values laid out
+     * slot by slot, read back at the callee's types: a float passed in an int's place arrives as the
+     * float those bits are. A struct by value on either side, or a function of unknown type, is called
+     * as it is.
+     */
+    fpa(p, shape) {
+      if (!isFuncPtr(p)) return M.fpMiss(p);
+      const i = funcIndex(p), f = M.funcs[i];
+      if (!f) return M.fpMiss(p);
+      let own = shapeByIndex[i];
+      if (own === undefined) { const t = funcType(i); own = shapeByIndex[i] = t && !t.variadic ? argShape(t.params) : -1; }
+      if (own === shape || own < 0) return f;
+      const key = i * 0x40000000 + shape;
+      let a = adapters.get(key);
+      if (!a) adapters.set(key, a = cdeclAdapter(f, shape, i));
+      return a;
     },
     fpMiss(p) {
       if (!isFuncPtr(p)) throw new Trap(`call through a non-function pointer 0x${(p >>> 0).toString(16)}`);

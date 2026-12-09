@@ -150,6 +150,24 @@ export function modelTypes(name) {
 /** `char` is signed on i386 Linux/DJGPP — observed: (int)(char)-1 == -1. */
 export const CHAR_SIGNED = true;
 
+/*
+ * A parameter list as the i386 cdecl stack holds it, one octal digit a parameter under a leading 1:
+ * 1 an integer or pointer in one 4-byte slot, 2 a float, 3 a double, 4 an 8-byte integer, 5 anything
+ * else (a struct by value); -1 past ten parameters. Two lists of the same shape read the same stack
+ * alike, which is what a call through a pointer cast to another function type relies on (runtime.js fpa).
+ */
+export const ARG_SLOT = 1, ARG_FLOAT = 2, ARG_DOUBLE = 3, ARG_LONG = 4, ARG_OTHER = 5;
+export function argShape(params) {
+  if (!params || params.length > 10) return -1;
+  let s = 1;
+  for (const { type: t } of params) {
+    const k = t.k === 'scalar' ? (t.name === 'float' ? ARG_FLOAT : /double/.test(t.name) ? ARG_DOUBLE : t.size === 8 ? ARG_LONG : ARG_SLOT)
+      : t.k === 'ptr' || t.k === 'enum' ? ARG_SLOT : ARG_OTHER;
+    s = s * 8 + k;
+  }
+  return s;
+}
+
 export const scalar = (name) => {
   const s = SCALARS[name];
   if (!s) throw new Error(`abi: unknown scalar '${name}'`);
