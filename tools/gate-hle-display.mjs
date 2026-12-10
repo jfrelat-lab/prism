@@ -12,9 +12,10 @@
 //   3. The program saw the input in its FIRST poll, before anything was presented (frame 0): its
 //      colour has R and G, its text events say r and g, the click came
 //      at the pointer's position, and it printed so on stdout (through the kernel).
-//   4. Headless (no display) the same executable still runs, prints the same colour line, and its
-//      memory is a plain ArrayBuffer.
-// RED CONTROLS, each a mutated sdl2-display.js loaded through a resolve hook: the pixel format
+//   4. Headless (no display) the same executable still runs and prints the same colour line; built
+//      with pthread too (which needs stdio), it still prints through the kernel.
+// RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
+// providing stdio (registry.js: pthread's dependency installs stdio over it); in sdl2-display.js the pixel format
 // published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
 // passed without SDL's reordering of middle and right. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -57,6 +58,9 @@ if (process.argv[2] === '--child') {
       second: u8 && at ? [...u8.subarray(at + 4, at + 8)] : null,
     });
     out.headless = run(null);
+    // With pthread, which needs stdio: the kernel's C library must still be the one printing.
+    const withThreads = buildHle([{ file: 'kdisplay.c', source: readFileSync(TEST, 'utf8') }], { name: 'kdisplay', env: ['kernel', 'sdl2', 'pthread'] });
+    { const k = nodeFsKernel({ argv: ['kdisplay'], sleep: false }); const status = runBundle(withThreads, { kernel: k }); out.threads = { status, stdout: Buffer.from(k.stdout ?? []).toString() }; }
   } catch (e) { out.error = String(e.stack).split('\n').slice(0, 3).join(' | '); }
   process.stdout.write(JSON.stringify(out));
   process.exit(0);
@@ -75,6 +79,7 @@ const verdict = (m) => {
   c.push([JSON.stringify(m.first) === '[255,0,0,255]' && JSON.stringify(m.second) === '[0,255,255,255]', `pixels as B,G,R,A: ${JSON.stringify(m.first)} ${JSON.stringify(m.second)}`]);
   c.push([m.shown?.stdout === EXPECT_OUT && m.shown?.status === 0, `input reached SDL_PollEvent: ${JSON.stringify(m.shown?.stdout)}`]);
   c.push([m.headless?.stdout === 'frames 3 color ff000000\n' && m.headless?.status === 0, `headless, the same executable: ${JSON.stringify(m.headless?.stdout)}`]);
+  c.push([m.threads?.stdout === 'frames 3 color ff000000\n', `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
   return c;
 };
 
@@ -86,7 +91,9 @@ for (const [ok, what] of verdict(base)) check(ok, what);
 
 const MOD = join(ROOT, 'src', 'env', 'sdl2-display.js');
 const src = readFileSync(MOD, 'utf8');
+const REG = join(ROOT, 'src', 'env', 'registry.js');
 const MUTATIONS = {
+  "the kernel not providing stdio": ["kernel: { provides: ['stdio', 'popen'],", 'kernel: {', REG],
   'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
   'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
@@ -94,16 +101,19 @@ const MUTATIONS = {
 const mutant = join(ROOT, 'src', 'env', '.gate-hle-display-mutant.js');
 const hook = join(ROOT, 'src', '.gate-hle-display-hook.mjs'), loader = join(ROOT, 'src', '.gate-hle-display-loader.mjs');
 writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
-writeFileSync(loader, [
-  `const FROM = ${JSON.stringify(pathToFileURL(MOD).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
+const aim = (file) => writeFileSync(loader, [
+  `const FROM = ${JSON.stringify(pathToFileURL(file).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
   'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
 ].join('\n'));
 try {
   // A control is only worth reading against a run that was green.
   if (bad) throw new Error('the unmutated run is red: no control is read');
-  for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
-    if (!src.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }
-    writeFileSync(mutant, src.replace(from, to));
+  for (const [name, [from, to, file = MOD]] of Object.entries(MUTATIONS)) {
+    const text = file === MOD ? src : readFileSync(file, 'utf8');
+    if (!text.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }
+    aim(file);
+    // Every mutated module lives in src/env/, beside the mutant, so its relative imports still resolve.
+    writeFileSync(mutant, text.replace(from, to));
     const m = child(hook);
     const failed = m.error ? [`the run fails (${m.error.slice(0, 60)})`] : verdict(m).filter(([ok]) => !ok).map(([, w]) => w.split(':')[0]);
     check(failed.length > 0, `control: ${name} -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
