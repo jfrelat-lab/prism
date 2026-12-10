@@ -36,6 +36,9 @@ export function prismHash() {
   const h = createHash('sha256');
   const walk = (d) => {
     for (const f of readdirSync(d).sort()) {
+      // A dotfile is the host's, not PRISM's (macOS's .DS_Store): counted, it made this checkout's hash
+      // differ from a clean checkout of the same commit, and MIRAGE refused the bundles built here.
+      if (f.startsWith('.')) continue;
       const p = join(d, f);
       if (statSync(p).isDirectory()) walk(p);
       else { h.update(p.slice(SRC.length)); h.update('\0'); h.update(readFileSync(p)); h.update('\0'); }
