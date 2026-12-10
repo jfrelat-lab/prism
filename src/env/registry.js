@@ -80,7 +80,12 @@ export const ENV = {
    * a kernel -- MIRAGE-LINUX's, or src/host/nodefs-kernel.js over the host's files -- in place of stdio's
    * store. Its option `kernel` is the interface object (docs/ARCHITECTURE.md), passed through `extra`.
    */
-  kernel: { install: (M, _c, o) => installKernel(M, o), builtins: kernelBuiltins(T) },
+  /*
+   * The kernel IS the C library's file half: an environment that needs stdio (pthread does) is
+   * satisfied by it. Installed again after the kernel, stdio's store replaced the kernel's fopen,
+   * fputs and the rest, and FreeCiv's server under MIRAGE wrote its --help into nowhere.
+   */
+  kernel: { provides: ['stdio', 'popen'], install: (M, _c, o) => installKernel(M, o), builtins: kernelBuiltins(T) },
   console: { install: (M, _c, o) => installConsole(M, o) },
 
   /*
@@ -297,6 +302,7 @@ export function envNames(spec) { return Array.isArray(spec) ? spec : Object.keys
 export function buildEnv(M, spec, extra = {}) {
   const wanted = Array.isArray(spec) ? Object.fromEntries(spec.map(n => [n, {}])) : { ...spec };
   const out = {}, done = new Set();
+  for (const name of Object.keys(wanted)) for (const p of ENV[name]?.provides ?? []) done.add(p);
 
   const install = (name, stack = []) => {
     if (done.has(name)) return;
