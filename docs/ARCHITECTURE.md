@@ -833,6 +833,14 @@ Added since, by the same rules (PRISM 5af7980 and after):
 | 168 | poll | W pollfd[n] (8 bytes each), n, timeout ms | 8n |
 | 0x10000 | SPAWN (MIRAGE's own, not Linux's) | W path, W argv[], W envp[] (NULL-ended arrays of window addresses), W cwd or 0, W int map[n], n: the child's descriptor i is the caller's map[i] (-1 closed) | the strings, the arrays, 4n |
 
+SPAWN as MIRAGE answers it (its src/linux.js spawnFor): the path is resolved against the child's
+directory when one is given, else the caller's; PATH is not searched (execvp walks it on PRISM's
+side); a `#!` script runs its interpreter. The result is the child's pid, or -errno with no child
+made: ENOENT (no file, or no such directory), ENOTDIR (the directory), EACCES (the path is a
+directory), ENOEXEC (not ELF, a.out, WebAssembly or `\0hle`), EBADF (a map[i] >= 0 that is not open).
+The child gets map[0..n-1] and nothing else, close-on-exec cleared; the parent runs again first, and
+wait4 sees the child's end.
+
 **fork is vfork over SPAWN, inside PRISM; fork (2), vfork (190) and clone (120) are never sent** -- a
 running C function's state lives in JavaScript frames and cannot be duplicated, and the kernel should
 still refuse them (ENOSYS). Under env `kernel`, fork and vfork are builtins the emitter makes resume
