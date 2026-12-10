@@ -829,6 +829,42 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   // exit and a return from main flush every stream (src/compile.js leave()).
   M.flushAll = () => { flushAll(); };
   M.files = null;
+  /*
+   * WHOLE FILES for an environment written in JavaScript (sdl2.js: SDL_RWFromFile, IMG_Load), which
+   * under stdio reads its in-memory store and here goes to the kernel like the program's own fopen.
+   */
+  M.hostFiles = {
+    read: (name) => scope(() => {
+      const path = strIn(name), fd = sys(SYS.open, path, 0x8000 /* O_LARGEFILE */, 0);
+      if (fd < 0) return null;
+      const parts = [], va = alloc(CHUNK - 64);
+      let total = 0;
+      for (;;) {
+        const r = sys(SYS.read, fd, va, CHUNK - 64);
+        if (r <= 0) break;
+        parts.push(kb.slice(va - BASE, va - BASE + r)); total += r;
+      }
+      sys(SYS.close, fd);
+      const out = new Uint8Array(total);
+      let at = 0;
+      for (const p of parts) { out.set(p, at); at += p.length; }
+      return out;
+    }),
+    write: (name, bytes) => scope(() => {
+      const fd = sys(SYS.open, strIn(name), 0x8000 | 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0o644);
+      if (fd < 0) return false;
+      const va = alloc(CHUNK - 64);
+      let ok = true;
+      for (let at = 0; at < bytes.length && ok;) {
+        const n = Math.min(CHUNK - 64, bytes.length - at);
+        kb.set(bytes.subarray(at, at + n), va - BASE);
+        const r = sys(SYS.write, fd, va, n);
+        if (r <= 0) ok = false; else at += r;
+      }
+      sys(SYS.close, fd);
+      return ok;
+    }),
+  };
   for (const [name, value] of [['stdin', stdin], ['stdout', stdout], ['stderr', stderr]]) {
     const sym = M.mod.symbols.get(name);
     if (sym) M.storePtr(sym.addr, value);

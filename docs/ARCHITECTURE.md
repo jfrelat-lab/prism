@@ -945,7 +945,8 @@ page queued before a poll is seen by that poll. Held by `tools/gate-hle-display.
 **The C library.** With `kernel` in the environment list it provides stdio and popen: an environment
 that needs stdio (pthread does) does not install stdio's in-memory store over it. getline/getdelim
 read the kernel's streams; system and popen/pclose run `/bin/sh -c` through SPAWN (the descriptors
-the shell needs, a pipe for popen) and wait4 for its status.
+the shell needs, a pipe for popen) and wait4 for its status. An environment written in JavaScript reaches the same files through
+`M.hostFiles.read(name)` / `.write(name, bytes)` (sdl2.js's SDL_RWFromFile and IMG_Load do).
 
 ### What MIRAGE implements
 

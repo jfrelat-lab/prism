@@ -108,10 +108,19 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   const RW_SIZE = 0, RW_SEEK = 4, RW_READ = 8, RW_WRITE = 12, RW_CLOSE = 16;
   const fn = (rw, at) => dv().getUint32(rw + at, true);
   const streamBytes = (st) => (st.data ? st.data : M.u8.subarray(st.mem, st.mem + st.size));
+  /* A named file whole: stdio's in-memory store, or, under the kernel environment, its files. */
+  const fileBytes = (name) => {
+    if (M.files) { const key = M.files.find(name, { guess: false }); return key === null ? null : M.files.store.get(key); }
+    return M.hostFiles?.read(name) ?? null;
+  };
+  const fileWrite = (name, bytes) => {
+    if (M.files) M.files.store.set(M.files.norm(name), bytes);
+    else M.hostFiles?.write(name, bytes);
+  };
   const closeStream = (rw) => {
     const st = streams.get(rw);
     if (!st) return -1;
-    if (st.write && st.name && M.files) M.files.store.set(M.files.norm(st.name), st.data.slice(0, st.size));
+    if (st.write && st.name) fileWrite(st.name, st.data.slice(0, st.size));
     streams.delete(rw);
     return 0;
   };
@@ -603,9 +612,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
         streams.set(rw, { data: new Uint8Array(256), size: 0, pos: 0, write: true, writable: true, name });
         return rw;
       }
-      const key = M.files ? M.files.find(name, { guess: false }) : null;
-      if (key === null) { setErr(`Couldn't open ${name}`); return NULLPTR; }
-      const data = M.files.store.get(key), rw = handle();
+      const data = fileBytes(name);
+      if (data === null) { setErr(`Couldn't open ${name}`); return NULLPTR; }
+      const rw = handle();
       streams.set(rw, { data, size: data.length, pos: 0 });
       return rw;
     },
@@ -739,7 +748,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   Object.assign(api, surfaces.api, imageApi(M, state, {
     surfaces, setErr, cstr, closeStream,
     readStream: (rw) => { const st = streams.get(rw); return st ? streamBytes(st).subarray(st.pos, st.size) : null; },
-    readFile: (name) => { const key = M.files ? M.files.find(name, { guess: false }) : null; return key === null ? null : M.files.store.get(key); },
+    readFile: fileBytes,
   }));
 
   /** Ask the program to fill one audio buffer, the way a device thread would. */

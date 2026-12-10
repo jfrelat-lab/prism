@@ -12,10 +12,13 @@
 //   3. The program saw the input in its FIRST poll, before anything was presented (frame 0): its
 //      colour has R and G, its text events say r and g, the click came
 //      at the pointer's position, and it printed so on stdout (through the kernel).
-//   4. Headless (no display) the same executable still runs and prints the same colour line; built
+//   4. SDL's own file access reaches the kernel's files: IMG_Load of a PNG the program wrote with fopen,
+//      a file written through SDL_RWFromFile read back with fopen.
+//   5. Headless (no display) the same executable still runs and prints the same colour line; built
 //      with pthread too (which needs stdio), it still prints through the kernel.
 // RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
-// providing stdio (registry.js: pthread's dependency installs stdio over it); in sdl2-display.js the pixel format
+// providing stdio (registry.js: pthread's dependency installs stdio over it); sdl2.js reading or writing no file
+// under the kernel; in sdl2-display.js the pixel format
 // published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
 // passed without SDL's reordering of middle and right. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -70,7 +73,8 @@ const child = (hook = null) => {
   const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 });
   try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || `exit ${r.status}`).split('\n').find(Boolean) }; }
 };
-const EXPECT_OUT = 'text r at frame 0\ntext g at frame 0\nbutton 2 at 10,20, frame 0\nframes 3 color ffffff00\n';
+const FILES = 'IMG_Load 2x1, second pixel 0,0,255,128\nread back: through SDL_RWops\n';
+const EXPECT_OUT = `text r at frame 0\ntext g at frame 0\nbutton 2 at 10,20, frame 0\nframes 3 color ffffff00\n${FILES}`;
 const verdict = (m) => {
   const c = [];
   c.push([!!m.ready && m.ready.control && m.ready.sabControl && m.ready.sabMemory, `onReady: the block and the memory, shared: ${JSON.stringify(m.ready)}`]);
@@ -78,8 +82,8 @@ const verdict = (m) => {
   c.push([b.w === 64 && b.h === 48 && b.fmt === 32 && b.state === 4 && b.exit === 0, `the block: ${b.w}x${b.h}, PIXFMT ${b.fmt}, STATE ${b.state}, EXITCODE ${b.exit}`]);
   c.push([JSON.stringify(m.first) === '[255,0,0,255]' && JSON.stringify(m.second) === '[0,255,255,255]', `pixels as B,G,R,A: ${JSON.stringify(m.first)} ${JSON.stringify(m.second)}`]);
   c.push([m.shown?.stdout === EXPECT_OUT && m.shown?.status === 0, `input reached SDL_PollEvent: ${JSON.stringify(m.shown?.stdout)}`]);
-  c.push([m.headless?.stdout === 'frames 3 color ff000000\n' && m.headless?.status === 0, `headless, the same executable: ${JSON.stringify(m.headless?.stdout)}`]);
-  c.push([m.threads?.stdout === 'frames 3 color ff000000\n', `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
+  c.push([m.headless?.stdout === `frames 3 color ff000000\n${FILES}` && m.headless?.status === 0, `headless, the same executable: ${JSON.stringify(m.headless?.stdout)}`]);
+  c.push([m.threads?.stdout === `frames 3 color ff000000\n${FILES}`, `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
   return c;
 };
 
@@ -94,6 +98,8 @@ const src = readFileSync(MOD, 'utf8');
 const REG = join(ROOT, 'src', 'env', 'registry.js');
 const MUTATIONS = {
   "the kernel not providing stdio": ["kernel: { provides: ['stdio', 'popen'],", 'kernel: {', REG],
+  "SDL's file reads left on stdio's store": ['    return M.hostFiles?.read(name) ?? null;', '    return null;', join(ROOT, 'src', 'env', 'sdl2.js')],
+  "SDL's file writes left on stdio's store": ['    else M.hostFiles?.write(name, bytes);', '', join(ROOT, 'src', 'env', 'sdl2.js')],
   'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
   'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
