@@ -7,19 +7,22 @@
 // host's, struct stat64 and linux_dirent64 laid out as the i386 kernel writes them, "." and ".." listed,
 // unlink of a directory EISDIR as Linux answers (macOS says EPERM). It is one process: pipe() works
 // within it, and a read of an empty pipe whose writer is still open answers EAGAIN rather than waiting
-// for a writer that cannot run.
+// for a writer that cannot run. Given `net` (src/host/loopnet.js netClient), it has TCP sockets on
+// 127.0.0.1 shared with the other processes of that hub, and select/poll over them and its own
+// descriptors.
 //
 // It is the reference the env's check runs against (tools/gate-kernel-env.mjs), and what `prism run`
 // would hand a program to see the person's files (P17.2).
 import * as fs from 'node:fs';
 import { posix as path } from 'node:path';
+import { OPS } from './loopnet.js';
 
 const LINUX_ERRNO = {
   EPERM: 1, ENOENT: 2, ESRCH: 3, EINTR: 4, EIO: 5, ENXIO: 6, E2BIG: 7, ENOEXEC: 8, EBADF: 9, ECHILD: 10,
   EAGAIN: 11, ENOMEM: 12, EACCES: 13, EFAULT: 14, EBUSY: 16, EEXIST: 17, EXDEV: 18, ENODEV: 19, ENOTDIR: 20,
   EISDIR: 21, EINVAL: 22, ENFILE: 23, EMFILE: 24, ENOTTY: 25, ETXTBSY: 26, EFBIG: 27, ENOSPC: 28, ESPIPE: 29,
   EROFS: 30, EMLINK: 31, EPIPE: 32, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
-  EOVERFLOW: 75, ENOTSUP: 95, EOPNOTSUPP: 95,
+  EOVERFLOW: 75, ENOTSOCK: 88, ENOTSUP: 95, EOPNOTSUPP: 95,
 };
 const E = LINUX_ERRNO;
 // Linux's open(2) flags (asm-generic/fcntl.h, i386).
@@ -35,11 +38,14 @@ const DT = { fifo: 1, chr: 2, dir: 4, blk: 6, reg: 8, lnk: 10, sock: 12 };
  *   tty       { 0, 1, 2 }: which standard descriptors answer TCGETS as a terminal
  *   clock     seconds since the epoch, as a number (default the host's)
  *   pid, ppid, base, size, sleep (false: nanosleep returns at once)
+ *   net       a loopnet.js netClient: TCP on the loopback (without it socketcall is ENOSYS)
+ *   stdin 'never' is a descriptor that is never readable (a server's console nobody types into)
  * The object is the interface plus what it saw: stdout/stderr bytes, status, calls (count by number).
  */
 export function nodeFsKernel({
   cwd = process.cwd(), argv = ['prog'], envp = [], stdin = new Uint8Array(0), stdout = 'capture', stderr = 'capture',
   tty = {}, clock = () => Date.now() / 1000, pid = 1000, ppid = 1, base = 0x08100000, size = 1 << 20, sleep = true,
+  net = null,
 } = {}) {
   const buf = new Uint8Array(size);
   const view = new DataView(buf.buffer);
@@ -59,7 +65,8 @@ export function nodeFsKernel({
   const fds = new Map();
   const captured = { 1: [], 2: [] };
   const stdinBytes = typeof stdin === 'string' ? Buffer.from(stdin, 'latin1') : stdin;
-  fds.set(0, stdin === 'inherit' ? { kind: 'host', hfd: 0, refs: 1, rd: true } : { kind: 'data', bytes: stdinBytes, pos: 0, refs: 1, rd: true });
+  fds.set(0, stdin === 'inherit' ? { kind: 'host', hfd: 0, refs: 1, rd: true } : stdin === 'never' ? { kind: 'never', refs: 1, rd: true }
+    : { kind: 'data', bytes: stdinBytes, pos: 0, refs: 1, rd: true });
   fds.set(1, stdout === 'inherit' ? { kind: 'host', hfd: 1, refs: 1, wr: true } : { kind: 'sink', chunks: captured[1], refs: 1, wr: true });
   fds.set(2, stderr === 'inherit' ? { kind: 'host', hfd: 2, refs: 1, wr: true } : { kind: 'sink', chunks: captured[2], refs: 1, wr: true });
   const ttyOf = new Map([0, 1, 2].map((n) => [fds.get(n), !!tty[n]]));
@@ -70,6 +77,82 @@ export function nodeFsKernel({
     if (--f.refs > 0) return;
     if (f.kind === 'file' || f.kind === 'dir') fs.closeSync(f.hfd);
     if (f.kind === 'pipe') f.end === 'w' ? f.q.writers-- : f.q.readers--;
+    if (f.kind === 'sock') net.call(OPS.CLOSE, [f.id]);
+  };
+
+  // ---- sockets, through the hub. struct sockaddr_in: family (LE), port (BE), address (BE), 8 zeros.
+  const sockOf = (fd) => { const f = fdOf(fd); if (f.kind !== 'sock') throw Object.assign(new Error('ENOTSOCK'), { code: 'ENOTSOCK' }); return f; };
+  const addrIn = (va) => ({ family: view.getUint16(at(va), true), port: (buf[at(va) + 2] << 8) | buf[at(va) + 3], addr: view.getUint32(at(va) + 4, false) });
+  const addrOut = (va, lenva, port, addr) => {
+    if (!va || !lenva) return;
+    const cap = view.getUint32(at(lenva), true), b = new Uint8Array(16), d = new DataView(b.buffer);
+    d.setUint16(0, 2, true); d.setUint16(2, port, false); d.setUint32(4, addr >>> 0, false);
+    buf.set(b.subarray(0, Math.min(cap, 16)), at(va));
+    view.setUint32(at(lenva), 16, true);
+  };
+  const sockSend = (f, va, n) => net.call(OPS.SEND, [f.id], buf.slice(at(va), at(va) + Math.min(n, net.max))).r;
+  const sockRecv = (f, va, n, flags = 0) => {
+    const r = net.call(OPS.RECV, [f.id, Math.min(n, net.max), f.nonblock || (flags & 0x40) ? 1 : 0, flags & 2 ? 1 : 0]);
+    if (r.r > 0) buf.set(r.bytes, at(va));
+    return r.r;
+  };
+  const newSock = (id, nonblock = false) => install({ kind: 'sock', id, rd: true, wr: true, nonblock });
+  // socketcall's sub-calls, by number (linux/net.h), with the six words it was given
+  const SOCK = {
+    1: (domain, type) => { const r = net.call(OPS.SOCKET, [domain, type]).r; return r < 0 ? r : newSock(r, !!(type & L.NONBLOCK)); },
+    2: (fd, va) => { const f = sockOf(fd), a = addrIn(va); return net.call(OPS.BIND, [f.id, a.port, a.addr]).r; },
+    4: (fd, backlog) => net.call(OPS.LISTEN, [sockOf(fd).id, backlog]).r,
+    5: (fd, va, lenva) => {
+      const f = sockOf(fd), r = net.call(OPS.ACCEPT, [f.id, f.nonblock ? 1 : 0]);
+      if (r.r < 0) return r.r;
+      addrOut(va, lenva, r.args[1], 0x7f000001);
+      return newSock(r.r);
+    },
+    3: (fd, va) => { const f = sockOf(fd), a = addrIn(va); if (a.family !== 2) return -97; return net.call(OPS.CONNECT, [f.id, a.port, a.addr]).r; },
+    6: (fd, va, lenva) => { const r = net.call(OPS.NAME, [sockOf(fd).id, 0]); if (r.r < 0) return r.r; addrOut(va, lenva, r.args[1], r.args[2]); return 0; },
+    7: (fd, va, lenva) => { const r = net.call(OPS.NAME, [sockOf(fd).id, 1]); if (r.r < 0) return r.r; addrOut(va, lenva, r.args[1], r.args[2]); return 0; },
+    8: (domain, type, proto, va) => {
+      if (domain !== 1 && domain !== 2) return -97;
+      const r = net.call(OPS.PAIR), a = newSock(r.args[0]), b = newSock(r.args[1]);
+      view.setInt32(at(va), a, true); view.setInt32(at(va) + 4, b, true);
+      return 0;
+    },
+    9: (fd, va, n) => sockSend(sockOf(fd), va, n),
+    10: (fd, va, n, flags) => sockRecv(sockOf(fd), va, n, flags),
+    11: (fd, va, n) => sockSend(sockOf(fd), va, n),
+    12: (fd, va, n, flags, ava, lenva) => { const r = sockRecv(sockOf(fd), va, n, flags); if (r >= 0 && ava) SOCK[7](fd, ava, lenva); return r; },
+    13: (fd, how) => net.call(OPS.SHUTDOWN, [sockOf(fd).id, how]).r,
+    14: (fd) => { sockOf(fd); return 0; },                              // setsockopt: accepted, nothing to tune
+    15: (fd, level, opt, va, lenva) => {                                 // getsockopt: SO_TYPE 1 (stream), the rest 0
+      sockOf(fd);
+      const cap = view.getUint32(at(lenva), true), v = level === 1 && opt === 3 ? 1 : 0;
+      if (cap >= 4) view.setInt32(at(va), v, true);
+      view.setUint32(at(lenva), 4, true);
+      return 0;
+    },
+  };
+  /** Which of `list` ({ fd, want: 1 read | 2 write }) are ready, waiting up to `ms` (-1: for ever). */
+  const ready = (list, ms) => {
+    const bits = list.map(({ fd, want }) => {
+      const f = fds.get(fd);
+      if (!f) return 1;
+      if (f.kind === 'sock') return null;
+      const rd = f.kind === 'never' || f.kind === 'host' ? false : f.kind === 'pipe' ? f.q.bytes.length > 0 || f.q.writers <= 0 : true;
+      return (want & 1 && rd ? 1 : 0) | (want & 2 && f.kind !== 'never' ? 2 : 0);
+    });
+    const socks = list.map((x, i) => [x, i]).filter(([, i]) => bits[i] === null);
+    const anyLocal = bits.some((b) => b);
+    let sockBits = [];
+    if (socks.length && net) {
+      const b = new Uint8Array(8 * socks.length), d = new DataView(b.buffer);
+      socks.forEach(([x], j) => { d.setInt32(8 * j, fds.get(x.fd).id, true); d.setInt32(8 * j + 4, x.want, true); });
+      sockBits = [...net.call(OPS.SELECT, [anyLocal ? 0 : ms], b).bytes];
+    } else if (!anyLocal && ms !== 0) {
+      // nothing a socket could change: sleep out the timeout (for ever would be a hang; a minute stands for it)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms < 0 ? 60000 : ms);
+    }
+    socks.forEach(([, i], j) => { bits[i] = sockBits[j] ?? 0; });
+    return bits;
   };
 
   /** struct stat64 (i386), 96 bytes, from node's BigIntStats. */
@@ -111,6 +194,8 @@ export function nodeFsKernel({
       const f = fdOf(fd);
       if (f.kind === 'dir') return -E.EISDIR;
       if (!f.rd) return -E.EBADF;
+      if (f.kind === 'sock') return sockRecv(f, va, n);
+      if (f.kind === 'never') return -E.EAGAIN;
       const o = at(va); n = Math.min(n, size - o);
       if (f.kind === 'data') { const r = Math.max(0, Math.min(n, f.bytes.length - f.pos)); buf.set(f.bytes.subarray(f.pos, f.pos + r), o); f.pos += r; return r; }
       if (f.kind === 'pipe') {
@@ -123,6 +208,7 @@ export function nodeFsKernel({
     4(fd, va, n) {                                                       // write
       const f = fdOf(fd);
       if (!f.wr) return -E.EBADF;
+      if (f.kind === 'sock') return sockSend(f, va, n);
       const o = at(va); n = Math.min(n, size - o);
       const bytes = buf.slice(o, o + n);
       if (f.kind === 'sink') { f.chunks.push(bytes); return n; }
@@ -199,10 +285,10 @@ export function nodeFsKernel({
           view.setUint16(at(va), 24, true); view.setUint16(at(va) + 2, 80, true); view.setUint32(at(va) + 4, 0, true);
           return 0;
         case 0x541b: {                                                   // FIONREAD
-          const n = f.kind === 'pipe' ? f.q.bytes.length : f.kind === 'data' ? f.bytes.length - f.pos : f.kind === 'file' ? Math.max(0, Number(fs.fstatSync(f.hfd).size) - f.pos) : 0;
+          const n = f.kind === 'sock' ? net.call(OPS.AVAIL, [f.id]).r : f.kind === 'pipe' ? f.q.bytes.length : f.kind === 'data' ? f.bytes.length - f.pos : f.kind === 'file' ? Math.max(0, Number(fs.fstatSync(f.hfd).size) - f.pos) : 0;
           view.setInt32(at(va), n, true); return 0;
         }
-        case 0x5421: return 0;                                           // FIONBIO
+        case 0x5421: if (f.kind === 'sock') f.nonblock = view.getInt32(at(va), true) !== 0; return 0;   // FIONBIO
         default: return -E.ENOTTY;
       }
     },
@@ -260,10 +346,52 @@ export function nodeFsKernel({
       const f = fdOf(fd);
       switch (cmd) {
         case 0: return install(f, arg | 0);                              // F_DUPFD
-        case 1: case 2: case 4: return 0;                                // F_GETFD, F_SETFD, F_SETFL
-        case 3: return (f.kind === 'file' || f.kind === 'dir' ? f.acc : f.rd && f.wr ? 2 : f.wr ? 1 : 0) | (f.append ? L.APPEND : 0);   // F_GETFL
+        case 1: case 2: return 0;                                        // F_GETFD, F_SETFD
+        case 4: if (f.kind === 'sock') f.nonblock = !!(arg & L.NONBLOCK); return 0;   // F_SETFL: O_NONBLOCK on a socket
+        case 3: return (f.kind === 'file' || f.kind === 'dir' ? f.acc : f.rd && f.wr ? 2 : f.wr ? 1 : 0) | (f.append ? L.APPEND : 0) | (f.nonblock ? L.NONBLOCK : 0);   // F_GETFL
         default: return -E.EINVAL;
       }
+    },
+    // One process with no children: wait4 has none to wait for, kill reaches only itself.
+    114() { return -E.ECHILD; },                                         // wait4
+    37(p, sig) { return (p | 0) === pid || (p | 0) === 0 ? (sig ? -E.ENOSYS : 0) : -E.ESRCH; },   // kill
+    102(call, va) {                                                      // socketcall
+      if (!net) return -E.ENOSYS;
+      const h = SOCK[call];
+      if (!h) return -E.EINVAL;
+      return h(...[0, 1, 2, 3, 4, 5].map((i) => view.getInt32(at(va) + 4 * i, true)));
+    },
+    142(n, rva, wva, eva, tva) {                                         // _newselect
+      const list = [];
+      for (let fd = 0; fd < Math.min(n, 1024); fd++) {
+        const want = (rva && buf[at(rva) + (fd >> 3)] & (1 << (fd & 7)) ? 1 : 0) | (wva && buf[at(wva) + (fd >> 3)] & (1 << (fd & 7)) ? 2 : 0);
+        if (want) list.push({ fd, want });
+      }
+      const ms = tva ? view.getInt32(at(tva), true) * 1000 + Math.floor(view.getInt32(at(tva) + 4, true) / 1000) : -1;
+      const bits = ready(list, ms);
+      for (const va of [rva, wva, eva]) if (va) buf.fill(0, at(va), at(va) + 128);
+      let count = 0;
+      list.forEach(({ fd }, i) => {
+        if (bits[i] & 1 && rva) { buf[at(rva) + (fd >> 3)] |= 1 << (fd & 7); count++; }
+        if (bits[i] & 2 && wva) { buf[at(wva) + (fd >> 3)] |= 1 << (fd & 7); count++; }
+      });
+      return count;
+    },
+    168(va, nfds, timeout) {                                             // poll: POLLIN 1, POLLOUT 4, POLLNVAL 32
+      const list = [];
+      for (let i = 0; i < nfds; i++) {
+        const fd = view.getInt32(at(va) + 8 * i, true), ev = view.getInt16(at(va) + 8 * i + 4, true);
+        list.push({ fd, want: (ev & 1 ? 1 : 0) | (ev & 4 ? 2 : 0) });
+      }
+      const bits = ready(list.filter((x) => x.fd >= 0), timeout | 0);
+      let count = 0, j = 0;
+      list.forEach(({ fd }, i) => {
+        let rev = 0;
+        if (fd >= 0) { const b = bits[j++]; rev = !fds.has(fd) ? 32 : (b & 1 ? 1 : 0) | (b & 2 ? 4 : 0); }
+        view.setInt16(at(va) + 8 * i + 6, rev, true);
+        if (rev) count++;
+      });
+      return count;
     },
     265(id, va) {                                                        // clock_gettime
       const t = id === 0 ? clock() : id === 1 || id === 4 ? performance.now() / 1000 : NaN;
