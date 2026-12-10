@@ -36,6 +36,17 @@ export const SYS = Object.freeze({
   getcwd: 183, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
   kill: 37, socketcall: 102, wait4: 114, _newselect: 142, poll: 168,
 });
+/**
+ * MIRAGE's SPAWN (src/node/host.js; not a Linux call): posix_spawn in one call -- path, argv and envp
+ * (NULL-ended arrays of window addresses), the directory (0: the caller's), and the child's descriptors
+ * 0..n-1 as the caller's map[i] (-1: closed). The child's pid, or -errno with no child made.
+ */
+export const SPAWN = 0x10000;
+/** fork and vfork as an environment builtin: the emitter makes the call a resume point (src/backend/emit.js). */
+export const kernelBuiltins = (T) => ({
+  fork: { ret: T.INT, params: [], setjmp: true, fork: true },
+  vfork: { ret: T.INT, params: [], setjmp: true, fork: true },
+});
 /** socketcall's sub-calls (include/uapi/linux/net.h): i386 glibc reaches every socket call through it. */
 export const NET = Object.freeze({
   socket: 1, bind: 2, connect: 3, listen: 4, accept: 5, getsockname: 6, getpeername: 7, socketpair: 8,
@@ -661,6 +672,91 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     filelength: () => (setErrno(ENOSYS), -1),
   };
   let tmpCount = 0;
+
+  /*
+   * fork as vfork. A PRISM process is a JavaScript worker, which nothing can copy; what a program does
+   * between fork and exec (FreeCiv's client starting its server: fclose, open, dup2, execvp, _exit) is
+   * nearly always that, and posix_spawn exists for it. So fork's first return is the child's, 0, in this
+   * same process; the calls that would change the descriptors only change the CHILD's table; an exec
+   * spawns the program with that table (SPAWN) and resumes the parent at its fork with the pid. A child
+   * that ends without an exec (_exit, exit) resumes the parent with -1 and the last exec's errno: the
+   * fork "failed", which a parent handles. What the child writes to memory the parent sees, as vfork.
+   */
+  let child = null;
+  const resumeParent = (val) => {
+    const c = child; child = null;
+    for (const fd of c.opened) sys(SYS.close, fd);
+    throw { __prismJmp: c.fp, pc: c.pc, sp: c.sp, val };
+  };
+  const childFree = () => { let i = 0; while (child.fds[i] !== undefined && child.fds[i] >= 0) i++; return i; };
+  const childFd = (fd) => { const p = child.fds[fd | 0]; return p === undefined || p < 0 ? -1 : p; };
+  /** Strings in the window as a NULL-ended array of their addresses. */
+  const strIn = (str) => { const b = new TextEncoder().encode(`${str}\0`), a = alloc(b.length); kb.set(b, a - BASE); return a; };
+  const stringsIn = (list) => {
+    const addrs = list.map(strIn), va = alloc(4 * (list.length + 1)), k = kview(va, 4 * (list.length + 1));
+    addrs.forEach((a, i) => k.setUint32(4 * i, a, true));
+    k.setUint32(4 * list.length, 0, true);
+    return va;
+  };
+  const ptrList = (pp) => { const out = []; if (!pp) return out; for (let a; (a = dv().getUint32(pp, true)); pp += 4) out.push(utf8At(a)); return out; };
+  const spawnOne = (path, argv, envp) => scope(() => {
+    const n = child.fds.length, m = alloc(4 * Math.max(n, 1)), k = kview(m, 4 * Math.max(n, 1));
+    for (let i = 0; i < n; i++) k.setInt32(4 * i, childFd(i), true);
+    return sys(SPAWN, strIn(path), stringsIn(argv), stringsIn(envp), 0, m, n);
+  });
+  /** exec in the child: spawn, then resume the parent; with `search`, execvp's walk of PATH. */
+  const exec = (file, argv, envp, search) => {
+    if (!child) { setErrno(ENOSYS); return -1; }        // an exec with no fork before it would replace this process
+    const dirs = search && !file.includes('/') ? (environment.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin').split(':').map((d) => `${d || '.'}/${file}`) : [file];
+    let err = -2;
+    for (const path of dirs) {
+      const r = spawnOne(path, argv, envp);
+      if (r > 0) resumeParent(r);
+      err = r;
+      if (r !== -2 && r !== -20 && r !== -13) break;   // ENOENT, ENOTDIR, EACCES: the next directory
+    }
+    child.err = -err;
+    setErrno(-err); return -1;
+  };
+  const envList = () => [...environment].map(([k, v]) => `${k}=${v}`);
+  const varList = (first, rest) => {
+    const out = [first];
+    if (Array.isArray(rest)) { for (const p of rest) { if (!p) break; out.push(p >>> 0); } }
+    else if (rest && typeof rest === 'object') for (let p; (p = rest.i32() >>> 0);) out.push(p);
+    return out.filter((p) => p).map(utf8At);
+  };
+  Object.assign(api, {
+    __prism_fork: (fp, pc) => {
+      if (child) { setErrno(11); return -1; }           // EAGAIN: one child at a time is being set up
+      child = { fp, pc, sp: M.sp, fds: [0, 1, 2], opened: [], err: ENOSYS };
+      return 0;
+    },
+    execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), true),
+    execv: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false),
+    execve: (f, argv, envp) => exec(utf8At(f), ptrList(argv), ptrList(envp), false),
+    execl: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), false),
+    execlp: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), true),
+  });
+  // The descriptor calls a child makes before its exec: its own table, the parent's untouched.
+  const inChild = {
+    close: (fd) => { if (childFd(fd) < 0) { setErrno(EBADF); return -1; } child.fds[fd | 0] = -1; return 0; },
+    fclose: (fp) => { const st = S(fp); if (st) child.fds[st.fd] = -1; return 0; },
+    dup2: (fd, to) => { const p = childFd(fd); if (p < 0) { setErrno(EBADF); return -1; } child.fds[to | 0] = p; return to | 0; },
+    dup: (fd) => { const p = childFd(fd); if (p < 0) { setErrno(EBADF); return -1; } const i = childFree(); child.fds[i] = p; return i; },
+    open: (namePtr, flags, rest) => {
+      const p = openPath(namePtr, flags | 0, (flags & O_CREAT) ? vaFirst(rest) : 0);
+      if (p < 0) { setErrno(-p); return -1; }
+      child.opened.push(p);
+      const i = childFree(); child.fds[i] = p; return i;
+    },
+    fchmod: () => 0,
+    _exit: () => resumeParent((setErrno(child.err), -1)),
+    exit: () => resumeParent((setErrno(child.err), -1)),
+  };
+  for (const [name, f] of Object.entries(inChild)) {
+    const outside = api[name] ?? M.rt[name];
+    api[name] = (...a) => (child ? f(...a) : outside(...a));
+  }
 
   Object.assign(M.rt, api);
   // Names whose builtin slot (a function pointer the program took) must be bound again to these.

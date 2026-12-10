@@ -1,11 +1,15 @@
-// gate-kernel-mirage.mjs — the `kernel` environment's sockets, select, poll, wait and kill, run as a
-// process of MIRAGE-LINUX from an OASIS image, against a native i386 Linux build.
+// gate-kernel-mirage.mjs — the `kernel` environment's sockets, select, poll, wait, kill, fork and exec,
+// run as processes of MIRAGE-LINUX from an OASIS image, against a native i386 Linux build.
 //
 // tests/kernel/ksock.c (a TCP server and client on the loopback in one process, a socketpair, lengths
 // coming back smaller than their buffers, inet_aton's grammar, waitpid/wait with no child, kill) is
 // built by gcc in the oracle (i386 Debian) and run there; and by this PRISM into an executable
 // ("\0hle prism\n", src/hle.js) that MIRAGE-LINUX execs from an OASIS image -- BusyBox plus the program,
 // MIRAGE's `prism` layer. Its stdout and status must be the native ones, byte for byte.
+// tests/kernel/kfork.c starts a child as FreeCiv's client starts its server: fork, then in the child
+// fclose/open/dup2/fchmod, a failing execvp and one that runs the same program as a client, which talks
+// to the parent over TCP; waitpid, the child's log, then an execlp of `sh -c 'exit 7'`. PRISM's fork is
+// vfork over MIRAGE's SPAWN (src/env/kernel.js): the output must still be the native fork's.
 //
 // MIRAGE runs the PRISM it vendors (vendor/prism), and a bundle runs only on the revision that emitted
 // it; to check THIS checkout, its code (src, oasis, tools' scripts) is copied into .oracle/mirage with
@@ -14,7 +18,8 @@
 // program's cached builds are removed first.
 //
 // Red controls, each must break the agreement: the length a call writes back left at the caller's
-// capacity (accept, getsockname, getsockopt: src/env/kernel.js sockOut), and inet_aton taking "0x" alone.
+// capacity (accept, getsockname, getsockopt: src/env/kernel.js sockOut), inet_aton taking "0x" alone, a
+// child's dup2 not recorded in its table, execvp not walking PATH.
 //
 //   node --stack-size=7000 tools/gate-kernel-mirage.mjs        MIRAGE at $PRISM_MIRAGE, else ../mirage
 import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, symlinkSync, readdirSync, statSync, cpSync } from 'node:fs';
@@ -28,7 +33,7 @@ import { skip } from './gate-skip.mjs';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 const COPY = join(SCRATCH, 'mirage');
-const PROG = 'ksock';
+const PROGS = ['ksock', 'kfork'];
 const CACHE = join(process.env.OASIS_CACHE ?? join(homedir(), '.cache', 'oasis'), 'layers');
 
 if (!existsSync(join(MIRAGE, 'src', 'prism', 'worker.js'))) skip(`no MIRAGE with PRISM executables at ${MIRAGE}`, 'set PRISM_MIRAGE to a MIRAGE checkout that has src/prism/worker.js');
@@ -38,13 +43,15 @@ if (!existsSync(kwcImage)) skip(`MIRAGE at ${MIRAGE} has no linux/prism-kwc imag
 let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `  ${detail}` : ''}`); };
 
-// ---- the native run
-let native;
+// ---- the native runs
+const native = {};
 try {
-  put(`${PROG}.c`, readFileSync(join(ROOT, 'tests', 'kernel', `${PROG}.c`)));
-  const r = sh(`cd /work && gcc -w -O0 -o ${PROG} ${PROG}.c && ./${PROG}; echo "status $?"`);
-  if (r.code !== 0) throw new Error(`native build: ${r.stderr.slice(-400)}`);
-  native = r.stdout;
+  for (const PROG of PROGS) {
+    put(`${PROG}.c`, readFileSync(join(ROOT, 'tests', 'kernel', `${PROG}.c`)));
+    const r = sh(`cd /work && gcc -w -O0 -o ${PROG} ${PROG}.c && ./${PROG}; echo "status $?"`);
+    if (r.code !== 0) throw new Error(`native build: ${r.stderr.slice(-400)}`);
+    native[PROG] = r.stdout;
+  }
 } catch (e) { if (e?.code === 'PRISM_MISSING') skip(e.message); throw e; }
 
 // ---- MIRAGE's code, its vendor/prism this checkout
@@ -63,14 +70,16 @@ function copyMirage() {
   };
   walk('tools');
   symlinkSync(ROOT, join(COPY, 'vendor', 'prism'));
-  const m = JSON.parse(readFileSync(kwcImage, 'utf8'));
-  m.title = `PRISM gate: ${PROG}`;
-  m.layers = m.layers.map((l) => (l.prism ? { prism: `vendor/prism/tests/kernel/${PROG}.c`, to: `/usr/bin/${PROG}` } : l));
-  writeFileSync(join(COPY, 'oasis', 'images', 'linux', `prism-${PROG}.json`), JSON.stringify(m, null, 2));
+  for (const PROG of PROGS) {
+    const m = JSON.parse(readFileSync(kwcImage, 'utf8'));
+    m.title = `PRISM gate: ${PROG}`;
+    m.layers = m.layers.map((l) => (l.prism ? { prism: `vendor/prism/tests/kernel/${PROG}.c`, to: `/usr/bin/${PROG}` } : l));
+    writeFileSync(join(COPY, 'oasis', 'images', 'linux', `prism-${PROG}.json`), JSON.stringify(m, null, 2));
+  }
 }
 
 /** The program under MIRAGE, from the image: its stdout and status line. */
-async function mirageRun() {
+async function mirageRun(PROG) {
   // prismHash() caches once per process: a child sees src/ as it is now, mutated or not
   const h = spawnSync(process.execPath, ['--input-type=module', '-e', `import {prismHash} from ${JSON.stringify(join(ROOT, 'src', 'build-cache.js'))}; console.log(prismHash())`], { encoding: 'utf8' }).stdout.trim();
   const rev = join(COPY, 'src', 'prism', 'revision.js');
@@ -87,27 +96,32 @@ const firstDiff = (a, b) => {
 };
 
 copyMirage();
-const green = await mirageRun();
-const d = firstDiff(native, green.out);
-report(!d && green.code === 0, `${PROG}.c on MIRAGE-LINUX from an OASIS image prints what i386 gcc's build prints (${native.split('\n').length - 1} lines)`,
-  d ?? (green.code ? `oasis exit ${green.code}: ${green.err.slice(-300)}` : ''));
+for (const PROG of PROGS) {
+  const green = await mirageRun(PROG);
+  const d = firstDiff(native[PROG], green.out);
+  report(!d && green.code === 0, `${PROG}.c on MIRAGE-LINUX from an OASIS image prints what i386 gcc's build prints (${native[PROG].split('\n').length - 1} lines)`,
+    d ?? (green.code ? `oasis exit ${green.code}: ${green.err.slice(-300)}` : ''));
+}
 
 // ---- red controls: the source mutated, the program rebuilt, the run compared again
+const KERNEL = join(ROOT, 'src', 'env', 'kernel.js');
 const controls = [
-  ['a written-back length left at the capacity', join(ROOT, 'src', 'env', 'kernel.js'),
+  ['ksock', 'a written-back length left at the capacity', KERNEL,
     'if (cap) bytesOut(va, buf, Math.min(got, cap)); dv().setUint32(lenp, got, true); }', 'if (cap) bytesOut(va, buf, Math.min(got, cap)); }'],
-  ['inet_aton taking "0x" alone', join(ROOT, 'src', 'env', 'stdio.js'), '0[xX][0-9a-fA-F]+|', '0[xX][0-9a-fA-F]*|'],
+  ['ksock', 'inet_aton taking "0x" alone', join(ROOT, 'src', 'env', 'stdio.js'), '0[xX][0-9a-fA-F]+|', '0[xX][0-9a-fA-F]*|'],
+  ['kfork', "a child's dup2 not recorded", KERNEL, 'child.fds[to | 0] = p; return to | 0;', 'return to | 0;'],
+  ['kfork', 'execvp not walking PATH', KERNEL, "execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), true)", "execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false)"],
 ];
-for (const [name, file, from, to] of controls) {
+for (const [PROG, name, file, from, to] of controls) {
   const original = readFileSync(file, 'utf8');
   if (!original.includes(from)) { report(false, `control: ${name}`, 'pattern not found'); continue; }
   try {
     writeFileSync(file, original.replace(from, to));
-    const r = await mirageRun();
-    const diff = firstDiff(native, r.out);
+    const r = await mirageRun(PROG);
+    const diff = firstDiff(native[PROG], r.out);
     report(!!diff, `control: ${name}`, diff ? `differs (${diff.slice(0, 90)})` : 'NOT SEEN');
   } finally { writeFileSync(file, original); }
 }
 
-console.log(bad ? `\ngate-kernel-mirage: ${bad} FAILED` : '\ngate-kernel-mirage: sockets, select, poll, wait and kill under MIRAGE-LINUX are i386 Linux\'s, and the controls turn red.');
+console.log(bad ? `\ngate-kernel-mirage: ${bad} FAILED` : '\ngate-kernel-mirage: sockets, select, poll, wait, kill, fork and exec under MIRAGE-LINUX are i386 Linux\'s, and the controls turn red.');
 process.exit(bad ? 1 : 0);

@@ -820,7 +820,11 @@ export class FunctionEmitter {
       for (const [k, seg] of this.labels.segments.entries()) {
         // The registration runs at the END of the previous segment, which is where a fall-through
         // arrives from — so a setjmp is recorded before its own case is ever entered.
-        if (seg.pre) {
+        if (seg.pre && this.ctx.builtins.get(seg.pre.fn.name)?.fork) {
+          // fork as vfork (src/env/kernel.js): the runtime gives its first return -- 0, the child's way,
+          // with the resume point recorded -- and the exec that ends the child resumes here with the pid.
+          this.out.push(`_sjv=M.rt.__prism_fork(_fp,${k});`);
+        } else if (seg.pre) {
           const env = this.#rvalForCall(seg.pre.args[0], this.ty.ptr(this.ty.INT));
           this.out.push(`_sjv=0; M.rt.__prism_setjmp(${env},_fp,${k});`);
         }

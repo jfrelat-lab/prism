@@ -822,10 +822,28 @@ at most `size - 4096` bytes, each a complete system call.
 | 221 | fcntl64 | fd, F_DUPFD/GETFD/SETFD/GETFL/SETFL, int | |
 | 265 | clock_gettime | clock id, W timespec out | 8 |
 
-Phase 3 adds, by the same rules: `wait4` (114), `kill` (37), `poll`/`select`, and MIRAGE's own
-`SPAWN` (0x10000: path, argv, envp, cwd, fd map, as posix_spawn) for popen/system/posix_spawn.
-**Never sent**: fork (2), vfork (190), clone (120) -- a running C function's state lives in JavaScript
-frames and cannot be duplicated; the kernel should still refuse them (ENOSYS). **Not a system call**:
+Added since, by the same rules (PRISM 5af7980 and after):
+
+| n | call | arguments (W = window address) | window bytes |
+|---|---|---|---|
+| 37 | kill | pid, signal | |
+| 102 | socketcall | sub-call (1 socket .. 15 getsockopt, linux/net.h), W six argument words | 24 + the call's buffers (a sockaddr, data, an option, a length word in and out) |
+| 114 | wait4 | pid, W status out or 0, options, 0 | 4 |
+| 142 | _newselect | n, W fd_set or 0 ×3 (128 bytes each), W timeval or 0 | up to 392 |
+| 168 | poll | W pollfd[n] (8 bytes each), n, timeout ms | 8n |
+| 0x10000 | SPAWN (MIRAGE's own, not Linux's) | W path, W argv[], W envp[] (NULL-ended arrays of window addresses), W cwd or 0, W int map[n], n: the child's descriptor i is the caller's map[i] (-1 closed) | the strings, the arrays, 4n |
+
+**fork is vfork over SPAWN, inside PRISM; fork (2), vfork (190) and clone (120) are never sent** -- a
+running C function's state lives in JavaScript frames and cannot be duplicated, and the kernel should
+still refuse them (ENOSYS). Under env `kernel`, fork and vfork are builtins the emitter makes resume
+points (setjmp's machinery, src/backend/emit.js): the first return is 0, the child's way, in the same
+process; until an exec, close/fclose/open/dup/dup2/fchmod change only the CHILD's descriptor table
+(an open opens in the parent and is closed there after the spawn); execvp/execlp walk PATH, and an
+exec SPAWNs the program with that table and resumes the parent at its fork with the pid. A child that
+ends without an exec (_exit, exit) resumes the parent with -1 and the last exec's errno: there the
+deviation shows -- a real fork would have succeeded and the child exited. As vfork, what the child
+writes to memory the parent sees. That is FreeCiv's client starting its server, and posix_spawn's
+shape; a child that does anything else before its exec is not modelled. **Not a system call**:
 the end of the process is `K.exit(status)`, made by the runner after the C library has flushed its
 streams (exit() and a return from main); `_exit` leaves without flushing. Memory (malloc, brk, mmap of
 anonymous memory) and threads stay inside PRISM: the kernel never sees the program's heap.
