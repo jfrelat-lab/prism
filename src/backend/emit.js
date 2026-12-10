@@ -3307,7 +3307,10 @@ export class FunctionEmitter {
     // `int (*LittleLong)(int)` assigned at start-up, and treating the name as a function made it an
     // undeclared-function error. In C a name is either a function or an object, so a hit in `globals`
     // settles it in favour of the indirect path.
-    const calleeIsObject = !this.locals.has(e.fn.name) && this.ctx.globals.has(e.fn.name);
+    // The same holds for the ENCLOSING function's object, seen from a piece moved out of it (a switch
+    // arm, a nested function): ImGui's InputTextEx calls its `callback` parameter inside an arm.
+    const upHasObject = !!this.parent && (this.ctx.parentScope ?? this.parent.locals).has(e.fn.name);
+    const calleeIsObject = !this.locals.has(e.fn.name) && (this.ctx.globals.has(e.fn.name) || upHasObject);
     if (e.fn.n === 'ident' && !this.locals.has(e.fn.name) && !calleeIsObject) {
       const name = e.fn.name;
       /*

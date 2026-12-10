@@ -3,14 +3,18 @@
  * tools/gate-outline.mjs: fall-through into the next arm, break, continue of the loop around the switch,
  * return with a value, a return from a nested loop inside an arm, a nested switch whose breaks stay
  * inside, a local declared in an arm, the enclosing function's locals read and written, and a goto out of
- * the loop that structure.js turns into a labelled break, and a goto that stays inside its arm.
+ * the loop that structure.js turns into a labelled break, and a goto that stays inside its arm; and the
+ * enclosing function's function-pointer parameter CALLED inside an arm (ImGui's InputTextEx calls its
+ * `callback` so), which must stay an indirect call through the pinned slot.
  */
 #include <stdio.h>
 
 static int trace[64];
 static int ntrace;
 
-static int run(const unsigned char *code, int n, int acc) {
+static int twist(int v) { return (v & 7) + 1; }
+
+static int run(const unsigned char *code, int n, int acc, int (*hook)(int)) {
   int pc = 0, steps = 0, scratch = 7;
   while (pc < n) {
     steps++;
@@ -45,6 +49,7 @@ static int run(const unsigned char *code, int n, int acc) {
       default: acc -= 2; break;
       }
       scratch = scratch * 3 + acc;            /* the enclosing function's local, written */
+      if (hook) acc += hook(acc);             /* ...and its function pointer, called */
       break;
     case 7:
       if (acc > 30) goto out;                 /* out of the loop: a labelled break */
@@ -76,10 +81,11 @@ int main(void) {
   static const unsigned char p3[] = { 6, 6, 10, 6, 2, 3, 6, 10, 10, 7, 7, 1 };
   static const unsigned char p4[] = { 1, 1, 42 };
   int i, h = 0;
-  printf("%d\n", run(p1, sizeof p1, 0));
-  printf("%d\n", run(p2, sizeof p2, 0));
-  printf("%d\n", run(p3, sizeof p3, 3));
-  printf("%d\n", run(p4, sizeof p4, 0));
+  printf("%d\n", run(p1, sizeof p1, 0, 0));
+  printf("%d\n", run(p2, sizeof p2, 0, 0));
+  printf("%d\n", run(p3, sizeof p3, 3, twist));
+  printf("%d\n", run(p4, sizeof p4, 0, 0));
+  printf("%d\n", run(p1, sizeof p1, 0, twist));
   for (i = 0; i < 64; i++) h = h * 31 + trace[i];
   printf("trace %d %d\n", ntrace, h);
   return 0;
