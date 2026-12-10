@@ -259,6 +259,30 @@ export function scanFormat(M, getc0, ungetc0, fmtPtr, args) {
   return assigned;
 }
 
+/*
+ * inet_aton as glibc parses it: one to four parts, each a C integer (0x hex, 0 octal, decimal), the
+ * last filling the bytes the others leave (a.b.c.d, a.b.c with c 16 bits, a.b with b 24 bits, a alone
+ * 32 bits); trailing white space ends it, anything else refuses it. The address in network order, as
+ * the word in memory: the value a little-endian load of struct in_addr gives.
+ */
+function inetAton(str) {
+  const m = /^([^\s]*)(?:\s.*)?$/s.exec(str);
+  if (!m || !m[1]) return null;
+  const parts = m[1].split('.');
+  if (parts.length > 4) return null;
+  const vals = [];
+  for (const p of parts) {
+    if (!/^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)$/.test(p)) return null;   // "0x" alone is refused
+    vals.push(/^0[xX]/.test(p) ? parseInt(p.slice(2), 16) : p.length > 1 && p[0] === '0' ? parseInt(p, 8) : Number(p));
+  }
+  const last = vals.pop(), n = vals.length;
+  if (vals.some((v) => v > 255) || last > [0xffffffff, 0xffffff, 0xffff, 0xff][n]) return null;
+  let host = last;
+  vals.forEach((v, i) => { host += v * 2 ** (24 - 8 * i); });
+  host >>>= 0;
+  return (((host & 0xff) << 24) | ((host & 0xff00) << 8) | ((host >>> 8) & 0xff00) | (host >>> 24)) >>> 0;
+}
+
 export function installStdio(M, {
   files = {}, readChar = () => -1, env = {},
   /*
@@ -587,6 +611,7 @@ export function installStdio(M, {
   };
 
   const strerrorText = new Map();
+  let ntoaBuf = null;            // inet_ntoa's static buffer, made at its first call
   const api = {
     /*
      * The four modes, each doing what it says. The comment here used to describe them correctly and
@@ -1503,14 +1528,22 @@ export function installStdio(M, {
     ntohs: (v) => ((v & 0xff) << 8 | (v >>> 8) & 0xff) & 0xffff,
     htonl: (v) => (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff)) | 0,
     ntohl: (v) => (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff)) | 0,
-    inet_addr: () => 0,
+    inet_addr: (s) => { const v = inetAton(M.mod.cstr(s)); return v === null ? 0xffffffff : v; },
     inet_aton: (s, addr) => {
-      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(M.mod.cstr(s));
-      if (!m || m.slice(1).some((x) => +x > 255)) return 0;
-      if (addr) for (let k = 0; k < 4; k++) M.u8[addr + k] = +m[k + 1];
+      const v = inetAton(M.mod.cstr(s));
+      if (v === null) return 0;
+      if (addr) M.mod.dv.setUint32(addr, v, true);
       return 1;
     },
-    inet_ntoa: () => 0,
+    // glibc's: one static buffer, overwritten by the next call. The struct in_addr comes by address,
+    // as PRISM passes every aggregate.
+    inet_ntoa: (inp) => {
+      const v = M.mod.dv.getUint32(inp, true);
+      ntoaBuf ??= M.rt.malloc(16);
+      const b = Uint8Array.from(`${v & 255}.${(v >>> 8) & 255}.${(v >>> 16) & 255}.${v >>> 24}\0`, (c) => c.charCodeAt(0));
+      M.u8.set(b, ntoaBuf);
+      return ntoaBuf;
+    },
     signal: () => 0,
     raise: () => 0,
     setitimer: () => 0,

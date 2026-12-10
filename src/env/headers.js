@@ -3340,6 +3340,7 @@ int getsockopt(int fd, int level, int name, void *val, unsigned int *len);
 int getpeername(int fd, struct sockaddr *addr, unsigned int *len);
 int getsockname(int fd, struct sockaddr *addr, unsigned int *len);
 int shutdown(int fd, int how);
+int socketpair(int domain, int type, int protocol, int sv[2]);
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2
@@ -3387,6 +3388,11 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #define IPPROTO_IP 0
 #define SOL_IP 0
 #define SO_BROADCAST 6
+/* the rest of Linux's (asm-generic/socket.h) */
+#define SO_TYPE 3
+#define SO_LINGER 13
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
 #endif
 `,
   'netinet/in.h': `

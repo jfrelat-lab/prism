@@ -34,6 +34,12 @@ export const SYS = Object.freeze({
   access: 33, rename: 38, mkdir: 39, rmdir: 40, dup: 41, pipe: 42, ioctl: 54, dup2: 63, getppid: 64,
   gettimeofday: 78, readlink: 85, fsync: 118, nanosleep: 162, pread64: 180, pwrite64: 181,
   getcwd: 183, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
+  kill: 37, socketcall: 102, wait4: 114, _newselect: 142, poll: 168,
+});
+/** socketcall's sub-calls (include/uapi/linux/net.h): i386 glibc reaches every socket call through it. */
+export const NET = Object.freeze({
+  socket: 1, bind: 2, connect: 3, listen: 4, accept: 5, getsockname: 6, getpeername: 7, socketpair: 8,
+  send: 9, recv: 10, sendto: 11, recvfrom: 12, shutdown: 13, setsockopt: 14, getsockopt: 15,
 });
 
 /** struct stat64 as the i386 kernel writes it, 96 bytes (arch/x86/include/uapi/asm/stat.h). */
@@ -63,6 +69,7 @@ const EBADF = 9, EINVAL = 22, ENOTTY = 25, ENOSYS = 38, EOVERFLOW = 75;
 const SEEK_SET = 0, SEEK_CUR = 1;
 const FILE_BYTES = 148, FILE_FILENO = 56;   // glibc i386's struct _IO_FILE and where it keeps _fileno
 const BUFSIZ = 8192;
+const FDSET_BYTES = 128;            // fd_set: FD_SETSIZE 1024 bits, glibc's and PRISM's headers.js alike
 
 export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout = PRISM_DIRENT } = {}) {
   if (!kernel || typeof kernel.sys !== 'function') throw new Error("env 'kernel' needs a kernel: { base, size, buf, sys, exit, argv, envp }");
@@ -97,6 +104,23 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   const ret = (r) => (r < 0 ? (setErrno(-r), -1) : r);
   // A variadic call's first extra: an array at a direct call, a va reader through a pointer.
   const vaFirst = (rest) => (Array.isArray(rest) ? (rest[0] ?? 0) : rest && typeof rest === 'object' ? rest.i32() : (rest | 0));
+
+  // ---- sockets and processes
+  /** socketcall(call, args): the six argument words in the window. */
+  const net = (call, ...a) => scope(() => { const va = alloc(24), k = kview(va, 24); for (let i = 0; i < 6; i++) k.setUint32(i * 4, (a[i] ?? 0) >>> 0, true); return sys(SYS.socketcall, call, va); });
+  /**
+   * A call that writes a buffer and its length back (accept, getsockname, getpeername, getsockopt): the
+   * capacity *lenp in, the kernel's length out; glibc copies no more than the capacity, and reports the
+   * whole length. `extra` are the words before the buffer (getsockopt's level and option).
+   */
+  const sockOut = (call, fd, buf, lenp, ...extra) => scope(() => {
+    const cap = buf && lenp ? dv().getUint32(lenp, true) : 0, va = cap ? alloc(cap) : 0, l = lenp ? alloc(4) : 0;
+    if (l) kview(l, 4).setUint32(0, cap, true);
+    const r = net(call, fd, ...extra, buf ? va : 0, l);
+    if (r >= 0 && l) { const got = kview(l, 4).getUint32(0, true); if (cap) bytesOut(va, buf, Math.min(got, cap)); dv().setUint32(lenp, got, true); }
+    return r;
+  });
+  const waitFor = (pid, status, options) => scope(() => { const va = alloc(4); const r = sys(SYS.wait4, pid, status ? va : 0, options, 0); if (r > 0 && status) bytesOut(va, status, 4); return r; });
 
   // ---- descriptors
   const sysRead = (fd, dst, n) => {
@@ -587,9 +611,51 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       return 0;
     },
 
+    // ---- sockets, through socketcall: its arguments an array of six words in the window
+    socket: (domain, type, proto) => ret(net(NET.socket, domain, type, proto)),
+    bind: (fd, addr, len) => ret(scope(() => net(NET.bind, fd, bytesIn(addr, len >>> 0), len))),
+    connect: (fd, addr, len) => ret(scope(() => net(NET.connect, fd, bytesIn(addr, len >>> 0), len))),
+    listen: (fd, backlog) => ret(net(NET.listen, fd, backlog)),
+    accept: (fd, addr, lenp) => ret(sockOut(NET.accept, fd, addr, lenp)),
+    getsockname: (fd, addr, lenp) => ret(sockOut(NET.getsockname, fd, addr, lenp)),
+    getpeername: (fd, addr, lenp) => ret(sockOut(NET.getpeername, fd, addr, lenp)),
+    socketpair: (domain, type, proto, sv) => ret(scope(() => { const va = alloc(8); const r = net(NET.socketpair, domain, type, proto, va); if (r === 0) bytesOut(va, sv, 8); return r; })),
+    send: (fd, buf, n, flags) => ret(scope(() => { const want = Math.min(n >>> 0, CHUNK); return net(NET.send, fd, bytesIn(buf, want), want, flags); })),
+    sendto: (fd, buf, n, flags, addr, len) => ret(scope(() => { const want = Math.min(n >>> 0, CHUNK); return net(NET.sendto, fd, bytesIn(buf, want), want, flags, addr ? bytesIn(addr, len >>> 0) : 0, addr ? len : 0); })),
+    recv: (fd, buf, n, flags) => ret(scope(() => { const want = Math.min(n >>> 0, CHUNK), va = alloc(want || 1); const r = net(NET.recv, fd, va, want, flags); if (r > 0) bytesOut(va, buf, r); return r; })),
+    recvfrom: (fd, buf, n, flags, addr, lenp) => ret(scope(() => {
+      const want = Math.min(n >>> 0, CHUNK), va = alloc(want || 1);
+      const cap = addr && lenp ? dv().getUint32(lenp, true) : 0, a = cap ? alloc(cap) : 0, l = cap ? alloc(4) : 0;
+      if (l) kview(l, 4).setUint32(0, cap, true);
+      const r = net(NET.recvfrom, fd, va, want, flags, a, l);
+      if (r > 0) bytesOut(va, buf, r);
+      if (r >= 0 && l) { const got = kview(l, 4).getUint32(0, true); bytesOut(a, addr, Math.min(got, cap)); dv().setUint32(lenp, got, true); }
+      return r;
+    })),
+    shutdown: (fd, how) => ret(net(NET.shutdown, fd, how)),
+    setsockopt: (fd, level, opt, val, len) => ret(scope(() => net(NET.setsockopt, fd, level, opt, val ? bytesIn(val, len >>> 0) : 0, len))),
+    getsockopt: (fd, level, opt, val, lenp) => ret(sockOut(NET.getsockopt, fd, val, lenp, level, opt)),
+
+    // ---- waiting on descriptors: fd_set (128 bytes), struct timeval and struct pollfd are the kernel's
+    select: (n, rd, wr, ex, tv) => ret(scope(() => {
+      const sets = [rd, wr, ex].map((p) => (p ? bytesIn(p, FDSET_BYTES) : 0)), t = tv ? bytesIn(tv, 8) : 0;
+      const r = sys(SYS._newselect, n, sets[0], sets[1], sets[2], t);
+      if (r >= 0) { [rd, wr, ex].forEach((p, i) => { if (p) bytesOut(sets[i], p, FDSET_BYTES); }); if (tv) bytesOut(t, tv, 8); }
+      return r;
+    })),
+    poll: (fds, nfds, timeout) => ret(scope(() => {
+      const n = (nfds >>> 0) * 8, va = n ? bytesIn(fds, n) : 0;
+      const r = sys(SYS.poll, va, nfds, timeout);
+      if (r >= 0 && n) bytesOut(va, fds, n);
+      return r;
+    })),
+
+    // ---- other processes
+    waitpid: (pid, status, options) => ret(waitFor(pid, status, options)),
+    wait: (status) => ret(waitFor(-1, status, 0)),
+    kill: (pid, sig) => ret(sys(SYS.kill, pid, sig)),
+
     // What is not served through the kernel yet fails by name instead of answering from stdio's store.
-    select: () => (setErrno(ENOSYS), -1),
-    poll: () => (setErrno(ENOSYS), -1),
     realpath: () => (setErrno(ENOSYS), 0),
     utime: () => (setErrno(ENOSYS), -1),
     filelength: () => (setErrno(ENOSYS), -1),
