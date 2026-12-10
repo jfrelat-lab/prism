@@ -2,6 +2,7 @@
 //
 // This is the whole pipeline in one file so the seams are visible. Everything it does is tier-0.
 
+import { pruneStatics } from './link/prune.js';
 import { Preprocessor } from './cpp/cpp.js';
 import { cxxToC, cxxDefines, cxxStd11, MSVC_DEFINES, cxxCompiler, unitLanguage, checkCxxOption } from './cxx/index.js';
 import { parse } from './parse/parser.js';
@@ -1228,7 +1229,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // moduleExports: module name -> the names it makes visible to the main module. See `visible` below.
@@ -1287,9 +1288,12 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     });
     const tokens = unitTokens(pp, u.source, u.file, cxx);
     const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
+    // A header's static inline helpers, in every unit that includes it: src/link/prune.js.
+    const { decls, pruned } = prune === false ? { decls: unit.decls, pruned: new Set() } : pruneStatics(unit.decls);
+    unit.decls = decls;
     // The module is part of a static's identity: ET builds game/bg_sscript.c into cgame AND qagame,
     // and one tag per path let cgame's calls reach qagame's copy (and its syscall table).
-    parsed.push({ ...u, unit, scope, tag: u.module ? `${u.module}_${tagOf(tagPath(u.file))}` : tagOf(tagPath(u.file)) });
+    parsed.push({ ...u, unit, scope, pruned, tag: u.module ? `${u.module}_${tagOf(tagPath(u.file))}` : tagOf(tagPath(u.file)) });
   }
 
   /*
@@ -1637,6 +1641,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       globals: overlay(seen.globals, p.globals),
       funcs: overlay(seen.funcs, p.funcs),
       builtins: envTable,
+      pruned: p.pruned,
     };
     /*
      * A unit's own declaration of a name wins over ANOTHER KIND of thing by that name elsewhere.

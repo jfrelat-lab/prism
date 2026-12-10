@@ -3329,6 +3329,8 @@ export class FunctionEmitter {
         return { js: `${jsIdent(nest.jsName)}(${[frame, ...args].join(',')})`, type: nest.decl.type.ret };
       }
       const f = this.ctx.funcs.get(name);
+      // The pruning pass's walk missed this reference: falling through to a builtin would be silent.
+      if (this.ctx.pruned?.has(name)) throw new Error(`internal: '${name}' was pruned as unreferenced but is referenced`);
       /*
        * A function the PROGRAM DEFINES wins over a runtime builtin of the same name. Checking the
        * builtin table first meant a program's own `osd_key_pressed` — or its own memcpy, or printf —
