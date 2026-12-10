@@ -53,7 +53,7 @@ if (got !== want) {
 
 // The controls edit the module's source, run it in a child process, and restore it.
 const controls = [
-  ['SDL_PollEvent(NULL) taking the event', '      if (!evt) return state.events.length ? 1 : 0;\n', ''],
+  ['SDL_PollEvent(NULL) taking the event', '      if (!evt) return state.events.some((e) => typeOf(e) !== POLLSENTINEL) ? 1 : 0;\n', ''],
   ['a scale of 1 whatever the logical size', '    if (!lw || !lh) return { scale: 1, x: 0, y: 0, w, h };', '    return { scale: 1, x: 0, y: 0, w: lw || w, h: lh || h };'],
   ['the viewport rounded, not truncated', 'Math.floor(v / g.scale)', 'Math.round(v / g.scale)'],
   ['a window larger than the desktop given its mode', '(state.winW | 0) > 1024 || (state.winH | 0) > 768', 'false'],

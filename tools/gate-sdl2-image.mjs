@@ -47,6 +47,12 @@ files['grey8-key.png'] = image(0, 8, { trns: Uint8Array.from([0, 77]) });
 files['grey4-key.png'] = image(0, 4, { trns: Uint8Array.from([0, 9]) });
 for (const d of [8, 16]) { files[`greya${d}.png`] = image(4, d); files[`rgb${d}.png`] = image(2, d); files[`rgba${d}.png`] = image(6, d); }
 files['rgb8-key.png'] = image(2, 8, { trns: Uint8Array.from([0, 10, 0, 20, 0, 30]) });
+// Adam7, which FreeCiv's themes use: every colour type, the sub-byte depths (whose pixels are
+// gathered bit by bit), and an image narrower than a pass so that some passes are empty.
+for (const [name, ct, d] of [['pal2', 3, 2], ['pal8', 3, 8], ['grey1', 0, 1], ['grey16', 0, 16], ['greya8', 4, 8], ['rgb8', 2, 8], ['rgba8', 6, 8], ['rgba16', 6, 16]]) {
+  files[`adam7-${name}.png`] = image(ct, d, { interlace: true });
+}
+files['adam7-tiny.png'] = encode({ width: 3, height: 2, depth: 8, colorType: 6, rows: Uint8Array.from({ length: 24 }, () => rnd() & 255), interlace: true });
 
 const data = process.env.PRISM_SDLPOP_DATA;
 if (data && existsSync(join(data, 'data'))) {

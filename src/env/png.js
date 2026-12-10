@@ -6,7 +6,8 @@
 // DecompressionStream is asynchronous, and a C program calling IMG_Load expects its surface back.
 //
 // What it decodes: every colour type at 1, 2, 4, 8 and 16 bits, PLTE and tRNS, the five row
-// filters. What it REFUSES, by name: interlaced files (Adam7). tools/gate-png.mjs holds inflate()
+// filters. Interlaced files too (Adam7: FreeCiv's
+// themes are), each pass unfiltered on its own and its pixels put back on the 8x8 grid. tools/gate-png.mjs holds inflate()
 // to zlib, and the unfiltered rows to files the gate encodes itself.
 
 const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
@@ -166,29 +167,66 @@ export function decodePng(bytes) {
   }
   if (!header) throw new Error('png: no IHDR chunk');
   if (!(header.colorType in CHANNELS)) throw new Error(`png: colour type ${header.colorType} does not exist`);
-  if (header.interlace) throw new Error('png: interlaced files are not supported');
+  if (header.interlace > 1) throw new Error(`png: interlace method ${header.interlace} does not exist`);
   const channels = CHANNELS[header.colorType];
   const bpp = Math.max(1, (channels * header.depth) >> 3);              // bytes a filter looks back by
-  const rowBytes = (header.width * channels * header.depth + 7) >> 3;
+  const bitsPer = channels * header.depth;                              // bits a pixel takes
+  const rowBytes = (header.width * bitsPer + 7) >> 3;
   let size = 0;
   for (const c of idat) size += c.length;
   const packed = new Uint8Array(size);
   size = 0;
   for (const c of idat) { packed.set(c, size); size += c.length; }
   const raw = inflateZlib(packed);
-  if (raw.length < (rowBytes + 1) * header.height) throw new Error('png: fewer rows than the header says');
-  const rows = new Uint8Array(rowBytes * header.height);
-  for (let y = 0; y < header.height; y++) {
-    const filter = raw[y * (rowBytes + 1)], src = y * (rowBytes + 1) + 1, dst = y * rowBytes, up = dst - rowBytes;
-    for (let x = 0; x < rowBytes; x++) {
-      const a = x >= bpp ? rows[dst + x - bpp] : 0, b = y ? rows[up + x] : 0, c = x >= bpp && y ? rows[up + x - bpp] : 0;
-      let v = raw[src + x];
-      if (filter === 1) v += a;
-      else if (filter === 2) v += b;
-      else if (filter === 3) v += PNG_RULES.average(a, b);
-      else if (filter === 4) v += PNG_RULES.paeth(a, b, c);
-      else if (filter !== 0) throw new Error(`png: row filter ${filter} does not exist`);
-      rows[dst + x] = v;
+  // The rows of one image (or one Adam7 pass) of w x h pixels, unfiltered, starting at raw[from].
+  const unfilter = (from, w, h) => {
+    const rb = (w * bitsPer + 7) >> 3, out = new Uint8Array(rb * h);
+    if (raw.length < from + (rb + 1) * h) throw new Error('png: fewer rows than the header says');
+    for (let y = 0; y < h; y++) {
+      const filter = raw[from + y * (rb + 1)], src = from + y * (rb + 1) + 1, dst = y * rb, up = dst - rb;
+      for (let x = 0; x < rb; x++) {
+        const a = x >= bpp ? out[dst + x - bpp] : 0, b = y ? out[up + x] : 0, c = x >= bpp && y ? out[up + x - bpp] : 0;
+        let v = raw[src + x];
+        if (filter === 1) v += a;
+        else if (filter === 2) v += b;
+        else if (filter === 3) v += PNG_RULES.average(a, b);
+        else if (filter === 4) v += PNG_RULES.paeth(a, b, c);
+        else if (filter !== 0) throw new Error(`png: row filter ${filter} does not exist`);
+        out[dst + x] = v;
+      }
+    }
+    return { out, rb, used: (rb + 1) * h };
+  };
+  let rows;
+  if (!header.interlace) rows = unfilter(0, header.width, header.height).out;
+  else {
+    /*
+     * Adam7: seven reduced images one after another in the stream, each filtered on its own rows,
+     * whose pixels land on an 8x8 grid -- pass k takes columns x0 + n*dx of rows y0 + m*dy. A pass
+     * with no column or no row has no bytes at all, not even a filter byte (PNG spec 8.2).
+     */
+    rows = new Uint8Array(rowBytes * header.height);
+    const PASSES = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+    let from = 0;
+    for (const [x0, y0, dx, dy] of PASSES) {
+      const w = Math.ceil((header.width - x0) / dx), h = Math.ceil((header.height - y0) / dy);
+      if (w <= 0 || h <= 0) continue;
+      const { out, rb, used } = unfilter(from, w, h);
+      from += used;
+      for (let j = 0; j < h; j++) {
+        const dstRow = (y0 + j * dy) * rowBytes;
+        for (let i = 0; i < w; i++) {
+          const X = x0 + i * dx;
+          if (bitsPer >= 8) {
+            const n = bitsPer >> 3;
+            rows.set(out.subarray(j * rb + i * n, j * rb + i * n + n), dstRow + X * n);
+          } else {
+            const sb = i * bitsPer, db = X * bitsPer, mask = (1 << bitsPer) - 1;
+            const v = (out[j * rb + (sb >> 3)] >> (8 - bitsPer - (sb & 7))) & mask;
+            rows[dstRow + (db >> 3)] |= v << (8 - bitsPer - (db & 7));
+          }
+        }
+      }
     }
   }
   return { ...header, channels, rowBytes, rows, palette, trns };

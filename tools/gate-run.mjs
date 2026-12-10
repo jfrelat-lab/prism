@@ -130,6 +130,83 @@ int main(void) {
     quick_exit(3);
 }
 `);
+/*
+ * getaddrinfo with nothing to resolve -- numeric IPv4 and no node at all -- and the refusals
+ * glibc gives before it would look anything up; getline/getdelim growing a buffer from NULL, over
+ * lines that cross glibc's 4096-byte stdio blocks. No node with AF_UNSPEC is not asked: glibc
+ * adds the IPv6 wildcard, and PRISM offers no IPv6 (a numeric IPv4 node gets no IPv6 from either).
+ */
+C('glibc-getaddrinfo-getline', `
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netdb.h>
+static void show(const char *node, const char *serv, int flags, int family, int socktype) {
+    struct addrinfo hints, *res = NULL, *p;
+    int err;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_flags = flags; hints.ai_family = family; hints.ai_socktype = socktype;
+    err = getaddrinfo(node, serv, &hints, &res);
+    printf("%s %s f%x fam%d st%d -> %d", node ? node : "NULL", serv ? serv : "NULL", flags, family, socktype, err);
+    if (err) printf(" (%s)", gai_strerror(err));
+    for (p = res; p; p = p->ai_next) {
+        const unsigned char *a = (const unsigned char *)&((struct sockaddr_in *)p->ai_addr)->sin_addr;
+        printf(" [%d %d %d %d len%u %d.%d.%d.%d:%d%s%s]", p->ai_flags, p->ai_family, p->ai_socktype, p->ai_protocol,
+               (unsigned)p->ai_addrlen, a[0], a[1], a[2], a[3], ntohs(((struct sockaddr_in *)p->ai_addr)->sin_port),
+               p->ai_canonname ? " canon " : "", p->ai_canonname ? p->ai_canonname : "");
+    }
+    printf("\\n");
+    if (!err) freeaddrinfo(res);
+}
+int main(void) {
+    FILE *f;
+    char *line = NULL;
+    size_t n = 0;
+    long got;
+    int i;
+    printf("sizeof addrinfo %u\\n", (unsigned)sizeof(struct addrinfo));
+    show("127.0.0.1", "5556", AI_PASSIVE | AI_NUMERICSERV, AF_INET, SOCK_DGRAM);
+    show(NULL, "5556", AI_PASSIVE | AI_NUMERICSERV, AF_INET, SOCK_DGRAM);
+    show("10.9.8.7", "80", 0, AF_UNSPEC, 0);
+    show(NULL, "80", AI_PASSIVE, AF_INET, SOCK_STREAM);
+    show("10.1.2.3", NULL, 0, AF_INET, 0);
+    show("10.1.2.3", NULL, AI_CANONNAME | AI_NUMERICHOST, AF_INET, SOCK_DGRAM);
+    show("10.1.2.300", NULL, AI_NUMERICHOST, AF_INET, 0);
+    show("not-a-number", NULL, AI_NUMERICHOST, AF_INET, 0);
+    show(NULL, NULL, 0, AF_INET, 0);
+    show(NULL, "http", AI_NUMERICSERV, AF_INET, 0);
+    show(NULL, "80", 0x10000, AF_INET, 0);
+    show(NULL, "80", AI_CANONNAME, AF_INET, 0);
+    show(NULL, "80", 0, 12345, 0);
+    show(NULL, "80", 0, AF_INET, 99);
+    show(NULL, "80", 0, AF_INET, SOCK_RAW);
+    for (i = -13; i <= 1; i++) printf("gai %d: %s\\n", i, gai_strerror(i));
+
+    f = fopen("getline.txt", "w");
+    fputs("short\\n", f);
+    for (i = 0; i < 300; i++) fputc('a' + i % 26, f);
+    fputc('\\n', f);
+    for (i = 0; i < 9000; i++) fputc('a' + i % 26, f);
+    fputs("\\nmid\\n", f);
+    for (i = 0; i < 5000; i++) fputc('0' + i % 10, f);
+    fputs("\\nlast-without-newline", f);
+    fclose(f);
+    f = fopen("getline.txt", "r");
+    while ((got = getline(&line, &n, f)) != -1) printf("got %ld n %u: %.12s\\n", got, (unsigned)n, line);
+    printf("eof %d\\n", feof(f) != 0);
+    rewind(f);
+    got = getdelim(&line, &n, 'a', f);
+    printf("delim a: %ld [%s]\\n", got, line);
+    fclose(f);
+    free(line);
+    remove("getline.txt");
+    return 0;
+}
+`);
 
 // sizeof of a variable-length array is the size its declaration computed, each time it runs:
 // FreeCiv's `char buf2[buf_len]; team_pretty_name(pteam, buf2, sizeof(buf2));` (common/research.c).

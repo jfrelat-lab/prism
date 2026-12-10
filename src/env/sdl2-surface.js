@@ -69,6 +69,8 @@ export const BLEND = { NONE: 0, BLEND: 1, ADD: 2, MOD: 4 };
 export const SURFACE_RULES = {
   blend: (s, d, a) => (d + Math.trunc(((s - d) * a) / 255)) & 0xff,
   blendAlpha: (sa, da) => (sa + da - Math.trunc((sa * da) / 255)) & 0xff,
+  // SDL_GetRGBA's widening of an n-bit channel value v, max = 2^n - 1.
+  expand: (v, max) => Math.floor((v * 255) / max),
 };
 
 export function surfaceApi(M, state, { setErr, intern, cstr }) {
@@ -155,6 +157,32 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     if (f.palette && !f.r) return nearest(f.palette, r, g, b, a);
     return encode(f, r, g, b, a);
   };
+
+  /*
+   * SDL_GetRGBA: a channel of n bits is widened to v * 255 / (2^n - 1), rounded DOWN -- not by
+   * repeating its top bits, which gives 132 for a 5-bit 16 where SDL 2.26 gives 131 (all 32 and 64
+   * values in tests/sdl2/filter.c). No alpha mask is opaque; an index past the palette is all zero.
+   */
+  const unpack = (pixel, mask) => {
+    if (!mask) return null;
+    const shift = shiftOf(mask), max = mask >>> shift;
+    return SURFACE_RULES.expand((pixel & mask) >>> shift, max);
+  };
+  function getColor(pixel, fmtPtr, rp, gp, bp, ap) {
+    const f = fmtOf(fmtPtr), u8 = M.u8;
+    pixel >>>= 0;
+    let rgba;
+    if (f.palette && !f.r) {
+      const d = dv(), n = d.getInt32(f.palette + P_NCOLORS, true), at = d.getUint32(f.palette + P_COLORS, true) + 4 * pixel;
+      rgba = pixel < n ? [u8[at], u8[at + 1], u8[at + 2], u8[at + 3]] : [0, 0, 0, 0];
+    } else {
+      rgba = [unpack(pixel, f.r) ?? 0, unpack(pixel, f.g) ?? 0, unpack(pixel, f.b) ?? 0, unpack(pixel, f.a) ?? 255];
+    }
+    if (rp) u8[rp] = rgba[0];
+    if (gp) u8[gp] = rgba[1];
+    if (bp) u8[bp] = rgba[2];
+    if (ap) u8[ap] = rgba[3];
+  }
 
   function createSurface(w, h, format, from = null) {
     const fmt = makeFormat(format);
@@ -448,6 +476,8 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     SDL_FreeFormat: (p) => { if (state.formats.delete(p)) M.rt.free(p); },
     SDL_MapRGB: (fmtPtr, r, g, b) => mapColor(fmtPtr, r, g, b, 255),
     SDL_MapRGBA: (fmtPtr, r, g, b, a) => mapColor(fmtPtr, r, g, b, a),
+    SDL_GetRGB: (pixel, fmtPtr, rp, gp, bp) => getColor(pixel, fmtPtr, rp, gp, bp, 0),
+    SDL_GetRGBA: (pixel, fmtPtr, rp, gp, bp, ap) => getColor(pixel, fmtPtr, rp, gp, bp, ap),
     SDL_GetPixelFormatName: (f) => intern(NAME[f >>> 0] ?? 'SDL_PIXELFORMAT_UNKNOWN'),
     SDL_ConvertSurfaceFormat: (src, format, _flags) => convert(src, format >>> 0),
     SDL_ConvertSurface: (src, fmt, _flags) => (fmt ? convert(src, dv().getUint32(fmt + F_FORMAT, true), dv().getUint32(fmt + F_PALETTE, true)) : 0),
@@ -467,6 +497,7 @@ export function surfaceBuiltins(T) {
     SDL_SetSurfacePalette: f(I, P, P), SDL_SetPaletteColors: f(I, P, P, I, I),
     SDL_AllocFormat: f(P, U), SDL_FreeFormat: f(V, P),
     SDL_MapRGB: f(U, P, B, B, B), SDL_MapRGBA: f(U, P, B, B, B, B),
+    SDL_GetRGB: f(V, U, P, P, P, P), SDL_GetRGBA: f(V, U, P, P, P, P, P),
     SDL_GetPixelFormatName: f(P, U),
     SDL_ConvertSurfaceFormat: f(P, P, U, U), SDL_ConvertSurface: f(P, P, P, U),
   };

@@ -410,6 +410,11 @@ export function installStdio(M, {
   // a POSIX program may reasonably assume it exists, and an absent one is a stranger answer than a
   // short one.
   const environment = { HOME: '/', USER: 'prism', TMPDIR: '/', PATH: '/bin:/usr/bin', ...env };
+  /*
+   * The one user's ids. Not 0: an ordinary user, as $USER names one -- FreeCiv's client and server
+   * both refuse to run as root ("you're trying to run me as superuser!") and say so before anything.
+   */
+  const UID = 1000, GID = 1000;
   let passwdEntry = 0;
   const passwd = () => {
     if (passwdEntry) return passwdEntry;
@@ -418,8 +423,8 @@ export function installStdio(M, {
     const dv = M.mod.dv;
     dv.setUint32(p, str(environment.USER), true);        // pw_name
     dv.setUint32(p + 4, str('x'), true);                  // pw_passwd
-    dv.setUint32(p + 8, 0, true);                         // pw_uid
-    dv.setUint32(p + 12, 0, true);                        // pw_gid
+    dv.setUint32(p + 8, UID, true);                       // pw_uid
+    dv.setUint32(p + 12, GID, true);                      // pw_gid
     dv.setUint32(p + 16, str(environment.USER), true);   // pw_gecos
     dv.setUint32(p + 20, str(environment.HOME), true);   // pw_dir
     dv.setUint32(p + 24, str('/bin/sh'), true);           // pw_shell
@@ -925,6 +930,135 @@ export function installStdio(M, {
    * is the point: a file written one way is readable the other way.
    */
   /*
+   * getdelim/getline (POSIX 2008): the buffer is grown through realloc, so a caller may free it or
+   * pass it back, and the size it reports is part of what a program can observe. glibc starts a
+   * NULL buffer at 120 bytes and takes a line in the pieces its stdio buffer holds -- 4096-byte
+   * blocks of the file, cut at the delimiter -- growing to fit each piece and its NUL, or to double
+   * if that is more: a 301-byte line in a fresh buffer makes it 302, not 240 or 480. A stream with
+   * no bytes in hand (standard input here) grows a byte at a time, by the same rule.
+   * EOF before any byte is -1 with errno untouched.
+   */
+  function getdelim(linePP, nP, delim, fp) {
+    if (!linePP || !nP || !fp) return (setErrno(22), -1);                         // EINVAL
+    const dv = M.mod.dv;
+    let buf = dv.getUint32(linePP, true), cap = dv.getUint32(nP, true);
+    const grow = (want) => {
+      const nb = M.rt.realloc(buf, want);
+      if (!nb) return false;
+      buf = nb; cap = want;
+      dv.setUint32(linePP, buf, true); dv.setUint32(nP, cap, true);
+      return true;
+    };
+    if ((!buf || cap === 0) && !grow(120)) return (setErrno(12), -1);
+    const h = (fp | 0) === STDIN ? null : fileOf(fp);
+    const d8 = delim & 0xff;
+    let i = 0, piece = 0;                     // bytes left of the piece glibc would have in hand
+    for (;;) {
+      if (piece === 0 && h?.read && h.pos < h.bytes.length) {
+        const blockEnd = Math.min(h.bytes.length, (Math.floor(h.pos / 4096) + 1) * 4096);
+        const at = h.bytes.subarray(h.pos, blockEnd).indexOf(d8);
+        piece = at >= 0 ? at + 1 : blockEnd - h.pos;
+        const need = i + piece + 1;
+        if (need > cap && !grow(Math.max(need, cap * 2))) return (setErrno(12), -1);
+      }
+      const c = readByte(fp);
+      if (c < 0) break;
+      if (piece > 0) piece--;
+      else if (i + 2 > cap && !grow(Math.max(i + 2, cap * 2))) return (setErrno(12), -1);
+      u8()[buf + i++] = c;
+      if (c === d8) break;
+    }
+    if (i === 0) return -1;
+    u8()[buf + i] = 0;
+    return i;
+  }
+
+  /*
+   * getaddrinfo on a host that resolves no NAMES: a numeric IPv4 address, or no node at all (the
+   * wildcard with AI_PASSIVE, loopback without), answers as glibc does -- one entry per socket type
+   * (stream/TCP, datagram/UDP, raw) unless hints name one -- and any other name is EAI_NONAME, as
+   * gethostbyname finds nothing. IPv6 is not offered (AF_INET6 is EAI_FAMILY). Each entry is one
+   * block: the addrinfo then its sockaddr_in, as glibc allocates them, so freeaddrinfo frees each.
+   */
+  const AI_PASSIVE = 1, AI_CANONNAME = 2, AI_NUMERICSERV = 0x400;
+  const GAI_TEXT = {
+    [-1]: 'Bad value for ai_flags', [-2]: 'Name or service not known',
+    [-3]: 'Temporary failure in name resolution', [-4]: 'Non-recoverable failure in name resolution',
+    [-5]: 'No address associated with hostname', [-6]: 'ai_family not supported',
+    [-7]: 'ai_socktype not supported', [-8]: 'Servname not supported for ai_socktype',
+    [-9]: 'Address family for hostname not supported', [-10]: 'Memory allocation failure',
+    [-11]: 'System error',              // and -12, EAI_OVERFLOW, has no text of its own: 'Unknown error'
+  };
+  function getaddrinfo(node, service, hints, resP) {
+    const dv = M.mod.dv;
+    let flags = 0, family = 0, socktype = 0, protocol = 0;
+    if (hints) {
+      flags = dv.getInt32(hints, true); family = dv.getInt32(hints + 4, true);
+      socktype = dv.getInt32(hints + 8, true); protocol = dv.getInt32(hints + 12, true);
+    }
+    if (flags & ~0x4ff) return -1;                                                // EAI_BADFLAGS
+    if ((flags & AI_CANONNAME) && !node) return -1;
+    if (!node && !service) return -2;                                             // EAI_NONAME
+    if (family !== 0 && family !== 2) return -6;                                  // EAI_FAMILY
+    // glibc's table: a raw socket ASKED FOR takes no service; asked for nothing, raw is still listed.
+    if (socktype && ![1, 2, 3].includes(socktype)) return -7;                     // EAI_SOCKTYPE
+    const types = [[1, 6], [2, 17], [3, 0]].filter(([t, p]) =>
+      (!socktype || socktype === t) && (!protocol || protocol === p || t === 3) && !(service && socktype === 3));
+    if (!types.length) return -8;                                                 // EAI_SERVICE
+    let port = 0;
+    if (service) {
+      const s = M.mod.cstr(service);
+      if (/^\d+$/.test(s)) port = (+s) & 0xffff;
+      else if (flags & AI_NUMERICSERV) return -2;
+      else return -8;                                                             // no services database
+    }
+    let addr;
+    const name = node ? M.mod.cstr(node) : null;
+    if (name === null) addr = flags & AI_PASSIVE ? [0, 0, 0, 0] : [127, 0, 0, 1];
+    else {
+      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+      if (!m || m.slice(1).some((x) => +x > 255)) return -2;                      // a name: not resolved here
+      addr = m.slice(1).map(Number);
+    }
+    let head = 0, prev = 0;
+    for (const [t, p] of types) {
+      const e = M.rt.malloc(32 + 16);
+      if (!e) { if (head) freeaddrinfo(head); return -10; }
+      M.u8.fill(0, e, e + 48);
+      dv.setInt32(e, flags, true); dv.setInt32(e + 4, 2, true);
+      dv.setInt32(e + 8, t, true); dv.setInt32(e + 12, p, true);
+      dv.setUint32(e + 16, 16, true); dv.setUint32(e + 20, e + 32, true);
+      dv.setUint16(e + 32, 2, true);
+      M.u8[e + 34] = port >>> 8; M.u8[e + 35] = port & 0xff;
+      M.u8.set(addr, e + 36);
+      if (!head && (flags & AI_CANONNAME)) {
+        const c = M.rt.malloc(name.length + 1);
+        for (let k = 0; k < name.length; k++) M.u8[c + k] = name.charCodeAt(k);
+        M.u8[c + name.length] = 0;
+        dv.setUint32(e + 24, c, true);
+      }
+      if (prev) dv.setUint32(prev + 28, e, true); else head = e;
+      prev = e;
+    }
+    dv.setUint32(resP, head, true);
+    return 0;
+  }
+  function freeaddrinfo(p) {
+    const dv = M.mod.dv;
+    while (p) {
+      const next = dv.getUint32(p + 28, true), canon = dv.getUint32(p + 24, true);
+      if (canon) M.rt.free(canon);
+      M.rt.free(p);
+      p = next;
+    }
+  }
+  api.getdelim = getdelim;
+  api.getline = (linePP, nP, fp) => getdelim(linePP, nP, 10, fp);
+  api.getaddrinfo = getaddrinfo;
+  api.freeaddrinfo = freeaddrinfo;
+  api.gai_strerror = (code) => staticString(GAI_TEXT[code | 0] ?? 'Unknown error');
+
+  /*
    * The flags as POSIX means them, onto the fopen modes that do the same: the access mode is the low
    * two bits (O_RDWR reads too -- Python's tempfile opens O_RDWR|O_CREAT|O_EXCL, writes, seeks back
    * and reads); only O_TRUNC truncates, so O_WRONLY|O_CREAT keeps an existing file's bytes; O_EXCL
@@ -1278,9 +1412,6 @@ export function installStdio(M, {
     fchmod: () => 0,
     fchown: () => 0,
     fallocate: () => 0,
-    geteuid: () => 0,
-    getuid: () => 0,
-    getgid: () => 0,
     mkdir: (p) => { directories.add(norm(M.mod.cstr(p))); return 0; },
     // Watcom and MSVC spell it with the underscore, and OpenDUNE's File_MakeDirectory calls that
     // name under __WATCOMC__. Both succeed: directories here are derived from paths, so there is
@@ -1482,13 +1613,13 @@ export function installStdio(M, {
     tcgetattr: () => (setErrno(25), -1),
     tcsetattr: () => (setErrno(25), -1),
     /*
-     * ONE USER, the one the environment already names: $USER with $HOME as its home, uid and gid 0
-     * as getuid says. "No user database" answered NULL, and a program that finds its home this way
+     * ONE USER, the one the environment already names: $USER with $HOME as its home, uid and gid
+     * 1000 as getuid says. "No user database" answered NULL, and a program that finds its home this way
      * rather than through $HOME -- Tux Racer's game_config.c, for ~/.tuxracer -- printed
      * "getpwuid: No such file or directory" and went without its configuration.
      * struct passwd is glibc's i386 layout, 7 fields of 4 bytes (see pwd.h in headers.js).
      */
-    getpwuid: (uid) => ((uid | 0) === 0 ? passwd() : 0),
+    getpwuid: (uid) => ((uid | 0) === UID ? passwd() : 0),
     // The one user's name, the passwd entry's pw_name ($USER): Abuse's username.c keys its saves on it.
     getlogin: () => M.mod.dv.getUint32(passwd(), true),
     getpwnam: (namePtr) => (namePtr && M.mod.cstr(namePtr) === environment.USER ? passwd() : 0),
@@ -1714,7 +1845,7 @@ export function installStdio(M, {
       return t;
     },
 
-    getuid: () => 0, geteuid: () => 0, getgid: () => 0, getegid: () => 0,
+    getuid: () => UID, geteuid: () => UID, getgid: () => GID, getegid: () => GID,
     setuid: () => 0, seteuid: () => 0, setgid: () => 0, setegid: () => 0,
     setreuid: () => 0, setregid: () => 0,
 

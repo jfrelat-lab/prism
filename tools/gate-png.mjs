@@ -95,9 +95,14 @@ function decodeAll() {
   }
   let refused = '';
   const bytes = encode(image(2, 8));
-  bytes[8 + 8 + 12] = 1;                        // IHDR's interlace byte; the CRC is not checked on read
+  bytes[8 + 8 + 12] = 2;                        // IHDR's interlace byte: 0 and 1 (Adam7) are the only methods
   try { decodePng(bytes); } catch (e) { refused = e.message; }
-  report(/interlaced/.test(refused), 'an interlaced file is refused by name', refused);
+  report(/interlace method 2/.test(refused), 'an interlace method that does not exist is refused by name', refused);
+  // Adam7 itself is held to SDL_image (gate-sdl2-image); here, that it gives the rows back.
+  for (const [ct, d] of [[3, 1], [0, 4], [6, 8], [2, 16]]) {
+    const img = image(ct, d);
+    report(same(decodePng(encode({ ...img, interlace: true })).rows, img.rows), `Adam7, colour type ${ct} at ${d} bits`);
+  }
 }
 
 // ---- controls: each filter rule, swapped for its near miss

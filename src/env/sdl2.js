@@ -35,10 +35,18 @@ import { freeRunningClock } from './clock.js';
 import { surfaceApi, surfaceBuiltins } from './sdl2-surface.js';
 import { imageApi, imageBuiltins } from './sdl2-image.js';
 
+/*
+ * Two event-queue behaviours of SDL 2.24+ a plausible reading gets wrong, named so
+ * tools/gate-sdl2-filter.mjs can turn each off and see the real library disagree.
+ */
+export const SDL2_RULES = { flushOnSetFilter: true, pollSentinel: true };
+
 export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboard = null,
                                 clock = freeRunningClock() } = {}) {
   const dv = () => M.mod.dv;
   const enc = new TextEncoder();
+  const POLLSENTINEL = 0x7f00;
+  const typeOf = (e) => (e[0] | (e[1] << 8) | (e[2] << 16) | (e[3] << 24)) >>> 0;
 
   const state = {
     surfaces: new Map(),     // guest pointer -> { w, h, pitch, pixels, bpp }
@@ -56,8 +64,25 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     mouse: { x: 0, y: 0, buttons: 0, relX: 0, relY: 0 }, relative: false, onRelative: null,
     textInput: true,
     quit: false,
+    filter: 0, filterData: 0, filterEvent: 0, // SDL_SetEventFilter's callback, its userdata, a 56-byte event it is shown
+    sentinelPending: false,  // an SDL_POLLSENTINEL is in the queue (see SDL_PollEvent)
   };
   M.sdl = state;
+  /*
+   * Every event enters the queue here, as every event enters SDL's through SDL_PushEvent: the filter
+   * sees it first (in guest memory, where it may change it) and a zero keeps it out. 1 if queued.
+   */
+  const enqueue = (e) => {
+    if (state.filter) {
+      state.filterEvent ||= M.rt.malloc(56);
+      M.u8.set(e, state.filterEvent);
+      if (!M.icall(state.filter, [state.filterData, state.filterEvent])) return 0;
+      e = M.u8.slice(state.filterEvent, state.filterEvent + 56);
+    }
+    if (((e[0] | (e[1] << 8)) >>> 0) === POLLSENTINEL) state.sentinelPending = true;
+    state.events.push(e);
+    return 1;
+  };
 
   let nextHandle = 0x51000000;
   const handle = () => (nextHandle += 16);
@@ -187,6 +212,13 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // No image file is written here, as in the SDL 1.2 shim: a failure SDL can give, the stream closed if asked.
     SDL_SaveBMP_RW: (_s, rw, freedst) => { if (rw && freedst) api.SDL_RWclose(rw); return setErr('SDL_SaveBMP: no files are written here'); },
     SDL_GetDisplayName: () => (state.displayName ??= intern('PRISM')),
+    // The one display has the one mode, the desktop's; SDL's range errors otherwise.
+    SDL_GetNumDisplayModes: (i) => ((i | 0) === 0 ? 1 : setErr('displayIndex must be in the range 0 - 0')),
+    SDL_GetDisplayMode: (i, k, mode) => {
+      if ((i | 0) !== 0) return setErr('displayIndex must be in the range 0 - 0');
+      if ((k | 0) !== 0) return setErr('index must be in the range of 0 - 0');
+      return api.SDL_GetDesktopDisplayMode(0, mode);
+    },
     SDL_GetWindowID: (w) => (w ? 1 : 0),
     // The pointer belongs to the page, which captures it on a click; nothing to grab or move here.
     SDL_SetWindowGrab: () => {},
@@ -267,6 +299,11 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // The cursor: one object per system cursor, the one set kept (the page draws its own pointer).
     SDL_CreateSystemCursor: (id) => { state.cursors ??= new Map(); if (!state.cursors.has(id)) state.cursors.set(id, M.rt.malloc(4)); return state.cursors.get(id); },
     SDL_SetCursor: (c) => { if (c) state.cursor = c; },
+    // No cursor until one is set: what SDL reports with no default cursor of the driver's.
+    SDL_GetCursor: () => state.cursor ?? 0,
+    // A cursor from a bitmap and mask, or from a surface: the page draws its own, so only its identity counts.
+    SDL_CreateCursor: () => M.rt.malloc(4),
+    SDL_CreateColorCursor: () => M.rt.malloc(4),
     SDL_FreeCursor: () => 0,
     // No pointer beyond the window: the global state is the window's, and capture is not available.
     SDL_GetGlobalMouseState: (xp, yp) => api.SDL_GetMouseState(xp, yp),
@@ -473,21 +510,48 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       pump();
       // With NULL it only asks whether one is waiting, and leaves it there (SDL_PeepEvents with
       // SDL_PEEKEVENT): Abuse's IsPending asks so before each event it reads.
-      if (!evt) return state.events.length ? 1 : 0;
+      if (!evt) return state.events.some((e) => typeOf(e) !== POLLSENTINEL) ? 1 : 0;
+      /*
+       * SDL 2.24 ends a poll cycle with a sentinel: the first poll of a cycle queues an
+       * SDL_POLLSENTINEL behind what is waiting -- through the filter, which sees it -- and the poll
+       * that reaches it answers 0. Only a filter can tell (tests/sdl2/filter.c: three calls, not two).
+       */
+      if (!state.sentinelPending && SDL2_RULES.pollSentinel) {
+        const s = new Uint8Array(56), d = new DataView(s.buffer);
+        d.setUint32(0, POLLSENTINEL, true); d.setUint32(4, state.clock.now() >>> 0, true);
+        enqueue(s);
+      }
       const e = state.events.shift();
       if (!e) return 0;
-      if (evt) { M.u8.fill(0, evt, evt + 56); M.u8.set(e, evt); }
+      if (typeOf(e) === POLLSENTINEL) { state.sentinelPending = false; return 0; }
+      M.u8.fill(0, evt, evt + 56); M.u8.set(e, evt);
       return 1;
     },
     SDL_PumpEvents: () => { pump(); },
     // Every queued event whose type is in [min, max] goes.
     SDL_FlushEvents: (min, max) => {
-      const keep = state.events.filter((e) => { const t = (e[0] | (e[1] << 8) | (e[2] << 16) | (e[3] << 24)) >>> 0; return t < (min >>> 0) || t > (max >>> 0); });
+      const keep = state.events.filter((e) => { const t = typeOf(e); return t < (min >>> 0) || t > (max >>> 0); });
       state.events.splice(0, state.events.length, ...keep);
+      state.sentinelPending = keep.some((e) => typeOf(e) === POLLSENTINEL);
     },
-    SDL_PushEvent: (evt) => {
-      if (evt) state.events.push(M.u8.slice(evt, evt + 56));
-      return 1;
+    SDL_PushEvent: (evt) => (evt ? enqueue(M.u8.slice(evt, evt + 56)) : 0),
+    // A new filter empties the queue -- what was waiting is gone, not filtered (tests/sdl2/filter.c).
+    SDL_SetEventFilter: (filter, userdata) => {
+      state.filter = filter >>> 0; state.filterData = userdata >>> 0;
+      if (SDL2_RULES.flushOnSetFilter) { state.events.length = 0; state.sentinelPending = false; }
+    },
+    // Numbers for a program's own events, from SDL_USEREVENT up to SDL_LASTEVENT; (Uint32)-1 when none.
+    SDL_RegisterEvents: (n) => {
+      n |= 0;
+      state.userEvents ??= 0x8000;
+      if (n <= 0 || state.userEvents + n > 0xffff) return 0xffffffff;
+      state.userEvents += n;
+      return state.userEvents - n;
+    },
+    SDL_GetEventFilter: (fp, up) => {
+      if (fp) dv().setUint32(fp, state.filter, true);
+      if (up) dv().setUint32(up, state.filterData, true);
+      return state.filter ? 1 : 0;
     },
     SDL_GetKeyboardState: (numkeys) => {
       if (numkeys) dv().setInt32(numkeys, KEYS, true);
@@ -705,7 +769,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     d.setUint32(16, scancode, true);                 // keysym.scancode
     d.setInt32(20, keycodeOf(scancode), true);       // keysym.sym
     d.setUint16(24, modState, true);                 // keysym.mod
-    state.events.push(e);
+    enqueue(e);
   }
   /*
    * The pointer, as a window system delivers it: moved to (x, y) by (xrel, yrel), with these buttons
@@ -720,7 +784,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       d.setUint32(0, 0x400, true); d.setUint32(4, now, true); d.setUint32(8, 1, true);
       d.setUint32(16, buttons >>> 0, true);
       d.setInt32(20, x, true); d.setInt32(24, y, true); d.setInt32(28, xrel, true); d.setInt32(32, yrel, true);
-      state.events.push(e);
+      enqueue(e);
     }
     m.x = x; m.y = y;
     for (let b = 1; b <= 3; b++) {
@@ -732,7 +796,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       d.setUint32(0, down ? 0x401 : 0x402, true); d.setUint32(4, now, true); d.setUint32(8, 1, true);
       d.setUint8(16, b); d.setUint8(17, down ? 1 : 0); d.setUint8(18, 1);
       d.setInt32(20, x, true); d.setInt32(24, y, true);
-      state.events.push(e);
+      enqueue(e);
     }
   }
   /*
@@ -744,7 +808,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     const e = new Uint8Array(56), d = new DataView(e.buffer);
     d.setUint32(0, 0x303, true); d.setUint32(4, state.clock.now() >>> 0, true); d.setUint32(8, 1, true);
     e.set(enc.encode(text).subarray(0, 31), 12);
-    state.events.push(e);
+    enqueue(e);
   }
   /** The same, from a PC set-1 scan code and its 0xE0 prefix, which is what a host's keyboard has. */
   function pushScan(scan, extended, down) {
@@ -864,6 +928,9 @@ export function sdl2Builtins(T) {
     SDL_GetWindowPosition: f(V, P, P, P), SDL_GetCurrentVideoDriver: f(P), SDL_GetDisplayDPI: f(I, I, P, P, P),
     SDL_GetWindowWMInfo: f(I, P, P), SDL_Vulkan_GetDrawableSize: f(V, P, P, P),
     SDL_CreateSystemCursor: f(P, I), SDL_SetCursor: f(V, P), SDL_FreeCursor: f(V, P),
+    SDL_GetCursor: f(P), SDL_CreateCursor: f(P, P, P, I, I, I, I), SDL_CreateColorCursor: f(P, P, I, I),
+    SDL_SetEventFilter: f(V, P, P), SDL_GetEventFilter: f(I, P, P), SDL_RegisterEvents: f(U, I),
+    SDL_GetNumDisplayModes: f(I, I), SDL_GetDisplayMode: f(I, I, I, P),
     SDL_GetGlobalMouseState: f(U, P, P), SDL_CaptureMouse: f(I, I), SDL_GetKeyboardFocus: f(P), SDL_GetMouseFocus: f(P),
     SDL_SetClipboardText: f(I, P), SDL_GetClipboardText: f(P), SDL_HasClipboardText: f(I), SDL_OpenURL: f(I, P),
     SDL_GameControllerFromInstanceID: f(P, I), SDL_GameControllerRumble: f(I, P, T.USHORT, T.USHORT, U),
