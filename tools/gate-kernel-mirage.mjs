@@ -1,4 +1,5 @@
-// gate-kernel-mirage.mjs — the `kernel` environment's sockets, select, poll, wait, kill, fork and exec,
+// gate-kernel-mirage.mjs — the `kernel` environment's sockets, select, poll, wait, kill, fork, exec,
+// getline, system and popen,
 // run as processes of MIRAGE-LINUX from an OASIS image, against a native i386 Linux build.
 //
 // tests/kernel/ksock.c (a TCP server and client on the loopback in one process, a socketpair, lengths
@@ -10,6 +11,8 @@
 // fclose/open/dup2/fchmod, a failing execvp and one that runs the same program as a client, which talks
 // to the parent over TCP; waitpid, the child's log, then an execlp of `sh -c 'exit 7'`. PRISM's fork is
 // vfork over MIRAGE's SPAWN (src/env/kernel.js): the output must still be the native fork's.
+// tests/kernel/kproc.c: getline and getdelim on the kernel's streams (a line longer than the first
+// buffer, none at the end, end of file), system and popen/pclose through /bin/sh both ways.
 //
 // MIRAGE runs the PRISM it vendors (vendor/prism), and a bundle runs only on the revision that emitted
 // it; to check THIS checkout, its code (src, oasis, tools' scripts) is copied into .oracle/mirage with
@@ -19,7 +22,8 @@
 //
 // Red controls, each must break the agreement: the length a call writes back left at the caller's
 // capacity (accept, getsockname, getsockopt: src/env/kernel.js sockOut), inet_aton taking "0x" alone, a
-// child's dup2 not recorded in its table, execvp not walking PATH.
+// child's dup2 not recorded in its table, execvp not walking PATH, getdelim's buffer not grown past
+// its first size, pclose not waiting for the shell's status.
 //
 //   node --stack-size=7000 tools/gate-kernel-mirage.mjs        MIRAGE at $PRISM_MIRAGE, else ../mirage
 import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, symlinkSync, readdirSync, statSync, cpSync } from 'node:fs';
@@ -33,7 +37,7 @@ import { skip } from './gate-skip.mjs';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 const COPY = join(SCRATCH, 'mirage');
-const PROGS = ['ksock', 'kfork'];
+const PROGS = ['ksock', 'kfork', 'kproc'];
 const CACHE = join(process.env.OASIS_CACHE ?? join(homedir(), '.cache', 'oasis'), 'layers');
 
 if (!existsSync(join(MIRAGE, 'src', 'prism', 'worker.js'))) skip(`no MIRAGE with PRISM executables at ${MIRAGE}`, 'set PRISM_MIRAGE to a MIRAGE checkout that has src/prism/worker.js');
@@ -111,6 +115,8 @@ const controls = [
   ['ksock', 'inet_aton taking "0x" alone', join(ROOT, 'src', 'env', 'stdio.js'), '0[xX][0-9a-fA-F]+|', '0[xX][0-9a-fA-F]*|'],
   ['kfork', "a child's dup2 not recorded", KERNEL, 'child.fds[to | 0] = p; return to | 0;', 'return to | 0;'],
   ['kfork', 'execvp not walking PATH', KERNEL, "execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), true)", "execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false)"],
+  ['kproc', "getdelim's buffer not grown past its first size", KERNEL, 'const want = Math.max(120, cap * 2, len + 2)', 'const want = Math.max(120, cap)'],
+  ['kproc', "pclose not waiting for the shell's status", KERNEL, "      if (status < 0) { setErrno(-status); return -1; }\n      return status;\n    },\n  });", "      return 0;\n    },\n  });"],
 ];
 for (const [PROG, name, file, from, to] of controls) {
   const original = readFileSync(file, 'utf8');
@@ -123,5 +129,5 @@ for (const [PROG, name, file, from, to] of controls) {
   } finally { writeFileSync(file, original); }
 }
 
-console.log(bad ? `\ngate-kernel-mirage: ${bad} FAILED` : '\ngate-kernel-mirage: sockets, select, poll, wait, kill, fork and exec under MIRAGE-LINUX are i386 Linux\'s, and the controls turn red.');
+console.log(bad ? `\ngate-kernel-mirage: ${bad} FAILED` : '\ngate-kernel-mirage: sockets, select, poll, wait, kill, fork, exec, getline, system and popen under MIRAGE-LINUX are i386 Linux\'s, and the controls turn red.');
 process.exit(bad ? 1 : 0);

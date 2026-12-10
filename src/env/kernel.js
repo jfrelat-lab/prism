@@ -76,7 +76,7 @@ const O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_EXCL = 0x80, O_T
 const TCGETS = 0x5401, TCSETS = 0x5402, TCSETSW = 0x5403, TCSETSF = 0x5404, TIOCGWINSZ = 0x5413,
   TIOCSWINSZ = 0x5414, FIONREAD = 0x541b, FIONBIO = 0x5421;
 const KERNEL_TERMIOS = 36;          // struct termios as the kernel copies it (asm-generic/termbits.h)
-const EBADF = 9, EINVAL = 22, ENOTTY = 25, ENOSYS = 38, EOVERFLOW = 75;
+const EBADF = 9, ECHILD = 10, EINVAL = 22, ENOTTY = 25, ENOSYS = 38, EOVERFLOW = 75;
 const SEEK_SET = 0, SEEK_CUR = 1;
 const FILE_BYTES = 148, FILE_FILENO = 56;   // glibc i386's struct _IO_FILE and where it keeps _fileno
 const BUFSIZ = 8192;
@@ -201,6 +201,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
 
   // ---- streams. A FILE * is an object in the program's memory; its state lives here, by address.
   const streams = new Map();
+  const piped = new Map();          // popen's streams -> the shell's pid, for pclose
   const newStream = (fd, { rd, wr, append = false, mode = null, at = 0 }) => {
     const ptr = at || M.rt.malloc(FILE_BYTES);
     if (!ptr) return 0;
@@ -436,6 +437,32 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     getc_unlocked: (fp) => getc(S(fp)),
     getchar: () => getc(S(stdin)),
     ungetc: (c, fp) => ungetc(c, S(fp)),
+    /*
+     * getdelim and getline, on the kernel's streams: the line, its delimiter kept, NUL-ended, in a
+     * buffer the program can free -- grown with the program's own realloc, from 120 bytes as glibc's.
+     * -1 at end of file (or an error) with nothing read. FreeCiv's server reads its console so.
+     */
+    getdelim: (lineptr, np, delim, fp) => {
+      const s = S(fp);
+      if (!s || !lineptr || !np) { setErrno(EINVAL); return -1; }
+      let buf = dv().getUint32(lineptr, true), cap = buf ? dv().getUint32(np, true) : 0, len = 0;
+      for (;;) {
+        const c = getc(s);
+        if (c < 0) break;
+        if (len + 2 > cap) {
+          const want = Math.max(120, cap * 2, len + 2), grown = M.rt.realloc(buf, want);
+          if (!grown) { setErrno(12); return -1; }   // ENOMEM
+          buf = grown; cap = want;
+          dv().setUint32(lineptr, buf, true); dv().setUint32(np, cap, true);
+        }
+        M.u8[buf + len++] = c;
+        if (c === (delim & 0xff)) break;
+      }
+      if (!len) return -1;
+      M.u8[buf + len] = 0;
+      return len;
+    },
+    getline: (lineptr, np, fp) => api.getdelim(lineptr, np, 10, fp),
     fgets: (dst, n, fp) => {
       const s = S(fp), limit = (n | 0) - 1;
       if (!s || limit < 0) return 0;
@@ -699,11 +726,13 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     return va;
   };
   const ptrList = (pp) => { const out = []; if (!pp) return out; for (let a; (a = dv().getUint32(pp, true)); pp += 4) out.push(utf8At(a)); return out; };
-  const spawnOne = (path, argv, envp) => scope(() => {
-    const n = child.fds.length, m = alloc(4 * Math.max(n, 1)), k = kview(m, 4 * Math.max(n, 1));
-    for (let i = 0; i < n; i++) k.setInt32(4 * i, childFd(i), true);
+  /** SPAWN with the child's descriptor i = map[i] (-1 closed): the pid, or -errno. */
+  const spawnMap = (path, argv, envp, map) => scope(() => {
+    const n = map.length, m = alloc(4 * Math.max(n, 1)), k = kview(m, 4 * Math.max(n, 1));
+    for (let i = 0; i < n; i++) k.setInt32(4 * i, map[i], true);
     return sys(SPAWN, strIn(path), stringsIn(argv), stringsIn(envp), 0, m, n);
   });
+  const spawnOne = (path, argv, envp) => spawnMap(path, argv, envp, child.fds.map((_, i) => childFd(i)));
   /** exec in the child: spawn, then resume the parent; with `search`, execvp's walk of PATH. */
   const exec = (file, argv, envp, search) => {
     if (!child) { setErrno(ENOSYS); return -1; }        // an exec with no fork before it would replace this process
@@ -736,6 +765,40 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     execve: (f, argv, envp) => exec(utf8At(f), ptrList(argv), ptrList(envp), false),
     execl: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), false),
     execlp: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), true),
+    /*
+     * system and popen: /bin/sh -c, spawned with the descriptors it needs and waited for -- what
+     * glibc's fork+exec amounts to, without the fork. Lua's os.execute and io.popen are their callers
+     * in FreeCiv. system(NULL) asks whether a shell exists: the kernel answers by running `exit 0`.
+     */
+    system: (cmd) => {
+      const r = spawnMap('/bin/sh', ['sh', '-c', cmd ? utf8At(cmd) : 'exit 0'], envList(), [0, 1, 2]);
+      if (r < 0) { if (!cmd) return 0; setErrno(-r); return 127 << 8; }  // glibc: the shell could not run
+      const status = scope(() => { const va = alloc(4); const w = sys(SYS.wait4, r, va, 0, 0); return w < 0 ? w : kview(va, 4).getInt32(0, true); });
+      if (status < 0) { setErrno(-status); return -1; }
+      return cmd ? status : (status === 0 ? 1 : 0);
+    },
+    popen: (cmd, modePtr) => {
+      const mode = M.mod.cstr(modePtr), reading = mode[0] === 'r';
+      if (!reading && mode[0] !== 'w') { setErrno(EINVAL); return 0; }
+      const ends = scope(() => { const va = alloc(8); const r = sys(SYS.pipe, va); return r < 0 ? r : [kview(va, 8).getInt32(0, true), kview(va, 8).getInt32(4, true)]; });
+      if (!Array.isArray(ends)) { setErrno(-ends); return 0; }
+      const [rd, wr] = ends, mine = reading ? rd : wr, theirs = reading ? wr : rd;
+      const pid = spawnMap('/bin/sh', ['sh', '-c', utf8At(cmd)], envList(), reading ? [0, theirs, 2] : [theirs, 1, 2]);
+      sys(SYS.close, theirs);
+      if (pid < 0) { sys(SYS.close, mine); setErrno(-pid); return 0; }
+      const fp = newStream(mine, { rd: reading, wr: !reading });
+      piped.set(fp, pid);
+      return fp;
+    },
+    pclose: (fp) => {
+      const pid = piped.get(fp >>> 0);
+      if (pid === undefined) { setErrno(ECHILD); return -1; }
+      piped.delete(fp >>> 0);
+      api.fclose(fp);
+      const status = scope(() => { const va = alloc(4); const w = sys(SYS.wait4, pid, va, 0, 0); return w < 0 ? w : kview(va, 4).getInt32(0, true); });
+      if (status < 0) { setErrno(-status); return -1; }
+      return status;
+    },
   });
   // The descriptor calls a child makes before its exec: its own table, the parent's untouched.
   const inChild = {

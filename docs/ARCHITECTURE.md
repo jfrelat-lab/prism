@@ -943,7 +943,9 @@ Input is taken where the program asks for it (SDL_PollEvent) and where it presen
 page queued before a poll is seen by that poll. Held by `tools/gate-hle-display.mjs`.
 
 **The C library.** With `kernel` in the environment list it provides stdio and popen: an environment
-that needs stdio (pthread does) does not install stdio's in-memory store over it.
+that needs stdio (pthread does) does not install stdio's in-memory store over it. getline/getdelim
+read the kernel's streams; system and popen/pclose run `/bin/sh -c` through SPAWN (the descriptors
+the shell needs, a pipe for popen) and wait4 for its status.
 
 ### What MIRAGE implements
 
