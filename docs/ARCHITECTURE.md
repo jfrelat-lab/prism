@@ -894,6 +894,57 @@ leaving (a trap, a defect of PRISM's) propagates to the caller. Built by `tools/
 runs one against this machine's files and terminal through nodefs-kernel.js. Held by
 `tools/gate-kernel-env.mjs` and `tools/gate-hle.mjs` (TESTING.md).
 
+### A display (version 2 of this interface; the file stays format 1)
+
+A process that draws -- an SDL 2 program, FreeCiv's client -- gets the channel PRISM's own page
+already reads, `src/env/webhost.js`, unchanged. Its reason is the page's: once `main` runs, the worker
+never returns to its event loop, so nothing posted to it arrives; shared memory is the only thing that
+reaches a running program. Two SharedArrayBuffers make the channel, and neither side copies a frame:
+
+- **the control block** (`makeControl()`, `CONTROL_BYTES`), viewed through `controlViews(sab)`, which
+  the page and the worker both call so their views cannot disagree;
+- **the guest's memory**, which the page reads pixels out of directly. Torn reads are accepted: a
+  frame half drawn shows as a tear, never as corruption.
+
+The executable does not change: a display is a member the HOST passes, so one file runs headless or
+on a screen. **The runner's side.** `runBundle(bytes, { kernel, display })`, `display` being
+`{ control?, fps?, log?, onReady({ control, memory }) }`. With a display the memory is created shared
+(headless it stays a plain ArrayBuffer), the control block is `display.control` or a new one, and
+`onReady` is called once, after the environment is installed and before `main`, with both buffers.
+The worker posts them to the page from there: it can still SEND while main runs, only not receive.
+The program's SDL 2 calls are wired by `src/env/sdl2-display.js`, the same module web/worker.js uses.
+STATE is RUNNING from onReady, EXITED (with EXITCODE) when main returns; `kernel.exit` follows as in
+format 1.
+
+**What the program writes** (guest to page; Int32 slots of `SLOT`):
+
+| slot | meaning |
+|---|---|
+| WIDTH, HEIGHT | the presented frame's size in pixels |
+| PIXELS | the guest address of its first pixel, rows of WIDTH*4 bytes, top row first |
+| PIXFMT | 32: each pixel B, G, R, A in memory order (0 is 8-bit indexed through PAL, 2 a message: not used by SDL 2) |
+| TEXTMODE | 0 once a frame exists |
+| MOUSE_MODE | which pointer the program wants: 1 visible, its position reported; 2 captured, its motion reported |
+| AUDIO_RATE, AUDIO_CHANNELS, AUDIO_WRITE | the device the program opened, and the frames written so far into the Int16 ring `views.audio` (AUDIO_RING samples, interleaved, index masked) |
+
+PIXELS changes when the program presents a different texture; the page paints whenever it likes.
+
+**What the page writes** (page to guest), through the helpers that do it for PRISM's page:
+
+| helper | what it does |
+|---|---|
+| `makeKeyboard(views).push(scan, ascii, flags)` | a keystroke: PC set-1 scan code (bit 7 set on release), the character it typed (0 on release), flags bit 0 = `KBD_EXTENDED` (0xE0-prefixed key: arrows, right Ctrl). `scancodeForEvent(e)`, `extendedForEvent(e)` of `src/env/scancodes.js` give them from a KeyboardEvent; web/app.js's keydown/keyup handlers are the reference use |
+| `makeMouse(views).at(x, y)` / `.move(dx, dy)` / `.buttons(mask)` | the pointer in the frame's pixels (MOUSE_MODE 1), motion accumulated (MOUSE_MODE 2), buttons bit 0 left, 1 right, 2 middle |
+| `Atomics.store(ctrl, SLOT.FOCUS, 1 or 0)` | whether the page has the focus |
+| `Atomics.store(ctrl, SLOT.AUDIO_READ, n)` | the frames the page's player has consumed (web/audio-worklet.js reads the ring and writes this) |
+| `Atomics.store(ctrl, SLOT.STOP, 1)` then `wake(ctrl)` | ask the program to stop |
+
+Input is taken where the program asks for it (SDL_PollEvent) and where it presents, so an event the
+page queued before a poll is seen by that poll. Held by `tools/gate-hle-display.mjs`.
+
+**The C library.** With `kernel` in the environment list it provides stdio and popen: an environment
+that needs stdio (pthread does) does not install stdio's in-memory store over it.
+
 ### What MIRAGE implements
 
 1. **The exec hook.** Recognise a file beginning `\0hle prism\n` wherever `isHleNode` is tested today

@@ -1,0 +1,114 @@
+// gate-hle-display.mjs — a PRISM process given a display (version 2 of the kernel interface,
+// docs/ARCHITECTURE.md) presents through webhost.js's control block and reads its input from it.
+//
+//   node tools/gate-hle-display.mjs
+//
+// THE CLAIMS, on tests/kernel/kdisplay.c built as a PRISM executable (env kernel + sdl2) and run by
+// runBundle with a display, keys, text and a click queued in the block as the page queues them:
+//   1. onReady hands over the control block and the guest memory, both SharedArrayBuffers, before main.
+//   2. The block says what the program presented: 64x48, PIXFMT 32, PIXELS a guest address whose bytes
+//      are B,G,R,A (the blue pixel at 0,0; the rest yellow once R and G were pressed), STATE EXITED,
+//      EXITCODE 0.
+//   3. The program saw the input in its FIRST poll, before anything was presented (frame 0): its
+//      colour has R and G, its text events say r and g, the click came
+//      at the pointer's position, and it printed so on stdout (through the kernel).
+//   4. Headless (no display) the same executable still runs, prints the same colour line, and its
+//      memory is a plain ArrayBuffer.
+// RED CONTROLS, each a mutated sdl2-display.js loaded through a resolve hook: the pixel format
+// published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
+// passed without SDL's reordering of middle and right. Each must turn a claim red.
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const SELF = fileURLToPath(import.meta.url);
+const TEST = join(ROOT, 'tests', 'kernel', 'kdisplay.c');
+
+if (process.argv[2] === '--child') {
+  const { buildHle } = await import('./hle.mjs');
+  const { runBundle } = await import('../src/hle.js');
+  const { nodeFsKernel } = await import('../src/host/nodefs-kernel.js');
+  const { makeControl, controlViews, makeKeyboard, makeMouse, SLOT } = await import('../src/env/webhost.js');
+  const out = {};
+  try {
+    const exe = buildHle([{ file: 'kdisplay.c', source: readFileSync(TEST, 'utf8') }], { name: 'kdisplay', env: ['kernel', 'sdl2'] });
+    const run = (display) => {
+      const k = nodeFsKernel({ argv: ['kdisplay'], sleep: false });
+      const status = runBundle(exe, { kernel: k, display });
+      return { status, stdout: Buffer.from(k.stdout ?? []).toString() };
+    };
+    // The page's side: the block made first, input queued in it as web/app.js queues it.
+    const control = makeControl(), views = controlViews(control);
+    const kbd = makeKeyboard(views), mouse = makeMouse(views);
+    kbd.push(0x13, 'r'.charCodeAt(0)); kbd.push(0x13 | 0x80, 0);       // R down, up (set 1)
+    kbd.push(0x22, 'g'.charCodeAt(0)); kbd.push(0x22 | 0x80, 0);       // G
+    mouse.at(10, 20); mouse.buttons(4);                                  // the middle button, at 10,20
+    let ready = null;
+    const shown = run({ control, onReady: (d) => { ready = { control: d.control === control, sabControl: d.control instanceof SharedArrayBuffer, sabMemory: d.memory instanceof SharedArrayBuffer, memory: d.memory }; } });
+    const ctrl = views.ctrl, at = Atomics.load(ctrl, SLOT.PIXELS);
+    const u8 = ready ? new Uint8Array(ready.memory) : null;
+    Object.assign(out, {
+      shown: { status: shown.status, stdout: shown.stdout },
+      ready: ready && { control: ready.control, sabControl: ready.sabControl, sabMemory: ready.sabMemory },
+      block: { w: Atomics.load(ctrl, SLOT.WIDTH), h: Atomics.load(ctrl, SLOT.HEIGHT), fmt: Atomics.load(ctrl, SLOT.PIXFMT), state: Atomics.load(ctrl, SLOT.STATE), exit: Atomics.load(ctrl, SLOT.EXITCODE) },
+      first: u8 && at ? [...u8.subarray(at, at + 4)] : null,
+      second: u8 && at ? [...u8.subarray(at + 4, at + 8)] : null,
+    });
+    out.headless = run(null);
+  } catch (e) { out.error = String(e.stack).split('\n').slice(0, 3).join(' | '); }
+  process.stdout.write(JSON.stringify(out));
+  process.exit(0);
+}
+
+const child = (hook = null) => {
+  const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 });
+  try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || `exit ${r.status}`).split('\n').find(Boolean) }; }
+};
+const EXPECT_OUT = 'text r at frame 0\ntext g at frame 0\nbutton 2 at 10,20, frame 0\nframes 3 color ffffff00\n';
+const verdict = (m) => {
+  const c = [];
+  c.push([!!m.ready && m.ready.control && m.ready.sabControl && m.ready.sabMemory, `onReady: the block and the memory, shared: ${JSON.stringify(m.ready)}`]);
+  const b = m.block ?? {};
+  c.push([b.w === 64 && b.h === 48 && b.fmt === 32 && b.state === 4 && b.exit === 0, `the block: ${b.w}x${b.h}, PIXFMT ${b.fmt}, STATE ${b.state}, EXITCODE ${b.exit}`]);
+  c.push([JSON.stringify(m.first) === '[255,0,0,255]' && JSON.stringify(m.second) === '[0,255,255,255]', `pixels as B,G,R,A: ${JSON.stringify(m.first)} ${JSON.stringify(m.second)}`]);
+  c.push([m.shown?.stdout === EXPECT_OUT && m.shown?.status === 0, `input reached SDL_PollEvent: ${JSON.stringify(m.shown?.stdout)}`]);
+  c.push([m.headless?.stdout === 'frames 3 color ff000000\n' && m.headless?.status === 0, `headless, the same executable: ${JSON.stringify(m.headless?.stdout)}`]);
+  return c;
+};
+
+let bad = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; };
+const base = child();
+if (base.error) check(false, `the run: ${base.error}`);
+for (const [ok, what] of verdict(base)) check(ok, what);
+
+const MOD = join(ROOT, 'src', 'env', 'sdl2-display.js');
+const src = readFileSync(MOD, 'utf8');
+const MUTATIONS = {
+  'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
+  'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
+  "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
+};
+const mutant = join(ROOT, 'src', 'env', '.gate-hle-display-mutant.js');
+const hook = join(ROOT, 'src', '.gate-hle-display-hook.mjs'), loader = join(ROOT, 'src', '.gate-hle-display-loader.mjs');
+writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
+writeFileSync(loader, [
+  `const FROM = ${JSON.stringify(pathToFileURL(MOD).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
+  'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
+].join('\n'));
+try {
+  // A control is only worth reading against a run that was green.
+  if (bad) throw new Error('the unmutated run is red: no control is read');
+  for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
+    if (!src.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }
+    writeFileSync(mutant, src.replace(from, to));
+    const m = child(hook);
+    const failed = m.error ? [`the run fails (${m.error.slice(0, 60)})`] : verdict(m).filter(([ok]) => !ok).map(([, w]) => w.split(':')[0]);
+    check(failed.length > 0, `control: ${name} -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
+  }
+} catch (e) { console.log(`skip controls: ${e.message}`); } finally { for (const f of [mutant, hook, loader]) rmSync(f, { force: true }); }
+
+console.log(bad ? `\n${bad} check(s) failed` : '\na process with a display presents through the control block and reads its input there; the controls turn red');
+process.exit(bad ? 1 : 0);

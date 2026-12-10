@@ -19,6 +19,9 @@
 // revision passes it as `expectPrism` and a mismatch is refused by name rather than run.
 import { loadSnapshot, bindLateBuiltins } from './compile.js';
 import { buildEnv } from './env/registry.js';
+import { makeControl, controlViews, makeKeyboard, makeMouse, makeKeyReader, makePacer, makeParker, SLOT, STATE } from './env/webhost.js';
+import { attachSDL2Display } from './env/sdl2-display.js';
+import { sleepingClock } from './env/clock.js';
 
 export const HLE_MAGIC = '\0hle prism\n';
 export const HLE_FORMAT = 1;
@@ -64,10 +67,35 @@ export function readHle(bytes) {
  * kernel.exit(status). An error that is not the program leaving (a trap, a defect) propagates, so that
  * the host reports it its own way (MIRAGE's worker: FAIL).
  */
-export function runProcess(program, env, kernel) {
-  buildEnv(program.M, env, { kernel: { kernel } });
+export function runProcess(program, env, kernel, display = null) {
+  const extra = { kernel: { kernel } };
+  let screen = null;
+  if (display) {
+    /*
+     * A DISPLAY (docs/ARCHITECTURE.md, "A display"): webhost.js's control block, the one PRISM's
+     * own page reads, and the guest memory it points into. The worker cannot receive once main
+     * runs, so input arrives through the block too, and the frame limiter waits on its wake channel.
+     */
+    const control = display.control ?? makeControl();
+    const views = controlViews(control);
+    const park = makeParker(views.ctrl);
+    screen = { control, views, park, keyboard: makeKeyboard(views), mouse: makeMouse(views), reader: makeKeyReader(views), pace: makePacer(views.ctrl, display.fps ?? 60) };
+    extra.sdl2 = { clock: sleepingClock((ms) => { park(ms); }) };
+  }
+  const env2 = buildEnv(program.M, env, extra);
   bindLateBuiltins(program);
-  const { code } = program.run(kernel.argv?.length ? [...kernel.argv] : ['prog']);
+  if (screen) {
+    if (env2.sdl2) attachSDL2Display(program, env2, { ...screen, log: display.log });
+    Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.RUNNING);
+    display.onReady?.({ control: screen.control, memory: program.M.u8.buffer });
+  }
+  let code;
+  try {
+    ({ code } = program.run(kernel.argv?.length ? [...kernel.argv] : ['prog']));
+  } finally {
+    if (screen) Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.EXITED);
+  }
+  if (screen) Atomics.store(screen.views.ctrl, SLOT.EXITCODE, code);
   kernel.exit(code);
   return code;
 }
@@ -75,13 +103,15 @@ export function runProcess(program, env, kernel) {
 /**
  * Run a PRISM executable. `kernel` is the interface; `argv` and `envp`, when given, stand for the
  * kernel's own; `expectPrism` is the host's PRISM revision, refused when the file's differs.
+ * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, onReady({ control, memory }) }.
  */
-export function runBundle(bytes, { kernel, argv, envp, expectPrism = null }) {
+export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, display = null }) {
   const { header, snapshot } = readHle(bytes);
   if (expectPrism && header.prism !== expectPrism) {
     throw new Error(`PRISM executable '${header.name}' was emitted by PRISM ${header.prism.slice(0, 12)}, and this runtime is ${expectPrism.slice(0, 12)}`);
   }
   const k = argv || envp ? Object.create(kernel, { argv: { value: argv ?? kernel.argv }, envp: { value: envp ?? kernel.envp } }) : kernel;
-  return runProcess(loadSnapshot(snapshot), header.env, k);
+  // With a display the page reads guest memory while the program runs: it must be shared.
+  return runProcess(loadSnapshot(snapshot, { shared: !!display }), header.env, k, display);
 }
 
