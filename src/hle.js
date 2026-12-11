@@ -31,7 +31,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2'];
+export const DISPLAY_ENVS = ['sdl2', 'x11'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
@@ -88,6 +88,21 @@ export function runProcess(program, env, kernel, display = null) {
     const park = makeParker(views.ctrl);
     screen = { control, views, park, keyboard: makeKeyboard(views), mouse: makeMouse(views), reader: makeKeyReader(views), pace: makePacer(views.ctrl, display.fps ?? 60) };
     extra.sdl2 = { clock: sleepingClock((ms) => { park(ms); }) };
+    /*
+     * An X client draws through Xlib's shim into the same block, as on PRISM's page (web/worker.js):
+     * PIXFMT 32 for what core requests drew, PIXFMT 0 and the palette slots for an 8-bit XImage (DOOM).
+     * A call that waits for an event parks up to a frame, cut short by input. `display.font` is the
+     * VGA ROM's 8x16 glyphs for the core font (assets/vga-rom-8x16.bin); without it, no core font.
+     */
+    const { views: v, keyboard: kb } = screen;
+    extra.x11 = {
+      publish: { ctrl: v.ctrl, pal: v.pal },
+      keyboard: { pending: () => kb.pending(), next: () => kb.nextEvent() },
+      mouse: screen.mouse,
+      wait: () => (park(16) && kb.pending() > 0) || undefined,
+      onFrame: () => { screen.reader.endFrame(); screen.pace(); },
+      font: display.font ?? null,
+    };
   }
   const env2 = buildEnv(program.M, env, extra);
   bindLateBuiltins(program);
@@ -110,7 +125,7 @@ export function runProcess(program, env, kernel, display = null) {
 /**
  * Run a PRISM executable. `kernel` is the interface; `argv` and `envp`, when given, stand for the
  * kernel's own; `expectPrism` is the host's PRISM revision, refused when the file's differs.
- * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, onReady({ control, memory }) }.
+ * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, font?, onReady({ control, memory }) }.
  */
 export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, display = null }) {
   const { header, snapshot } = readHle(bytes);

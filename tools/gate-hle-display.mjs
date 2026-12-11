@@ -16,13 +16,18 @@
 //      a file written through SDL_RWFromFile read back with fopen.
 //      Randomness reaches the memory a display shares (getrandom of 70000 bytes, getentropy), with
 //      getRandomValues refusing a shared view as browsers do (Node accepts one, so this run makes it refuse).
+//   6. An X client (tests/kernel/kx11.c, env kernel + x11) draws into the same block both ways the shim
+//      publishes: core requests as PIXFMT 32 (B,G,R,A: blue, then yellow), DOOM's 8-bit PseudoColor
+//      XImage as PIXFMT 0 with the palette slots (indices 1, 2; palette blue, yellow); the keys queued
+//      reach XNextEvent; its header says display: true.
 //   5. Headless (no display) the same executable still runs and prints the same colour line; built
 //      with pthread too (which needs stdio), it still prints through the kernel.
 // RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
 // providing stdio (registry.js: pthread's dependency installs stdio over it); sdl2.js reading or writing no file
 // under the kernel; in sdl2-display.js the pixel format
 // published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
-// passed without SDL's reordering of middle and right; runtime.js filling guest memory with
+// passed without SDL's reordering of middle and right; in src/hle.js, x11 given no block to publish
+// into, x11 not reading the block's keys; runtime.js filling guest memory with
 // getRandomValues directly. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -70,6 +75,19 @@ if (process.argv[2] === '--child') {
       second: u8 && at ? [...u8.subarray(at + 4, at + 8)] : null,
     });
     out.headless = run(null);
+    // An X client, both ways of drawing.
+    const x11 = buildHle([{ file: 'kx11.c', source: readFileSync(join(ROOT, 'tests', 'kernel', 'kx11.c'), 'utf8') }], { name: 'kx11', env: ['kernel', 'x11'] });
+    out.x11 = { display: (await import('../src/hle.js')).readHle(x11).header.display };
+    for (const mode of ['core', 'image']) {
+      const c = makeControl(), v = controlViews(c), kb = makeKeyboard(v);
+      kb.push(0x13, 'r'.charCodeAt(0)); kb.push(0x13 | 0x80, 0); kb.push(0x10, 'q'.charCodeAt(0)); kb.push(0x10 | 0x80, 0);
+      let mem = null;
+      const k = nodeFsKernel({ argv: ['kx11', ...(mode === 'image' ? ['image'] : [])], sleep: false });
+      const status = runBundle(x11, { kernel: k, display: { control: c, onReady: (r) => { mem = new Uint8Array(r.memory); } } });
+      const at = Atomics.load(v.ctrl, SLOT.PIXELS), fmt = Atomics.load(v.ctrl, SLOT.PIXFMT);
+      out.x11[mode] = { status, stdout: Buffer.from(k.stdout ?? []).toString(), w: Atomics.load(v.ctrl, SLOT.WIDTH), h: Atomics.load(v.ctrl, SLOT.HEIGHT), fmt,
+        px: mem && at ? (fmt === 32 ? [...mem.subarray(at, at + 8)] : [mem[at], mem[at + 1]]) : null, pal: [...v.pal.subarray(3, 9)] };
+    }
     // With pthread, which needs stdio: the kernel's C library must still be the one printing.
     const withThreads = buildHle([{ file: 'kdisplay.c', source: readFileSync(TEST, 'utf8') }], { name: 'kdisplay', env: ['kernel', 'sdl2', 'pthread'] });
     { const k = nodeFsKernel({ argv: ['kdisplay'], sleep: false }); const status = runBundle(withThreads, { kernel: k }); out.threads = { status, stdout: Buffer.from(k.stdout ?? []).toString() }; }
@@ -79,7 +97,11 @@ if (process.argv[2] === '--child') {
 }
 
 const child = (hook = null) => {
-  const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 });
+  // A mutant may leave a program waiting for ever (an X client whose keys never come): a run that does
+  // not end within the limit is a failed run, and its process group is killed whole.
+  const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24, timeout: 120000, detached: true });
+  try { process.kill(-r.pid, 'SIGKILL'); } catch { /* the group already ended */ }
+  if (r.error?.code === 'ETIMEDOUT') return { error: 'the run did not end within 120 s' };
   try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || `exit ${r.status}`).split('\n').find(Boolean) }; }
 };
 const FILES = 'IMG_Load 2x1, second pixel 0,0,255,128\nread back: through SDL_RWops\nrandom: getrandom 70000, tail filled, getentropy 0, key filled\n';
@@ -92,6 +114,11 @@ const verdict = (m) => {
   c.push([JSON.stringify(m.first) === '[255,0,0,255]' && JSON.stringify(m.second) === '[0,255,255,255]', `pixels as B,G,R,A: ${JSON.stringify(m.first)} ${JSON.stringify(m.second)}`]);
   c.push([m.shown?.stdout === EXPECT_OUT && m.shown?.status === 0, `input reached SDL_PollEvent: ${JSON.stringify(m.shown?.stdout)}`]);
   c.push([m.headless?.stdout === `frames 3 color ff000000\n${FILES}` && m.headless?.status === 0, `headless, the same executable: ${JSON.stringify(m.headless?.stdout)}`]);
+  const x = m.x11 ?? {};
+  c.push([x.display === true && x.core?.status === 0 && x.core?.stdout === 'key r\nkey q\n' && x.core?.w === 32 && x.core?.h === 16 && x.core?.fmt === 32
+    && JSON.stringify(x.core?.px) === '[255,0,0,255,0,255,255,255]', `X11 core requests, PIXFMT 32, keys at XNextEvent: ${JSON.stringify(x.core)}`]);
+  c.push([x.image?.status === 0 && x.image?.stdout === 'key r\nkey q\n' && x.image?.fmt === 0 && JSON.stringify(x.image?.px) === '[1,2]'
+    && JSON.stringify(x.image?.pal) === '[0,0,255,255,255,0]', `X11 8-bit XImage, PIXFMT 0 and the palette: ${JSON.stringify(x.image)}`]);
   c.push([m.threads?.stdout === `frames 3 color ff000000\n${FILES}`, `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
   return c;
 };
@@ -112,6 +139,8 @@ const MUTATIONS = {
   'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
   'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
+  'x11 given no block to publish into': ['      publish: { ctrl: v.ctrl, pal: v.pal },', '      publish: null,', join(ROOT, 'src', 'hle.js')],
+  "x11 not reading the block's keys": ['      keyboard: { pending: () => kb.pending(), next: () => kb.nextEvent() },', '      keyboard: null,', join(ROOT, 'src', 'hle.js')],
   'randomness written straight into guest memory': ['      globalThis.crypto.getRandomValues(part);\n      M.u8.set(part, buf + o);',
     '      globalThis.crypto.getRandomValues(M.u8.subarray(buf + o, buf + o + k));', join(ROOT, 'src', 'runtime', 'runtime.js')],
 };

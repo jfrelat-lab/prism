@@ -905,7 +905,7 @@ runs one against this machine's files and terminal through nodefs-kernel.js. Hel
 
 ### A display (version 2 of this interface; the file stays format 1)
 
-A process that draws -- an SDL 2 program, FreeCiv's client -- gets the channel PRISM's own page
+A process that draws -- an SDL 2 program, FreeCiv's client, an X client such as DOOM (env `x11`: core requests as PIXFMT 32, an 8-bit XImage as PIXFMT 0 with the palette slots; `display.font`, the VGA ROM's 8x16 glyphs, is its core font) -- gets the channel PRISM's own page
 already reads, `src/env/webhost.js`, unchanged. Its reason is the page's: once `main` runs, the worker
 never returns to its event loop, so nothing posted to it arrives; shared memory is the only thing that
 reaches a running program. Two SharedArrayBuffers make the channel, and neither side copies a frame:
