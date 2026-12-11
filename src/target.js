@@ -16,7 +16,8 @@
 
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { toolchainCompile } from './toolchain.js';
-import { join, basename, dirname, resolve as resolvePath } from 'node:path';
+import { join, basename, dirname, resolve as resolvePath, relative as relativePath } from 'node:path';
+import { foldVariant, describeTargetSync } from './target-desc.js';
 import { compileProgram, bindLateBuiltins, loadSnapshot, snapshotProgram, threadImage } from './compile.js';
 import { cacheEnabled, buildKey, recordingResolver, loadCached, storeCached } from './build-cache.js';
 import { HEADERS } from './env/headers.js';
@@ -31,7 +32,7 @@ import { tasmModules, tasmExternData, installTasm, dataObjectBlocks } from './as
  * @typedef {object} Target
  * @property {string}  name       what to call it in output.
  * @property {string}  dir        the source tree, relative to the repo root.
- * @property {object}  units      how to find the translation units -- see unitNames().
+ * @property {object}  units      how to find the translation units -- see src/target-desc.js.
  * @property {object=} variants   named alternatives, e.g. Quake's null vs DOS platform. A variant
  *                                may set `units` outright or `addUnits` to extend the base list.
  * @property {string[]=} generated  extra .c files (repo-relative) supplying what the LINKER and the
@@ -48,43 +49,6 @@ import { tasmModules, tasmExternData, installTasm, dataObjectBlocks } from './as
  *                                       `DoomDef.h` for `DOOMDEF.H`; DOS never had to care.
  * @property {(string[]|object)=} env  the environment, by the names in src/env/registry.js.
  */
-
-/**
- * The translation units, by one of three rules -- all three already in use:
- *
- *  - `{ list: [...] }`      an explicit, ordered set. Quake: the engine plus one platform.
- *  - `{ glob: "*.c" }`      everything, sorted. Doom: `readdirSync().filter(endsWith('.c')).sort()`.
- *  - `{ fromMakefile: "MAKEFILE" }`  the program's OWN object list. Heretic and Hexen, and the best
- *    of the three when it is available, because it is the build the authors actually ran.
- */
-function unitNames(target, dir) {
-  const u = target.units ?? {};
-  if (u.list) return { names: u.list, asm: [] };
-  if (u.glob) {
-    const re = new RegExp('^' + u.glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
-    return { names: readdirSync(dir).filter(f => re.test(f)).sort(), asm: [] };
-  }
-  if (u.fromMakefile) {
-    /*
-     * Read from the WHOLE makefile, not just its object variables. Heretic's link rule is
-     *     tic.exe : $(LOCOBJS) $(GLOBOBJS) i_ibm.obj
-     * so the one file holding every machine dependency -- and `main` -- is named nowhere else.
-     * The `.c.obj :` suffix rules are skipped: they are patterns, not objects.
-     */
-    const mk = readFileSync(join(dir, u.fromMakefile), 'latin1');
-    const lines = mk.split('\n').filter(l => !/^\.[A-Za-z]+\.[A-Za-z]+\s*:/.test(l));
-    const objs = [...new Set(lines.join('\n').match(/[a-z0-9_]+\.obj/gi) ?? [])];
-    const files = readdirSync(dir);
-    const names = [], asm = [];
-    for (const o of objs) {
-      const stem = o.replace(/\.obj$/i, '');
-      const hit = files.find(f => f.toLowerCase() === `${stem}.c`);
-      if (hit) names.push(hit); else asm.push(stem);
-    }
-    return { names, asm };
-  }
-  throw new Error(`target '${target.name}': units needs one of list, glob, fromMakefile`);
-}
 
 /**
  * A module-definition file's export list, which is the program's OWN statement of what crosses the
@@ -301,93 +265,28 @@ function normaliseAsmName(n) {
   return v;
 }
 
-/** Load a target file and fold in one of its named variants. */
+/** Load a target file and fold in one of its named variants (src/target-desc.js, shared with the page). */
 export function loadTarget(file, variant = null) {
-  const target = JSON.parse(readFileSync(file, 'utf8'));
-  if (!variant) return target;
-  const v = target.variants?.[variant];
-  if (!v) {
-    const have = Object.keys(target.variants ?? {}).join(' ') || 'none';
-    throw new Error(`target '${target.name}': no variant '${variant}' (have: ${have})`);
-  }
-  return {
-    ...target, ...v,
-    name: `${target.name}/${variant}`,
-    /*
-     * A variant usually ADDS to the base set rather than restating it: Quake's two platforms differ
-     * by a dozen files out of seventy. `addUnits` keeps the shared list in one place, which is the
-     * whole point of describing a build instead of writing it out.
-     */
-    units: v.units ?? (v.addUnits
-      ? { ...target.units, list: [...(target.units?.list ?? []), ...v.addUnits] }
-      : target.units),
-    defines: { ...(target.defines ?? {}), ...(v.defines ?? {}) },
-    unitDefines: { ...(target.unitDefines ?? {}), ...(v.unitDefines ?? {}) },
-    compile: { ...(target.compile ?? {}), ...(v.compile ?? {}) },
-    generated: [...(target.generated ?? []), ...(v.generated ?? [])],
-    env: v.env ?? target.env,
-  };
+  return foldVariant(readFileSync(file, 'utf8'), variant);
 }
 
-/** Read a target's translation units off disk, generated ones included. */
+/**
+ * Read a target's translation units off disk, generated ones included: src/target-desc.js's reading,
+ * which a page runs over fetch, served here by node:fs, with paths made absolute as callers expect.
+ */
 export function targetUnits(target, root) {
-  const dir = resolvePath(root, target.dir);
-  if (!existsSync(dir)) {
-    // code PRISM_MISSING: the corpus is fetched, not shipped, so a gate reports this as SKIP.
-    throw Object.assign(new Error(`target '${target.name}': source tree missing: ${dir} (see the target's "fetch" line)`), { code: 'PRISM_MISSING' });
-  }
-  const { names, asm } = unitNames(target, dir);
-  // Zero units is a target-file mistake -- a glob pointing at the wrong directory, almost always --
-  // and it used to surface as "Cannot read properties of undefined (reading 'globals')" from inside
-  // the linker.
-  if (!names.length) {
-    throw new Error(`target '${target.name}': no translation units under ${dir} ` +
-      `(units: ${JSON.stringify(target.units)})`);
-  }
-  const perUnit = target.unitDefines ?? {};
-  const units = names.map((f) => {
-    const full = join(dir, f);
-    if (!existsSync(full)) throw new Error(`target '${target.name}': missing unit ${f}`);
-    const over = perUnit[f.toLowerCase()];
-    return { file: full, source: readFileSync(full, 'latin1'), ...(over ? { defines: over } : {}) };
+  const abs = (p) => resolvePath(root, p);
+  const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+  // A target whose dir lies outside the root (an absolute path) is read where it says.
+  const d = describeTargetSync({ ...target, dir: relativePath(root, resolvePath(root, target.dir ?? '.')) }, {
+    read: (p) => { const f = abs(p); return existsSync(f) && !isDir(f) ? readFileSync(f, 'latin1') : null; },
+    list: (p) => { const f = abs(p); return isDir(f) ? readdirSync(f) : null; },
   });
-  /*
-   * Extra MODULES: a program that is several shared objects in a real build stays several here, each
-   * with its own external namespace. Quake II is three -- the engine, ref_soft, game -- and each
-   * defines its own Com_Printf.
-   */
-  for (const [name, m] of Object.entries(target.modules ?? {})) {
-    if (name.startsWith('_')) continue;
-    for (const f of m.units ?? []) {
-      const full = join(dir, f);
-      if (!existsSync(full)) throw new Error(`target '${target.name}': module ${name} missing unit ${f}`);
-      // A module's `defines` are its build's own (ET's SConscript.cgame adds CGAMEDLL to every unit), and
-      // unitDefines reach its units too: Doom 3's game gets GAME_DLL on its own units, not on the idlib it links.
-      const over = perUnit[f.toLowerCase()];
-      const defines = m.defines || over ? { ...(m.defines ?? {}), ...(over ?? {}) } : null;
-      units.push({ file: full, source: readFileSync(full, 'latin1'), module: name, ...(defines ? { defines } : {}) });
-    }
-  }
-  const own = [...units];
-  for (const { name, file, source, when } of envVars(target.env)) {
-    if (when && !when(own)) continue;
-    units.push({ file: file ? `prism-${name}-${file}` : `prism-${name}-vars.c`, source });
-  }
-  /*
-   * `inline`: a declaration short enough that a separate file would hide it rather than explain it.
-   * Quake's `isDedicated` is the case -- quakedef.h declares it and every real platform's sys_*.c
-   * defines it, except sys_null.c, the one id ships for exactly this situation. So it falls to
-   * whoever supplies the platform.
-   */
-  for (const [file, source] of Object.entries(target.inline ?? {})) units.push({ file, source });
-  for (const g of target.generated ?? []) {
-    const p = resolvePath(root, g);
-    if (!existsSync(p)) throw new Error(`target '${target.name}': generated unit missing: ${p}`);
-    // unitDefines reach a generated unit too, keyed by the path the target lists it under.
-    const over = perUnit[g.toLowerCase()];
-    units.push({ file: p, source: readFileSync(p, 'latin1'), ...(over ? { defines: over } : {}) });
-  }
-  return { units, dir, asm };
+  return {
+    units: d.units.map(({ made, ...u }) => (made ? u : { ...u, file: abs(u.file) })),
+    dir: abs(d.dir),
+    asm: d.asm,
+  };
 }
 
 /**
