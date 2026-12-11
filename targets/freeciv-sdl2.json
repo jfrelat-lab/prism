@@ -2,7 +2,7 @@
   "name": "freeciv-sdl2",
   "title": "FREECIV SDL 2 CLIENT (the Freeciv project; 2.6.11, 2024: C, Lua 5.3 and tolua as it ships them)",
   "dir": "corpus/freeciv-2.6.11",
-  "fetch": "curl -sL https://files.freeciv.org/stable/freeciv-2.6.11.tar.bz2 | tar -xj -C corpus (md5 b014fe1a..., the same as SourceForge's); zlib 1.1.3 as for chromium-bsu",
+  "fetch": "curl -sL https://files.freeciv.org/stable/freeciv-2.6.11.tar.bz2 | tar -xj -C corpus (md5 b014fe1a..., the same as SourceForge's); zlib 1.1.3 and FreeType 2.3.11 as for chromium-bsu; SDL2_ttf 2.0.12 as for neverball; SDL2_gfx 1.0.4 from ferzkopp.net (https://www.ferzkopp.net/Software/SDL2_gfx/SDL2_gfx-1.0.4.tar.gz, md5 15f9866c..., the same as SourceForge's)",
   "_build": "Configured in the i386 oracle: ./configure --enable-client=sdl2 --enable-fcmp=no --disable-nls --without-readline --enable-fcdb=no --disable-ruledit --disable-freeciv-manual --without-libbz2 --without-liblzma --enable-ipv6=no --disable-dependency-tracking ac_cv_header_execinfo_h=no ac_cv_func_backtrace=no (no IPv6 and no backtrace() on this host); its three gen_headers/*.h copied to corpus/freeciv-2.6.11-generated/gen_headers. Units: the closure of freeciv-sdl2's LDADD through every .la's LIBADD and _OBJECTS, as make reports the variables; -I and -D from make -n's compile lines, which agree across units. -lz is zlib 1.1.3 (FreeCiv calls gz* only); -lcurl is src/env/curl.c, libcurl on a host with no network. -lSDL2_ttf -lfreetype: SDL2_ttf 2.0.12 over FreeType 2.3.11 as neverball.json builds them; -lSDL2_gfx: SDL2_gfx 1.0.4's SDL2_rotozoom.c, the one unit with what FreeCiv calls (zoomSurface; ferzkopp.net; Debian ships 1.0.2); -lSDL2, -lSDL2_image, -lSDL2_mixer: the sdl2 environment.",
   "units": {
     "list": [
