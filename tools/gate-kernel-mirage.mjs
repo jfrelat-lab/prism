@@ -90,7 +90,10 @@ async function mirageRun(PROG) {
   writeFileSync(rev, readFileSync(rev, 'utf8').replace(/'[0-9a-f]{64}'/, `'${h}'`));
   if (existsSync(CACHE)) for (const d of readdirSync(CACHE)) { const f = join(CACHE, d, PROG); if (existsSync(f)) rmSync(f); }
   const r = spawnSync(process.execPath, ['--stack-size=7000', join(COPY, 'tools', 'oasis.mjs'), 'run', `linux/prism-${PROG}`, '--terminal', '-c', `${PROG}; echo "status $?"`],
-    { encoding: 'utf8', input: '', maxBuffer: 1 << 26, timeout: 300000 });
+    { encoding: 'utf8', input: '', maxBuffer: 1 << 26, timeout: 300000, detached: true });
+  // The timeout kills oasis.mjs alone; the MIRAGE run it started would go on, orphaned, at 100% of a core.
+  // detached puts them in one process group, killed whole.
+  try { process.kill(-r.pid, 'SIGKILL'); } catch { /* the group already ended */ }
   return { out: r.stdout, err: r.stderr, code: r.status };
 }
 
