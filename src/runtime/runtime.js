@@ -850,6 +850,20 @@ function makeLibc(M) {
     M.rt.longjmp(buf, 1);
   }
 
+  /*
+   * The host's cryptographic bytes into guest memory. Filled in a private buffer and copied in: with a
+   * display the guest memory is a SharedArrayBuffer, and browsers refuse getRandomValues on a view of
+   * one ("must not be shared"); Node accepts it, so only a page saw the failure. 65536 bytes is the
+   * most one call may ask for.
+   */
+  const entropyScratch = new Uint8Array(65536);
+  const entropy = (buf, n) => {
+    for (let o = 0; o < n; o += 65536) {
+      const k = Math.min(65536, n - o), part = entropyScratch.subarray(0, k);
+      globalThis.crypto.getRandomValues(part);
+      M.u8.set(part, buf + o);
+    }
+  };
   const lib = {
     // --- stdio
     printf: (fmt, args) => { const s = format(M, fmt, args ?? []); M.write(s); return s.length; },
@@ -1012,14 +1026,11 @@ function makeLibc(M) {
      */
     getentropy: (buf, len) => {
       if ((len >>> 0) > 256) { lib.__setErrno(22); return -1; }
-      globalThis.crypto.getRandomValues(M.u8.subarray(buf, buf + (len >>> 0)));
+      entropy(buf, len >>> 0);
       return 0;
     },
     // getrandom (<sys/random.h>): the same source; it never blocks here, so the flags change nothing.
-    getrandom: (buf, len, _flags) => {
-      for (let o = 0, n = len >>> 0; o < n; o += 65536) globalThis.crypto.getRandomValues(M.u8.subarray(buf + o, buf + Math.min(n, o + 65536)));
-      return len | 0;
-    },
+    getrandom: (buf, len, _flags) => { entropy(buf, len >>> 0); return len | 0; },
     /*
      * sbrk, over the same brk the guest malloc uses -- so a program that mixes them (Quake asks
      * sbrk(0) to find the heap top) sees one consistent heap rather than two.

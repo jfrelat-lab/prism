@@ -14,13 +14,16 @@
 //      at the pointer's position, and it printed so on stdout (through the kernel).
 //   4. SDL's own file access reaches the kernel's files: IMG_Load of a PNG the program wrote with fopen,
 //      a file written through SDL_RWFromFile read back with fopen.
+//      Randomness reaches the memory a display shares (getrandom of 70000 bytes, getentropy), with
+//      getRandomValues refusing a shared view as browsers do (Node accepts one, so this run makes it refuse).
 //   5. Headless (no display) the same executable still runs and prints the same colour line; built
 //      with pthread too (which needs stdio), it still prints through the kernel.
 // RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
 // providing stdio (registry.js: pthread's dependency installs stdio over it); sdl2.js reading or writing no file
 // under the kernel; in sdl2-display.js the pixel format
 // published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
-// passed without SDL's reordering of middle and right. Each must turn a claim red.
+// passed without SDL's reordering of middle and right; runtime.js filling guest memory with
+// getRandomValues directly. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,6 +34,12 @@ const SELF = fileURLToPath(import.meta.url);
 const TEST = join(ROOT, 'tests', 'kernel', 'kdisplay.c');
 
 if (process.argv[2] === '--child') {
+  // As a browser does: "The provided ArrayBufferView value must not be shared".
+  const real = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  globalThis.crypto.getRandomValues = (v) => {
+    if (v.buffer instanceof SharedArrayBuffer) throw new TypeError('The provided ArrayBufferView value must not be shared.');
+    return real(v);
+  };
   const { buildHle } = await import('./hle.mjs');
   const { runBundle } = await import('../src/hle.js');
   const { nodeFsKernel } = await import('../src/host/nodefs-kernel.js');
@@ -73,7 +82,7 @@ const child = (hook = null) => {
   const r = spawnSync(process.execPath, [...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 });
   try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || `exit ${r.status}`).split('\n').find(Boolean) }; }
 };
-const FILES = 'IMG_Load 2x1, second pixel 0,0,255,128\nread back: through SDL_RWops\n';
+const FILES = 'IMG_Load 2x1, second pixel 0,0,255,128\nread back: through SDL_RWops\nrandom: getrandom 70000, tail filled, getentropy 0, key filled\n';
 const EXPECT_OUT = `text r at frame 0\ntext g at frame 0\nbutton 2 at 10,20, frame 0\nframes 3 color ffffff00\n${FILES}`;
 const verdict = (m) => {
   const c = [];
@@ -103,14 +112,16 @@ const MUTATIONS = {
   'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
   'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
+  'randomness written straight into guest memory': ['      globalThis.crypto.getRandomValues(part);\n      M.u8.set(part, buf + o);',
+    '      globalThis.crypto.getRandomValues(M.u8.subarray(buf + o, buf + o + k));', join(ROOT, 'src', 'runtime', 'runtime.js')],
 };
-const mutant = join(ROOT, 'src', 'env', '.gate-hle-display-mutant.js');
+let mutant = join(ROOT, 'src', 'env', '.gate-hle-display-mutant.js');
 const hook = join(ROOT, 'src', '.gate-hle-display-hook.mjs'), loader = join(ROOT, 'src', '.gate-hle-display-loader.mjs');
 writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
-const aim = (file) => writeFileSync(loader, [
+const aim = (file) => (mutant = join(dirname(file), '.gate-hle-display-mutant.js'), writeFileSync(loader, [
   `const FROM = ${JSON.stringify(pathToFileURL(file).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
   'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
-].join('\n'));
+].join('\n')));
 try {
   // A control is only worth reading against a run that was green.
   if (bad) throw new Error('the unmutated run is red: no control is read');
@@ -118,13 +129,13 @@ try {
     const text = file === MOD ? src : readFileSync(file, 'utf8');
     if (!text.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }
     aim(file);
-    // Every mutated module lives in src/env/, beside the mutant, so its relative imports still resolve.
+    // The mutant is written beside the module it replaces, so its relative imports still resolve.
     writeFileSync(mutant, text.replace(from, to));
     const m = child(hook);
     const failed = m.error ? [`the run fails (${m.error.slice(0, 60)})`] : verdict(m).filter(([ok]) => !ok).map(([, w]) => w.split(':')[0]);
     check(failed.length > 0, `control: ${name} -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
   }
-} catch (e) { console.log(`skip controls: ${e.message}`); } finally { for (const f of [mutant, hook, loader]) rmSync(f, { force: true }); }
+} catch (e) { console.log(`skip controls: ${e.message}`); } finally { for (const f of [mutant, join(ROOT, 'src', 'env', '.gate-hle-display-mutant.js'), hook, loader]) rmSync(f, { force: true }); }
 
 console.log(bad ? `\n${bad} check(s) failed` : '\na process with a display presents through the control block and reads its input there; the controls turn red');
 process.exit(bad ? 1 : 0);

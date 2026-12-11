@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <SDL.h>
 #include <SDL_image.h>
+#include <sys/random.h>
 
 /* A 2x1 RGBA PNG: one opaque red pixel, one half-transparent blue one. */
 static const unsigned char png[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,6,0,0,0,244,34,127,
@@ -33,6 +34,13 @@ static void files(void) {
   printf("read back: %s", f ? line : "(no file)\n");
   remove("kdisplay.png");
   remove("kdisplay.out");
+  /* Randomness into guest memory, which a display makes shared: more than one host call's 65536 bytes. */
+  static unsigned char rnd[70000];
+  unsigned char key[32] = {0};
+  int got = (int)getrandom(rnd, sizeof rnd, 0), ent = getentropy(key, sizeof key), tail = 0, any = 0;
+  for (int i = 65536; i < (int)sizeof rnd; i++) tail |= rnd[i];
+  for (int i = 0; i < 32; i++) any |= key[i];
+  printf("random: getrandom %d, tail %s, getentropy %d, key %s\n", got, tail ? "filled" : "empty", ent, any ? "filled" : "empty");
 }
 
 int main(void) {
