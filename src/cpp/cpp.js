@@ -54,6 +54,12 @@ export class Preprocessor {
      * `Params. ## nam ## .loaded`. A target built by such a compiler says so (compile.lenientPaste).
      */
     this.lenientPaste = !!opts.lenientPaste;
+    /*
+     * What `__FILE__` says for a file: the path as the BUILD names it, not where this machine keeps it --
+     * gcc expands the path given on its command line or found along -I, relative in a makefile build,
+     * and an absolute one put the builder's home directory into every published executable.
+     */
+    this.fileLabel = opts.fileLabel ?? null;
     this.diagnostics = [];
     this.counter = 0;
     this.includeDepth = 0;
@@ -433,7 +439,7 @@ export class Preprocessor {
 
   #dynamicMacro(t) {
     switch (t.v) {
-      case '__FILE__': return [tok(STR, JSON.stringify(t.loc?.file ?? '<input>'), { ws: t.ws, bol: t.bol, hs: hsAdd(t, t.v).hs })];
+      case '__FILE__': return [tok(STR, JSON.stringify(this.fileLabel && t.loc?.file ? this.fileLabel(t.loc.file) : (t.loc?.file ?? '<input>')), { ws: t.ws, bol: t.bol, hs: hsAdd(t, t.v).hs })];
       case '__LINE__': return [tok(NUM, String(t.loc?.line ?? 0), { ws: t.ws, bol: t.bol, hs: hsAdd(t, t.v).hs })];
       case '__COUNTER__': return [tok(NUM, String(this.counter++), { ws: t.ws, bol: t.bol, hs: hsAdd(t, t.v).hs })];
     }

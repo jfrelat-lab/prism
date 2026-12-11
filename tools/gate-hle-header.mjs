@@ -8,9 +8,12 @@
 //   1. `headers` is exactly [local.h, its sha256]: the tree's header, not PRISM's own <stdio.h>.
 //   2. Edit local.h and build again: its sha256 in `headers` changes with it.
 //   3. `display` is false with env stdio, true with env sdl2 (src/hle.js DISPLAY_ENVS).
+//   4. Nothing in the executable names where it was built: `headers` is relative to the target's directory,
+//      the tree's path is nowhere in the file, and __FILE__ is "main.c" and "local.h", relative to the
+//      target's directory as a makefile's gcc sees them.
 // RED CONTROLS, mutated in place and undone: buildTarget's onHeader never called (src/target.js),
-// `display` always false (src/hle.js). Each must turn a claim red.
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+// `display` always false (src/hle.js), __FILE__ left absolute (src/target.js). Each must turn a claim red.
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -23,11 +26,15 @@ if (process.argv[2] === '--child') {
   const { buildHleTarget } = await import(pathToFileURL(join(ROOT, 'tools', 'hle.mjs')));
   const { readHle } = await import(pathToFileURL(join(ROOT, 'src', 'hle.js')));
   const dir = process.argv[3];
-  const header = async (env) => readHle(await buildHleTarget({ name: 't', dir, units: { list: ['main.c'] }, env })).header;
+  let bytes = null;
+  const header = async (env) => readHle(bytes = await buildHleTarget({ name: 't', dir, units: { list: ['main.c'] }, env })).header;
   const out = {};
-  writeFileSync(join(dir, 'local.h'), '#define ANSWER 42\n');
+  writeFileSync(join(dir, 'local.h'), '#define ANSWER 42\nstatic const char *in_header = __FILE__;\n');
   const a = await header(['stdio']);
-  writeFileSync(join(dir, 'local.h'), '#define ANSWER 43\n');
+  const file = Buffer.from(bytes), has = (t) => file.includes(Buffer.from(t));
+  out.leak = has(dir) || has(realpathSync(dir));
+  out.fileNames = [has('\0main.c\0'), has('\0local.h\0')];
+  writeFileSync(join(dir, 'local.h'), '#define ANSWER 43\nstatic const char *in_header = __FILE__;\n');
   const b = await header(['stdio']);
   const s = await header(['sdl2']);
   Object.assign(out, { a: a.headers, b: b.headers, displayStdio: a.display, displaySdl2: s.display });
@@ -39,16 +46,17 @@ const sha = (t) => createHash('sha256').update(t).digest('hex');
 const run = () => {
   const dir = mkdtempSync(join(tmpdir(), 'prism-hle-header-'));
   try {
-    writeFileSync(join(dir, 'main.c'), '#include <stdio.h>\n#include "local.h"\nint main(void) { printf("%d\\n", ANSWER); return 0; }\n');
+    writeFileSync(join(dir, 'main.c'), '#include <stdio.h>\n#include "local.h"\nint main(void) { printf("%d %s %s\\n", ANSWER, __FILE__, in_header); return 0; }\n');
     const r = spawnSync(process.execPath, ['--stack-size=7000', fileURLToPath(import.meta.url), '--child', dir], { encoding: 'utf8', maxBuffer: 1 << 24 });
     try { return { dir, ...JSON.parse(r.stdout) }; } catch { return { error: (r.stderr || `exit ${r.status}`).split('\n').filter(Boolean).slice(-2).join(' | ') }; }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 const claims = (m) => {
-  const want = (n) => JSON.stringify([[join(m.dir ?? '', 'local.h'), sha(`#define ANSWER ${n}\n`)]]);
+  const want = (n) => JSON.stringify([['local.h', sha(`#define ANSWER ${n}\nstatic const char *in_header = __FILE__;\n`)]]);
   return [
     [JSON.stringify(m.a) === want(42), `headers names the tree's local.h and its sha256, and not <stdio.h>: ${JSON.stringify(m.a)?.slice(0, 120)}`],
     [JSON.stringify(m.b) === want(43), `edited, local.h's sha256 follows: ${JSON.stringify(m.b)?.slice(0, 120)}`],
+    [m.leak === false && JSON.stringify(m.fileNames) === '[true,true]', `no build path in the file, __FILE__ relative (main.c, local.h): leak ${m.leak}, names ${JSON.stringify(m.fileNames)}`],
     [m.displayStdio === false && m.displaySdl2 === true, `display: ${m.displayStdio} with stdio, ${m.displaySdl2} with sdl2`],
   ];
 };
@@ -61,6 +69,7 @@ else for (const [ok, what] of claims(base)) check(ok, what);
 
 const MUT = [
   ["buildTarget's onHeader never called", join(ROOT, 'src', 'target.js'), "if (hit?.path && !hit.path.startsWith('<')) onHeader(hit.path);", ''],
+  ['__FILE__ left absolute', join(ROOT, 'src', 'target.js'), "fileLabel: (f) => (f.startsWith('/') ? relativePath(base, f) : f),", 'fileLabel: null,'],
   ['display always false', join(ROOT, 'src', 'hle.js'), 'display: env.some((e) => DISPLAY_ENVS.includes(e)),', 'display: false,'],
 ];
 if (!bad) for (const [name, file, from, to] of MUT) {

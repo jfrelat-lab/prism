@@ -8,7 +8,7 @@
 //
 // `run` exits with the program's status. The file is what MIRAGE-LINUX execs: "\0hle prism\n" first.
 import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
-import { resolve, dirname, basename } from 'node:path';
+import { resolve, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -49,8 +49,11 @@ export async function buildHleTarget(target) {
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
   buildTarget({ ...target, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
-  // Root-relative where they lie under PRISM's root, sorted: the same build writes the same header.
-  const headers = [...opened].map((p) => [p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p, createHash('sha256').update(readFileSync(p)).digest('hex')]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  // Relative to the target's directory, as __FILE__ is (src/target.js), sorted: the same build writes the same
+  // header, and nothing in it names where the tree was laid out (an absolute path, or one relative to PRISM's
+  // root, put the builder's directories into the header).
+  const base = resolve(ROOT, target.dir ?? '.');
+  const headers = [...opened].map((p) => [relative(base, p), createHash('sha256').update(readFileSync(p)).digest('hex')]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, ...(Object.keys(options).length ? { envOptions: options } : {}) });
 }
 

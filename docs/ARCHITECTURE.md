@@ -879,7 +879,7 @@ bytes, exact and case-sensitive; argv and the environment are UTF-8.
                   prismHash)>, commit: <git commit or null>, name, env: [...'kernel'...],
                   display: <does it draw: env names one of src/hle.js DISPLAY_ENVS>,
                   headers?: [[path, sha256], ...] <the files of the disk its #includes opened,
-                  root-relative under PRISM's root, sorted; a target build's, by tools/hle.mjs>,
+                  relative to the target's directory, sorted; a target build's, by tools/hle.mjs>,
                   envOptions?: { <env>: {...} } <a target's options for an environment, as its env
                   object gives them (Doom 3's GL extensions); only the non-empty ones>,
                   meta: <snapshotProgram's meta>, image: <bytes>, js: <bytes> }

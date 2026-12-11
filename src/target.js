@@ -400,7 +400,10 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     shared: !!c.shared || envNames(target.env).includes('pthread'),
     ...(c.directCalls === undefined ? {} : { directCalls: c.directCalls }),
   };
+  // __FILE__ relative to the program's directory, as its makefile's compiler saw its files (src/cpp/cpp.js).
+  const base = resolvePath(root ?? '.', dir);
   const compileWith = (res) => compileProgram(units, {
+    fileLabel: (f) => (f.startsWith('/') ? relativePath(base, f) : f),
     externData,
     exports: moduleExports,
     ...options,
