@@ -20,6 +20,9 @@
 //      publishes: core requests as PIXFMT 32 (B,G,R,A: blue, then yellow), DOOM's 8-bit PseudoColor
 //      XImage as PIXFMT 0 with the palette slots (indices 1, 2; palette blue, yellow); the keys queued
 //      reach XNextEvent; its header says display: true.
+//   7. OpenGL (tests/kernel/kgl.c) through both window systems a process has, SDL 2 (sdl2gl) and GLUT:
+//      each swap of gl.js's frame reaches the block as PIXFMT 32, B,G,R,A (blue, then yellow), the keys
+//      queued reach SDL_PollEvent and glutKeyboardFunc; the header says display: true.
 //   5. Headless (no display) the same executable still runs and prints the same colour line; built
 //      with pthread too (which needs stdio), it still prints through the kernel.
 // RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
@@ -27,7 +30,8 @@
 // under the kernel; in sdl2-display.js the pixel format
 // published as 0 (indexed), the keys not delivered where the program polls, the pointer's buttons
 // passed without SDL's reordering of middle and right; in src/hle.js, x11 given no block to publish
-// into, x11 not reading the block's keys; runtime.js filling guest memory with
+// into, x11 not reading the block's keys, SDL 2's GL swaps not published; gl-publish.js reading GL's
+// pixels back as R,G,B,A; runtime.js filling guest memory with
 // getRandomValues directly. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -88,6 +92,20 @@ if (process.argv[2] === '--child') {
       out.x11[mode] = { status, stdout: Buffer.from(k.stdout ?? []).toString(), w: Atomics.load(v.ctrl, SLOT.WIDTH), h: Atomics.load(v.ctrl, SLOT.HEIGHT), fmt,
         px: mem && at ? (fmt === 32 ? [...mem.subarray(at, at + 8)] : [mem[at], mem[at + 1]]) : null, pal: [...v.pal.subarray(3, 9)] };
     }
+    // OpenGL, through SDL 2 and through GLUT.
+    out.gl = {};
+    const glSource = readFileSync(join(ROOT, 'tests', 'kernel', 'kgl.c'), 'utf8');
+    for (const [mode, env, defines] of [['sdl', ['kernel', 'sdl2', 'gl', 'sdl2gl'], {}], ['glut', ['kernel', 'gl', 'glu', 'glut'], { KGL_GLUT: '1' }]]) {
+      const exe = buildHle([{ file: 'kgl.c', source: glSource }], { name: 'kgl', env, defines });
+      const c = makeControl(), v = controlViews(c), kb = makeKeyboard(v);
+      kb.push(0x13, 'r'.charCodeAt(0)); kb.push(0x13 | 0x80, 0); kb.push(0x10, 'q'.charCodeAt(0)); kb.push(0x10 | 0x80, 0);
+      let mem = null;
+      const k = nodeFsKernel({ argv: ['kgl'], sleep: false });
+      const status = runBundle(exe, { kernel: k, display: { control: c, onReady: (r) => { mem = new Uint8Array(r.memory); } } });
+      const at = Atomics.load(v.ctrl, SLOT.PIXELS), fmt = Atomics.load(v.ctrl, SLOT.PIXFMT);
+      out.gl[mode] = { display: (await import('../src/hle.js')).readHle(exe).header.display, status, stdout: Buffer.from(k.stdout ?? []).toString(),
+        w: Atomics.load(v.ctrl, SLOT.WIDTH), h: Atomics.load(v.ctrl, SLOT.HEIGHT), fmt, px: mem && at ? [...mem.subarray(at, at + 8)] : null };
+    }
     // With pthread, which needs stdio: the kernel's C library must still be the one printing.
     const withThreads = buildHle([{ file: 'kdisplay.c', source: readFileSync(TEST, 'utf8') }], { name: 'kdisplay', env: ['kernel', 'sdl2', 'pthread'] });
     { const k = nodeFsKernel({ argv: ['kdisplay'], sleep: false }); const status = runBundle(withThreads, { kernel: k }); out.threads = { status, stdout: Buffer.from(k.stdout ?? []).toString() }; }
@@ -119,6 +137,11 @@ const verdict = (m) => {
     && JSON.stringify(x.core?.px) === '[255,0,0,255,0,255,255,255]', `X11 core requests, PIXFMT 32, keys at XNextEvent: ${JSON.stringify(x.core)}`]);
   c.push([x.image?.status === 0 && x.image?.stdout === 'key r\nkey q\n' && x.image?.fmt === 0 && JSON.stringify(x.image?.px) === '[1,2]'
     && JSON.stringify(x.image?.pal) === '[0,0,255,255,255,0]', `X11 8-bit XImage, PIXFMT 0 and the palette: ${JSON.stringify(x.image)}`]);
+  for (const mode of ['sdl', 'glut']) {
+    const g = m.gl?.[mode];
+    c.push([g?.display === true && g?.status === 0 && g?.stdout === 'key r\nkey q\n' && g?.w === 32 && g?.h === 16 && g?.fmt === 32
+      && JSON.stringify(g?.px) === '[255,0,0,255,0,255,255,255]', `OpenGL through ${mode === 'sdl' ? 'SDL 2' : 'GLUT'}, PIXFMT 32, keys: ${JSON.stringify(g)}`]);
+  }
   c.push([m.threads?.stdout === `frames 3 color ff000000\n${FILES}`, `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
   return c;
 };
@@ -141,6 +164,8 @@ const MUTATIONS = {
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
   'x11 given no block to publish into': ['      publish: { ctrl: v.ctrl, pal: v.pal },', '      publish: null,', join(ROOT, 'src', 'hle.js')],
   "x11 not reading the block's keys": ['      keyboard: { pending: () => kb.pending(), next: () => kb.nextEvent() },', '      keyboard: null,', join(ROOT, 'src', 'hle.js')],
+  "SDL 2's GL swaps not published": ['if (env2.sdl2gl && publishGL) env2.sdl2gl.onSwap =', 'if (false) env2.sdl2gl.onSwap =', join(ROOT, 'src', 'hle.js')],
+  "GL read back as R,G,B,A": ['u8[out + 4 * i] = px[4 * i + 2];', 'u8[out + 4 * i] = px[4 * i];', join(ROOT, 'src', 'env', 'gl-publish.js')],
   'randomness written straight into guest memory': ['      globalThis.crypto.getRandomValues(part);\n      M.u8.set(part, buf + o);',
     '      globalThis.crypto.getRandomValues(M.u8.subarray(buf + o, buf + o + k));', join(ROOT, 'src', 'runtime', 'runtime.js')],
 };

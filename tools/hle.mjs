@@ -41,14 +41,17 @@ export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 <
 export async function buildHleTarget(target) {
   const { buildTarget } = await import('../src/target.js');
   const env = hleEnv(target.env);
+  // An environment's options (Doom 3's GL extensions) go to the build and, for the run, into the header.
+  const given = target.env && !Array.isArray(target.env) ? target.env : {};
+  const options = Object.fromEntries(env.filter((n) => given[n] && Object.keys(given[n]).length).map((n) => [n, given[n]]));
   let snap = null;
   // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
-  buildTarget({ ...target, env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
+  buildTarget({ ...target, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
   // Root-relative where they lie under PRISM's root, sorted: the same build writes the same header.
   const headers = [...opened].map((p) => [p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p, createHash('sha256').update(readFileSync(p)).digest('hex')]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers });
+  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, ...(Object.keys(options).length ? { envOptions: options } : {}) });
 }
 
 if (process.argv[1] === SELF) {

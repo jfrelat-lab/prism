@@ -22,6 +22,7 @@ import { buildEnv } from './env/registry.js';
 import { makeControl, controlViews, makeKeyboard, makeMouse, makeKeyReader, makePacer, makeParker, SLOT, STATE } from './env/webhost.js';
 import { attachSDL2Display } from './env/sdl2-display.js';
 import { sleepingClock } from './env/clock.js';
+import { makeGlPublisher, makeGlutEvents } from './env/gl-publish.js';
 
 export const HLE_MAGIC = '\0hle prism\n';
 export const HLE_FORMAT = 1;
@@ -31,7 +32,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2', 'x11'];
+export const DISPLAY_ENVS = ['sdl2', 'x11', 'glut'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
@@ -41,11 +42,11 @@ export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every(
  * `prism` is the emitting revision (src/build-cache.js prismHash() in Node). `headers`: the files of the
  * disk its #includes opened, [path, sha256] (tools/hle.mjs), what a cache of the build must also cover.
  */
-export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null, headers = null }) {
+export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null, headers = null, envOptions = null }) {
   if (!env.includes('kernel')) throw new Error(`an hle bundle runs as a process: its environment must name 'kernel' (has: ${env.join(' ')})`);
   if (!prism) throw new Error('an hle bundle must name the PRISM revision that emitted it');
   const js = new TextEncoder().encode(src);
-  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, display: env.some((e) => DISPLAY_ENVS.includes(e)), ...(headers ? { headers } : {}), meta, image: image.length, js: js.length })}\n`);
+  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, display: env.some((e) => DISPLAY_ENVS.includes(e)), ...(headers ? { headers } : {}), ...(envOptions ? { envOptions } : {}), meta, image: image.length, js: js.length })}\n`);
   const out = new Uint8Array(MAGIC.length + header.length + image.length + js.length);
   out.set(MAGIC, 0);
   out.set(header, MAGIC.length);
@@ -74,9 +75,20 @@ export function readHle(bytes) {
  * kernel.exit(status). An error that is not the program leaving (a trap, a defect) propagates, so that
  * the host reports it its own way (MIRAGE's worker: FAIL).
  */
-export function runProcess(program, env, kernel, display = null) {
+export function runProcess(program, env, kernel, display = null, envOptions = null) {
   const extra = { kernel: { kernel } };
-  let screen = null;
+  let screen = null, publishGL = null;
+  const t0 = performance.now();
+  const say = display?.log ?? (() => {});
+  /*
+   * OPENGL (src/env/gl.js): WebGL2 on an OffscreenCanvas the worker makes itself, else the software rasteriser
+   * (Node). Each swap is published by gl-publish.js: an ImageBitmap to display.onBitmap where the host takes
+   * one, else read back into guest memory as B,G,R,A, which any reader of the control block shows.
+   */
+  if (env.includes('gl')) {
+    extra.gl = { backend: typeof OffscreenCanvas === 'undefined' ? 'soft' : 'webgl', extensions: envOptions?.gl?.extensions ?? [],
+      onLost: () => say('WebGL context lost: a new one was created and the picture goes on') };
+  }
   if (display) {
     /*
      * A DISPLAY (docs/ARCHITECTURE.md, "A display"): webhost.js's control block, the one PRISM's
@@ -103,11 +115,22 @@ export function runProcess(program, env, kernel, display = null) {
       onFrame: () => { screen.reader.endFrame(); screen.pace(); },
       font: display.font ?? null,
     };
+    if (env.includes('gl')) {
+      publishGL = makeGlPublisher({ name: 'GL', M: program.M, ctrl: v.ctrl, onBitmap: display.onBitmap ?? null, log: say });
+      const frame = () => { screen.reader.endFrame(); screen.pace(); };
+      // GLX: the window x11.js shows is the one whose swaps are shown (Blender's render window over its main one).
+      const shown = (win) => !win || win === program.M.x11?.frameWindow();
+      extra.glx = { onSwap: (_n, gl, win) => { if (shown(win)) publishGL(gl); frame(); }, onFlush: (gl) => { if (shown(gl.drawable)) publishGL(gl); } };
+      extra.glut = { now: () => performance.now() - t0, stop: () => Atomics.load(v.ctrl, SLOT.STOP) !== 0, events: makeGlutEvents({ keyboard: kb, mouse: screen.mouse, M: program.M }),
+        onSwap: (_n, gl) => { publishGL(gl); frame(); } };
+    }
   }
   const env2 = buildEnv(program.M, env, extra);
   bindLateBuiltins(program);
   if (screen) {
-    if (env2.sdl2) attachSDL2Display(program, env2, { ...screen, log: display.log });
+    const sdl = env2.sdl2 ? attachSDL2Display(program, env2, { ...screen, log: display.log }) : null;
+    // An SDL_WINDOW_OPENGL window (sdl2gl): the frame gl.js drew, at every SDL_GL_SwapWindow.
+    if (env2.sdl2gl && publishGL) env2.sdl2gl.onSwap = (gl) => { publishGL(gl); sdl.deliverKeys(); screen.reader.endFrame(); screen.pace(); };
     Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.RUNNING);
     display.onReady?.({ control: screen.control, memory: program.M.u8.buffer });
   }
@@ -134,6 +157,6 @@ export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, displ
   }
   const k = argv || envp ? Object.create(kernel, { argv: { value: argv ?? kernel.argv }, envp: { value: envp ?? kernel.envp } }) : kernel;
   // With a display the page reads guest memory while the program runs: it must be shared.
-  return runProcess(loadSnapshot(snapshot, { shared: !!display }), header.env, k, display);
+  return runProcess(loadSnapshot(snapshot, { shared: !!display }), header.env, k, display, header.envOptions ?? null);
 }
 

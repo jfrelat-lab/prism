@@ -880,6 +880,8 @@ bytes, exact and case-sensitive; argv and the environment are UTF-8.
                   display: <does it draw: env names one of src/hle.js DISPLAY_ENVS>,
                   headers?: [[path, sha256], ...] <the files of the disk its #includes opened,
                   root-relative under PRISM's root, sorted; a target build's, by tools/hle.mjs>,
+                  envOptions?: { <env>: {...} } <a target's options for an environment, as its env
+                  object gives them (Doom 3's GL extensions); only the non-empty ones>,
                   meta: <snapshotProgram's meta>, image: <bytes>, js: <bytes> }
 <image>           header.image bytes: the memory image's non-empty 64 KB pages, as meta.pages lists them
 <js>              header.js bytes, UTF-8: the emitted module ("use strict"; return function(M,F,D){...})
@@ -905,7 +907,7 @@ runs one against this machine's files and terminal through nodefs-kernel.js. Hel
 
 ### A display (version 2 of this interface; the file stays format 1)
 
-A process that draws -- an SDL 2 program, FreeCiv's client, an X client such as DOOM (env `x11`: core requests as PIXFMT 32, an 8-bit XImage as PIXFMT 0 with the palette slots; `display.font`, the VGA ROM's 8x16 glyphs, is its core font) -- gets the channel PRISM's own page
+A process that draws -- an SDL 2 program, FreeCiv's client, an X client such as DOOM (env `x11`: core requests as PIXFMT 32, an 8-bit XImage as PIXFMT 0 with the palette slots; `display.font`, the VGA ROM's 8x16 glyphs, is its core font), an OpenGL program (env `gl` with `sdl2gl`, `glx` or `glut`: src/env/gl.js on WebGL2 in an OffscreenCanvas the worker makes, else its software rasteriser; each swap published by `src/env/gl-publish.js`, the same module web/worker.js uses -- read back into guest memory as PIXFMT 32, or handed as an ImageBitmap to `display.onBitmap` where the host takes one, PIXFMT 2) -- gets the channel PRISM's own page
 already reads, `src/env/webhost.js`, unchanged. Its reason is the page's: once `main` runs, the worker
 never returns to its event loop, so nothing posted to it arrives; shared memory is the only thing that
 reaches a running program. Two SharedArrayBuffers make the channel, and neither side copies a frame:
@@ -917,7 +919,7 @@ reaches a running program. Two SharedArrayBuffers make the channel, and neither 
 
 The executable does not change: a display is a member the HOST passes, so one file runs headless or
 on a screen. **The runner's side.** `runBundle(bytes, { kernel, display })`, `display` being
-`{ control?, fps?, log?, onReady({ control, memory }) }`. With a display the memory is created shared
+`{ control?, fps?, log?, font?, onBitmap?(bitmap), onReady({ control, memory }) }`. With a display the memory is created shared
 (headless it stays a plain ArrayBuffer), the control block is `display.control` or a new one, and
 `onReady` is called once, after the environment is installed and before `main`, with both buffers.
 The worker posts them to the page from there: it can still SEND while main runs, only not receive.
