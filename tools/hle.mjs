@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { compileProgram, builtinHeaderResolver, snapshotProgram } from '../src/compile.js';
 import { envHeaders, envBuiltins, envNames } from '../src/env/registry.js';
 import { prismHash } from '../src/build-cache.js';
@@ -43,8 +44,11 @@ export async function buildHleTarget(target) {
   let snap = null;
   // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
-  buildTarget({ ...target, env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); } });
-  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit() });
+  const opened = new Set();
+  buildTarget({ ...target, env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
+  // Root-relative where they lie under PRISM's root, sorted: the same build writes the same header.
+  const headers = [...opened].map((p) => [p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p, createHash('sha256').update(readFileSync(p)).digest('hex')]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers });
 }
 
 if (process.argv[1] === SELF) {

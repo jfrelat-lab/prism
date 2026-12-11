@@ -877,10 +877,19 @@ bytes, exact and case-sensitive; argv and the environment are UTF-8.
 "\0hle prism\n"   11 bytes -- MIRAGE's `\0hle <kind>\n` magic, kind "prism"
 <header>\n        one line of JSON: { format: 1, prism: <sha-256 of PRISM's src/ (src/build-cache.js
                   prismHash)>, commit: <git commit or null>, name, env: [...'kernel'...],
+                  display: <does it draw: env names one of src/hle.js DISPLAY_ENVS>,
+                  headers?: [[path, sha256], ...] <the files of the disk its #includes opened,
+                  root-relative under PRISM's root, sorted; a target build's, by tools/hle.mjs>,
                   meta: <snapshotProgram's meta>, image: <bytes>, js: <bytes> }
 <image>           header.image bytes: the memory image's non-empty 64 KB pages, as meta.pages lists them
 <js>              header.js bytes, UTF-8: the emitted module ("use strict"; return function(M,F,D){...})
 ```
+
+`display` and `headers` are for a runner that does not read PRISM's code: `display` says whether to
+give the process a display (below), so the runner keeps no list of environments; `headers` is what a
+cache of the build must cover besides PRISM's revision, the target file and its units (MIRAGE's
+OASIS keys a `prism` layer on them; src/target-desc.js's `reads` gives the units). Both are additions
+a reader of format 1 may ignore.
 
 One file, so it can be copied, renamed and re-executed through argv[0]. It runs only on the PRISM
 runtime of the revision that emitted it: the emitted code names that revision's runtime services. A

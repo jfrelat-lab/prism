@@ -311,7 +311,7 @@ export function loadTargetBundle(target, snapshot, { envExtra = {}, shared = fal
   return { program, env };
 }
 
-export function buildTarget(target, { root, envExtra = {}, compile: overrides = {}, onProgram = null } = {}) {
+export function buildTarget(target, { root, envExtra = {}, compile: overrides = {}, onProgram = null, onHeader = null } = {}) {
   const { units, dir, asm } = targetUnits(target, root);
   const missing = new Set();
   const dosPaths = new Set();
@@ -342,7 +342,11 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
   ];
   // The environments' own headers, which override the global table for the names they claim --
   // and which refuse rather than resolve when two of them claim one name differently.
-  const resolve = makeResolver(dir, target, missing, dosPaths, envHeaders(target.env), casePaths);
+  const found = makeResolver(dir, target, missing, dosPaths, envHeaders(target.env), casePaths);
+  // onHeader(path): each file of the disk a #include opened (PRISM's own headers are '<name>', not files).
+  const resolve = onHeader
+    ? (name, angled, from) => { const hit = found(name, angled, from); if (hit?.path && !hit.path.startsWith('<')) onHeader(hit.path); return hit; }
+    : found;
   const options = {
     defines: target.defines ?? {},
     memory: (c.memory ?? 64) * 1024 * 1024,

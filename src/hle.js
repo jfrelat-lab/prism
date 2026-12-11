@@ -27,18 +27,25 @@ export const HLE_MAGIC = '\0hle prism\n';
 export const HLE_FORMAT = 1;
 const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
 
+/**
+ * The environments that draw: a process with one of them gets a display when its runner has one
+ * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
+ */
+export const DISPLAY_ENVS = ['sdl2'];
+
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
 
 /**
  * The executable file of a snapshot. `env` must name 'kernel': a process's C library is the kernel's.
- * `prism` is the emitting revision (src/build-cache.js prismHash() in Node).
+ * `prism` is the emitting revision (src/build-cache.js prismHash() in Node). `headers`: the files of the
+ * disk its #includes opened, [path, sha256] (tools/hle.mjs), what a cache of the build must also cover.
  */
-export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null }) {
+export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null, headers = null }) {
   if (!env.includes('kernel')) throw new Error(`an hle bundle runs as a process: its environment must name 'kernel' (has: ${env.join(' ')})`);
   if (!prism) throw new Error('an hle bundle must name the PRISM revision that emitted it');
   const js = new TextEncoder().encode(src);
-  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, meta, image: image.length, js: js.length })}\n`);
+  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, display: env.some((e) => DISPLAY_ENVS.includes(e)), ...(headers ? { headers } : {}), meta, image: image.length, js: js.length })}\n`);
   const out = new Uint8Array(MAGIC.length + header.length + image.length + js.length);
   out.set(MAGIC, 0);
   out.set(header, MAGIC.length);
