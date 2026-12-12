@@ -20,6 +20,7 @@
 // plays on -- which is the library's own failure path rather than an invented switch.
 //
 // What is here is what corpus/jumpnbump-sdl12, corpus/jumpnbump-sdl2 and corpus/tuxracer-0.61 call.
+import { guestOf } from '../runtime/guest.js';
 
 export const MIXER_HEADERS = {
   'SDL_mixer.h': `
@@ -241,7 +242,7 @@ export function convertAudio(data, src, dst) {
 const MIX_CHANNEL_POST = -2;
 
 export function mixerApi(M, state, { readRW = null } = {}) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   const enc = new TextEncoder();
   let errorAt = 0;
   const setError = (text) => {
@@ -251,23 +252,26 @@ export function mixerApi(M, state, { readRW = null } = {}) {
   const channels = () => (state.channels ??= Array.from({ length: MIX_CHANNELS }, () => (
     { chunk: 0, samples: 0, playing: 0, looping: 0, volume: MIX_MAX_VOLUME, paused: false, pan: null })));
   const frameBytes = () => ((state.format & 0xff) >> 3) * state.outChannels;
-  const chunkVolume = (c) => M.u8[c + C_VOLUME];
+  const chunkVolume = (c) => G.get8(c + C_VOLUME);
 
   /* SDL_MixAudio for the two formats a device is opened in here. */
   const mixInto = (dst, src, len, volume, format = state.format) => {
     if (!volume) return;
-    const d = dv(), u8 = M.u8;
+    // Both buffers in bulk: the mix so far changed in a copy and written back.
+    const from = G.view(src, len) ?? G.copyIn(src, len), mix = G.copyIn(dst, len);
     if ((format & 0xff) === 16) {
-      for (let n = len >> 1; n > 0; n--, src += 2, dst += 2) {
-        const v = d.getInt16(dst, true) + MIX_RULES.scale16(d.getInt16(src, true), volume);
-        d.setInt16(dst, v > 32767 ? 32767 : v < -32768 ? -32768 : v, true);
+      const s = new DataView(from.buffer, from.byteOffset, len), m = new DataView(mix.buffer, mix.byteOffset, len);
+      for (let i = 0; i + 1 < len; i += 2) {
+        const v = m.getInt16(i, true) + MIX_RULES.scale16(s.getInt16(i, true), volume);
+        m.setInt16(i, v > 32767 ? 32767 : v < -32768 ? -32768 : v, true);
       }
     } else {
-      for (let n = len; n > 0; n--, src++, dst++) {
-        const v = u8[dst] + Math.trunc(((u8[src] - 128) * volume) / MIX_MAX_VOLUME);
-        u8[dst] = v > MIX_RULES.top8 ? MIX_RULES.top8 : v < 0 ? 0 : v;
+      for (let i = 0; i < len; i++) {
+        const v = mix[i] + Math.trunc(((from[i] - 128) * volume) / MIX_MAX_VOLUME);
+        mix[i] = v > MIX_RULES.top8 ? MIX_RULES.top8 : v < 0 ? 0 : v;
       }
     }
+    G.copyOut(dst, mix);
   };
 
   /*
@@ -283,13 +287,14 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     if (!pan && !ch.effects?.length) return src;
     if (effectLen < len) { if (effectBuf) M.rt.free(effectBuf); effectBuf = M.rt.malloc(len); effectLen = len; }
     if (pan) {
-      const d = dv(), { left, right, distance } = ch.pan;
+      const { left, right, distance } = ch.pan, out = G.copyIn(src, len), o = new DataView(out.buffer, out.byteOffset, len);
       for (let i = 0; i + 4 <= len; i += 4) {
-        const l = d.getInt16(src + i, true), r = d.getInt16(src + i + 2, true);
-        d.setInt16(effectBuf + i, Math.trunc(Math.fround(Math.fround(l * left) * distance)), true);
-        d.setInt16(effectBuf + i + 2, Math.trunc(Math.fround(Math.fround(r * right) * distance)), true);
+        const l = o.getInt16(i, true), r = o.getInt16(i + 2, true);
+        o.setInt16(i, Math.trunc(Math.fround(Math.fround(l * left) * distance)), true);
+        o.setInt16(i + 2, Math.trunc(Math.fround(Math.fround(r * right) * distance)), true);
       }
-    } else M.u8.copyWithin(effectBuf, src, src + len);
+      G.copyOut(effectBuf, out);
+    } else G.move(effectBuf, src, len);
     if (ch.effects?.length) {
       const chan = channels().indexOf(ch);
       for (const e of ch.effects) M.icall(e.f, [chan, effectBuf, len, e.arg]);
@@ -303,11 +308,11 @@ export function mixerApi(M, state, { readRW = null } = {}) {
    * loop has no gap, then the program's own post-mix hook over the result.
    */
   const mixBuffer = () => {
-    const stream = state.mixBuf, len = state.mixBytes, u8 = M.u8;
+    const stream = state.mixBuf, len = state.mixBytes;
     // SDL_mixer's mix_channels asks SDL_GetTicks for the time at every buffer (for its channels'
     // expiry and fades): a reading of the clock, which moves it, on a device Mix_OpenAudio opened.
     if (state.mixerDevice && state.clock) state.clock.now();
-    u8.fill((state.format & 0xff) === 8 ? 0x80 : 0, stream, stream + len);
+    G.fill(stream, len, (state.format & 0xff) === 8 ? 0x80 : 0);
     // The music first, "must be done before the channels are added": a program's own hook
     // (Mix_HookMusic) is called whether or not music is playing; the built-in one has none to mix.
     if (state.musicHook) M.icall(state.musicHook, [state.musicHookArg, stream, len]);
@@ -324,7 +329,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
         // Done playing: SDL_mixer removes the channel's effects (_Mix_channel_done_playing).
         if (!ch.playing && !ch.looping) { ch.pan = null; dropEffects(ch); }
       }
-      const abuf = dv().getUint32(ch.chunk + C_ABUF, true), alen = dv().getUint32(ch.chunk + C_ALEN, true);
+      const abuf = G.get32(ch.chunk + C_ABUF), alen = G.get32(ch.chunk + C_ALEN);
       while (ch.looping && index < len && alen > 0) {
         const remaining = Math.min(len - index, alen);
         mixInto(stream + index, withEffects(ch, abuf, remaining), remaining, volume);
@@ -413,10 +418,9 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (state.onAudioOpen) state.onAudioOpen(state);
     },
     Mix_QuerySpec: (freq, fmt, ch) => {
-      const d = dv();
-      if (freq) d.setInt32(freq, state.freq, true);
-      if (fmt) d.setUint16(fmt, state.format, true);
-      if (ch) d.setInt32(ch, state.outChannels, true);
+      if (freq) G.set32(freq, state.freq);
+      if (fmt) G.set16(fmt, state.format);
+      if (ch) G.set32(ch, state.outChannels);
       // The number of openings, as SDL_mixer returns it (0 when closed).
       return state.audioOpen ? (state.mixerDevice ? state.opened : 1) : 0;
     },
@@ -424,7 +428,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (errorAt) M.rt.free(errorAt);
       const text = enc.encode(state.mixError ?? '');
       errorAt = M.rt.malloc(text.length + 1);
-      M.u8.set(text, errorAt); M.u8[errorAt + text.length] = 0;
+      G.copyOut(errorAt, text); G.set8(errorAt + text.length, 0);
       return errorAt;
     },
     Mix_SetPostMix: (fn, arg) => { state.postMix = fn | 0; state.postMixArg = arg | 0; },
@@ -446,7 +450,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     },
     /* SDL_mixer 1.2.12, the version whose behaviour this file follows. */
     Mix_Linked_Version: () => {
-      if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); M.u8.set([1, 2, 12], state.mixLinkedVersion); }
+      if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); G.copyOut(state.mixLinkedVersion, [1, 2, 12]); }
       return state.mixLinkedVersion;
     },
     /* No music ever plays here (Mix_LoadMUS fails), so there is nothing to seek. */
@@ -467,11 +471,11 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     /* A chunk over the caller's own samples, already in the device's format: not copied, not freed with the chunk. */
     Mix_QuickLoad_RAW: (mem, len) => {
       if (!state.audioOpen) { setError('Audio device hasn\'t been opened'); return 0; }
-      const chunk = M.rt.malloc(C_SIZE), d = dv();
-      d.setInt32(chunk + C_ALLOCATED, 0, true);
-      d.setUint32(chunk + C_ABUF, mem >>> 0, true);
-      d.setUint32(chunk + C_ALEN, len >>> 0, true);
-      d.setUint32(chunk + C_VOLUME, MIX_MAX_VOLUME, true);
+      const chunk = M.rt.malloc(C_SIZE);
+      G.set32(chunk + C_ALLOCATED, 0);
+      G.set32(chunk + C_ABUF, mem >>> 0);
+      G.set32(chunk + C_ALEN, len >>> 0);
+      G.set32(chunk + C_VOLUME, MIX_MAX_VOLUME);
       return chunk;
     },
 
@@ -485,24 +489,24 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (wav.error) { setError(wav.error); return 0; }
       const out = convertAudio(wav.data, wav, { format: state.format, channels: state.outChannels, rate: state.freq });
       const abuf = M.rt.malloc(Math.max(out.length, 1));
-      M.u8.set(out, abuf);
-      const chunk = M.rt.malloc(C_SIZE), d = dv();
-      d.setInt32(chunk + C_ALLOCATED, 1, true);
-      d.setUint32(chunk + C_ABUF, abuf, true);
-      d.setUint32(chunk + C_ALEN, out.length, true);
-      d.setUint32(chunk + C_VOLUME, MIX_MAX_VOLUME, true);
+      G.copyOut(abuf, out);
+      const chunk = M.rt.malloc(C_SIZE);
+      G.set32(chunk + C_ALLOCATED, 1);
+      G.set32(chunk + C_ABUF, abuf);
+      G.set32(chunk + C_ALEN, out.length);
+      G.set32(chunk + C_VOLUME, MIX_MAX_VOLUME);
       return chunk;
     },
     Mix_FreeChunk: (chunk) => {
       if (!chunk) return;
       for (const ch of channels()) if (ch.chunk === chunk) { halt(ch); ch.chunk = 0; }
-      if (dv().getInt32(chunk + C_ALLOCATED, true)) M.rt.free(dv().getUint32(chunk + C_ABUF, true));
+      if (G.gets32(chunk + C_ALLOCATED)) M.rt.free(G.get32(chunk + C_ABUF));
       M.rt.free(chunk);
     },
     Mix_VolumeChunk: (chunk, volume) => {
       if (!chunk) return -1;
       const was = chunkVolume(chunk);
-      if ((volume | 0) >= 0) M.u8[chunk + C_VOLUME] = Math.min(volume | 0, MIX_MAX_VOLUME);
+      if ((volume | 0) >= 0) G.set8(chunk + C_VOLUME, Math.min(volume | 0, MIX_MAX_VOLUME));
       return was;
     },
     Mix_Volume: (which, volume) => {
@@ -513,10 +517,10 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     },
     Mix_PlayChannelTimed: (which, chunk, loops, ticks) => {
       if (!chunk) return -1;
-      const d = dv(), all = channels();
+      const all = channels();
       // A chunk is played in whole frames: SDL_mixer trims the length itself, here, on every play.
-      const alen = d.getUint32(chunk + C_ALEN, true), whole = alen - (alen % frameBytes());
-      if (whole !== alen) d.setUint32(chunk + C_ALEN, whole, true);
+      const alen = G.get32(chunk + C_ALEN), whole = alen - (alen % frameBytes());
+      if (whole !== alen) G.set32(chunk + C_ALEN, whole);
       if (!whole) { setError('Tried to play a chunk with a bad frame'); return -1; }
       which |= 0;
       if (which === -1) {
@@ -534,7 +538,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (state.mixerDevice && state.clock) { pump(); state.clock.now(); }
       // A chunk started over a playing one ends that one first, effects and all.
       if (active(ch)) done(ch);
-      ch.chunk = chunk; ch.samples = d.getUint32(chunk + C_ABUF, true); ch.playing = whole;
+      ch.chunk = chunk; ch.samples = G.get32(chunk + C_ABUF); ch.playing = whole;
       ch.looping = loops | 0; ch.paused = false;
       return which;
     },

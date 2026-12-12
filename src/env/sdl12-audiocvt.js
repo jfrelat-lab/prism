@@ -12,6 +12,7 @@
 //
 // SDL_AudioCVT's filters[] are function pointers in C. Here they hold small non-zero numbers that
 // name the filters below; a program that called one itself would fail, and none does.
+import { guestOf } from '../runtime/guest.js';
 
 /* SDL_AudioCVT on i386 (tools/gate-sdl12abi.mjs measures these): the doubles are 4-aligned there. */
 const CVT_NEEDED = 0, CVT_SRC_FORMAT = 4, CVT_DST_FORMAT = 6, CVT_RATE_INCR = 8, CVT_BUF = 16, CVT_LEN = 20,
@@ -114,18 +115,17 @@ function div2(u8, buf, len, frame, format) {
 const ENDIAN = 1, SIGN = 2, TO16LSB = 3, TO16MSB = 4, TO8 = 5, STEREO = 6, MONO = 7, MUL2 = 8, MUL2_C2 = 9, DIV2 = 10, DIV2_C2 = 11;
 
 export function audioCvtApi(M, setError) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   return {
     SDL_BuildAudioCVT: (cvt, srcFormat, srcChannels, srcRate, dstFormat, dstChannels, dstRate) => {
-      const d = dv();
       srcFormat &= 0xffff; dstFormat &= 0xffff; srcChannels &= 0xff; dstChannels &= 0xff; srcRate |= 0; dstRate |= 0;
       const filters = [];
       let lenMult = 1, lenRatio = 1.0;
-      d.setInt32(cvt + CVT_NEEDED, 0, true);
-      d.setInt32(cvt + CVT_FILTER_INDEX, 0, true);
-      d.setUint32(cvt + CVT_FILTERS, 0, true);
-      d.setInt32(cvt + CVT_LEN_MULT, 1, true);
-      d.setFloat64(cvt + CVT_LEN_RATIO, 1.0, true);
+      G.set32(cvt + CVT_NEEDED, 0);
+      G.set32(cvt + CVT_FILTER_INDEX, 0);
+      G.set32(cvt + CVT_FILTERS, 0);
+      G.set32(cvt + CVT_LEN_MULT, 1);
+      G.setf64(cvt + CVT_LEN_RATIO, 1.0);
       if (srcChannels > 2 || dstChannels > 2) { setError('SDL_BuildAudioCVT: surround conversion is not implemented here'); return -1; }
 
       if ((srcFormat & 0x1000) !== (dstFormat & 0x1000) && (srcFormat & 0xff) === 16 && (dstFormat & 0xff) === 16) filters.push(ENDIAN);
@@ -142,7 +142,7 @@ export function audioCvtApi(M, setError) {
         while (srcChannels * 2 <= dstChannels) { filters.push(STEREO); lenMult *= 2; srcChannels *= 2; lenRatio *= 2; }
         while (srcChannels % 2 === 0 && srcChannels / 2 >= dstChannels) { filters.push(MONO); srcChannels /= 2; lenRatio /= 2; }
       }
-      d.setFloat64(cvt + CVT_RATE_INCR, 0.0, true);
+      G.setf64(cvt + CVT_RATE_INCR, 0.0);
       if (Math.trunc(srcRate / 100) !== Math.trunc(dstRate / 100)) {
         let hi, lo, step, mult, ratio;
         if (srcRate > dstRate) { hi = srcRate; lo = dstRate; step = srcChannels === 1 ? DIV2 : DIV2_C2; mult = 1; ratio = 0.5; }
@@ -153,35 +153,38 @@ export function audioCvtApi(M, setError) {
         // The slow filter that would finish an inexact ratio is compiled out of 1.2.15 ("punt").
       }
       if (filters.length > 9) { setError('SDL_BuildAudioCVT: too many filters'); return -1; }
-      d.setInt32(cvt + CVT_LEN_MULT, lenMult, true);
-      d.setFloat64(cvt + CVT_LEN_RATIO, lenRatio, true);
-      d.setInt32(cvt + CVT_FILTER_INDEX, filters.length, true);
-      for (let i = 0; i < filters.length; i++) d.setUint32(cvt + CVT_FILTERS + 4 * i, filters[i], true);
-      d.setUint32(cvt + CVT_FILTERS + 4 * filters.length, 0, true);
+      G.set32(cvt + CVT_LEN_MULT, lenMult);
+      G.setf64(cvt + CVT_LEN_RATIO, lenRatio);
+      G.set32(cvt + CVT_FILTER_INDEX, filters.length);
+      for (let i = 0; i < filters.length; i++) G.set32(cvt + CVT_FILTERS + 4 * i, filters[i]);
+      G.set32(cvt + CVT_FILTERS + 4 * filters.length, 0);
       if (filters.length) {
-        d.setInt32(cvt + CVT_NEEDED, 1, true);
-        d.setUint16(cvt + CVT_SRC_FORMAT, srcFormat, true);
-        d.setUint16(cvt + CVT_DST_FORMAT, dstFormat, true);
-        d.setInt32(cvt + CVT_LEN, 0, true);
-        d.setUint32(cvt + CVT_BUF, 0, true);
+        G.set32(cvt + CVT_NEEDED, 1);
+        G.set16(cvt + CVT_SRC_FORMAT, srcFormat);
+        G.set16(cvt + CVT_DST_FORMAT, dstFormat);
+        G.set32(cvt + CVT_LEN, 0);
+        G.set32(cvt + CVT_BUF, 0);
         return 1;
       }
       return 0;
     },
     SDL_ConvertAudio: (cvt) => {
-      const d = dv(), buf = d.getUint32(cvt + CVT_BUF, true);
+      const buf = G.get32(cvt + CVT_BUF);
       if (!buf) { setError('No buffer allocated for conversion'); return -1; }
-      let len = d.getInt32(cvt + CVT_LEN, true);
-      d.setInt32(cvt + CVT_LEN_CVT, len, true);
-      if (!d.getUint32(cvt + CVT_FILTERS, true)) return 0;
-      let format = d.getUint16(cvt + CVT_SRC_FORMAT, true), i = 0;
-      for (let id; i < 10 && (id = d.getUint32(cvt + CVT_FILTERS + 4 * i, true)); i++) {
+      let len = G.gets32(cvt + CVT_LEN);
+      G.set32(cvt + CVT_LEN_CVT, len);
+      if (!G.get32(cvt + CVT_FILTERS)) return 0;
+      let format = G.get16(cvt + CVT_SRC_FORMAT), i = 0;
+      // The filters work in place, on a copy of the buffer: len * len_mult bytes, which SDL asks the program for.
+      const u8 = G.copyIn(buf, len * Math.max(1, G.gets32(cvt + CVT_LEN_MULT)));
+      for (let id; i < 10 && (id = G.get32(cvt + CVT_FILTERS + 4 * i)); i++) {
         const filter = FILTERS[id];
         if (!filter) { setError('SDL_ConvertAudio: a filter this implementation did not build'); return -1; }
-        [len, format] = filter(M.u8, buf, len, format);
+        [len, format] = filter(u8, 0, len, format);
       }
-      d.setInt32(cvt + CVT_LEN_CVT, len, true);
-      d.setInt32(cvt + CVT_FILTER_INDEX, i, true);
+      G.copyOut(buf, u8);
+      G.set32(cvt + CVT_LEN_CVT, len);
+      G.set32(cvt + CVT_FILTER_INDEX, i);
       return 0;
     },
   };

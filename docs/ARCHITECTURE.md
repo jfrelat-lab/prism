@@ -1033,7 +1033,7 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
 - **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
-  both guests, four red controls -- the restart and the deferred callThen are still to come): each
+  both guests, five red controls -- the restart and the deferred callThen are still to come): each
   migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
@@ -1078,5 +1078,7 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    MOUSE_MODE 2 (captured, motion reported, already in format 2) and MotionNotify then carries relative
    motion as DGA's does; the runner asks the page for Pointer Lock on a click while MOUSE_MODE is 2.
 3. **SDL 1.2** (`src/env/sdl12.js`) in place of MIRAGE's src/hle/sdl12.js, its Linux intros the oracle
-   frame for frame.
+   frame for frame. Its memory is on the guest (2026-12-12). What is left is who runs the callbacks: MIRAGE
+   has guest threads (its audio loop, SDL_AddTimer, SDL_CreateThread and the waits on them), PRISM has
+   none and calls them at pump points with M.icall, several inside one mixed buffer.
 4. fxmesa, opengl32, DirectSound and DirectInput, an ALSA environment for both, threads; Direct3D 9 last.

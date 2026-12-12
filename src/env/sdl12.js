@@ -129,10 +129,13 @@ import { pngToSurface } from './sdl2-image.js';
 import { format } from '../runtime/runtime.js';
 import { isPng } from './png.js';
 import { audioCvtApi } from './sdl12-audiocvt.js';
+import { guestOf } from '../runtime/guest.js';
 
 export function installSDL12(M, { onPresent = null, onPalette = null, keyboard = null,
                                  clock = freeRunningClock() } = {}) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
+  // Guest bytes [p, p+n), to read now: a view where the guest gives one, else a copy.
+  const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);
   const enc = new TextEncoder();
 
   /*
@@ -171,7 +174,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     if (state.error !== noError) M.rt.free(state.error);
     const bytes = enc.encode(text);
     state.error = M.rt.malloc(bytes.length + 1);
-    M.u8.set(bytes, state.error); M.u8[state.error + bytes.length] = 0;
+    G.copyOut(state.error, bytes); G.set8(state.error + bytes.length, 0);
   };
 
   /* Files opened by SDL_RWFromFile: the handle is a guest block, so it is non-NULL and its own. */
@@ -208,45 +211,44 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     const pitch = givenPitch || w * bytes;
     // A surface made FROM the program's pixels uses them where they are; SDL does not copy them.
     const pix = pixels || M.rt.malloc(pitch * h);
-    if (!pixels) M.u8.fill(0, pix, pix + pitch * h);
+    if (!pixels) G.fill(pix, pitch * h, 0);
 
     const fmt = M.rt.malloc(F_SIZE);
-    M.u8.fill(0, fmt, fmt + F_SIZE);
-    const d = dv();
-    d.setUint8(fmt + F_BITS, depth);
-    d.setUint8(fmt + F_BYTES, bytes);
+    G.fill(fmt, F_SIZE, 0);
+    G.set8(fmt + F_BITS, depth);
+    G.set8(fmt + F_BYTES, bytes);
     if (depth === 8) {
       // An 8-bit surface owns a palette; the program reaches its colours through format->palette.
       const colors = M.rt.malloc(256 * COLOR_SIZE);
-      M.u8.fill(0, colors, colors + 256 * COLOR_SIZE);
+      G.fill(colors, 256 * COLOR_SIZE, 0);
       const pal = M.rt.malloc(P_SIZE);
-      d.setInt32(pal + P_NCOLORS, 256, true);
-      d.setUint32(pal + P_COLORS, colors, true);
-      d.setUint32(fmt + F_PALETTE, pal, true);
+      G.set32(pal + P_NCOLORS, 256);
+      G.set32(pal + P_COLORS, colors);
+      G.set32(fmt + F_PALETTE, pal);
     } else {
       const m = masks && (masks[0] || masks[1] || masks[2]) ? masks : (DEFAULT_MASKS[depth] ?? DEFAULT_MASKS[32]);
       // Each mask, and the shift and loss SDL derives from it: where the component sits, and how
       // many of its 8 bits the format drops.
       m.forEach((mask, i) => {
-        d.setUint32(fmt + F_RMASK + 4 * i, mask >>> 0, true);
+        G.set32(fmt + F_RMASK + 4 * i, mask >>> 0);
         let shift = 0, bits = 0;
         if (mask) { while (!((mask >>> shift) & 1)) shift++; while ((mask >>> (shift + bits)) & 1) bits++; }
-        d.setUint8(fmt + F_RLOSS + i, 8 - Math.min(bits, 8));
-        d.setUint8(fmt + F_RSHIFT + i, shift);
+        G.set8(fmt + F_RLOSS + i, 8 - Math.min(bits, 8));
+        G.set8(fmt + F_RSHIFT + i, shift);
       });
     }
 
     const s = M.rt.malloc(S_SIZE);
-    M.u8.fill(0, s, s + S_SIZE);
-    d.setUint32(s + S_FORMAT, fmt, true);
-    d.setInt32(s + S_W, w, true);
-    d.setInt32(s + S_H, h, true);
-    d.setUint16(s + S_PITCH, pitch, true);   // 16-bit: see the header
-    d.setUint32(s + S_PIXELS, pix, true);
-    d.setInt32(s + S_REFCOUNT, 1, true);
+    G.fill(s, S_SIZE, 0);
+    G.set32(s + S_FORMAT, fmt);
+    G.set32(s + S_W, w);
+    G.set32(s + S_H, h);
+    G.set16(s + S_PITCH, pitch);   // 16-bit: see the header
+    G.set32(s + S_PIXELS, pix);
+    G.set32(s + S_REFCOUNT, 1);
     // clip_rect covers the whole surface, which is what SDL sets on creation.
-    d.setInt16(s + S_CLIP + 0, 0, true); d.setInt16(s + S_CLIP + 2, 0, true);
-    d.setUint16(s + S_CLIP + 4, w, true); d.setUint16(s + S_CLIP + 6, h, true);
+    G.set16(s + S_CLIP + 0, 0); G.set16(s + S_CLIP + 2, 0);
+    G.set16(s + S_CLIP + 4, w); G.set16(s + S_CLIP + 6, h);
     return s;
   };
 
@@ -262,50 +264,56 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return 0;
     }
     const img = pngToSurface(bytes);
-    const d = dv();
     let s;
     if (img.bytes === 1) {
       s = makeSurface(img.width, img.height, 8);
-      const colors = d.getUint32(d.getUint32(surfaceFormat(s) + F_PALETTE, true) + P_COLORS, true);
-      for (let i = 0; i < img.palette.length / 3; i++) M.u8.set(img.palette.subarray(3 * i, 3 * i + 3), colors + COLOR_SIZE * i);
+      const colors = G.get32(G.get32(surfaceFormat(s) + F_PALETTE) + P_COLORS);
+      for (let i = 0; i < img.palette.length / 3; i++) G.copyOut(colors + COLOR_SIZE * i, img.palette.subarray(3 * i, 3 * i + 3));
     } else if (img.bytes === 2) s = makeSurface(img.width, img.height, 16, { masks: [0xf800, 0x07e0, 0x001f, 0] });
     else if (img.bytes === 3) s = makeSurface(img.width, img.height, 24, { masks: [0x0000ff, 0x00ff00, 0xff0000, 0] });
     else s = makeSurface(img.width, img.height, 32, { masks: [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000] });
-    M.u8.set(img.pixels, surfacePixels(s));
+    G.copyOut(surfacePixels(s), img.pixels);
     if (img.colorKey !== null) {
-      d.setUint32(s, (d.getUint32(s, true) | SDL_SRCCOLORKEY) >>> 0, true);
-      d.setUint32(surfaceFormat(s) + F_COLORKEY, img.colorKey >>> 0, true);
+      G.set32(s, (G.get32(s) | SDL_SRCCOLORKEY) >>> 0);
+      G.set32(surfaceFormat(s) + F_COLORKEY, img.colorKey >>> 0);
     }
     return s;
   };
 
-  const surfacePixels = (s) => (s ? dv().getUint32(s + S_PIXELS, true) : 0);
-  const surfaceFormat = (s) => (s ? dv().getUint32(s + S_FORMAT, true) : 0);
+  const surfacePixels = (s) => (s ? G.get32(s + S_PIXELS) : 0);
+  const surfaceFormat = (s) => (s ? G.get32(s + S_FORMAT) : 0);
 
   /** What a blit or a fill needs to know about a surface, read from guest memory each time. */
   const info = (s) => {
-    const d = dv(), fmt = surfaceFormat(s);
-    const bits = M.u8[fmt + F_BITS], bytes = M.u8[fmt + F_BYTES];
-    const pal = bits === 8 ? d.getUint32(fmt + F_PALETTE, true) : 0;
+    const fmt = surfaceFormat(s);
+    const bits = G.get8(fmt + F_BITS), bytes = G.get8(fmt + F_BYTES);
+    const pal = bits === 8 ? G.get32(fmt + F_PALETTE) : 0;
     return {
-      w: d.getInt32(s + S_W, true), h: d.getInt32(s + S_H, true), pitch: d.getUint16(s + S_PITCH, true),
-      pixels: d.getUint32(s + S_PIXELS, true), fmt, bits, bytes,
-      colors: pal ? d.getUint32(pal + P_COLORS, true) : 0,
-      masks: [0, 1, 2, 3].map((i) => d.getUint32(fmt + F_RMASK + 4 * i, true)),
-      shifts: [0, 1, 2, 3].map((i) => M.u8[fmt + F_RSHIFT + i]),
-      losses: [0, 1, 2, 3].map((i) => M.u8[fmt + F_RLOSS + i]),
-      clip: [0, 2, 4, 6].map((o, i) => (i < 2 ? d.getInt16(s + S_CLIP + o, true) : d.getUint16(s + S_CLIP + o, true))),
+      w: G.gets32(s + S_W), h: G.gets32(s + S_H), pitch: G.get16(s + S_PITCH),
+      pixels: G.get32(s + S_PIXELS), fmt, bits, bytes,
+      colors: pal ? G.get32(pal + P_COLORS) : 0,
+      masks: [0, 1, 2, 3].map((i) => G.get32(fmt + F_RMASK + 4 * i)),
+      shifts: [0, 1, 2, 3].map((i) => G.get8(fmt + F_RSHIFT + i)),
+      losses: [0, 1, 2, 3].map((i) => G.get8(fmt + F_RLOSS + i)),
+      clip: [0, 2, 4, 6].map((o, i) => (i < 2 ? G.gets16(s + S_CLIP + o) : G.get16(s + S_CLIP + o))),
     };
   };
-  const getPixel = (a, bytes) => (bytes === 1 ? M.u8[a] : bytes === 2 ? M.u8[a] | (M.u8[a + 1] << 8)
-    : bytes === 3 ? M.u8[a] | (M.u8[a + 1] << 8) | (M.u8[a + 2] << 16) : dv().getUint32(a, true));
-  const putPixel = (a, bytes, v) => {
-    M.u8[a] = v; if (bytes > 1) M.u8[a + 1] = v >>> 8; if (bytes > 2) M.u8[a + 2] = v >>> 16; if (bytes > 3) M.u8[a + 3] = v >>> 24;
+  /*
+   * A pixel of a ROW: where the guest has one flat buffer, that buffer and the row's address, changed in
+   * place; where it has not, the row's bytes from 0 (bytesAt to read it, copyIn to change it and copyOut
+   * after), so a blit asks a paged guest two or three times a row, never once a pixel.
+   */
+  const getPixel = (u8, a, bytes) => (bytes === 1 ? u8[a] : bytes === 2 ? u8[a] | (u8[a + 1] << 8)
+    : bytes === 3 ? u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) : (u8[a] | (u8[a + 1] << 8) | (u8[a + 2] << 16) | (u8[a + 3] << 24)) >>> 0);
+  const putPixel = (u8, a, bytes, v) => {
+    u8[a] = v; if (bytes > 1) u8[a + 1] = v >>> 8; if (bytes > 2) u8[a + 2] = v >>> 16; if (bytes > 3) u8[a + 3] = v >>> 24;
   };
   /* A component widened back to 8 bits the way SDL does it: shifted up, the low bits left zero. */
   const toRGB = (fi, p) => (fi.bits === 8
-    ? [M.u8[fi.colors + 4 * p], M.u8[fi.colors + 4 * p + 1], M.u8[fi.colors + 4 * p + 2]]
+    ? (fi.pal ? [fi.pal[4 * p], fi.pal[4 * p + 1], fi.pal[4 * p + 2]]       // read once, by a loop over pixels (withPalette)
+      : [G.get8(fi.colors + 4 * p), G.get8(fi.colors + 4 * p + 1), G.get8(fi.colors + 4 * p + 2)])
     : [0, 1, 2].map((i) => (((p & fi.masks[i]) >>> fi.shifts[i]) << fi.losses[i]) & 0xff));
+  const withPalette = (fi, n) => { if (fi.bits === 8 && (n > 1024 || !G.flat)) fi.pal = G.copyIn(fi.colors, 256 * COLOR_SIZE); return fi; };
   const fromRGB = (fi, r, g, b) => {
     if (fi.bits === 8) return mapToPalette(r, g, b);
     return ((((r >> fi.losses[0]) << fi.shifts[0]) | ((g >> fi.losses[1]) << fi.shifts[1]) | ((b >> fi.losses[2]) << fi.shifts[2]) | fi.masks[3]) >>> 0);
@@ -322,15 +330,15 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
    */
   const blend = (s, d, A) => ((((Math.imul((s - d) >>> 0, A) + 255) >>> 0) >>> 8) + d) >>> 0;
   const ditherTable = (D) => {
-    const d = dv(), pal = d.getUint32(D.fmt + F_PALETTE, true);
-    const n = d.getInt32(pal + P_NCOLORS, true), colors = D.colors, table = new Uint8Array(256);
+    const pal = G.get32(D.fmt + F_PALETTE);
+    const n = G.gets32(pal + P_NCOLORS), colors = G.copyIn(D.colors, n * COLOR_SIZE), table = new Uint8Array(256);
     for (let i = 0; i < 256; i++) {
       let r = i & 0xe0; r |= (r >> 3) | (r >> 6);
       let g = (i << 3) & 0xe0; g |= (g >> 3) | (g >> 6);
       let b = i & 0x3; b |= b << 2; b |= b << 4;
       let best = 0, smallest = Infinity;
       for (let k = 0; k < n; k++) {
-        const rd = M.u8[colors + 4 * k] - r, gd = M.u8[colors + 4 * k + 1] - g, bd = M.u8[colors + 4 * k + 2] - b;
+        const rd = colors[4 * k] - r, gd = colors[4 * k + 1] - g, bd = colors[4 * k + 2] - b;
         const dist = rd * rd + gd * gd + bd * bd;
         if (dist < smallest) { best = k; if (dist === 0) break; smallest = dist; }
       }
@@ -347,28 +355,31 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     }
     const table = D.bits === 8 ? ditherTable(D) : null;
     if (!table && A === 0) return;   // BlitNtoNSurfaceAlpha does nothing at all (`if(sA)`); the 8-bit one blends and remaps
-    const dA = D.masks[3] ? 255 : 0;
+    const flat = G.flat, dA = D.masks[3] ? 255 : 0, pal = table ? G.copyIn(D.colors, 256 * COLOR_SIZE) : null;
     for (let y = 0; y < h; y++) {
       const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
+      const src = flat ?? bytesAt(sRow, w * S.bytes), srcAt = flat ? sRow : 0;
+      const dst = flat ?? G.copyIn(dRow, w * D.bytes), dstAt = flat ? dRow : 0;
       for (let x = 0; x < w; x++) {
-        const p = getPixel(sRow + x * S.bytes, S.bytes);
+        const p = getPixel(src, srcAt + x * S.bytes, S.bytes);
         if (key >= 0 && ((p & rgbMask) >>> 0) === key) continue;
-        const [sR, sG, sB] = toRGB(S, p), at = dRow + x * D.bytes;
+        const [sR, sG, sB] = toRGB(S, p), at = dstAt + x * D.bytes;
         if (table) {
-          const c = D.colors + 4 * M.u8[at];
-          const r = blend(sR, M.u8[c], A) & 0xff, g = blend(sG, M.u8[c + 1], A) & 0xff, b = blend(sB, M.u8[c + 2], A) & 0xff;
-          M.u8[at] = table[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)];
+          const c = 4 * dst[at];
+          const r = blend(sR, pal[c], A) & 0xff, g = blend(sG, pal[c + 1], A) & 0xff, b = blend(sB, pal[c + 2], A) & 0xff;
+          dst[at] = table[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)];
         } else {
-          const [dR, dG, dB] = toRGB(D, getPixel(at, D.bytes));
+          const [dR, dG, dB] = toRGB(D, getPixel(dst, at, D.bytes));
           const r = blend(sR, dR, A), g = blend(sG, dG, A), b = blend(sB, dB, A);
-          putPixel(at, D.bytes, (((r >>> D.losses[0]) << D.shifts[0]) | ((g >>> D.losses[1]) << D.shifts[1]) |
+          putPixel(dst, at, D.bytes, (((r >>> D.losses[0]) << D.shifts[0]) | ((g >>> D.losses[1]) << D.shifts[1]) |
             ((b >>> D.losses[2]) << D.shifts[2]) | ((dA >>> D.losses[3]) << D.shifts[3])) >>> 0);
         }
       }
+      if (!flat) G.copyOut(dRow, dst);
     }
   };
   /** A rectangle argument, or the whole surface when it is NULL. */
-  const rectOf = (r, w, h) => (r ? [dv().getInt16(r, true), dv().getInt16(r + 2, true), dv().getUint16(r + 4, true), dv().getUint16(r + 6, true)] : [0, 0, w, h]);
+  const rectOf = (r, w, h) => (r ? [G.gets16(r), G.gets16(r + 2), G.get16(r + 4), G.get16(r + 6)] : [0, 0, w, h]);
 
   /*
    * Nearest colour in the palette, which is what SDL_MapRGB means on an 8-bit surface. The game
@@ -400,7 +411,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_Delay: (ms) => { state.clock.delay(ms | 0); state.pump(); return 0; },
     SDL_GetTicks: () => { state.pump(); return state.clock.now(); },
     SDL_RWFromFile: (name, _mode) => {
-      const path = M.mod.cstr(name);
+      const path = G.cstr(name);
       const key = M.files ? M.files.find(path, { guess: false }) : null;
       if (key === null) { state.setError(`Couldn't open ${path}`); return 0; }
       const rw = M.rt.malloc(4);
@@ -415,16 +426,16 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const bytes = readRW(rw);
       if (!bytes) { state.setError('Couldn\'t read the data source'); return 0; }
       const p = M.rt.malloc(Math.max(bytes.length, 1));
-      M.u8.set(bytes, p);
-      dv().setInt32(lenp, bytes.length, true);
+      G.copyOut(p, bytes);
+      G.set32(lenp, bytes.length);
       return p;
     },
-    prism_IMG_LoadPNG: (p, len) => imageSurface(M.u8.slice(p, p + len), 'the image'),
+    prism_IMG_LoadPNG: (p, len) => imageSurface(G.copyIn(p, len), 'the image'),
     /* Read from the program's memory as it stands now: SDL reads it in place, and nothing writes it while a load runs. */
     SDL_RWFromMem: (mem, size) => {
       if (!mem || (size | 0) < 0) { state.setError('SDL_RWFromMem(): invalid memory'); return 0; }
       const rw = M.rt.malloc(4);
-      rwFiles.set(rw, M.u8.slice(mem, mem + (size | 0)));
+      rwFiles.set(rw, G.copyIn(mem, size | 0));
       return rw;
     },
     /*
@@ -442,22 +453,22 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const w = v.getInt32(18, true), hRaw = v.getInt32(22, true), bpp = v.getUint16(28, true);
       const comp = v.getUint32(30, true), used = v.getUint32(46, true);
       if (comp !== 0 || ![8, 24, 32].includes(bpp)) { state.setError('Compressed BMP files not supported'); return 0; }
-      const h = Math.abs(hRaw), topDown = hRaw < 0, d = dv();
+      const h = Math.abs(hRaw), topDown = hRaw < 0;
       const s = bpp === 8 ? makeSurface(w, h, 8) : makeSurface(w, h, bpp, { masks: [0xff0000, 0x00ff00, 0x0000ff, 0] });
       if (bpp === 8) {
-        const pal = d.getUint32(surfaceFormat(s) + F_PALETTE, true), colors = d.getUint32(pal + P_COLORS, true);
+        const pal = G.get32(surfaceFormat(s) + F_PALETTE), colors = G.get32(pal + P_COLORS);
         const n = used || 256;
-        d.setInt32(pal + P_NCOLORS, n, true);
+        G.set32(pal + P_NCOLORS, n);
         for (let i = 0; i < n; i++) {
           const at = 14 + hsize + 4 * i;
-          M.u8[colors + COLOR_SIZE * i] = b[at + 2]; M.u8[colors + COLOR_SIZE * i + 1] = b[at + 1]; M.u8[colors + COLOR_SIZE * i + 2] = b[at];
+          G.set8(colors + COLOR_SIZE * i, b[at + 2]); G.set8(colors + COLOR_SIZE * i + 1, b[at + 1]); G.set8(colors + COLOR_SIZE * i + 2, b[at]);
         }
       }
       const rowBytes = w * (bpp >> 3), stride = (rowBytes + 3) & ~3;
-      const pixels = surfacePixels(s), pitch = d.getUint16(s + S_PITCH, true);
+      const pixels = surfacePixels(s), pitch = G.get16(s + S_PITCH);
       for (let y = 0; y < h; y++) {
         const src = off + (topDown ? y : h - 1 - y) * stride;
-        M.u8.set(b.subarray(src, src + rowBytes), pixels + y * pitch);
+        G.copyOut(pixels + y * pitch, b.subarray(src, src + rowBytes));
       }
       return s;
     },
@@ -476,9 +487,9 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
         M.gl.resize(state.width, state.height);
         state.opengl = true;
         state.surface = makeSurface(1, 1, 32);
-        dv().setUint32(state.surface + S_FLAGS, flags >>> 0, true);
-        dv().setInt32(state.surface + S_W, state.width, true);
-        dv().setInt32(state.surface + S_H, state.height, true);
+        G.set32(state.surface + S_FLAGS, flags >>> 0);
+        G.set32(state.surface + S_W, state.width);
+        G.set32(state.surface + S_H, state.height);
         state.pixels = 0;
         return state.surface;
       }
@@ -504,7 +515,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     },
     SDL_GL_SetAttribute: () => 0,
     // The dummy driver the reference runs has no GL to ask: 0, and the error SDL 1.2 sets.
-    SDL_GL_GetAttribute: (_attr, value) => { if (value) dv().setInt32(value, 0, true); state.setError('GL_GetAttribute not supported'); return -1; },
+    SDL_GL_GetAttribute: (_attr, value) => { if (value) G.set32(value, 0); state.setError('GL_GetAttribute not supported'); return -1; },
     // No extension entry points: NULL is what SDL answers for a name the driver does not export.
     SDL_GL_GetProcAddress: () => 0,
     SDL_GL_SwapBuffers: () => { state.pump(); if (state.onSwap) state.onSwap(M.gl); },
@@ -519,9 +530,9 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     // pixels that match it alone. ScummVM 0.10.0 draws its mouse cursor through one.
     SDL_SetColorKey: (surf, flag, key) => {
       if (!surf) return -1;
-      const d = dv(), fmt = d.getUint32(surf + 4, true), flags = d.getUint32(surf, true);
-      if (flag & SDL_SRCCOLORKEY) { d.setUint32(surf, (flags | SDL_SRCCOLORKEY) >>> 0, true); d.setUint32(fmt + 32, key >>> 0, true); }
-      else { d.setUint32(surf, (flags & ~SDL_SRCCOLORKEY) >>> 0, true); d.setUint32(fmt + 32, 0, true); }
+      const fmt = G.get32(surf + 4), flags = G.get32(surf);
+      if (flag & SDL_SRCCOLORKEY) { G.set32(surf, (flags | SDL_SRCCOLORKEY) >>> 0); G.set32(fmt + 32, key >>> 0); }
+      else { G.set32(surf, (flags & ~SDL_SRCCOLORKEY) >>> 0); G.set32(fmt + 32, 0); }
       return 0;
     },
     // Per-surface alpha, recorded where SDL keeps it (flags, format->alpha); SDL_UpperBlit refuses to
@@ -535,38 +546,41 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      */
     SDL_ConvertSurface: (src, fmt, _flags) => {
       if (!src || !fmt) return 0;
-      const d = dv(), si = info(src);
-      const bits = M.u8[fmt + F_BITS];
+      const si = info(src);
+      const bits = G.get8(fmt + F_BITS);
       if (bits === 8) throw new Error('SDL_ConvertSurface: a conversion TO a palette is not done here yet');
-      const masks = [0, 1, 2, 3].map((i) => d.getUint32(fmt + F_RMASK + 4 * i, true));
+      const masks = [0, 1, 2, 3].map((i) => G.get32(fmt + F_RMASK + 4 * i));
       const out = makeSurface(si.w, si.h, bits, { masks });
       const di = info(out);
+      withPalette(si, si.w * si.h);
       for (let y = 0; y < si.h; y++) {
+        const from = bytesAt(si.pixels + y * si.pitch, si.w * si.bytes), to = new Uint8Array(di.w * di.bytes);
         for (let x = 0; x < si.w; x++) {
-          const p = getPixel(si.pixels + y * si.pitch + x * si.bytes, si.bytes);
+          const p = getPixel(from, x * si.bytes, si.bytes);
           const [r, g, b] = toRGB(si, p);
           const a = si.masks[3] ? (((p & si.masks[3]) >>> si.shifts[3]) << si.losses[3]) & 0xff : 255;
           const q = (((r >> di.losses[0]) << di.shifts[0]) | ((g >> di.losses[1]) << di.shifts[1]) | ((b >> di.losses[2]) << di.shifts[2])
             | (di.masks[3] ? (a >> di.losses[3]) << di.shifts[3] : 0)) >>> 0;
-          putPixel(di.pixels + y * di.pitch + x * di.bytes, di.bytes, q);
+          putPixel(to, x * di.bytes, di.bytes, q);
         }
+        G.copyOut(di.pixels + y * di.pitch, to);
       }
-      const flags = d.getUint32(src, true);
-      if (flags & SDL_SRCALPHA) api.SDL_SetAlpha(out, SDL_SRCALPHA, M.u8[si.fmt + 36]);
+      const flags = G.get32(src);
+      if (flags & SDL_SRCALPHA) api.SDL_SetAlpha(out, SDL_SRCALPHA, G.get8(si.fmt + 36));
       // The colour key goes over too, mapped into the new format (it was off for the copy, so the
       // pixels themselves are opaque, as Map1toN makes them from a palette).
       if (flags & SDL_SRCCOLORKEY) {
-        const [r, g, b] = toRGB(si, d.getUint32(si.fmt + 32, true));
+        const [r, g, b] = toRGB(si, G.get32(si.fmt + 32));
         api.SDL_SetColorKey(out, SDL_SRCCOLORKEY, (((r >> di.losses[0]) << di.shifts[0]) | ((g >> di.losses[1]) << di.shifts[1]) | ((b >> di.losses[2]) << di.shifts[2]) | di.masks[3]) >>> 0);
       }
       return out;
     },
     SDL_SetAlpha: (surf, flag, alpha) => {
       if (!surf) return -1;
-      const d = dv(), fmt = d.getUint32(surf + 4, true);
-      const flags = d.getUint32(surf, true);
-      if (flag & SDL_SRCALPHA) { d.setUint32(surf, (flags | SDL_SRCALPHA) >>> 0, true); M.u8[fmt + 36] = alpha & 0xff; }
-      else { d.setUint32(surf, (flags & ~SDL_SRCALPHA) >>> 0, true); M.u8[fmt + 36] = 255; }
+      const fmt = G.get32(surf + 4);
+      const flags = G.get32(surf);
+      if (flag & SDL_SRCALPHA) { G.set32(surf, (flags | SDL_SRCALPHA) >>> 0); G.set8(fmt + 36, alpha & 0xff); }
+      else { G.set32(surf, (flags & ~SDL_SRCALPHA) >>> 0); G.set8(fmt + 36, 255); }
       return 0;
     },
     SDL_WM_IconifyWindow: () => 0,
@@ -586,22 +600,21 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * shows as colours that are right until something re-reads them.
      */
     SDL_SetColors: (s, colors, first, n) => {
-      const d = dv();
       const fmt = surfaceFormat(s || state.surface);
-      const pal = fmt ? d.getUint32(fmt + F_PALETTE, true) : 0;
-      const dst = pal ? d.getUint32(pal + P_COLORS, true) : 0;
+      const pal = fmt ? G.get32(fmt + F_PALETTE) : 0;
+      const dst = pal ? G.get32(pal + P_COLORS) : 0;
       for (let i = 0; i < (n | 0); i++) {
         const idx = (first | 0) + i;
         if (idx < 0 || idx > 255) continue;
         const src = colors + i * COLOR_SIZE;
-        const r = M.u8[src], g = M.u8[src + 1], b = M.u8[src + 2];
+        const r = G.get8(src), g = G.get8(src + 1), b = G.get8(src + 2);
         state.palette[idx * 3] = r;
         state.palette[idx * 3 + 1] = g;
         state.palette[idx * 3 + 2] = b;
         if (dst) {
-          M.u8[dst + idx * COLOR_SIZE] = r;
-          M.u8[dst + idx * COLOR_SIZE + 1] = g;
-          M.u8[dst + idx * COLOR_SIZE + 2] = b;
+          G.set8(dst + idx * COLOR_SIZE, r);
+          G.set8(dst + idx * COLOR_SIZE + 1, g);
+          G.set8(dst + idx * COLOR_SIZE + 2, b);
         }
       }
       if (state.onPalette) state.onPalette(state.palette);
@@ -609,14 +622,14 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     },
 
     SDL_MapRGB: (fmt, r, g, b) => {
-      const bits = fmt ? M.u8[fmt + F_BITS] : 8;
+      const bits = fmt ? G.get8(fmt + F_BITS) : 8;
       if (bits === 8) return mapToPalette(r & 0xff, g & 0xff, b & 0xff);
       // By the format's own masks: a 16-bit display is 5-6-5, not RGBA.
-      const fi = { bits, masks: [0, 1, 2, 3].map((i) => dv().getUint32(fmt + F_RMASK + 4 * i, true)), shifts: [0, 1, 2].map((i) => M.u8[fmt + F_RSHIFT + i]), losses: [0, 1, 2].map((i) => M.u8[fmt + F_RLOSS + i]) };
+      const fi = { bits, masks: [0, 1, 2, 3].map((i) => G.get32(fmt + F_RMASK + 4 * i)), shifts: [0, 1, 2].map((i) => G.get8(fmt + F_RSHIFT + i)), losses: [0, 1, 2].map((i) => G.get8(fmt + F_RLOSS + i)) };
       return fromRGB(fi, r & 0xff, g & 0xff, b & 0xff);
     },
     SDL_MapRGBA: (fmt, r, g, b, a) => {
-      const bits = fmt ? M.u8[fmt + F_BITS] : 8;
+      const bits = fmt ? G.get8(fmt + F_BITS) : 8;
       if (bits === 8) return mapToPalette(r & 0xff, g & 0xff, b & 0xff);
       return ((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | ((a & 0xff) << 24)) >>> 0;
     },
@@ -626,12 +639,12 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_CreateRGBSurfaceFrom: (pixels, w, h, depth, pitch, r, g, b, a) =>
       makeSurface(w | 0, h | 0, depth | 0, { masks: [r >>> 0, g >>> 0, b >>> 0, a >>> 0], pixels, pitch: pitch | 0 }),
     SDL_GetRGB: (pixel, fmt, rp, gp, bp) => {
-      const bits = M.u8[fmt + F_BITS];
+      const bits = G.get8(fmt + F_BITS);
       const fi = bits === 8
-        ? { bits, colors: dv().getUint32(dv().getUint32(fmt + F_PALETTE, true) + P_COLORS, true) }
-        : { bits, masks: [0, 1, 2].map((i) => dv().getUint32(fmt + F_RMASK + 4 * i, true)), shifts: [0, 1, 2].map((i) => M.u8[fmt + F_RSHIFT + i]), losses: [0, 1, 2].map((i) => M.u8[fmt + F_RLOSS + i]) };
+        ? { bits, colors: G.get32(G.get32(fmt + F_PALETTE) + P_COLORS) }
+        : { bits, masks: [0, 1, 2].map((i) => G.get32(fmt + F_RMASK + 4 * i)), shifts: [0, 1, 2].map((i) => G.get8(fmt + F_RSHIFT + i)), losses: [0, 1, 2].map((i) => G.get8(fmt + F_RLOSS + i)) };
       const [r, g, b] = toRGB(fi, pixel >>> 0);
-      if (rp) M.u8[rp] = r; if (gp) M.u8[gp] = g; if (bp) M.u8[bp] = b;
+      if (rp) G.set8(rp, r); if (gp) G.set8(gp, g); if (bp) G.set8(bp, b);
     },
 
     /*
@@ -644,7 +657,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_UpperBlit: (src, srcrect, dst, dstrect) => {
       // Per-surface alpha (SDL_SetAlpha below 255) on a source without an alpha channel blends; a
       // source WITH one under SDL_SRCALPHA is the per-pixel blitter, which is not here.
-      const alpha = (dv().getUint32(src, true) & SDL_SRCALPHA) ? M.u8[dv().getUint32(src + 4, true) + 36] : 255;
+      const alpha = (G.get32(src) & SDL_SRCALPHA) ? G.get8(G.get32(src + 4) + 36) : 255;
       const S = info(src), D = info(dst);
       if (alpha !== 255 && S.masks[3]) throw new Error('SDL_BlitSurface: per-pixel alpha (SDL_SRCALPHA on a surface with an alpha channel) is not blended here yet');
       let [sx, sy, w, h] = rectOf(srcrect, S.w, S.h);
@@ -657,25 +670,30 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (dy < cy) { h -= cy - dy; sy += cy - dy; dy = cy; }
       w = Math.min(w, cx + cw - dx); h = Math.min(h, cy + ch - dy);
       if (w < 0) w = 0; if (h < 0) h = 0;
-      if (dstrect) { const d = dv(); d.setInt16(dstrect, dx, true); d.setInt16(dstrect + 2, dy, true); d.setUint16(dstrect + 4, w, true); d.setUint16(dstrect + 6, h, true); }
+      if (dstrect) { G.set16(dstrect, dx); G.set16(dstrect + 2, dy); G.set16(dstrect + 4, w); G.set16(dstrect + 6, h); }
       if (!w || !h) return 0;
       const same = S.bytes === D.bytes && (S.bits === 8 ? D.bits === 8 : S.masks.every((m, i) => m === D.masks[i]));
       // A colour-keyed source: a pixel equal to the key, its alpha bits aside, is not copied (SDL 1.2's
       // BlitNtoNKey, Blit1toNKey).
-      const keyed = (dv().getUint32(src, true) & SDL_SRCCOLORKEY) !== 0;
+      const keyed = (G.get32(src) & SDL_SRCCOLORKEY) !== 0;
       const rgbMask = S.bits === 8 ? 0xff : ~(S.masks[3] ?? 0) >>> 0;
-      const key = (dv().getUint32(dv().getUint32(src + 4, true) + 32, true) & rgbMask) >>> 0;
+      const key = (G.get32(G.get32(src + 4) + 32) & rgbMask) >>> 0;
+      const flat = G.flat;
+      if (!same) withPalette(S, w * h);
       if (alpha !== 255) { blendRows(S, D, sx, sy, dx, dy, w, h, alpha, keyed ? key : -1, rgbMask); return 0; }
       for (let y = 0; y < h; y++) {
         const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
-        if (same && !keyed) { M.u8.copyWithin(dRow, sRow, sRow + w * S.bytes); continue; }
+        if (same && !keyed) { G.move(dRow, sRow, w * S.bytes); continue; }
+        const from = flat ?? bytesAt(sRow, w * S.bytes), fromAt = flat ? sRow : 0, toAt = flat ? dRow : 0;
+        const to = flat ?? (keyed ? G.copyIn(dRow, w * D.bytes) : new Uint8Array(w * D.bytes));
         for (let x = 0; x < w; x++) {
-          const p = getPixel(sRow + x * S.bytes, S.bytes);
+          const p = getPixel(from, fromAt + x * S.bytes, S.bytes);
           if (keyed && ((p & rgbMask) >>> 0) === key) continue;
-          if (same) { putPixel(dRow + x * D.bytes, D.bytes, p); continue; }
+          if (same) { putPixel(to, toAt + x * D.bytes, D.bytes, p); continue; }
           const [r, g, b] = toRGB(S, p);
-          putPixel(dRow + x * D.bytes, D.bytes, fromRGB(D, r, g, b));
+          putPixel(to, toAt + x * D.bytes, D.bytes, fromRGB(D, r, g, b));
         }
+        if (!flat) G.copyOut(dRow, to);
       }
       return 0;
     },
@@ -685,10 +703,13 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const [cx, cy, cw, ch] = D.clip;
       const x0 = Math.max(x, cx), y0 = Math.max(y, cy);
       const x1 = Math.min(x + w, cx + cw), y1 = Math.min(y + h, cy + ch);
+      if (x1 <= x0) return 0;
+      const line = D.bytes === 1 ? null : new Uint8Array((x1 - x0) * D.bytes);
+      if (line) for (let i = 0; i < line.length; i += D.bytes) putPixel(line, i, D.bytes, color >>> 0);
       for (let yy = y0; yy < y1; yy++) {
         const row = D.pixels + yy * D.pitch;
-        if (D.bytes === 1) M.u8.fill(color & 0xff, row + x0, row + x1);
-        else for (let xx = x0; xx < x1; xx++) putPixel(row + xx * D.bytes, D.bytes, color >>> 0);
+        if (D.bytes === 1) G.fill(row + x0, x1 - x0, color & 0xff);
+        else G.copyOut(row + x0 * D.bytes, line);
       }
       return 0;
     },
@@ -704,16 +725,15 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (!bytes) { state.setError('Couldn\'t read the data source'); return 0; }
       const wav = parseWav(bytes);
       if (wav.error) { state.setError(wav.error); return 0; }
-      const d = dv();
-      M.u8.fill(0, spec, spec + A_BYTES);
-      d.setInt32(spec + A_FREQ, wav.rate, true);
-      d.setUint16(spec + A_FORMAT, wav.format, true);
-      d.setUint8(spec + A_CHANNELS, wav.channels);
-      d.setUint16(spec + A_SAMPLES, 4096, true);
+      G.fill(spec, A_BYTES, 0);
+      G.set32(spec + A_FREQ, wav.rate);
+      G.set16(spec + A_FORMAT, wav.format);
+      G.set8(spec + A_CHANNELS, wav.channels);
+      G.set16(spec + A_SAMPLES, 4096);
       const p = M.rt.malloc(Math.max(wav.data.length, 1));
-      M.u8.set(wav.data, p);
-      d.setUint32(bufp, p, true);
-      d.setUint32(lenp, wav.data.length, true);
+      G.copyOut(p, wav.data);
+      G.set32(bufp, p);
+      G.set32(lenp, wav.data.length);
       return spec;
     },
     SDL_FreeWAV: (p) => { M.rt.free(p); },
@@ -755,15 +775,15 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_SetModState: (mods) => { state.mods = mods & 0xffff; },
     /* SDL 1.2.15, the version the headers here declare. */
     SDL_Linked_Version: () => {
-      if (!state.linkedVersion) { state.linkedVersion = M.rt.malloc(3); M.u8.set([1, 2, 15], state.linkedVersion); }
+      if (!state.linkedVersion) { state.linkedVersion = M.rt.malloc(3); G.copyOut(state.linkedVersion, [1, 2, 15]); }
       return state.linkedVersion;
     },
     /* (SDL_Rect **)-1: any size, as SDL answers for a window; the page has no list of display modes to offer. */
     SDL_ListModes: () => -1,
     // SDL 1.2's key state array, one byte per SDLKey up to SDLK_LAST, kept as the events go by.
     SDL_GetKeyState: (numkeys) => {
-      if (!state.keyArray) { state.keyArray = M.rt.malloc(SDLK_LAST); M.u8.fill(0, state.keyArray, state.keyArray + SDLK_LAST); }
-      if (numkeys) dv().setInt32(numkeys, SDLK_LAST, true);
+      if (!state.keyArray) { state.keyArray = M.rt.malloc(SDLK_LAST); G.fill(state.keyArray, SDLK_LAST, 0); }
+      if (numkeys) G.set32(numkeys, SDLK_LAST);
       return state.keyArray;
     },
     // SDL 1.2's key names (SDL_keyboard.c): a printable key is its character; the rest by name.
@@ -779,15 +799,15 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return (state.keyNames ??= new Map()).get(name) ?? (state.keyNames.set(name, intern(name)), state.keyNames.get(name));
     },
     SDL_GetMouseState: (xp, yp) => {
-      if (xp) dv().setInt32(xp, pointer.x, true);
-      if (yp) dv().setInt32(yp, pointer.y, true);
+      if (xp) G.set32(xp, pointer.x);
+      if (yp) G.set32(yp, pointer.y);
       return pointer.buttons;
     },
     SDL_WarpMouse: (x, y) => { if (state.mouse?.warp) state.mouse.warp(x & 0xffff, y & 0xffff); },
     /* The motion since the last call, which the call then forgets. */
     SDL_GetRelativeMouseState: (xp, yp) => {
-      if (xp) dv().setInt32(xp, pointer.dx, true);
-      if (yp) dv().setInt32(yp, pointer.dy, true);
+      if (xp) G.set32(xp, pointer.dx);
+      if (yp) G.set32(yp, pointer.dy);
       pointer.dx = 0; pointer.dy = 0;
       return pointer.buttons;
     },
@@ -802,11 +822,11 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      */
     SDL_CreateCursor: (data, mask, w, h, hotX, hotY) => {
       if ((w | 0) % 8) { state.setError('Cursor width must be a multiple of 8'); return 0; }
-      const c = M.rt.malloc(CURSOR_SIZE), d = dv();
-      M.u8.fill(0, c, c + CURSOR_SIZE);
-      d.setUint16(c + 4, w & 0xffff, true); d.setUint16(c + 6, h & 0xffff, true);
-      d.setInt16(c + 8, hotX, true); d.setInt16(c + 10, hotY, true);
-      d.setUint32(c + 12, data >>> 0, true); d.setUint32(c + 16, mask >>> 0, true);
+      const c = M.rt.malloc(CURSOR_SIZE);
+      G.fill(c, CURSOR_SIZE, 0);
+      G.set16(c + 4, w & 0xffff); G.set16(c + 6, h & 0xffff);
+      G.set16(c + 8, hotX); G.set16(c + 10, hotY);
+      G.set32(c + 12, data >>> 0); G.set32(c + 16, mask >>> 0);
       return c;
     },
     SDL_GetCursor: () => (state.cursor ||= (state.defaultCursor ||= api.SDL_CreateCursor(0, 0, 16, 16, 0, 0))),
@@ -823,26 +843,25 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * losing that flag would silently merge two players' controls.
      */
     /* SDL_PushEvent: onto the end of the one queue, as its bytes; 0 for success, as SDL 1.2 has it. */
-    SDL_PushEvent: (ev) => { queue.push({ type: M.u8[ev], raw: M.u8.slice(ev, ev + E_SIZE) }); return 0; },
+    SDL_PushEvent: (ev) => { queue.push({ type: G.get8(ev), raw: G.copyIn(ev, E_SIZE) }); return 0; },
     SDL_PollEvent: (ev) => {
       state.pump();
       gatherMouse();
-      const d = dv();
       if (queue.length) {
         if (!ev) return 1;
         const m = queue.shift();
         // An event the program pushed comes back as the bytes it pushed.
-        if (m.raw) { M.u8.set(m.raw, ev); return 1; }
-        M.u8.fill(0, ev, ev + E_SIZE);
-        d.setUint8(ev + E_TYPE, m.type);
+        if (m.raw) { G.copyOut(ev, m.raw); return 1; }
+        G.fill(ev, E_SIZE, 0);
+        G.set8(ev + E_TYPE, m.type);
         if (m.type === SDL_MOUSEMOTION) {
-          d.setUint8(ev + E_MOTION_STATE, m.held);
-          d.setUint16(ev + E_MOTION_X, m.x, true); d.setUint16(ev + E_MOTION_Y, m.y, true);
-          d.setInt16(ev + E_MOTION_XREL, m.xrel, true); d.setInt16(ev + E_MOTION_YREL, m.yrel, true);
+          G.set8(ev + E_MOTION_STATE, m.held);
+          G.set16(ev + E_MOTION_X, m.x); G.set16(ev + E_MOTION_Y, m.y);
+          G.set16(ev + E_MOTION_XREL, m.xrel); G.set16(ev + E_MOTION_YREL, m.yrel);
         } else {
-          d.setUint8(ev + E_BTN_BUTTON, m.button);
-          d.setUint8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
-          d.setUint16(ev + E_BTN_X, m.x, true); d.setUint16(ev + E_BTN_Y, m.y, true);
+          G.set8(ev + E_BTN_BUTTON, m.button);
+          G.set8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
+          G.set16(ev + E_BTN_X, m.x); G.set16(ev + E_BTN_Y, m.y);
         }
         return 1;
       }
@@ -858,14 +877,14 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       // The modifiers as they stand AFTER this event, which is what SDL reports with it.
       const bit = KMOD_OF[sym] ?? 0;
       state.mods = e.down ? (state.mods | bit) : (state.mods & ~bit);
-      if (state.keyArray && sym > 0 && sym < SDLK_LAST) M.u8[state.keyArray + sym] = e.down ? 1 : 0;
-      M.u8.fill(0, ev, ev + E_SIZE);
-      d.setUint8(ev + E_TYPE, e.down ? SDL_KEYDOWN : SDL_KEYUP);
-      d.setUint8(ev + E_KEY_STATE, e.down ? SDL_PRESSED : SDL_RELEASED);
-      d.setUint8(ev + E_KEY_SCAN, e.scan & 0xff);
-      d.setInt32(ev + E_KEY_SYM, sym, true);
-      d.setInt32(ev + E_KEY_MOD, state.mods, true);
-      d.setUint16(ev + E_KEY_UNICODE, e.ascii ?? 0, true);
+      if (state.keyArray && sym > 0 && sym < SDLK_LAST) G.set8(state.keyArray + sym, e.down ? 1 : 0);
+      G.fill(ev, E_SIZE, 0);
+      G.set8(ev + E_TYPE, e.down ? SDL_KEYDOWN : SDL_KEYUP);
+      G.set8(ev + E_KEY_STATE, e.down ? SDL_PRESSED : SDL_RELEASED);
+      G.set8(ev + E_KEY_SCAN, e.scan & 0xff);
+      G.set32(ev + E_KEY_SYM, sym);
+      G.set32(ev + E_KEY_MOD, state.mods);
+      G.set16(ev + E_KEY_UNICODE, e.ascii ?? 0);
       return 1;
     },
 
@@ -890,22 +909,21 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_PeepEvents: (evs, n, action, mask) => {
       gatherMouse();
       if ((action | 0) === 0) { state.setError('SDL_PeepEvents: adding events is not supported'); return -1; }
-      const d = dv();
       let got = 0;
       for (let i = 0; i < queue.length && got < (n | 0);) {
         const m = queue[i];
         if (!(((1 << m.type) >>> 0) & (mask >>> 0))) { i++; continue; }
         const ev = evs + got * E_SIZE;
-        M.u8.fill(0, ev, ev + E_SIZE);
-        d.setUint8(ev + E_TYPE, m.type);
+        G.fill(ev, E_SIZE, 0);
+        G.set8(ev + E_TYPE, m.type);
         if (m.type === SDL_MOUSEMOTION) {
-          d.setUint8(ev + E_MOTION_STATE, m.held);
-          d.setUint16(ev + E_MOTION_X, m.x, true); d.setUint16(ev + E_MOTION_Y, m.y, true);
-          d.setInt16(ev + E_MOTION_XREL, m.xrel, true); d.setInt16(ev + E_MOTION_YREL, m.yrel, true);
+          G.set8(ev + E_MOTION_STATE, m.held);
+          G.set16(ev + E_MOTION_X, m.x); G.set16(ev + E_MOTION_Y, m.y);
+          G.set16(ev + E_MOTION_XREL, m.xrel); G.set16(ev + E_MOTION_YREL, m.yrel);
         } else {
-          d.setUint8(ev + E_BTN_BUTTON, m.button);
-          d.setUint8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
-          d.setUint16(ev + E_BTN_X, m.x, true); d.setUint16(ev + E_BTN_Y, m.y, true);
+          G.set8(ev + E_BTN_BUTTON, m.button);
+          G.set8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
+          G.set16(ev + E_BTN_X, m.x); G.set16(ev + E_BTN_Y, m.y);
         }
         got++;
         if ((action | 0) === 2) queue.splice(i, 1); else i++;
@@ -922,20 +940,19 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * window's once a mode is set; 640 x 480 before either), a 32-bit format.
      */
     SDL_GetVideoInfo: () => {
-      const d = dv();
       if (!state.videoInfo) {
         state.videoInfo = M.rt.malloc(20);
-        M.u8.fill(0, state.videoInfo, state.videoInfo + 20);
+        G.fill(state.videoInfo, 20, 0);
         state.videoInfoFormat = surfaceFormat(makeSurface(1, 1, 32));
       }
       const vi = state.videoInfo;
-      d.setUint32(vi + 4, 0, true);
-      d.setUint32(vi + 8, state.videoInfoFormat, true);
-      d.setInt32(vi + 12, state.desktop?.w ?? (state.surface ? d.getInt32(state.surface + S_W, true) : 640), true);
-      d.setInt32(vi + 16, state.desktop?.h ?? (state.surface ? d.getInt32(state.surface + S_H, true) : 480), true);
+      G.set32(vi + 4, 0);
+      G.set32(vi + 8, state.videoInfoFormat);
+      G.set32(vi + 12, state.desktop?.w ?? (state.surface ? G.gets32(state.surface + S_W) : 640));
+      G.set32(vi + 16, state.desktop?.h ?? (state.surface ? G.gets32(state.surface + S_H) : 480));
       return vi;
     },
-    SDL_VideoDriverName: (buf, max) => { const t = 'prism'; if (!buf || (max | 0) <= 0) return 0; const k = Math.min(t.length, (max | 0) - 1); for (let i = 0; i < k; i++) M.u8[buf + i] = t.charCodeAt(i); M.u8[buf + k] = 0; return buf; },
+    SDL_VideoDriverName: (buf, max) => { const t = 'prism'; if (!buf || (max | 0) <= 0) return 0; const k = Math.min(t.length, (max | 0) - 1); for (let i = 0; i < k; i++) G.set8(buf + i, t.charCodeAt(i)); G.set8(buf + k, 0); return buf; },
 
     // YUV overlays: none here. DOSBox's output=overlay then falls back to a surface, as on a display without them.
     SDL_CreateYUVOverlay: () => { state.setError('SDL_CreateYUVOverlay: no YUV overlays'); return 0; },
@@ -961,25 +978,25 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * one thread -- except a wait on zero, which would block forever and fails instead.
      */
     SDL_CreateThread: () => { state.setError('SDL_CreateThread: threads are not emulated here'); return 0; },
-    SDL_WaitThread: (_t, status) => { if (status) dv().setInt32(status, 0, true); },
+    SDL_WaitThread: (_t, status) => { if (status) G.set32(status, 0); },
     SDL_KillThread: () => {},
     SDL_ThreadID: () => 1,
-    SDL_CreateSemaphore: (initial) => { const s = M.rt.malloc(4); dv().setUint32(s, initial >>> 0, true); return s; },
+    SDL_CreateSemaphore: (initial) => { const s = M.rt.malloc(4); G.set32(s, initial >>> 0); return s; },
     SDL_DestroySemaphore: (s) => { if (s) M.rt.free(s); },
-    SDL_SemValue: (s) => (s ? dv().getUint32(s, true) : 0),
-    SDL_SemPost: (s) => { if (!s) return -1; dv().setUint32(s, (dv().getUint32(s, true) + 1) >>> 0, true); return 0; },
+    SDL_SemValue: (s) => (s ? G.get32(s) : 0),
+    SDL_SemPost: (s) => { if (!s) return -1; G.set32(s, (G.get32(s) + 1) >>> 0); return 0; },
     SDL_SemTryWait: (s) => {
       if (!s) return -1;
-      const v = dv().getUint32(s, true);
+      const v = G.get32(s);
       if (!v) return SDL_MUTEX_TIMEDOUT;
-      dv().setUint32(s, v - 1, true);
+      G.set32(s, v - 1);
       return 0;
     },
     SDL_SemWait: (s) => {
       if (!s) return -1;
-      const v = dv().getUint32(s, true);
+      const v = G.get32(s);
       if (!v) { state.setError('SDL_SemWait: would wait forever with no other thread'); return -1; }
-      dv().setUint32(s, v - 1, true);
+      G.set32(s, v - 1);
       return 0;
     },
     /*
@@ -1003,7 +1020,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDLNet_Init: () => 0,
     SDLNet_Quit: () => {},
     SDLNet_ResolveHost: (addr, host, port) => {
-      if (addr) { dv().setUint32(addr, host ? 0xffffffff : 0, true); dv().setUint16(addr + 4, ((port & 0xff) << 8) | ((port >> 8) & 0xff), true); }
+      if (addr) { G.set32(addr, host ? 0xffffffff : 0); G.set16(addr + 4, ((port & 0xff) << 8) | ((port >> 8) & 0xff)); }
       if (!host) return 0;
       state.setError('Couldn\'t resolve host: no network here');
       return -1;
@@ -1013,11 +1030,11 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (!p) return 0;
       const data = M.rt.malloc(size | 0);
       if (!data) { M.rt.free(p); state.setError('Out of memory'); return 0; }
-      M.u8.fill(0, p, p + UDP_PACKET_SIZE);
-      dv().setUint32(p + 4, data, true); dv().setInt32(p + 12, size | 0, true);
+      G.fill(p, UDP_PACKET_SIZE, 0);
+      G.set32(p + 4, data); G.set32(p + 12, size | 0);
       return p;
     },
-    SDLNet_FreePacket: (p) => { if (p) { M.rt.free(dv().getUint32(p + 4, true)); M.rt.free(p); } },
+    SDLNet_FreePacket: (p) => { if (p) { M.rt.free(G.get32(p + 4)); M.rt.free(p); } },
     SDLNet_UDP_Open: () => { state.setError('Couldn\'t create socket: no network here'); return 0; },
     SDLNet_UDP_Send: () => 0,
     SDLNet_UDP_Recv: () => -1,
@@ -1033,22 +1050,21 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * PAUSED, as SDL's does, until SDL_PauseAudio(0).
      */
     SDL_OpenAudio: (desired, obtained) => {
-      const d = dv();
-      const format = d.getUint16(desired + A_FORMAT, true), nch = M.u8[desired + A_CHANNELS];
+      const format = G.get16(desired + A_FORMAT), nch = G.get8(desired + A_CHANNELS);
       if (format !== AUDIO_U8 && format !== AUDIO_S16LSB) { state.setError(`Unsupported audio format 0x${format.toString(16)}`); return -1; }
       if (nch !== 1 && nch !== 2) { state.setError(`Unsupported number of audio channels: ${nch}`); return -1; }
-      const frames = Math.max(d.getUint16(desired + A_SAMPLES, true), 1);
-      state.freq = d.getInt32(desired + A_FREQ, true) || 22050; state.format = format; state.outChannels = nch; state.chunkFrames = frames;
+      const frames = Math.max(G.get16(desired + A_SAMPLES), 1);
+      state.freq = G.gets32(desired + A_FREQ) || 22050; state.format = format; state.outChannels = nch; state.chunkFrames = frames;
       state.mixBytes = frames * nch * (format === AUDIO_U8 ? 1 : 2);
       state.mixBuf = M.rt.malloc(state.mixBytes);
-      state.postMix = d.getUint32(desired + A_CALLBACK, true);
+      state.postMix = G.get32(desired + A_CALLBACK);
       state.mixerDevice = false;           // the program's own callback: no SDL_mixer between
-      state.postMixArg = d.getUint32(desired + A_USERDATA, true);
+      state.postMixArg = G.get32(desired + A_USERDATA);
       state.channels = null;
       state.audioOpen = false;
-      M.u8[desired + A_SILENCE] = format === AUDIO_U8 ? 0x80 : 0;
-      d.setUint32(desired + A_SIZE, state.mixBytes, true);
-      if (obtained) M.u8.copyWithin(obtained, desired, desired + A_BYTES);
+      G.set8(desired + A_SILENCE, format === AUDIO_U8 ? 0x80 : 0);
+      G.set32(desired + A_SIZE, state.mixBytes);
+      if (obtained) G.move(obtained, desired, A_BYTES);
       return 0;
     },
     SDL_PauseAudio: (on) => {

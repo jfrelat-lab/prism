@@ -10,9 +10,11 @@
 //      back, the guest's callThen) prints what Xlib's IfEvent.c, ChkIfEv.c and PeekIfEv.c do: each
 //      event shown to the predicate once, in queue order, the first it accepts taken (or copied).
 //      After it: VidMode's gamma ramp and X Input's refusal with env x11 alone, and glxnames.c, GLX's strings.
+//   4. tests/sdl/alphablit.c (SDL 1.2's alpha blits) prints the same on both guests.
 //   3. The same output on the SCATTERED guest (makeScatteredGuest: views refused across a page and
 //      handed as copies), and its views were asked for (a control that never fires proves nothing).
 // RED CONTROLS, mutated in place and undone, each turning a claim red:
+//   - a blit that changes its copy of the row and does not write it back (claim 4, the scattered guest only);
 //   - a gamma ramp set and not kept (claim 2);
 //   - a direct M.u8 read put back in x11.js (claim 1);
 //   - the XCheckIfEvent rescan of events the predicate has seen (claim 2);
@@ -25,6 +27,9 @@ import { spawnSync } from 'node:child_process';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIGRATED = ['src/env/x11.js', 'src/env/x11-draw.js', 'src/env/x11-layout.js', 'src/env/x11-windows.js', 'src/env/glx.js'];
+// SDL 1.2's memory is the guest's too; its callbacks (the mixer's hooks, the timers) are still M.icall: a host with
+// threads runs them on its own (docs/ARCHITECTURE.md), so the lint lets that one through here.
+const MEMORY_ONLY = ['src/env/sdl12.js', 'src/env/sdl12-audiocvt.js', 'src/env/sdlmixer.js', 'src/env/sdl2-image.js'];
 const DIRECT = /\bM\.u8\b|\bM\.mod\.dv\b|\bM\.mod\.cstr\b|\bM\.icall\b|(?<![\w.])dv\(\)|\bM\.mod\.u8\b/;
 
 if (process.argv[2] === '--child') {
@@ -39,7 +44,11 @@ if (process.argv[2] === '--child') {
       onProgram: (p) => { if (scattered) { const was = g?.counts; p.M.guest = g = makeScatteredGuest(p.M); if (was) g.counts.views += was.views; } } });
     stdout += program.run([name]).stdout;
   }
-  process.stdout.write(JSON.stringify({ stdout, counts: g?.counts ?? null }));
+  // SDL 1.2's pixel paths: tests/sdl/alphablit.c, held to SDL 1.2.15 itself by gate-sdl12-alphablit.
+  const { program } = buildTarget({ name: 'alphablit', dir: 'tests/sdl', units: { list: ['alphablit.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } },
+    { root: ROOT, onProgram: (p) => { if (scattered) { const was = g.counts; p.M.guest = g = makeScatteredGuest(p.M); g.counts.views += was.views; } } });
+  const sdl = program.run(['alphablit']).stdout;
+  process.stdout.write(JSON.stringify({ stdout, sdl, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -59,7 +68,7 @@ client 1.1, server 1.1, extensions [] [], unknown 0
 same string 1, glBegin 1, glNope 0
 `;
 
-const lint = () => MIGRATED.flatMap((f) => readFileSync(join(ROOT, f), 'utf8').split('\n')
+const lint = () => [...MIGRATED, ...MEMORY_ONLY].flatMap((f) => readFileSync(join(ROOT, f), 'utf8').split('\n').map((l) => (MEMORY_ONLY.includes(f) ? l.replace(/M\.icall/g, '') : l))
   .map((l, k) => [l, k + 1]).filter(([l]) => DIRECT.test(l.replace(/\/\/.*$/, '').replace(/^\s*\*.*$/, ''))).map(([, k]) => `${f}:${k}`));
 const child = (mode) => {
   const r = spawnSync(process.execPath, ['--stack-size=7000', fileURLToPath(import.meta.url), '--child', mode], { encoding: 'utf8', maxBuffer: 1 << 24 });
@@ -68,9 +77,10 @@ const child = (mode) => {
 const claims = () => {
   const hits = lint(), flat = child('flat'), sc = child('scattered');
   return [
-    [hits.length === 0, `lint: no direct memory access in ${MIGRATED.length} migrated modules${hits.length ? `: ${hits.slice(0, 4).join(' ')}` : ''}`],
+    [hits.length === 0, `lint: no direct memory access in ${MIGRATED.length + MEMORY_ONLY.length} migrated modules${hits.length ? `: ${hits.slice(0, 4).join(' ')}` : ''}`],
     [flat.stdout === WANT, `xifevent on PRISM's guest: ${flat.error ?? JSON.stringify(flat.stdout).slice(0, 140)}`],
     [sc.stdout === WANT && sc.counts?.views > 0, `xifevent on the scattered guest, its views asked for: ${sc.error ?? `${sc.stdout === WANT ? 'same output' : JSON.stringify(sc.stdout).slice(0, 140)}, ${JSON.stringify(sc.counts)}`}`],
+    [flat.sdl?.length > 500 && flat.sdl === sc.sdl, `SDL 1.2's blits the same on both guests: ${flat.sdl?.length ?? 0} and ${sc.sdl?.length ?? 0} characters`],
   ];
 };
 
@@ -79,6 +89,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ["a blit does not write its row back", 'src/env/sdl12.js', '      if (!flat) G.copyOut(dRow, dst);\n', ''],
   ['the gamma ramp set is not kept', 'src/env/x11.js', 'gammaRamp()[c][i] = G.get16(p + 2 * i);', 'G.get16(p + 2 * i);'],
   ['a direct M.u8 read in x11.js', 'src/env/x11.js', "else G.set8(at, pixel & 0xff);", "else M.u8[at] = pixel & 0xff;"],
   ['XCheckIfEvent shows seen events again', 'src/env/x11.js', 'return findIf(d, fn, arg, take, seen);', 'return findIf(d, fn, arg, take);'],
