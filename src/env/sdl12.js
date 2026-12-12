@@ -779,7 +779,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_SetModState: (mods) => { state.mods = mods & 0xffff; },
     /* SDL 1.2.15, the version the headers here declare. */
     SDL_Linked_Version: () => {
-      if (!state.linkedVersion) { state.linkedVersion = M.rt.malloc(3); G.copyOut(state.linkedVersion, [1, 2, 15]); }
+      if (!state.linkedVersion) { state.linkedVersion = M.rt.malloc(3); G.copyOut(state.linkedVersion, Uint8Array.of(1, 2, 15)); }
       return state.linkedVersion;
     },
     /* (SDL_Rect **)-1: any size, as SDL answers for a window; the page has no list of display modes to offer. */

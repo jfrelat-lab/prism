@@ -109,7 +109,8 @@ export function makeGuest(M, { layout = 'i386', wait = null } = {}) {
  *   - wait() answers the restart token once for each waiting call, before the real answer: the gate's
  *     wrapper (restartable) then makes the whole call again, as MIRAGE restarts an int 80h, so an effect
  *     the module had before deciding to wait happens twice;
- *   - copyIn returns a fresh copy (as on every host).
+ *   - copyIn returns a fresh copy (as on every host); copyOut takes a Uint8Array and nothing else, since a
+ *     paged host splits it with subarray at the page.
  * `counts` records what was asked, so a gate can see the paths were exercised (a control that never fires
  * proves nothing).
  */
@@ -125,6 +126,10 @@ export function makeScatteredGuest(M, { page = 4096, wait = null, layout = 'i386
       counts.views++;
       if (n > 0 && Math.floor(a / page) !== Math.floor((a + n - 1) / page)) { counts.refused++; return null; }
       return flat.copyIn(a, n);
+    },
+    copyOut(a, bytes) {
+      if (!(bytes instanceof Uint8Array)) throw new TypeError('copyOut: a Uint8Array is wanted');
+      flat.copyOut(a, bytes);
     },
     flat: null,
     wait() {

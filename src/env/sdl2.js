@@ -249,7 +249,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return (state.keyNames[name] ??= intern(name));
     },
     SDL_GetKeyFromName: (p) => keyFromName(cstr(p)),
-    SDL_GetVersion: (ver) => { G.copyOut(ver, [2, 0, 22]); },   // headers-sdl2.js's own
+    SDL_GetVersion: (ver) => { G.copyOut(ver, Uint8Array.of(2, 0, 22)); },   // headers-sdl2.js's own
     SDL_free: (p) => M.rt.free(p),
     SDL_memset: (p, c, n) => M.rt.memset(p, c, n),
     SDL_strlen: (p) => M.rt.strlen(p),

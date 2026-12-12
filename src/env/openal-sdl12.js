@@ -16,6 +16,7 @@
 //     right axis. OpenAL Soft 1.19 resamples and pans otherwise, so the samples are NOT its
 //     samples: no gate compares them to it yet. Stereo buffers are not spatialised (spec 3.4).
 
+import { guestOf } from '../runtime/guest.js';
 import { freeRunningClock } from './clock.js';
 
 const AL_NO_ERROR = 0, AL_INVALID_NAME = 0xA001, AL_INVALID_ENUM = 0xA002, AL_INVALID_VALUE = 0xA003, AL_INVALID_OPERATION = 0xA004;
@@ -31,7 +32,7 @@ const AUDIO_S16LSB = 0x8010, DEVICE_FREQ = 44100, DEVICE_FRAMES = 1024;
 const FLT_MAX = 3.4028234663852886e38;
 
 export function installOpenAL(M) {
-  const dv = () => new DataView(M.u8.buffer);
+  const G = guestOf(M);
   const sdl = () => {
     if (!M.sdl) throw new Error("openal-sdl12: the sdl12 environment is not installed");
     return M.sdl.state;
@@ -76,9 +77,12 @@ export function installOpenAL(M) {
   /** Mix every playing source into one device buffer (S16 stereo), advancing their queues. */
   const mix = (stream, len) => {
     if (!current) return;
-    const d = dv(), frames = len >> 2;
+    const frames = len >> 2;
+    // The device buffer in bulk: the mix so far changed in a copy and written back.
+    let out = null, m = null;
     for (const s of sources.values()) {
       if (s.state !== AL_PLAYING) continue;
+      if (!out) { out = G.copyIn(stream, len); m = new DataView(out.buffer, out.byteOffset, len); }
       const gain = Math.min(Math.max(s.gain, s.minGain), s.maxGain) * listener.gain;
       let gl = gain, gr = gain;
       for (let f = 0; f < frames && s.state === AL_PLAYING;) {
@@ -97,14 +101,15 @@ export function installOpenAL(M) {
           let l, r;
           if (b.channels === 1) { const v = b.data[i] + (b.data[j] - b.data[i]) * t; l = v; r = v; }
           else { l = b.data[2 * i] + (b.data[2 * j] - b.data[2 * i]) * t; r = b.data[2 * i + 1] + (b.data[2 * j + 1] - b.data[2 * i + 1]) * t; }
-          const o = stream + f * 4;
-          d.setInt16(o, clamp16(d.getInt16(o, true) + l * gl * 32767), true);
-          d.setInt16(o + 2, clamp16(d.getInt16(o + 2, true) + r * gr * 32767), true);
+          const o = f * 4;
+          m.setInt16(o, clamp16(m.getInt16(o, true) + l * gl * 32767), true);
+          m.setInt16(o + 2, clamp16(m.getInt16(o + 2, true) + r * gr * 32767), true);
           s.frac += step;
         }
         if ((s.frac | 0) >= b.frames) { s.frac -= b.frames; advance(s); }
       }
     }
+    if (out) G.copyOut(stream, out);
   };
   const clamp16 = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v));
   // Past the end of the current buffer: the next one, the first again when looping, or STOPPED.
@@ -128,9 +133,9 @@ export function installOpenAL(M) {
   const genNames = (n, out, make) => {
     n |= 0;
     if (n < 0) return fail(AL_INVALID_VALUE);
-    for (let i = 0; i < n; i++) { const name = nextName++; make(name); dv().setUint32(out + 4 * i, name, true); }
+    for (let i = 0; i < n; i++) { const name = nextName++; make(name); G.set32(out + 4 * i, name); }
   };
-  const names = (n, p) => Array.from({ length: Math.max(n | 0, 0) }, (_, i) => dv().getUint32(p + 4 * i, true));
+  const names = (n, p) => Array.from({ length: Math.max(n | 0, 0) }, (_, i) => G.get32(p + 4 * i));
 
   const play = (s) => {
     if (s.state === AL_PAUSED) { s.state = AL_PLAYING; return; }
@@ -197,9 +202,10 @@ export function installOpenAL(M) {
       const [channels, bits] = fmt, bytes = bits / 8, frames = Math.floor((size >>> 0) / (channels * bytes));
       if (freq <= 0) return fail(AL_INVALID_VALUE);
       // Kept as floats in [-1, 1): 8-bit is unsigned, 16-bit signed little-endian (spec 6.3.4).
-      const out = new Float32Array(frames * channels), d = dv();
+      const n = frames * channels * bytes, from = G.view(data, n) ?? G.copyIn(data, n), v = new DataView(from.buffer, from.byteOffset, n);
+      const out = new Float32Array(frames * channels);
       for (let i = 0; i < frames * channels; i++) {
-        out[i] = bits === 8 ? (M.u8[data + i] - 128) / 128 : d.getInt16(data + 2 * i, true) / 32768;
+        out[i] = bits === 8 ? (from[i] - 128) / 128 : v.getInt16(2 * i, true) / 32768;
       }
       Object.assign(b, { data: out, frames, channels, bits, freq: freq | 0, size: frames * channels * bytes });
     },
@@ -208,7 +214,7 @@ export function installOpenAL(M) {
       if (!b) return fail(AL_INVALID_NAME);
       const v = { [AL_FREQUENCY]: b.freq, [AL_BITS]: b.bits, [AL_CHANNELS]: b.channels, [AL_SIZE]: b.size }[param >>> 0];
       if (v === undefined) return fail(AL_INVALID_ENUM);
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
 
     // ---- sources -------------------------------------------------------------------------------
@@ -279,7 +285,7 @@ export function installOpenAL(M) {
         case AL_SOURCE_TYPE: v = s.type; break;
         default: return fail(AL_INVALID_ENUM);
       }
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
     alSourcePlay: (name) => { const s = source(name); if (s) play(s); },
     alSourcePause: (name) => { const s = source(name); if (s && s.state === AL_PLAYING) s.state = AL_PAUSED; },
@@ -305,7 +311,7 @@ export function installOpenAL(M) {
       if (n > processed) return fail(AL_INVALID_VALUE);
       const out = s.queue.splice(0, n);
       s.index = Math.max(s.index - n, 0);
-      out.forEach((b, i) => dv().setUint32(p + 4 * i, b, true));
+      out.forEach((b, i) => G.set32(p + 4 * i, b));
       if (!s.queue.length) s.type = AL_UNDETERMINED;
     },
 
@@ -318,7 +324,7 @@ export function installOpenAL(M) {
       }
     },
     alListenerfv: (param, p) => {
-      const d = dv(), f = (i) => d.getFloat32(p + 4 * i, true);
+      const f = (i) => G.getf32(p + 4 * i);
       switch (param >>> 0) {
         case AL_POSITION: listener.pos = [f(0), f(1), f(2)]; return;
         case AL_VELOCITY: listener.vel = [f(0), f(1), f(2)]; return;

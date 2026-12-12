@@ -1033,7 +1033,7 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
 - **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
-  both guests, eleven red controls -- the restart and the deferred callThen are still to come): each
+  both guests, twelve red controls -- the restart and the deferred callThen are still to come): each
   migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that

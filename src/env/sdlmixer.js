@@ -450,7 +450,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     },
     /* SDL_mixer 1.2.12, the version whose behaviour this file follows. */
     Mix_Linked_Version: () => {
-      if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); G.copyOut(state.mixLinkedVersion, [1, 2, 12]); }
+      if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); G.copyOut(state.mixLinkedVersion, Uint8Array.of(1, 2, 12)); }
       return state.mixLinkedVersion;
     },
     /* No music ever plays here (Mix_LoadMUS fails), so there is nothing to seek. */
