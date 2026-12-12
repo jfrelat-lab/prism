@@ -10,7 +10,17 @@
 // Addresses are Numbers; a value is little-endian. PRISM's memory is fixed in size, so the views
 // captured here stay valid for the machine's life.
 
-const LATIN1 = new TextDecoder('latin1');
+/*
+ * One byte, one character of the same code, both ways. Not TextDecoder('latin1'): the web platform's is
+ * windows-1252, which turns 27 of the bytes 80h-9Fh into other characters, so UTF-8 text did not come back.
+ */
+const LATIN1 = {
+  decode(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 4096) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+    return out;
+  },
+};
 
 /** The machine's guest: the host's (M.guest, MIRAGE sets its own), else PRISM's over its flat memory, made once. */
 export const guestOf = (M) => M.guest ?? (M.guest = makeGuest(M));

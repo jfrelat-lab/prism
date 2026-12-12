@@ -62,6 +62,14 @@ if (process.argv[2] === '--child') {
       { root: ROOT, envExtra: { sdl12: { threads: host } } }).program;
     threads += t.run(['hostthreads']).stdout + `entries [${t.M.sdl.hostEntries}] ${t.M.rt.SDL_host_loop?.() ?? ''}\n`;
   }
+  // Every byte a C string can hold comes back as the character of its own code.
+  let bytes = 0;
+  {
+    const { M } = program, at = M.rt.malloc(256);
+    M.guest.copyOut(at, Uint8Array.from({ length: 256 }, (_, i) => (i + 1) & 255));
+    const s = M.guest.cstr(at);
+    for (let i = 0; i < 255; i++) if (s.charCodeAt(i) === i + 1) bytes++;
+  }
   // A second address space (another process, or the same after execve): what the first one was given is not its.
   let spaces = '';
   {
@@ -78,7 +86,7 @@ if (process.argv[2] === '--child') {
     now = A;
     spaces = `B has ${none ? 'a display' : 'no display'}, ${a.filter((p, i) => p === b[i]).length} shared; A again: display ${M.x11.display()?.d === d}, ${look().filter((p, i) => p === a[i]).length} of ${a.length}`;
   }
-  process.stdout.write(JSON.stringify({ stdout, sdl, spaces, kept, threads, counts: g?.counts ?? null }));
+  process.stdout.write(JSON.stringify({ stdout, sdl, bytes, spaces, kept, threads, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -120,6 +128,7 @@ const claims = () => {
     [sc.stdout === WANT && sc.counts?.views > 0, `xifevent on the scattered guest, its views asked for: ${sc.error ?? `${sc.stdout === WANT ? 'same output' : JSON.stringify(sc.stdout).slice(0, 140)}, ${JSON.stringify(sc.counts)}`}`],
     [flat.kept === 0 && sc.kept === 0, `no address kept between calls: ${flat.kept} and ${sc.kept} predicate events not given back`],
     [flat.spaces === 'B has no display, 0 shared; A again: display true, 3 of 3', `each address space its own addresses: ${flat.spaces}`],
+    [flat.bytes === 255 && sc.bytes === 255, `a C string's bytes are its characters' codes: ${flat.bytes} and ${sc.bytes} of 255`],
     [flat.threads === THREADS, `SDL 1.2's threads and clock, PRISM's then a host's: ${flat.threads === THREADS ? 'as given' : JSON.stringify(flat.threads)}`],
     [flat.sdl?.length > 500 && flat.sdl === sc.sdl, `SDL 1.2's blits the same on both guests: ${flat.sdl?.length ?? 0} and ${sc.sdl?.length ?? 0} characters`],
   ];
@@ -130,6 +139,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ['C strings read as windows-1252', 'src/runtime/guest.js', 'return LATIN1.decode(', "return new TextDecoder('latin1').decode("],
   ['one record for every address space', 'src/runtime/guest.js', 'const now = G.space?.() ?? G;', 'const now = G;'],
   ['the predicate event is not given back', 'src/env/x11.js', '{ G.free(ev); return k(', '{ return k('],
   ['GLX strings shared by two displays', 'src/env/glx.js', 'xs().displayOf(d)?.glxNames ?? new Map()', '(s.names ??= new Map())'],
