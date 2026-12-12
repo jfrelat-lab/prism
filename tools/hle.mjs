@@ -54,7 +54,11 @@ export async function buildHleTarget(target) {
   // root, put the builder's directories into the header).
   const base = resolve(ROOT, target.dir ?? '.');
   const headers = [...opened].map((p) => [relative(base, p), createHash('sha256').update(readFileSync(p)).digest('hex')]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, ...(Object.keys(options).length ? { envOptions: options } : {}) });
+  // What dlopen answers by name (src/target.js passes the same table at build time): a module's soname, kept for
+  // the run, where nothing reads the target. Quake II asks for ref_softx.so and gamei386.so.
+  const sonames = Object.fromEntries(Object.entries(target.modules ?? {}).filter(([n, m]) => !n.startsWith('_') && m.soname).map(([n, m]) => [m.soname, n]));
+  const runOptions = { ...options, ...(env.includes('dl') && Object.keys(sonames).length ? { dl: { ...(options.dl ?? {}), modules: sonames } } : {}) };
+  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, ...(Object.keys(runOptions).length ? { envOptions: runOptions } : {}) });
 }
 
 if (process.argv[1] === SELF) {

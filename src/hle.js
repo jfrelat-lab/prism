@@ -77,6 +77,8 @@ export function readHle(bytes) {
  */
 export function runProcess(program, env, kernel, display = null, envOptions = null) {
   const extra = { kernel: { kernel } };
+  // dlopen's table, soname -> module (tools/hle.mjs writes it into the header).
+  if (env.includes('dl') && envOptions?.dl) extra.dl = { ...envOptions.dl };
   let screen = null, publishGL = null;
   const t0 = performance.now();
   const say = display?.log ?? (() => {});

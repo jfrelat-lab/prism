@@ -186,6 +186,8 @@ try {
     // The mutant is written beside the module it replaces, so its relative imports still resolve.
     writeFileSync(mutant, text.replace(from, to));
     const m = child(hook);
+    // Mutants land in several directories; the final cleanup only knows the last one.
+    rmSync(mutant, { force: true });
     const failed = m.error ? [`the run fails (${m.error.slice(0, 60)})`] : verdict(m).filter(([ok]) => !ok).map(([, w]) => w.split(':')[0]);
     check(failed.length > 0, `control: ${name} -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
   }
