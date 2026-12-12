@@ -869,9 +869,9 @@ platform rather than of any program.
 
 **Where "answer honestly that there is nothing here" is right, and where it is not.**
 
-The rule served well for the hardware. `LoadLibrary` returns NULL and snd_win.c's DirectSound path --
-which reaches DirectSound only through `GetProcAddress` on dsound.dll -- gives up exactly as it does
-on a machine without it; `waveOutOpen` fails and the fallback gives up too; `mciSendCommand` fails and
+The rule served well for the hardware. `LoadLibrary` returned NULL and snd_win.c's DirectSound path --
+which reaches DirectSound only through `GetProcAddress` on dsound.dll -- gave up exactly as it does
+on a machine without it (since 2026-12-12 there is one: src/env/dsound.c, and the Win32 Quakes are heard); `waveOutOpen` fails and the fallback gives up too; `mciSendCommand` fails and
 CDAudio reports no CD; `joyGetNumDevs` returns 0. Each of those is a fact about the machine, and the
 program has a path for it because plenty of 1996 machines were configured that way.
 

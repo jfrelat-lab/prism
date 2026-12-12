@@ -1096,4 +1096,9 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    before it (Quake II's ref_glx, 100 frames, software rasteriser): guest memory was 755 ms of 17292 under the
    GL modules, 697 of them reading texels, so texels are read in one piece; a paged guest's index arrays are
    copied once a draw, its vertex arrays read a component at a time in the software path.
-5. fxmesa, opengl32, DirectSound and DirectInput, an ALSA environment for both, threads; Direct3D 9 last.
+5. **Windows: engines, not APIs** (2026-12-12, agreed with MIRAGE). Shared: the Direct3D 9 device model
+   (`src/env/d3d9.js`) with its HLSL compiler, and DirectSound's mixer (`src/env/dsound-mix.js`), which takes and
+   returns plain arrays: each host keeps its COM objects and its play cursor, gives a function that reads a
+   buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32, user32, gdi32,
+   the COM layers, wgl -- one side compiles a program's source, the other serves a binary.
+6. fxmesa, DirectInput, an ALSA environment for both, threads; Direct3D 9 last.

@@ -16,13 +16,11 @@
  * MIRAGE's headless device reported when it captured the reference: shader model 3.0, 8192-texel
  * textures, eight stages -- so a program takes the same paths under both.
  *
- * Its two DLLs reach the program through prism_system_lookup (src/env/win32-app.c): d3d9.dll's
- * Direct3DCreate9, and dsound.dll's DirectSoundCreate8, which src/env/dsound.c implements as a silent
- * device (a program like .kkrieger stops without one), so a target linking this file links that one.
+ * d3d9.dll reaches the program through prism_system_lookup (src/env/win32-app.c). DirectSound is
+ * src/env/dsound.c, for a target that needs it (.kkrieger stops without a sound device).
  */
 #include <windows.h>
 #include <d3d9.h>
-#include <dsound.h>
 #include <olectl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -892,25 +890,18 @@ IDirect3D9 *WINAPI Direct3DCreate9(UINT version)
 
 /* ------------------------------------------------------------------ the rest of the two DLLs, and OLE */
 
-/* DirectSoundCreate8 and DirectSoundCreate are src/env/dsound.c's, a silent device: link it beside this file. */
 /* No image codec here: LoadBitmapCore's own "no picture" path runs. */
 HRESULT WINAPI CreateStreamOnHGlobal(HGLOBAL h, BOOL del, LPSTREAM *out) { (void)h; (void)del; *out = 0; return E_NOTIMPL; }
 HRESULT WINAPI OleLoadPicture(LPSTREAM s, LONG n, BOOL run, REFIID riid, LPVOID *out) { (void)s; (void)n; (void)run; (void)riid; *out = 0; return E_NOTIMPL; }
 
 /* The GUIDs dsound.h and olectl.h declare are src/env/win32-app.c's, defined for every Win32 program. */
 
-/* d3d9.dll and dsound.dll, for LoadLibrary and GetProcAddress (src/env/win32-app.c). */
+/* d3d9.dll, for LoadLibrary and GetProcAddress (src/env/win32-app.c). */
 static void *d3d9_lookup(const char *module, const char *name)
 {
     if (!_stricmp(module, "d3d9.dll")) {
         if (!name) return (void *)"d3d9.dll";
         if (!strcmp(name, "Direct3DCreate9")) return (void *)Direct3DCreate9;
-        return 0;
-    }
-    if (!_stricmp(module, "dsound.dll")) {
-        if (!name) return (void *)"dsound.dll";
-        if (!strcmp(name, "DirectSoundCreate8")) return (void *)DirectSoundCreate8;
-        if (!strcmp(name, "DirectSoundCreate")) return (void *)DirectSoundCreate;
         return 0;
     }
     return 0;

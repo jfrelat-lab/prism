@@ -89,13 +89,15 @@
     "src/env/win32-app.c",
     "src/env/win32-net.c",
     "src/env/win32.c",
-    "src/env/opengl32.c"
+    "src/env/opengl32.c",
+    "src/env/dsound.c"
   ],
   "env": [
     "stdio",
     "wsock",
     "gl",
-    "wgl"
+    "wgl",
+    "dsound"
   ],
   "host": "wgl",
   "args": "-window",

@@ -3195,6 +3195,7 @@ export const HEADERS = {
   ...WIN32_HEADERS,
   'd3d9.h': D3D9_H,
   'dsound.h': DSOUND_H,
+  'prism/dsound8.h': DSOUND_H,       // for src/env/dsound.c: a game may ship an older dsound.h (Quake's is DirectX 5's)
   'dinput.h': DINPUT_H,
   'olectl.h': OLECTL_H,
   'crtdbg.h': CRTDBG_H,

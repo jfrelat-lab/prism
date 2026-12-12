@@ -52,6 +52,7 @@ import { installVgaFont } from '../src/env/vgafont.js';
 import { installWsock } from '../src/env/wsock.js';
 import { installDl, bindWin32Exports } from '../src/env/dl.js';
 import { installWgl } from '../src/env/wgl.js';
+import { installDsound } from '../src/env/dsound.js';
 import { HEADERS } from '../src/env/headers.js';
 import { attachSDL2Display } from '../src/env/sdl2-display.js';
 import { controlViews, makeKeyReader, makePacer, makeKeyboard, makeMouse, makeParker, SLOT, STATE, idleWait, pageSafepoints, installStopSafepoint, STOPPED }
@@ -976,6 +977,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
      * every blit for exactly this reason.
      */
     installStdio(prog.M, { files, readChar: () => keyboard.read() });
+    if (envNames(program.env).includes('dsound')) installDsound(prog.M, { publish: { ctrl, audio } });
     const sym = (n) => prog.mod.symbols.get(n)?.addr ?? 0;
     const at = {
       surface: sym('prism_mgl_surface'), width: sym('prism_mgl_width'),
@@ -1124,6 +1126,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
      * the worker has an OffscreenCanvas. The frame boundary is SwapBuffers.
      */
     installStdio(prog.M, { files, readChar: () => keyboard.read() });
+    if (envNames(program.env).includes('dsound')) installDsound(prog.M, { publish: { ctrl, audio } });
     if (envNames(program.env).includes('wsock')) installWsock(prog.M);
     const backend = options.gl === 'soft' || typeof OffscreenCanvas === 'undefined' ? 'soft' : 'webgl';
     installGL(prog.M, { backend, onLost: glLost });
@@ -1163,6 +1166,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       onSwap: (_n, gl) => {
         publish(gl);
         pumpInput();
+        prog.M.dsound?.pump();
         reader.endFrame();
         pace();
       },
@@ -1193,6 +1197,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
      * stop at "no Win32 GDI layer". The frame boundary is BitBlt.
      */
     installStdio(prog.M, { files, readChar: () => keyboard.read() });
+    if (envNames(program.env).includes('dsound')) installDsound(prog.M, { publish: { ctrl, audio } });
     if (envNames(program.env).includes('wsock')) installWsock(prog.M);
     bindWin32Modules();
     const sym = (n) => prog.mod.symbols.get(n)?.addr ?? 0;
@@ -1287,6 +1292,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
      * again, which makes it the right place to publish the surface, deliver keystrokes and pace.
      */
     installStdio(prog.M, { files, readChar: () => keyboard.read() });
+    if (envNames(program.env).includes('dsound')) installDsound(prog.M, { publish: { ctrl, audio } });
     /*
      * The two libraries this platform's C is compiled against: the 8x16 ROM font it rasterises with,
      * and Winsock. The socket layer is installed even here, where there are no sockets -- the program

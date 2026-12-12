@@ -268,7 +268,8 @@
       "env": [
         "stdio",
         "dl",
-        "wsock"
+        "wsock",
+        "dsound"
       ],
       "args": "+set vid_fullscreen 0 +set vid_ref soft +map demo1",
       "_doc": "id's Win32 client, and the fifth platform layer over this engine. THE UNIT LIST IS NOT TRANSCRIBED FROM quake2.mak, on purpose: that makefile is OLDER THAN THE SOURCE BESIDE IT -- seven of its forty-one objects (cl_demo, sbar2, scr_cin, screen, sv_move, sv_phys, view) name files 3.19 no longer has, and one of ref_soft's (r_inter) likewise. It is the same staleness P7.7 found in linux/Makefile.i386, so the engine list is the one the Linux target already proves and only the FIVE platform files are swapped: sys_linux/q_shlinux/vid_so/net_udp/glob become sys_win/q_shwin/vid_dll/net_wins -- and glob.c has no twin because q_shwin.c implements Sys_FindFirst itself. Sound and CD stay on the tree's own null drivers, the same build selection the Linux variant makes. ONE BUILD SELECTION WAS WRONG AND THE LINKER SAID SO: this variant first took the tree's own null sound and CD drivers, carried over from the Linux one. But S_Activate is defined ONLY in win32/snd_win.c and win32/vid_dll.c calls it on every window activation -- on Linux vid_so.c does not. So the null drivers are not a selection id's Win32 tree offers, and this build takes snd_win.c and cd_win.c as it shipped. That costs nothing, because src/env/win32.c was designed for exactly this: LoadLibrary returns NULL so the DirectSound path stands down, waveOutOpen fails so the fallback gives up, and mciSendCommand fails so CDAudio reports no drive.",
@@ -418,7 +419,8 @@
       "generated": [
         "src/env/win32-app.c",
         "src/env/win32-net.c",
-        "src/env/win32.c"
+        "src/env/win32.c",
+        "src/env/dsound.c"
       ],
       "_args": "demo1 is the map the DATA here has, and it is what web/programs/quake2.json already uses for the Linux client. This variant said base1 for a while, copied from the solaris one -- which is a DEDICATED SERVER and so never had to draw what it loaded. vid_fullscreen 0 is the real branch selector: rw_imp.c takes DIB_Init when windowed and DDRAW_Init when not, and DirectDraw is declared here and refused.",
       "_modules": "BOTH modules, because a variant's block REPLACES the base's rather than extending it -- declaring only ref_soft dropped `game`, LoadLibrary found no gamex86.dll and Quake II said so: 'failed to load game DLL'. The soname is the Win32 one from sys_win.c:479; the same module is gamei386.so on Linux and the .def file it exports from is the same either way."
@@ -525,7 +527,8 @@
         "dl",
         "wsock",
         "gl",
-        "wgl"
+        "wgl",
+        "dsound"
       ],
       "args": "+set vid_fullscreen 0 +set vid_ref gl +map demo1",
       "_doc": "id's Win32 client with the GL renderer: the win32 variant's client and game, and ref_gl.dll -- quake2.mak's ref_gl project, the nine renderer files plus win32/glw_imp.c (the window and its WGL context) and win32/qgl_win.c (LoadLibrary(\"opengl32\") and a GetProcAddress for every gl and wgl entry point). opengl32.dll is src/env/opengl32.c over src/env/gl.js, the layer the Linux GL build already draws on.",
@@ -666,7 +669,8 @@
         "src/env/win32-app.c",
         "src/env/win32-net.c",
         "src/env/win32.c",
-        "src/env/opengl32.c"
+        "src/env/opengl32.c",
+        "src/env/dsound.c"
       ],
       "_modules": "BOTH modules, because a variant's block REPLACES the base's rather than extending it -- declaring only ref_soft dropped `game`, LoadLibrary found no gamex86.dll and Quake II said so: 'failed to load game DLL'. The soname is the Win32 one from sys_win.c:479; the same module is gamei386.so on Linux and the .def file it exports from is the same either way.",
       "fps": 60

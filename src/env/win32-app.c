@@ -253,11 +253,13 @@ static const char *prism_basename(const char *p)
  * name) an export. Null when no such file is linked, like the table.
  */
 extern void *(*prism_system_lookup)(const char *module, const char *name);
+extern void *(*prism_dsound_lookup)(const char *module, const char *name);   /* src/env/dsound.c, beside any of them */
 
 HMODULE WINAPI LoadLibraryA(const char *name)
 {
     const char *base = prism_basename(name);
     char withext[260];
+    void *mod;
     int i;
     /* A name without an extension means NAME.dll -- Quake II asks for "opengl32". */
     if (!strchr(base, '.') && strlen(base) + 5 <= sizeof withext) {
@@ -266,18 +268,21 @@ HMODULE WINAPI LoadLibraryA(const char *name)
     for (i = 0; i < prism_extra_export_count; i++)
         if (!strcasecmp(prism_extra_exports[i].module, base))
             return (HMODULE)prism_extra_exports[i].module;
+    if (prism_dsound_lookup && (mod = prism_dsound_lookup(base, NULL))) return (HMODULE)mod;
     if (prism_system_lookup) return (HMODULE)prism_system_lookup(base, NULL);
     return (HMODULE)0;
 }
 
 void *WINAPI GetProcAddress(HMODULE mod, const char *name)
 {
+    void *fn;
     int i;
     if (!mod || !name) return NULL;
     for (i = 0; prism_extra_exports && i < prism_extra_export_count; i++)
         if ((const char *)mod == prism_extra_exports[i].module
             && !strcmp(prism_extra_exports[i].name, name))
             return prism_extra_exports[i].fn;
+    if (prism_dsound_lookup && (fn = prism_dsound_lookup((const char *)mod, name))) return fn;
     if (prism_system_lookup) return prism_system_lookup((const char *)mod, name);
     return NULL;
 }

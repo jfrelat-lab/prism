@@ -1,0 +1,97 @@
+{
+ "_doc": [
+  "Wine 8.0 dsound playing tools/oracle/dsoundcap.cpp: each sine's level on the left and right (full scale 1), the",
+  "milliseconds of sound for a buffer that ends. Written by node tools/gate-dsound-mix.mjs --capture."
+ ],
+ "scenes": {
+  "16-bit mono": {
+   "levels": [
+    [
+     0.5,
+     0.5
+    ]
+   ]
+  },
+  "8-bit stereo, 6 dB down": {
+   "levels": [
+    [
+     0.24791,
+     0.12429
+    ]
+   ]
+  },
+  "pan to the right": {
+   "levels": [
+    [
+     0.15749,
+     0.25
+    ]
+   ]
+  },
+  "volume and pan to the left": {
+   "levels": [
+    [
+     0.0496,
+     0.00438
+    ]
+   ]
+  },
+  "frequency raised by half": {
+   "levels": [
+    [
+     0.5,
+     0.5
+    ]
+   ]
+  },
+  "frequency above the output's": {
+   "levels": [
+    [
+     0.50002,
+     0.50002
+    ]
+   ]
+  },
+  "two buffers, two formats": {
+   "levels": [
+    [
+     0.3537,
+     0.35387
+    ],
+    [
+     0.27828,
+     0.24991
+    ]
+   ]
+  },
+  "a high note, and its image": {
+   "levels": [
+    [
+     0.50003,
+     0.50003
+    ],
+    [
+     0.00114,
+     0.00114
+    ]
+   ]
+  },
+  "played once": {
+   "levels": [
+    [
+     0.5,
+     0.5
+    ]
+   ],
+   "ms": 499
+  },
+  "the lowest volume": {
+   "levels": [
+    [
+     0,
+     0
+    ]
+   ]
+  }
+ }
+}

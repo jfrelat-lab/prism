@@ -107,7 +107,7 @@ function prism(mutate = null, win = false) {
       if (base === 'glBlendFunc' || base === 'glTexParameterf') program.mod.bindFunc(name, program.M.rt[base]);
     }
   }
-  try { program.run(['quake2', ...(win ? ['+set', 'vid_fullscreen', '0'] : []), ...ARGS]); } catch (e) { if (e.message !== '__done') throw e; }
+  try { program.run(['quake2', ...(win ? ['+set', 'vid_fullscreen', '0', '+set', 's_initsound', '0'] : []), ...ARGS]); } catch (e) { if (e.message !== '__done') throw e; }
   return pic;
 }
 const N = mesa.w * mesa.h;

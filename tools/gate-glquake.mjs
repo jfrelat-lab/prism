@@ -25,7 +25,7 @@ import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSyn
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
-import { GLX_HEADERS } from '../src/env/headers-gl.js';
+import { HEADERS } from '../src/env/headers.js';
 import { up, sh, SCRATCH } from './oracle.mjs';
 import { skip } from './gate-skip.mjs';
 
@@ -47,13 +47,13 @@ const BUILD = `cd /work/glquake && gcc -w -O0 -fcommon -DGLQUAKE -U__i386__ -Ui3
 const RUN = `cd /work/glquake && rm -f frame.ppm && MESA_EXTENSION_MAX_YEAR=1990 PRISM_GLX_WORLD=${WORLD} ./glquake -basedir . ${ARGS.join(' ')} > run.log 2>&1`;
 const { refCached, treeHash } = await import('./ref-cache.mjs');
 const ref = await refCached(['glquake', treeHash(join(ROOT, 'corpus', 'Quake', 'WinQuake')), readFileSync(join(ROOT, 'tools', 'oracle', 'glx-egl.c')),
-  GLX_HEADERS['X11/extensions/xf86dga.h'], GLX_HEADERS['X11/extensions/xf86vmode.h'], treeHash(id1), BUILD, RUN], () => {
+  HEADERS['X11/extensions/xf86dga.h'], HEADERS['X11/extensions/xf86vmode.h'], treeHash(id1), BUILD, RUN], () => {
   up();
   const work = join(SCRATCH, 'glquake');
   mkdirSync(join(work, 'inc', 'X11', 'extensions'), { recursive: true });
   cpSync(join(ROOT, 'corpus', 'Quake', 'WinQuake'), join(work, 'src'), { recursive: true });
   copyFileSync(join(ROOT, 'tools', 'oracle', 'glx-egl.c'), join(work, 'glx-egl.c'));
-  for (const h of ['xf86dga.h', 'xf86vmode.h']) writeFileSync(join(work, 'inc', 'X11', 'extensions', h), GLX_HEADERS[`X11/extensions/${h}`]);
+  for (const h of ['xf86dga.h', 'xf86vmode.h']) writeFileSync(join(work, 'inc', 'X11', 'extensions', h), HEADERS[`X11/extensions/${h}`]);
   if (!existsSync(join(work, 'id1'))) cpSync(id1, join(work, 'id1'), { recursive: true });
   const build = sh(BUILD, { timeout: 600000 });
   if (build.code !== 0) throw new Error(`reference build: ${build.stderr || build.stdout}`);

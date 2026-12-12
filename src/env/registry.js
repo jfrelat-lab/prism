@@ -68,6 +68,7 @@ import { installGlx, glxBuiltins } from './glx.js';
 import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
 import { installWgl, wglBuiltins } from './wgl.js';
 import { installD3D9, d3d9Builtins } from './d3d9host.js';
+import { installDsound, dsoundBuiltins } from './dsound.js';
 
 /** The port machine, created once. compileProgram already makes one, so this usually finds it. */
 const machineOf = (M) => (M.machine ?? installPorts(M));
@@ -284,6 +285,8 @@ export const ENV = {
   wgl: { needs: ['gl'], install: (M, _c, o) => installWgl(M, o), headers: {}, builtins: wglBuiltins(T) },
   // The host half of src/env/d3d9.c (Direct3D 9): its drawing calls onto src/env/d3d9.js. See src/env/d3d9host.js.
   d3d9: { install: (M, _c, o) => installD3D9(M, o), headers: {}, builtins: d3d9Builtins(T) },
+  // The host half of src/env/dsound.c (DirectSound): the mixer, and the page's sound. See src/env/dsound.js.
+  dsound: { install: (M, _c, o) => installDsound(M, o), headers: {}, builtins: dsoundBuiltins(T) },
   glx: { needs: ['gl', 'x11'], install: (M, _c, o) => installGlx(M, o), headers: GLX_HEADERS, builtins: glxBuiltins(T) },
 
   // svgalib: Quake's OTHER Linux display path, the console framebuffer. See src/env/svgalib.js.

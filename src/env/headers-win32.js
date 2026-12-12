@@ -1569,6 +1569,7 @@ HMODULE WINAPI LoadLibraryA(LPCSTR name);
 UINT WINAPI GetSystemDirectoryA(LPSTR buf, UINT n);
 LPWSTR WINAPI GetCommandLineW(void);
 LPSTR WINAPI GetCommandLineA(void);
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR line, int show);   /* declared, so a C++ definition has C linkage */
 DWORD WINAPI GetEnvironmentVariable(LPCTSTR name, LPTSTR buf, DWORD n);
 HANDLE WINAPI GetStdHandle(DWORD which);
 BOOL WINAPI AllocConsole(void);

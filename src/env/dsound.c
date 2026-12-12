@@ -1,22 +1,29 @@
 /*
- * dsound.c -- dsound.dll as a SILENT device: DirectSound 8's objects with their memory, for a program compiled
- * from C or C++ (.kkrieger's _start.cpp calls it through dsound.h's virtual methods, whose table layout is
- * this file's -- src/env/com.js).
+ * dsound.c -- dsound.dll: DirectSound 8's objects, their memory and their play cursors, for a program compiled from
+ * C or C++ (its virtual methods are this file's tables -- src/env/com.js). What it cannot do in C is be heard:
+ * src/env/dsound.js mixes the buffers that play (src/env/dsound-mix.js) and hands the sound to the page. With nobody
+ * listening there, this is a silent device, which is still a device: .kkrieger stops without one, and a program
+ * that streams reads GetCurrentPosition to know how much to write.
  *
- * Why silent and not absent. Some programs take "no sound card" in their stride (Quake's snd_win.c falls
- * back); .kkrieger does not -- sSystem_::InitDS failing is sFatal("could not initialize DirectSound"). So
- * the device exists: buffers hold their bytes, Lock hands them out (wrapping at the end, as a ring), Play
- * and Stop are kept, and the play cursor ADVANCES with the clock (timeGetTime) at the buffer's byte rate,
- * because a streaming program reads GetCurrentPosition to know how much to write. Nothing reaches a
- * loudspeaker yet: that is the page's audio worklet's business, a later step.
+ * The play cursor advances with the clock (timeGetTime) at the buffer's frequency, a whole frame at a time. The rules
+ * are the SDK's, checked against Wine's dsound (tools/gate-dsound.mjs).
  *
- * src/env/d3d9.c's lookup table hands DirectSoundCreate8 and DirectSoundCreate to LoadLibrary("dsound.dll"),
- * so a target that links d3d9.c links this file too.
+ * NOT HERE: effects, the 3D interfaces' positions (accepted, kept nowhere), writing to the primary buffer
+ * (DSSCL_WRITEPRIMARY), its volume.
+ *
+ * LoadLibrary("dsound.dll") finds it through prism_dsound_lookup (src/env/win32-app.c).
  */
 #include <windows.h>
-#include <dsound.h>
+#include <prism/dsound8.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* src/env/dsound.js */
+void prism_ds_clock(unsigned now);
+void prism_ds_play(void *id, void *bits, int size, int layout, int pos, int loop);
+void prism_ds_level(void *id, int freq, int volume, int pan, int loop);
+void prism_ds_seek(void *id, int pos);
+void prism_ds_stop(void *id);
 
 typedef struct SBuf SBuf;
 typedef struct S3D { void *vtbl; LONG refs; SBuf *owner; } S3D;   /* the 3D listener or 3D buffer of an SBuf */
@@ -65,18 +72,19 @@ static void s3d_tables(void)
 
 /* ------------------------------------------------------------------ buffers */
 
-static DWORD rate(SBuf *b) { return b->fmt.nAvgBytesPerSec ? b->fmt.nAvgBytesPerSec : 176400; }
+static DWORD align(SBuf *b) { return b->fmt.nBlockAlign ? b->fmt.nBlockAlign : 1; }
 /* where the play cursor is now: fixed, plus what the clock says has played since, wrapped or stopped at the end */
 static DWORD cursor(SBuf *b)
 {
     unsigned long long p;
     if (!b->playing || !b->size) return b->pos;
-    p = b->pos + (unsigned long long)(timeGetTime() - b->since) * rate(b) / 1000;
+    p = b->pos + (unsigned long long)(timeGetTime() - b->since) * b->freq / 1000 * align(b);
     if (b->looping) return (DWORD)(p % b->size);
     if (p >= b->size) { b->playing = 0; b->pos = 0; return 0; }
     return (DWORD)p;
 }
-static void fix(SBuf *b) { b->pos = cursor(b); b->since = timeGetTime(); }
+static void fix(SBuf *b) { b->pos = cursor(b); b->since = timeGetTime(); prism_ds_clock(b->since); }
+static void level(SBuf *b) { prism_ds_level(b, b->freq, b->volume, b->pan, b->looping); }
 
 static HRESULT STDMETHODCALLTYPE sb_QueryInterface(IDirectSoundBuffer8 *This, REFIID riid, void **out)
 {
@@ -106,7 +114,8 @@ static HRESULT STDMETHODCALLTYPE sb_GetCurrentPosition(IDirectSoundBuffer8 *This
     DWORD p = cursor(b);
     if (play) *play = p;
     /* the write cursor a few milliseconds ahead of the play cursor, as a real device keeps it */
-    if (write) *write = b->size ? (p + (b->playing ? rate(b) / 100 & ~3u : 0)) % b->size : 0;
+    if (write) *write = b->size ? (p + (b->playing ? b->freq / 100 * align(b) : 0)) % b->size : 0;
+    prism_ds_clock(timeGetTime());
     return DS_OK;
 }
 static HRESULT STDMETHODCALLTYPE sb_GetFormat(IDirectSoundBuffer8 *This, LPWAVEFORMATEX f, DWORD n, LPDWORD written)
@@ -126,7 +135,8 @@ static HRESULT STDMETHODCALLTYPE sb_Lock(IDirectSoundBuffer8 *This, DWORD off, D
     SBuf *b = SB(This);
     if (b->flags & DSBCAPS_PRIMARYBUFFER) return DSERR_PRIOLEVELNEEDED;
     if (flags & DSBLOCK_FROMWRITECURSOR) sb_GetCurrentPosition(This, 0, &off);
-    if (flags & DSBLOCK_ENTIREBUFFER) { off = 0; n = b->size; }
+    if (flags & DSBLOCK_ENTIREBUFFER) n = b->size;               /* from `off` still: only the length is ignored */
+    prism_ds_clock(timeGetTime());
     if (off >= b->size || n > b->size) return DSERR_INVALIDPARAM;
     *p1 = b->bits + off;
     *n1 = n < b->size - off ? n : b->size - off;
@@ -135,15 +145,44 @@ static HRESULT STDMETHODCALLTYPE sb_Lock(IDirectSoundBuffer8 *This, DWORD off, D
     return DS_OK;
 }
 static HRESULT STDMETHODCALLTYPE sb_Play(IDirectSoundBuffer8 *This, DWORD r, DWORD prio, DWORD flags)
-{ SBuf *b = SB(This); (void)r; (void)prio; fix(b); b->playing = 1; b->looping = !!(flags & DSBPLAY_LOOPING); b->since = timeGetTime(); return DS_OK; }
+{
+    SBuf *b = SB(This);
+    (void)r; (void)prio;
+    fix(b);
+    b->looping = !!(flags & DSBPLAY_LOOPING);
+    if (!b->playing && !(b->flags & DSBCAPS_PRIMARYBUFFER))      /* one that plays goes on from where it is */
+        prism_ds_play(b, b->bits, b->size, b->fmt.nChannels | b->fmt.wBitsPerSample << 8, b->pos, b->looping);
+    b->playing = 1;
+    level(b);
+    return DS_OK;
+}
 static HRESULT STDMETHODCALLTYPE sb_SetCurrentPosition(IDirectSoundBuffer8 *This, DWORD p)
-{ SBuf *b = SB(This); b->pos = b->size ? p % b->size : 0; b->since = timeGetTime(); return DS_OK; }
+{ SBuf *b = SB(This); fix(b); b->pos = b->size ? p % b->size / align(b) * align(b) : 0; prism_ds_seek(b, b->pos); return DS_OK; }
 static HRESULT STDMETHODCALLTYPE sb_SetFormat(IDirectSoundBuffer8 *This, LPCWAVEFORMATEX f)
 { if (!(SB(This)->flags & DSBCAPS_PRIMARYBUFFER)) return DSERR_INVALIDCALL; SB(This)->fmt = *f; return DS_OK; }
-static HRESULT STDMETHODCALLTYPE sb_SetVolume(IDirectSoundBuffer8 *This, LONG v) { SB(This)->volume = v; return DS_OK; }
-static HRESULT STDMETHODCALLTYPE sb_SetPan(IDirectSoundBuffer8 *This, LONG v) { SB(This)->pan = v; return DS_OK; }
-static HRESULT STDMETHODCALLTYPE sb_SetFrequency(IDirectSoundBuffer8 *This, DWORD v) { SB(This)->freq = v; return DS_OK; }
-static HRESULT STDMETHODCALLTYPE sb_Stop(IDirectSoundBuffer8 *This) { SBuf *b = SB(This); fix(b); b->playing = 0; return DS_OK; }
+static HRESULT STDMETHODCALLTYPE sb_SetVolume(IDirectSoundBuffer8 *This, LONG v) {
+    SBuf *b = SB(This);
+    if (!(b->flags & DSBCAPS_CTRLVOLUME)) return DSERR_CONTROLUNAVAIL;
+    if (v > DSBVOLUME_MAX || v < DSBVOLUME_MIN) return DSERR_INVALIDPARAM;
+    fix(b); b->volume = v; level(b);
+    return DS_OK;
+}
+static HRESULT STDMETHODCALLTYPE sb_SetPan(IDirectSoundBuffer8 *This, LONG v) {
+    SBuf *b = SB(This);
+    if (!(b->flags & DSBCAPS_CTRLPAN)) return DSERR_CONTROLUNAVAIL;
+    if (v > DSBPAN_RIGHT || v < DSBPAN_LEFT) return DSERR_INVALIDPARAM;
+    fix(b); b->pan = v; level(b);
+    return DS_OK;
+}
+static HRESULT STDMETHODCALLTYPE sb_SetFrequency(IDirectSoundBuffer8 *This, DWORD v) {
+    SBuf *b = SB(This);
+    if (!(b->flags & DSBCAPS_CTRLFREQUENCY)) return DSERR_CONTROLUNAVAIL;
+    if (v == DSBFREQUENCY_ORIGINAL) v = b->fmt.nSamplesPerSec;
+    if (v < DSBFREQUENCY_MIN || v > DSBFREQUENCY_MAX) return DSERR_INVALIDPARAM;
+    fix(b); b->freq = v; level(b);
+    return DS_OK;
+}
+static HRESULT STDMETHODCALLTYPE sb_Stop(IDirectSoundBuffer8 *This) { SBuf *b = SB(This); fix(b); b->playing = 0; prism_ds_stop(b); return DS_OK; }
 static HRESULT STDMETHODCALLTYPE sb_Unlock(IDirectSoundBuffer8 *This, LPVOID p1, DWORD n1, LPVOID p2, DWORD n2) { (void)This; (void)p1; (void)n1; (void)p2; (void)n2; return DS_OK; }
 static HRESULT STDMETHODCALLTYPE sb_Restore(IDirectSoundBuffer8 *This) { (void)This; return DS_OK; }
 static HRESULT STDMETHODCALLTYPE sb_SetFX(IDirectSoundBuffer8 *This, DWORD n, LPVOID d, LPDWORD r) { (void)This; (void)d; (void)r; return n ? DSERR_CONTROLUNAVAIL : DS_OK; }
@@ -189,6 +228,7 @@ static HRESULT STDMETHODCALLTYPE ds_CreateSoundBuffer(IDirectSound8 *This, LPCDS
         return DS_OK;
     }
     if (!d->lpwfxFormat || d->dwBufferBytes < 4) return DSERR_INVALIDPARAM;
+    if ((d->dwFlags & DSBCAPS_CTRL3D) && d->lpwfxFormat->nChannels != 1) return DSERR_INVALIDPARAM;
     *out = (LPDIRECTSOUNDBUFFER)sbuf_new(d->dwFlags, d->dwBufferBytes, d->lpwfxFormat);
     return DS_OK;
 }
@@ -226,3 +266,15 @@ HRESULT WINAPI DirectSoundCreate8(LPCGUID guid, LPDIRECTSOUND8 *out, LPUNKNOWN o
     return DS_OK;
 }
 HRESULT WINAPI DirectSoundCreate(LPCGUID guid, LPDIRECTSOUND *out, LPUNKNOWN outer) { return DirectSoundCreate8(guid, (LPDIRECTSOUND8 *)out, outer); }
+
+/* dsound.dll, for LoadLibrary and GetProcAddress: prism_system_lookup's contract (src/env/win32-app.c). */
+static void *dsound_lookup(const char *module, const char *name)
+{
+    static const char dll[] = "dsound.dll";
+    if (!name) return module && !_stricmp(module, dll) ? (void *)dll : 0;
+    if (module != dll) return 0;
+    if (!strcmp(name, "DirectSoundCreate8")) return (void *)DirectSoundCreate8;
+    if (!strcmp(name, "DirectSoundCreate")) return (void *)DirectSoundCreate;
+    return 0;
+}
+void *(*prism_dsound_lookup)(const char *module, const char *name) = dsound_lookup;
