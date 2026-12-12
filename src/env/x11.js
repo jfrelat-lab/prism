@@ -872,13 +872,35 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 1;
     },
     XShmPixmapFormat: () => (shm ? 2 /* ZPixmap */ : 0),
-    // XFree86-DGA is absent: the queries answer False, as libXxf86dga's do when the server lacks the extension,
-    // and the rest fail (a program reaches them only after a query said yes).
-    XF86DGAQueryVersion: () => 0,
-    XF86DGAQueryExtension: () => 0,
-    XF86DGAGetVideoLL: () => 0, XF86DGAGetVideo: () => 0, XF86DGADirectVideo: () => 0, XF86DGADirectVideoLL: () => 0,
+    /*
+     * THE DGA MOUSE (XFree86-DGA 1.0). The default mouse of GLQuake, Quake II 3.21, Quake III and Enemy
+     * Territory (in_dgamouse 1): with XF86DGADirectMouse on, the server reports relative motion and the
+     * pointer stops being a position (srv.relativeMotion, from the host mouse's deltas). `state.grabbed`
+     * says so, but no host reads it yet: asking the page to capture the pointer (MOUSE_MODE 2, Pointer
+     * Lock) is the X11 step of the guest interface's order (docs/ARCHITECTURE.md). Refusing it sends them to their fallback, which warps the pointer to the centre and waits
+     * for the motion event a real server sends for the warp -- one this Xlib does not send -- so Enemy
+     * Territory's menu cursor never left the corner. Only the mouse: direct framebuffer access is refused
+     * (DirectVideo with any other flag answers 0, GetVideo fails), as a server whose screen cannot be mapped.
+     */
+    XF86DGAQueryVersion: (_dpy, major, minor) => {
+      if (major) dv().setInt32(major, 1, true);
+      if (minor) dv().setInt32(minor, 0, true);
+      return 1;
+    },
+    XF86DGAQueryExtension: (_dpy, eventBase, errorBase) => {
+      if (eventBase) dv().setInt32(eventBase, 0, true);
+      if (errorBase) dv().setInt32(errorBase, 0, true);
+      return 1;
+    },
+    XF86DGADirectVideo: (_dpy, _screen, flags) => {
+      if (flags & ~0x4) return 0;                       // only XF86DGADirectMouse
+      state.dgaMouse = (flags & 0x4) !== 0;
+      return 1;
+    },
+    XF86DGAQueryDirectVideo: (_dpy, _screen, flags) => { if (flags) dv().setInt32(flags, 0, true); return 1; },
+    XF86DGAGetVideoLL: () => 0, XF86DGAGetVideo: () => 0, XF86DGADirectVideoLL: () => 0,
     XF86DGAGetViewPortSize: () => 0, XF86DGASetViewPort: () => 0, XF86DGAGetVidPage: () => 0, XF86DGASetVidPage: () => 0,
-    XF86DGAInstallColormap: () => 0, XF86DGAForkApp: () => -1, XF86DGAQueryDirectVideo: () => 0, XF86DGAViewPortChanged: () => 1,
+    XF86DGAInstallColormap: () => 0, XF86DGAForkApp: () => -1, XF86DGAViewPortChanged: () => 1,
     // The X Input extension is refused the same way: NoSuchExtension, and no devices beyond the core pointer.
     XGetExtensionVersion: () => 1,     // NoSuchExtension, which <X11/extensions/XInput.h> defines as (XExtensionVersion *)1
     XListInputDevices: (_d, n) => { if (n) M.mod.dv.setInt32(n, 0, true); return 0; },

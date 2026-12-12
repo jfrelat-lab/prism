@@ -6,8 +6,8 @@
 //
 // THE CLAIM, on a target made here: main.c dlopens "/opt/lib/libhi.so" (a full path, as Quake II's vid_so.c
 // builds one) and calls its `hi`; the module `hi` (soname libhi.so) returns 7 plus what XF86DGAQueryVersion
-// answers (0: the X server has no XFree86-DGA, as Quake II 3.21's rw_x11.c asks). Run as a process, it prints
-// "hi 7" and exits 0; the header's envOptions.dl.modules is { "libhi.so": "hi" }.
+// answers (1: the X server's DGA mouse, which Quake II 3.21's rw_x11.c asks for). Run as a process, it prints
+// "hi 8" and exits 0; the header's envOptions.dl.modules is { "libhi.so": "hi" }.
 // RED CONTROLS, mutated in place and undone: runProcess ignores the header's table (src/hle.js);
 // XF86DGAQueryVersion missing from BUILTINS (src/compile.js), which leaves a module's call to it unbound.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -58,7 +58,7 @@ let bad = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; return ok; };
 const verdict = (r) => [
   [r.options === JSON.stringify({ dl: { modules: { 'libhi.so': 'hi' } } }), `header: envOptions ${r.options}`],
-  [r.stdout === 'hi 7\n' && r.status === 0, `run: ${JSON.stringify(r.stdout)} status ${r.status}`],
+  [r.stdout === 'hi 8\n' && r.status === 0, `run: ${JSON.stringify(r.stdout)} status ${r.status}`],
 ];
 
 const r = run();

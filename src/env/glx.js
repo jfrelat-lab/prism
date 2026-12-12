@@ -156,30 +156,13 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
       return 0;
     },
     XF86VidModeQueryVersion: () => 0,
-    /*
-     * THE DGA MOUSE. XFree86-DGA is how these games read a mouse by default (in_dgamouse 1 in
-     * GLQuake, Quake III and Enemy Territory): the server reports relative motion and the pointer
-     * stops being a position. Refusing it sent them to their fallback, which warps the pointer to
-     * the centre and waits for the motion event a real server sends for the warp -- one this Xlib
-     * does not send -- so Enemy Territory's menu cursor never left the corner. Only the mouse
-     * part is here: DirectVideo with any other flag is refused.
-     */
-    XF86DGAQueryVersion: (_dpy, major, minor) => {
-      if (major) dv().setInt32(major, 1, true);
-      if (minor) dv().setInt32(minor, 0, true);
-      return 1;
-    },
+    // The DGA mouse is the X server's (src/env/x11.js), for a program with or without GL.
     XF86VidModeGetAllModeLines: refuse('XF86VidModeGetAllModeLines'),
     XF86VidModeSwitchToMode: refuse('XF86VidModeSwitchToMode'),
     XF86VidModeSetViewPort: refuse('XF86VidModeSetViewPort'),
     // the ramp calls (see RAMP above); the 1.0 gamma triple is still refused
     XF86VidModeGetGamma: refuse('XF86VidModeGetGamma'), XF86VidModeSetGamma: refuse('XF86VidModeSetGamma'),
     XF86VidModeGetGammaRampSize: gammaRampSize, XF86VidModeGetGammaRamp: getGammaRamp, XF86VidModeSetGammaRamp: setGammaRamp,
-    XF86DGADirectVideo: (_dpy, _screen, flags) => {
-      if (flags & ~0x4) throw new Error(`glx: XF86DGADirectVideo with flags 0x${(flags >>> 0).toString(16)}: only the DGA mouse is implemented`);
-      if (xs()) xs().dgaMouse = (flags & 0x4) !== 0;         // XF86DGADirectMouse
-      return 1;
-    },
   });
   M.glx = s;
   return s;
@@ -204,9 +187,9 @@ export function glxBuiltins(T) {
     glXSwapBuffers: f(V, P, U), glXDestroyContext: f(V, P, P),
     glXQueryExtension: f(I, P, P, P), glXQueryVersion: f(I, P, P, P), glXIsDirect: f(I, P, P), glXCopyContext: f(V, P, P, P, U),
     glXWaitGL: f(V), glXWaitX: f(V), glXGetCurrentDrawable: f(U), glXGetConfig: f(I, P, P, I, P),
-    XF86VidModeQueryVersion: f(I, P, P, P), XF86DGAQueryVersion: f(I, P, P, P),
+    XF86VidModeQueryVersion: f(I, P, P, P),
     XF86VidModeGetAllModeLines: f(I, P, I, P, P), XF86VidModeSwitchToMode: f(I, P, I, P),
     XF86VidModeSetViewPort: f(I, P, I, I, I), XF86VidModeGetGamma: f(I, P, I, P), XF86VidModeSetGamma: f(I, P, I, P),
-    XF86VidModeGetGammaRampSize: f(I, P, I, P), XF86VidModeGetGammaRamp: f(I, P, I, I, P, P, P), XF86VidModeSetGammaRamp: f(I, P, I, I, P, P, P), XF86DGADirectVideo: f(I, P, I, I),
+    XF86VidModeGetGammaRampSize: f(I, P, I, P), XF86VidModeGetGammaRamp: f(I, P, I, I, P, P, P), XF86VidModeSetGammaRamp: f(I, P, I, I, P, P, P),
   };
 }

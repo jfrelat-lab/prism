@@ -366,7 +366,7 @@ export const BUILTINS = new Map(Object.entries({
   XShmDetach: { ret: I, params: [P, P] },
   XShmPutImage: { ret: I, params: [P, U, P, P, I, I, I, I, U, U, I] },
   XShmQueryVersion: { ret: I, params: [P, P, P, P] }, XShmPixmapFormat: { ret: I, params: [P] },
-  // XFree86-DGA (<X11/extensions/xf86dga.h>), which the server does not have.
+  // XFree86-DGA (<X11/extensions/xf86dga.h>): the X server's DGA mouse (src/env/x11.js).
   XF86DGAQueryVersion: { ret: I, params: [P, P, P] }, XF86DGAQueryExtension: { ret: I, params: [P, P, P] },
   XF86DGAGetVideoLL: { ret: I, params: [P, I, P, P, P, P] }, XF86DGAGetVideo: { ret: I, params: [P, I, P, P, P, P] },
   XF86DGADirectVideo: { ret: I, params: [P, I, I] }, XF86DGADirectVideoLL: { ret: I, params: [P, I, I] },

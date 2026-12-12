@@ -1932,16 +1932,6 @@ Bool XF86VidModeGetGammaRamp(Display *dpy, int screen, int size, unsigned short 
 Bool XF86VidModeSetGammaRamp(Display *dpy, int screen, int size, unsigned short *red, unsigned short *green, unsigned short *blue);
 #endif
 `;
-const XF86DGA_H = `#ifndef _PRISM_XF86DGA_H
-#define _PRISM_XF86DGA_H
-#include <X11/Xlib.h>
-#define XF86DGADirectGraphics 0x0002
-#define XF86DGADirectMouse 0x0004
-#define XF86DGADirectKeyb 0x0008
-Bool XF86DGAQueryVersion(Display *dpy, int *major, int *minor);
-Status XF86DGADirectVideo(Display *dpy, int screen, int enable);
-#endif
-`;
 export const GL_HEADERS = {
   /*
    * <GL/glx.h> ships with libGL, not with the window system: an SDL 1.2 program has it too, and PLIB's
@@ -1955,7 +1945,7 @@ export const GL_HEADERS = {
 };
 export const GLX_HEADERS = {
   'X11/extensions/xf86vmode.h': XF86VMODE_H,
-  'X11/extensions/xf86dga.h': XF86DGA_H,
+  // X11/extensions/xf86dga.h is the X server's (src/env/headers.js): the DGA mouse is x11.js's.
   // X's cursor font: glyph n's mask is glyph n+1, so every shape is even.
   'X11/cursorfont.h': '#ifndef _PRISM_CURSORFONT_H\n#define _PRISM_CURSORFONT_H\n#define XC_num_glyphs 154\n#define XC_X_cursor 0\n#define XC_arrow 2\n#define XC_based_arrow_down 4\n#define XC_based_arrow_up 6\n#define XC_boat 8\n#define XC_bogosity 10\n#define XC_bottom_left_corner 12\n#define XC_bottom_right_corner 14\n#define XC_bottom_side 16\n#define XC_bottom_tee 18\n#define XC_box_spiral 20\n#define XC_center_ptr 22\n#define XC_circle 24\n#define XC_clock 26\n#define XC_coffee_mug 28\n#define XC_cross 30\n#define XC_cross_reverse 32\n#define XC_crosshair 34\n#define XC_diamond_cross 36\n#define XC_dot 38\n#define XC_dotbox 40\n#define XC_double_arrow 42\n#define XC_draft_large 44\n#define XC_draft_small 46\n#define XC_draped_box 48\n#define XC_exchange 50\n#define XC_fleur 52\n#define XC_gobbler 54\n#define XC_gumby 56\n#define XC_hand1 58\n#define XC_hand2 60\n#define XC_heart 62\n#define XC_icon 64\n#define XC_iron_cross 66\n#define XC_left_ptr 68\n#define XC_left_side 70\n#define XC_left_tee 72\n#define XC_leftbutton 74\n#define XC_ll_angle 76\n#define XC_lr_angle 78\n#define XC_man 80\n#define XC_middlebutton 82\n#define XC_mouse 84\n#define XC_pencil 86\n#define XC_pirate 88\n#define XC_plus 90\n#define XC_question_arrow 92\n#define XC_right_ptr 94\n#define XC_right_side 96\n#define XC_right_tee 98\n#define XC_rightbutton 100\n#define XC_rtl_logo 102\n#define XC_sailboat 104\n#define XC_sb_down_arrow 106\n#define XC_sb_h_double_arrow 108\n#define XC_sb_left_arrow 110\n#define XC_sb_right_arrow 112\n#define XC_sb_up_arrow 114\n#define XC_sb_v_double_arrow 116\n#define XC_shuttle 118\n#define XC_sizing 120\n#define XC_spider 122\n#define XC_spraycan 124\n#define XC_star 126\n#define XC_target 128\n#define XC_tcross 130\n#define XC_top_left_arrow 132\n#define XC_top_left_corner 134\n#define XC_top_right_corner 136\n#define XC_top_side 138\n#define XC_top_tee 140\n#define XC_trek 142\n#define XC_ul_angle 144\n#define XC_umbrella 146\n#define XC_ur_angle 148\n#define XC_watch 150\n#define XC_xterm 152\n#endif\n',
 };

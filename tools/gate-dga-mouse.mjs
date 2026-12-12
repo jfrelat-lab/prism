@@ -29,8 +29,9 @@ function run({ dga = true } = {}) {
     take: () => { if (pendingMove === null) pendingMove = moves[Math.min(i, moves.length - 1)]; const [dx, dy] = pendingMove; pendingMove = [0, 0]; return { dx, dy }; },
     state: () => levels[Math.min(i, levels.length - 1)],
   };
-  const target = { name: 'dgamouse', dir: 'tests/x11', units: { list: ['dgamouse.c'] }, env: ['stdio', 'x11', 'gl', 'glx'], compile: { memory: 16 } };
-  const { program } = buildTarget(target, { root: ROOT, envExtra: { x11: { mouse }, gl: { backend: 'soft' } } });
+  const target = { name: 'dgamouse', dir: 'tests/x11', units: { list: ['dgamouse.c'] }, env: ['stdio', 'x11'], compile: { memory: 16 } };
+  // X11 alone: the DGA mouse is the X server's, so a program without GL (Quake II's ref_softx) has it too.
+  const { program } = buildTarget(target, { root: ROOT, envExtra: { x11: { mouse } } });
   // One script step per drain: the client's XPending going false is the end of a step.
   const pending = program.M.rt.XPending;
   const step = (dpy) => { const n = pending(dpy); if (!n) { i++; pendingMove = null; } return n; };

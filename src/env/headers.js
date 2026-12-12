@@ -3280,9 +3280,9 @@ int XTestFakeRelativeMotionEvent(Display *d, int x, int y, unsigned long delay);
   'X11/keysym.h': KEYSYMDEF,
   'X11/extensions/XShm.h': XSHM,
   /*
-   * XFree86-DGA as XFree86 3.x's xf86dga.h (v3.5, 1996) declares it, the client half. The server has no such
-   * extension (src/env/x11.js): Quake II 3.21's rw_x11.c asks XF86DGAQueryVersion for its DGA mouse, is told
-   * no and sets in_dgamouse 0, its own fallback.
+   * XFree86-DGA as XFree86 3.x's xf86dga.h (v3.5, 1996) declares it, the client half. The server
+   * (src/env/x11.js) has its mouse, which GLQuake, Quake II 3.21, Quake III and Enemy Territory read by
+   * default; direct framebuffer access is refused.
    */
   'X11/extensions/xf86dga.h': `
 #ifndef _XF86DGA_H_
