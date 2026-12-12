@@ -21,6 +21,7 @@
 // gluUnProject is held to libGLU to 1e-12 (its x87 intermediates move the last bits); gluPerspective
 // is not held to a reference yet.
 
+import { guestOf, perSpace } from '../runtime/guest.js';
 const GLU_SMOOTH = 100000, GLU_FLAT = 100001, GLU_NONE = 100002;
 const GLU_POINT = 100010, GLU_LINE = 100011, GLU_FILL = 100012, GLU_SILHOUETTE = 100013;
 const GLU_OUTSIDE = 100020, GLU_INSIDE = 100021;
@@ -34,19 +35,19 @@ const ERRORS = { 0: 'no error', 0x0500: 'invalid enumerant', 0x0501: 'invalid va
 export function installGlu(M) {
   if (!M.gl) throw new Error('glu: needs the gl environment');
   const rt = M.rt;
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
+  const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);      // guest bytes, to read now
+  // The program's addresses this library keeps, one set an address space: its strings and two scratch arrays.
+  const kept = perSpace(G, () => ({ strings: new Map(), doubles: 0, floats: 0 }));
   const quadrics = new Map();
-  const strings = new Map();
-  let scratch = 0;
   const doubles = (vals) => {
-    if (!scratch) scratch = rt.malloc(16 * 8);
-    vals.forEach((v, k) => dv().setFloat64(scratch + 8 * k, v, true));
+    const scratch = (kept().doubles ||= rt.malloc(16 * 8));
+    vals.forEach((v, k) => G.setf64(scratch + 8 * k, v));
     return scratch;
   };
-  let scratchF = 0;
   const floats = (vals) => {
-    if (!scratchF) scratchF = rt.malloc(16 * 4);
-    vals.forEach((v, k) => dv().setFloat32(scratchF + 4 * k, v, true));
+    const scratchF = (kept().floats ||= rt.malloc(16 * 4));
+    vals.forEach((v, k) => G.setf32(scratchF + 4 * k, v));
     return scratchF;
   };
   /*
@@ -252,7 +253,7 @@ export function installGlu(M) {
    * product of the two matrices, its inverse by cofactors, the window point mapped to [-1, 1] and
    * multiplied through. Double arithmetic in the same order, so the bits are its bits.
    */
-  const mat = (p) => Array.from({ length: 16 }, (_, k) => dv().getFloat64(p + 8 * k, true));
+  const mat = (p) => Array.from({ length: 16 }, (_, k) => G.getf64(p + 8 * k));
   const multMatrices = (a, b) => {
     const r = new Array(16);
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
@@ -289,7 +290,7 @@ export function installGlu(M) {
     gluUnProject: (winx, winy, winz, model, proj, viewport, objx, objy, objz) => {
       const final = invert(multMatrices(mat(model), mat(proj)));
       if (!final) return 0;
-      const vp = [0, 1, 2, 3].map((k) => dv().getInt32(viewport + 4 * k, true));
+      const vp = [0, 1, 2, 3].map((k) => G.gets32(viewport + 4 * k));
       const v = [winx, winy, winz, 1.0];
       v[0] = (v[0] - vp[0]) / vp[2];
       v[1] = (v[1] - vp[1]) / vp[3];
@@ -297,7 +298,7 @@ export function installGlu(M) {
       const out = multVec(final, v);
       if (out[3] === 0.0) return 0;
       out[0] /= out[3]; out[1] /= out[3]; out[2] /= out[3];
-      dv().setFloat64(objx, out[0], true); dv().setFloat64(objy, out[1], true); dv().setFloat64(objz, out[2], true);
+      G.setf64(objx, out[0]); G.setf64(objy, out[1]); G.setf64(objz, out[2]);
       return 1;
     },
     /*
@@ -334,7 +335,7 @@ export function installGlu(M) {
     gluOrtho2D: (left, right, bottom, top) => rt.glOrtho(left, right, bottom, top, -1, 1),
     gluPickMatrix: (x, y, deltax, deltay, viewport) => {
       if (deltax <= 0 || deltay <= 0) return;
-      const vp = [0, 1, 2, 3].map((k) => dv().getInt32(viewport + 4 * k, true));
+      const vp = [0, 1, 2, 3].map((k) => G.gets32(viewport + 4 * k));
       rt.glTranslatef(fr((vp[2] - 2 * (x - vp[0])) / deltax), fr((vp[3] - 2 * (y - vp[1])) / deltay), 0);
       rt.glScalef(fr(vp[2] / deltax), fr(vp[3] / deltay), 1);
     },
@@ -344,23 +345,25 @@ export function installGlu(M) {
       if (v[3] === 0.0) return 0;
       v[0] /= v[3]; v[1] /= v[3]; v[2] /= v[3];
       v[0] = v[0] * 0.5 + 0.5; v[1] = v[1] * 0.5 + 0.5; v[2] = v[2] * 0.5 + 0.5;
-      const vp = [0, 1, 2, 3].map((k) => dv().getInt32(viewport + 4 * k, true));
+      const vp = [0, 1, 2, 3].map((k) => G.gets32(viewport + 4 * k));
       v[0] = v[0] * vp[2] + vp[0];
       v[1] = v[1] * vp[3] + vp[1];
-      dv().setFloat64(winx, v[0], true); dv().setFloat64(winy, v[1], true); dv().setFloat64(winz, v[2], true);
+      G.setf64(winx, v[0]); G.setf64(winy, v[1]); G.setf64(winz, v[2]);
       return 1;
     },
     // libGLU 9's strings (libutil/registry.c).
     gluGetString: (name) => {
       const text = name === 100800 ? '1.3' : name === 100801 ? 'GLU_EXT_nurbs_tessellator GLU_EXT_object_space_tess ' : null;
       if (!text) return 0;
-      if (!strings.has(name)) strings.set(name, M.mod.intern([...new TextEncoder().encode(text), 0]));
+      const { strings } = kept();
+      if (!strings.has(name)) strings.set(name, G.string(text));
       return strings.get(name);
     },
     gluErrorString: (code) => {
       const text = ERRORS[code];
       if (!text) return 0;
-      if (!strings.has(code)) strings.set(code, M.mod.intern([...new TextEncoder().encode(text), 0]));
+      const { strings } = kept();
+      if (!strings.has(code)) strings.set(code, G.string(text));
       return strings.get(code);
     },
     gluNewQuadric: () => {
@@ -742,11 +745,16 @@ export function installGlu(M) {
       const before = new Uint16Array(widthin * heightin * c), after = new Uint16Array(widthout * heightout * c);
       // fill_image: rows as GL_UNPACK_ALIGNMENT lays them out, each byte widened to 16 bits (* 257).
       const inRow = rowBytes(widthin, c, S.unpackAlign);
-      for (let i = 0, o = 0; i < heightin; i++) for (let j = 0; j < widthin * c; j++) { const v = M.u8[datain + i * inRow + j]; before[o++] = index ? v : v * 257; }
+      const given = bytesAt(datain, (heightin - 1) * inRow + widthin * c);
+      for (let i = 0, o = 0; i < heightin; i++) for (let j = 0; j < widthin * c; j++) { const v = given[i * inRow + j]; before[o++] = index ? v : v * 257; }
       scaleInternal(c, widthin, heightin, before, widthout, heightout, after);
       // empty_image: rows as GL_PACK_ALIGNMENT lays them out, each value narrowed (>> 8).
       const outRow = rowBytes(widthout, c, S.packAlign);
-      for (let i = 0, o = 0; i < heightout; i++) for (let j = 0; j < widthout * c; j++) { const v = after[o++]; M.u8[dataout + i * outRow + j] = index ? v : v >> 8; }
+      const line = new Uint8Array(widthout * c);
+      for (let i = 0, o = 0; i < heightout; i++) {
+        for (let j = 0; j < widthout * c; j++) { const v = after[o++]; line[j] = index ? v : v >> 8; }
+        G.copyOut(dataout + i * outRow, line);
+      }
       return 0;
     },
     gluBuild2DMipmaps: (target, internalFormat, width, height, format, type, data) => {
@@ -764,21 +772,22 @@ export function installGlu(M) {
       let srcImage, dstImage, level;
       const upload = (lvl, w, h, bytes) => {
         const buf = rt.malloc(Math.max(1, bytes.length));
-        M.u8.set(bytes, buf);
+        G.copyOut(buf, bytes);
         try { rt.glTexImage2D(target, lvl, internalFormat, w, h, 0, format, type, buf); } finally { rt.free(buf); }
       };
+      const image = bytesAt(data, (height - 1) * rowsize + width * group_size);
       if (width === newwidth && height === newheight) {
-        upload(0, width, height, M.u8.subarray(data, data + rowsize * height));
+        upload(0, width, height, image);
         if (levels === 0) return 0;
         dstImage = new Uint8Array(Math.max(1, newwidth >> 1) * Math.max(1, newheight >> 1) * cmpts);
-        halveImageUbyte(cmpts, width, height, M.u8, data, dstImage, element_size, rowsize, group_size);
+        halveImageUbyte(cmpts, width, height, image, 0, dstImage, element_size, rowsize, group_size);
         newwidth = Math.max(1, width >> 1); newheight = Math.max(1, height >> 1);
         rowsize = newwidth * group_size;
         srcImage = dstImage;
         level = 1;
       } else {
         srcImage = new Uint8Array(newwidth * newheight * cmpts);
-        scaleInternalUbyte(cmpts, width, height, M.u8, data, newwidth, newheight, srcImage, element_size, rowsize, group_size);
+        scaleInternalUbyte(cmpts, width, height, image, 0, newwidth, newheight, srcImage, element_size, rowsize, group_size);
         rowsize = newwidth * group_size;
         level = 0;
       }

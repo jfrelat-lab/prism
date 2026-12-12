@@ -15,6 +15,7 @@
 //     initialiser or an operand beside a variable declared int (a loop counter: `i<75`, `i+=1`).
 // What it cannot rewrite it leaves, and WebGL's compiler then says so.
 
+import { guestOf } from '../runtime/guest.js';
 const INT_TYPES = new Set(['int', 'ivec2', 'ivec3', 'ivec4', 'uint', 'uvec2', 'uvec3', 'uvec4', 'bool']);
 const TEXTURE = { texture1D: 'texture', texture2D: 'texture', texture3D: 'texture', textureCube: 'texture', shadow2D: 'texture',
   texture2DProj: 'textureProj', texture3DProj: 'textureProj', texture2DLod: 'textureLod', textureCubeLod: 'textureLod', shadow2DProj: 'textureProj' };
@@ -495,18 +496,18 @@ const COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82, VALIDATE_STATUS = 0x8b83, I
  * GLSL interpreter.
  */
 export function makeGLSL(M, { ptrSize = 4 } = {}) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   /*
    * Element i of an array of pointers in the program's memory (const GLchar *const *), at the program's
    * pointer width (installGL's ptrSize). An LP64 guest's pointer is 8 bytes, little-endian; the memory
    * gl.js addresses is 32-bit, so its high half must be zero.
    */
   const ptrAt = (base, i) => {
-    const p = dv().getUint32(base + ptrSize * i, true);
-    if (ptrSize === 8 && dv().getUint32(base + 8 * i + 4, true)) throw new Error(`gl: GLSL: a 64-bit pointer above 4 GiB at 0x${(base + 8 * i).toString(16)}`);
+    const p = G.get32(base + ptrSize * i);
+    if (ptrSize === 8 && G.get32(base + 8 * i + 4)) throw new Error(`gl: GLSL: a 64-bit pointer above 4 GiB at 0x${(base + 8 * i).toString(16)}`);
     return p;
   };
-  const cstr = (p) => (M.cstr ? M.cstr(p) : M.mod.cstr(p));
+  const cstr = (p) => G.cstr(p);
   const objects = new Map();                      // id -> shader { kind: 'shader', type, source, es } | program
   let next = 1, current = null, currentId = 0, version = 0;
   const get = (id) => objects.get(id >>> 0);
@@ -519,16 +520,16 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     if (name === undefined) return;
     current.values.set(name, { kind, values }); version++;
   };
-  const vec = (p, n) => Array.from({ length: n }, (_, k) => dv().getFloat32(p + 4 * k, true));
-  const ivec = (p, n) => Array.from({ length: n }, (_, k) => dv().getInt32(p + 4 * k, true));
-  const writeLog = (max, lenPtr, logPtr) => { if (lenPtr) dv().setInt32(lenPtr, 0, true); if (logPtr && max > 0) M.u8[logPtr] = 0; };
+  const vec = (p, n) => Array.from({ length: n }, (_, k) => G.getf32(p + 4 * k));
+  const ivec = (p, n) => Array.from({ length: n }, (_, k) => G.gets32(p + 4 * k));
+  const writeLog = (max, lenPtr, logPtr) => { if (lenPtr) G.set32(lenPtr, 0); if (logPtr && max > 0) G.set8(logPtr, 0); };
   const api = {
     glCreateShader: (type) => create({ kind: 'shader', type, source: '', es: null }),
     glShaderSource: (sh, count, strings, lengths) => {
       let src = '';
       for (let i = 0; i < count; i++) {
-        const p = ptrAt(strings, i), len = lengths ? dv().getInt32(lengths + 4 * i, true) : -1;
-        src += len >= 0 ? new TextDecoder('latin1').decode(M.u8.slice(p, p + len)) : cstr(p);
+        const p = ptrAt(strings, i), len = lengths ? G.gets32(lengths + 4 * i) : -1;
+        src += len >= 0 ? G.cstr(p, len) : cstr(p);
       }
       shaderOf(sh).source = src;
     },
@@ -593,19 +594,19 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
       const o = shaderOf(sh);
       const v = { [COMPILE_STATUS]: 1, [INFO_LOG_LENGTH]: 0, [SHADER_TYPE]: o.type, [DELETE_STATUS]: 0, 0x8b88: o.source.length + 1 }[pname];
       if (v === undefined) throw new Error(`gl: glGetShaderiv 0x${pname.toString(16)}`);
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
     glGetProgramiv: (p, pname, out) => {
       const o = programOf(p);
       const v = { [LINK_STATUS]: 1, [VALIDATE_STATUS]: 1, [INFO_LOG_LENGTH]: 0, [DELETE_STATUS]: 0, [ATTACHED_SHADERS]: o.shaders.length }[pname];
       if (v === undefined) throw new Error(`gl: glGetProgramiv 0x${pname.toString(16)}`);
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
     // GL 2.0 6.1.15: the source as given, at most bufSize - 1 characters and a NUL; length without it.
     glGetShaderSource: (sh, bufSize, lenPtr, out) => {
       const src = shaderOf(sh).source, n = Math.max(0, Math.min(src.length, bufSize - 1));
-      if (bufSize > 0 && out) { for (let k = 0; k < n; k++) M.u8[out + k] = src.charCodeAt(k) & 0xff; M.u8[out + n] = 0; }
-      if (lenPtr) dv().setInt32(lenPtr, bufSize > 0 ? n : 0, true);
+      if (bufSize > 0 && out) G.copyOut(out, Uint8Array.from({ length: n + 1 }, (_, k) => (k < n ? src.charCodeAt(k) : 0)));
+      if (lenPtr) G.set32(lenPtr, bufSize > 0 ? n : 0);
     },
     glGetShaderInfoLog: (sh, max, len, log) => writeLog(max, len, log),
     glGetProgramInfoLog: (p, max, len, log) => writeLog(max, len, log),
@@ -626,7 +627,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     glGetUniformLocationARB: api.glGetUniformLocation, glDeleteObjectARB: (id) => objects.delete(id >>> 0),
     glGetObjectParameterivARB: (id, pname, out) => {
       const o = get(id);
-      if (pname === OBJECT_TYPE_ARB) { dv().setInt32(out, o?.kind === 'shader' ? SHADER_OBJECT_ARB : PROGRAM_OBJECT_ARB, true); return; }
+      if (pname === OBJECT_TYPE_ARB) { G.set32(out, o?.kind === 'shader' ? SHADER_OBJECT_ARB : PROGRAM_OBJECT_ARB); return; }
       (o?.kind === 'shader' ? api.glGetShaderiv : api.glGetProgramiv)(id, pname, out);
     },
     glGetInfoLogARB: (id, max, len, log) => writeLog(max, len, log),

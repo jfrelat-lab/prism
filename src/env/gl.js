@@ -27,6 +27,7 @@
 //     perspective-correct colour, texture coordinates and fog distance.
 // NOT implemented, and refused rather than approximated: colour-index textures.
 
+import { guestOf, perSpace } from '../runtime/guest.js';
 import { GL_H } from './headers-gl.js';
 import { makeGLSL, makeGLSLWebGL } from './glsl.js';
 import { makeArbPrograms } from './glarb.js';
@@ -93,6 +94,8 @@ const ATTRIB_GROUPS = [
  * negative JS number. A position or a
  * texture coordinate is the number itself, made a float as Mesa's entry points make it.
  */
+// The guest interface's reader for each component type.
+const READER = { getInt8: 'gets8', getUint8: 'get8', getInt16: 'gets16', getUint16: 'get16', getInt32: 'gets32', getUint32: 'get32', getFloat32: 'getf32', getFloat64: 'getf64' };
 const IMM_TYPES = {
   b: ['SCHAR', 1, 'getInt8', (c) => (2 * (c << 24 >> 24) + 1) / 255], s: ['SHORT', 2, 'getInt16', (c) => (2 * (c << 16 >> 16) + 1) / 65535],
   i: ['INT', 4, 'getInt32', (c) => (2 * (c | 0) + 1) / 4294967295], f: ['FLOAT', 4, 'getFloat32', (c) => c],
@@ -266,8 +269,20 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   const noStipple = (st) => (st.stipple ? { ...st, stipple: '' } : st);
   const polyStipple = () => (!notPolygon && s.caps.has(0x0b42) ? s.polyStipple : null);                      // gpuState until a command that is not a vertex runs (see exec)
   let webgl = null;                         // the WebGL2 rasteriser when backend is 'webgl' (makeWebGL)
-  const dv = () => M.mod.dv;
-  const f32 = (p, n) => Array.from({ length: n }, (_, k) => dv().getFloat32(p + 4 * k, true));
+  const G = guestOf(M);
+  const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);      // guest bytes, to read now
+  // The texts glGetString has given, one set an address space.
+  const strings = perSpace(G, () => new Map());
+  /*
+   * Element i of an index array of `count`: read where it is when the guest has one flat buffer, from one copy
+   * of the whole array where it has not.
+   */
+  const indexReader = (ptr, size, count) => {
+    if (G.flat) return size === 4 ? (i) => G.get32(ptr + 4 * i) : size === 2 ? (i) => G.get16(ptr + 2 * i) : (i) => G.get8(ptr + i);
+    const b = G.copyIn(ptr, count * size), v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    return size === 4 ? (i) => v.getUint32(4 * i, true) : size === 2 ? (i) => v.getUint16(2 * i, true) : (i) => b[i];
+  };
+  const f32 = (p, n) => Array.from({ length: n }, (_, k) => G.getf32(p + 4 * k));
   const material = () => ({ ambient: [0.2, 0.2, 0.2, 1], diffuse: [0.8, 0.8, 0.8, 1], specular: [0, 0, 0, 1], emission: [0, 0, 0, 1], shininess: 0 });
   const light = () => ({ ambient: [0, 0, 0, 1], diffuse: [0, 0, 0, 1], specular: [0, 0, 0, 1], position: [0, 0, 1, 0],
     spotDirection: [0, 0, -1], spotExponent: 0, spotCutoff: 180 });
@@ -398,7 +413,6 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     prim: null, verts: [],
     lists: new Map(), nextList: 1, recording: null, recordMode: 0,
     stats: { triangles: 0, culled: 0, clipped: 0, fragments: 0, gpuDraws: 0 },
-    strings: new Map(),
     // The colour index state an RGBA window keeps and does not draw with, the edge flag, and the ten pixel maps (GL 1.1 tables 6.5, 6.17).
     index: 1, clearIndex: 0, indexMask: 0xffffffff, edgeFlag: true, pixelMaps: Array.from({ length: 10 }, () => [0]),
   };
@@ -446,16 +460,16 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    */
   function arrayAt(a, i, k, norm) {
     // The component size and the element step are the array's own (layout(), when it was given).
-    const p = a.ptr + i * a.step + a.n * k, d = dv();
-    if (a.type === 0x1406) return d.getFloat32(p, true);
+    const p = a.ptr + i * a.step + a.n * k;
+    if (a.type === 0x1406) return G.getf32(p);
     switch (a.type) {
-      case 0x1401: return norm ? M.u8[p] / 255 : M.u8[p];
-      case 0x1400: { const v = d.getInt8(p); return norm ? (2 * v + 1) / 255 : v; }
-      case 0x1402: { const v = d.getInt16(p, true); return norm ? (2 * v + 1) / 65535 : v; }
-      case 0x1403: { const v = d.getUint16(p, true); return norm ? v / 65535 : v; }
-      case 0x1404: { const v = d.getInt32(p, true); return norm ? (2 * v + 1) / 4294967295 : v; }
-      case 0x1405: { const v = d.getUint32(p, true); return norm ? v / 4294967295 : v; }
-      case 0x140a: return d.getFloat64(p, true);
+      case 0x1401: return norm ? G.get8(p) / 255 : G.get8(p);
+      case 0x1400: { const v = G.gets8(p); return norm ? (2 * v + 1) / 255 : v; }
+      case 0x1402: { const v = G.gets16(p); return norm ? (2 * v + 1) / 65535 : v; }
+      case 0x1403: { const v = G.get16(p); return norm ? v / 65535 : v; }
+      case 0x1404: { const v = G.gets32(p); return norm ? (2 * v + 1) / 4294967295 : v; }
+      case 0x1405: { const v = G.get32(p); return norm ? v / 4294967295 : v; }
+      case 0x140a: return G.getf64(p);
       default: throw new Error(`gl: array type 0x${a.type.toString(16)}`);
     }
   }
@@ -535,8 +549,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     else throw new Error(`gl: framebuffer attachment 0x${attachment.toString(16)}`);
     if (target !== FB.READ) drawTarget();
   };
-  const genIds = (n, ids, make) => { for (let k = 0; k < n; k++) dv().setUint32(ids + 4 * k, make(), true); };
-  const eachId = (n, ids, fn) => { for (let k = 0; k < n; k++) { const id = dv().getUint32(ids + 4 * k, true); if (id) fn(id); } };
+  const genIds = (n, ids, make) => { for (let k = 0; k < n; k++) G.set32(ids + 4 * k, make()); };
+  const eachId = (n, ids, fn) => { for (let k = 0; k < n; k++) { const id = G.get32(ids + 4 * k); if (id) fn(id); } };
   const fboApi = {
     glGenFramebuffers: (n, ids) => genIds(n, ids, () => { const id = s.nextFbo++; s.fbos.set(id, newFbo()); return id; }),
     glDeleteFramebuffers: (n, ids) => eachId(n, ids, (id) => {
@@ -848,7 +862,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function elementTriangles(mode, count, indexAt, flat) {
     const raw = indexAt.raw;
     if (mode === 4 && raw) {
-      const n = count - count % 3, bytes = M.u8.slice(raw.ptr, raw.ptr + n * raw.size);
+      const n = count - count % 3, bytes = G.copyIn(raw.ptr, n * raw.size);
       return raw.size === 4 ? new Uint32Array(bytes.buffer) : raw.size === 2 ? new Uint16Array(bytes.buffer) : Uint16Array.from(bytes);
     }
     const el = new Uint32Array(count);
@@ -1034,7 +1048,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const attribs = [], uploads = [];
     ranges.forEach((r, i) => {
       const base = r.start & ~3;
-      uploads.push(M.u8.slice(base, r.end));
+      uploads.push(G.copyIn(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
@@ -1515,7 +1529,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   /** Selection: a hit, at a window depth. */
   function hitAt(z) { const q = s.select; q.hit = true; if (z < q.min) q.min = z; if (z > q.max) q.max = z; }
   /** Feedback: one value, counted whether or not the buffer holds it (glRenderMode answers -1 then). */
-  function fbValue(x) { const q = s.feedback; if (q.count < q.size) dv().setFloat32(q.buf + 4 * q.count, x, true); q.count++; }
+  function fbValue(x) { const q = s.feedback; if (q.count < q.size) G.setf32(q.buf + 4 * q.count, x); q.count++; }
   // GL_2D, GL_3D, GL_3D_COLOR, GL_3D_COLOR_TEXTURE, GL_4D_COLOR_TEXTURE: z, w, colour, texture.
   const FB_TYPES = { 0x0600: [0, 0, 0, 0], 0x0601: [1, 0, 0, 0], 0x0602: [1, 0, 1, 0], 0x0603: [1, 0, 1, 1], 0x0604: [1, 1, 1, 1] };
   function fbVertex(x, y, z, w, colour, tex) {
@@ -1565,7 +1579,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // Mesa: (GLuint)(4294967296.0f * z), the product a float, converted as i386 gcc converts it --
     // through a 64-bit integer, keeping the low 32 bits (a depth a hair below 0 gives 0xFFFFFFC0).
     const word = (z) => Number(BigInt(Math.trunc(Math.fround(4294967296 * Math.fround(z)))) & 0xffffffffn);
-    const put = (x) => { if (q.count < q.size) dv().setUint32(q.buf + 4 * q.count, x, true); q.count++; };
+    const put = (x) => { if (q.count < q.size) G.set32(q.buf + 4 * q.count, x); q.count++; };
     put(q.names.length); put(word(q.min)); put(word(q.max));
     for (const n of q.names) put(n);
     q.hits++; q.hit = false; q.min = 1; q.max = -1;
@@ -1901,30 +1915,36 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * to an 8-bit format -- converted first into tightly packed bytes, then read as those.
    */
   function toRGBA(format, w, h, ptr, type = 0x1401) {
-    let u8 = M.u8, out = new Uint8Array(w * h * 4);
+    const out = new Uint8Array(w * h * 4);
     const n = { [FMT.RGBA]: 4, [FMT.RGB]: 3, [FMT.LUMINANCE]: 1, [FMT.ALPHA]: 1, [FMT.LUMINANCE_ALPHA]: 2, [FMT.INTENSITY]: 1 }[format];
     if (!n) throw new Error(`gl: pixel format 0x${format.toString(16)} (colour index needs an extension PRISM does not advertise)`);
     if (type !== 0x1401 && type !== 0x1406) throw new Error(`gl: texel type 0x${type.toString(16)} (GL_UNSIGNED_BYTE or GL_FLOAT)`);
     // GL 1.1 3.6.3: a row is ROW_LENGTH pixels when that is set, else the image's width, rounded up to
     // the alignment; SKIP_ROWS rows and SKIP_PIXELS pixels are passed over before the first texel.
     const l = s.unpackRowLength > 0 ? s.unpackRowLength : w, size = type === 0x1406 ? 4 : 1;
-    let row = Math.ceil(l * n * size / s.unpackAlign) * s.unpackAlign;
+    const row = Math.ceil(l * n * size / s.unpackAlign) * s.unpackAlign;
     ptr += s.unpackSkipRows * row + s.unpackSkipPixels * n * size;
-    if (type === 0x1406) {
-      const frow = row, packed = new Uint8Array(w * h * n), d = dv();
-      for (let j = 0; j < h; j++) for (let i = 0; i < w * n; i++) {
-        const f = d.getFloat32(ptr + j * frow + 4 * i, true);
-        packed[j * w * n + i] = Math.round((f > 1 ? 1 : f > 0 ? f : 0) * 255);
+    // The image's bytes in one piece, from its first texel to its last.
+    if (w > 0 && h > 0) {
+      const given = bytesAt(ptr, (h - 1) * row + w * n * size);
+      let u8 = given, step = row;
+      if (type === 0x1406) {
+        const v = new DataView(given.buffer, given.byteOffset, given.byteLength);
+        u8 = new Uint8Array(w * h * n); step = w * n;
+        for (let j = 0, q = 0; j < h; j++) for (let i = 0; i < w * n; i++) {
+          const f = v.getFloat32(j * row + 4 * i, true);
+          u8[q++] = Math.round((f > 1 ? 1 : f > 0 ? f : 0) * 255);
+        }
       }
-      u8 = packed; ptr = 0; row = w * n;
-    }
-    for (let i = 0; i < w * h; i++) {
-      const p = ptr + Math.floor(i / w) * row + (i % w) * n, o = i * 4;
-      if (format === FMT.RGBA) { out[o] = u8[p]; out[o + 1] = u8[p + 1]; out[o + 2] = u8[p + 2]; out[o + 3] = u8[p + 3]; }
-      else if (format === FMT.RGB) { out[o] = u8[p]; out[o + 1] = u8[p + 1]; out[o + 2] = u8[p + 2]; out[o + 3] = 255; }
-      else if (format === FMT.LUMINANCE || format === FMT.INTENSITY) { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = format === FMT.INTENSITY ? u8[p] : 255; }
-      else if (format === FMT.ALPHA) { out[o] = out[o + 1] = out[o + 2] = 0; out[o + 3] = u8[p]; }
-      else { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = u8[p + 1]; }
+      for (let j = 0, o = 0; j < h; j++) {
+        let p = j * step;
+        const end = p + w * n;
+        if (format === FMT.RGBA) { out.set(u8.subarray(p, end), o); o += 4 * w; }
+        else if (format === FMT.RGB) for (; p < end; p += 3, o += 4) { out[o] = u8[p]; out[o + 1] = u8[p + 1]; out[o + 2] = u8[p + 2]; out[o + 3] = 255; }
+        else if (format === FMT.LUMINANCE || format === FMT.INTENSITY) for (; p < end; p++, o += 4) { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = format === FMT.INTENSITY ? u8[p] : 255; }
+        else if (format === FMT.ALPHA) for (; p < end; p++, o += 4) out[o + 3] = u8[p];
+        else for (; p < end; p += 2, o += 4) { out[o] = out[o + 1] = out[o + 2] = u8[p]; out[o + 3] = u8[p + 1]; }
+      }
     }
     /*
      * The pixel transfer scale and bias, on the components as floats once the image is RGBA (a luminance
@@ -2615,7 +2635,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   // A map's control points: [i][j] at i * ustride + j * vstride components, each made a float.
   const mapPoints = (a, dbl, dim) => {
     const target = a[0], size = MAP_SIZE[target - (dim === 1 ? 0x0d90 : 0x0db0)], ptr = a.at(-1), n = dbl ? 8 : 4;
-    const at = (o) => Array.from({ length: size }, (_, c) => Math.fround(dbl ? dv().getFloat64(ptr + n * (o + c), true) : dv().getFloat32(ptr + n * (o + c), true)));
+    const at = (o) => Array.from({ length: size }, (_, c) => Math.fround(dbl ? G.getf64(ptr + n * (o + c)) : G.getf32(ptr + n * (o + c))));
     if (size === undefined) throw new Error(`gl: map target 0x${target.toString(16)}`);
     if (dim === 1) { const [, u1, u2, stride, order] = a; return [target, Math.fround(u1), Math.fround(u2), stride, order, Array.from({ length: order }, (_, i) => at(i * stride))]; }
     const [, u1, u2, us, uo, v1, v2, vs, vo] = a;
@@ -2624,28 +2644,28 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     return [target, Math.fround(u1), Math.fround(u2), us, uo, Math.fround(v1), Math.fround(v2), vs, vo, pts];
   };
   // Array arguments are read at CALL time, so a display list keeps the values (the spec's copy rule).
-  const read = (p, n, size, get) => Array.from({ length: n }, (_, k) => dv()[get](p + size * k, true));
+  const read = (p, n, size, get) => Array.from({ length: n }, (_, k) => G[READER[get]](p + size * k));
   const ARRAYS = {
     glLightfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
     glMaterialfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
     glFogfv: (a) => [a[0], f32(a[1], a[0] === FOG.COLOR ? 4 : 1)],
     glLightModelfv: (a) => [a[0], f32(a[1], a[0] === LIGHT_MODEL.AMBIENT ? 4 : 1)],
     glVertex3fv: (a) => [f32(a[0], 3)], glTexCoord2fv: (a) => [f32(a[0], 2)], glColor4fv: (a) => [f32(a[0], 4)],
-    glColor3ubv: (a) => [[M.u8[a[0]], M.u8[a[0] + 1], M.u8[a[0] + 2]]],
-    glColor4ubv: (a) => [[M.u8[a[0]], M.u8[a[0] + 1], M.u8[a[0] + 2], M.u8[a[0] + 3]]],
+    glColor3ubv: (a) => [[G.get8(a[0]), G.get8(a[0] + 1), G.get8(a[0] + 2)]],
+    glColor4ubv: (a) => [[G.get8(a[0]), G.get8(a[0] + 1), G.get8(a[0] + 2), G.get8(a[0] + 3)]],
     glColor3fv: (a) => [f32(a[0], 3)],
     glLoadMatrixf: (a) => [f32(a[0], 16)],
     glMultMatrixf: (a) => [f32(a[0], 16)],
     glRectfv: (a) => [f32(a[0], 2), f32(a[1], 2)],
-    glRectiv: (a) => [0, 1].map((k) => [dv().getInt32(a[k], true), dv().getInt32(a[k] + 4, true)]),
-    glRectsv: (a) => [0, 1].map((k) => [dv().getInt16(a[k], true), dv().getInt16(a[k] + 2, true)]),
-    glRectdv: (a) => [0, 1].map((k) => [dv().getFloat64(a[k], true), dv().getFloat64(a[k] + 8, true)]),
-    glMultMatrixd: (a) => [Array.from({ length: 16 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))],
-    glLoadMatrixd: (a) => [Array.from({ length: 16 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))],
-    glTexCoord2dv: (a) => [Array.from({ length: 2 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))], glColor3dv: (a) => [Array.from({ length: 3 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))], glColor4dv: (a) => [Array.from({ length: 4 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))],
-    glVertex2dv: (a) => [Array.from({ length: 2 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))], glVertex3dv: (a) => [Array.from({ length: 3 }, (_, k) => dv().getFloat64(a[0] + 8 * k, true))], glNormal3fv: (a) => [f32(a[0], 3)],
+    glRectiv: (a) => [0, 1].map((k) => [G.gets32(a[k]), G.gets32(a[k] + 4)]),
+    glRectsv: (a) => [0, 1].map((k) => [G.gets16(a[k]), G.gets16(a[k] + 2)]),
+    glRectdv: (a) => [0, 1].map((k) => [G.getf64(a[k]), G.getf64(a[k] + 8)]),
+    glMultMatrixd: (a) => [Array.from({ length: 16 }, (_, k) => G.getf64(a[0] + 8 * k))],
+    glLoadMatrixd: (a) => [Array.from({ length: 16 }, (_, k) => G.getf64(a[0] + 8 * k))],
+    glTexCoord2dv: (a) => [Array.from({ length: 2 }, (_, k) => G.getf64(a[0] + 8 * k))], glColor3dv: (a) => [Array.from({ length: 3 }, (_, k) => G.getf64(a[0] + 8 * k))], glColor4dv: (a) => [Array.from({ length: 4 }, (_, k) => G.getf64(a[0] + 8 * k))],
+    glVertex2dv: (a) => [Array.from({ length: 2 }, (_, k) => G.getf64(a[0] + 8 * k))], glVertex3dv: (a) => [Array.from({ length: 3 }, (_, k) => G.getf64(a[0] + 8 * k))], glNormal3fv: (a) => [f32(a[0], 3)],
     glTexGenfv: (a) => [a[0], a[1], f32(a[2], a[1] === 0x2500 ? 1 : 4)],
-    glClipPlane: (a) => [a[0], Array.from({ length: 4 }, (_, k) => dv().getFloat64(a[1] + 8 * k, true))],
+    glClipPlane: (a) => [a[0], Array.from({ length: 4 }, (_, k) => G.getf64(a[1] + 8 * k))],
     glTexParameterfv: (a) => [a[0], a[1], f32(a[2], a[1] === 0x1004 ? 4 : 1)],
     glTexEnvfv: (a) => [a[0], a[1], f32(a[2], a[1] === 0x2201 ? 4 : 1)],
     glPointParameterfvARB: (a) => [a[0], f32(a[1], a[0] === 0x8129 ? 3 : 1)],
@@ -2654,7 +2674,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       // A float texture given floats keeps them for the GPU (RGBA or RGB, GL_FLOAT): the bytes are the software path's.
       if (texels && floatFormat(a[2]) && a[7] === 0x1406 && (a[6] === FMT.RGBA || a[6] === FMT.RGB)) {
         const n = a[6] === FMT.RGBA ? 4 : 3, f = new Float32Array(a[3] * a[4] * 4);
-        for (let i = 0; i < a[3] * a[4]; i++) for (let k = 0; k < 4; k++) f[i * 4 + k] = k < n ? dv().getFloat32(a[8] + 4 * (i * n + k), true) : 1;
+        const b = bytesAt(a[8], 4 * n * a[3] * a[4]), v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+        for (let i = 0; i < a[3] * a[4]; i++) for (let k = 0; k < 4; k++) f[i * 4 + k] = k < n ? v.getFloat32(4 * (i * n + k), true) : 1;
         texels.floats = f;
       }
       return [...a.slice(0, 8), texels];
@@ -2663,35 +2684,36 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glBitmap: (a) => {
       const [w, h, , , , , ptr] = a, l = s.unpackRowLength > 0 ? s.unpackRowLength : w;
       const stride = Math.ceil(Math.ceil(l / 8) / s.unpackAlign) * s.unpackAlign, base = ptr + s.unpackSkipRows * stride, k0 = s.unpackSkipPixels;
-      const rows = ptr && w > 0 && h > 0 ? Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => (M.u8[base + j * stride + ((k0 + i) >> 3)] >> (7 - ((k0 + i) & 7))) & 1)) : null;
+      const bits = ptr && w > 0 && h > 0 ? bytesAt(base, (h - 1) * stride + ((k0 + w - 1) >> 3) + 1) : null;
+      const rows = bits ? Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => (bits[j * stride + ((k0 + i) >> 3)] >> (7 - ((k0 + i) & 7))) & 1)) : null;
       return [...a.slice(0, 6), rows];
     },
     glMap1f: (a) => mapPoints(a, false, 1), glMap1d: (a) => mapPoints(a, true, 1),
     glMap2f: (a) => mapPoints(a, false, 2), glMap2d: (a) => mapPoints(a, true, 2),
     glEvalCoord1fv: (a) => [f32(a[0], 1)], glEvalCoord2fv: (a) => [f32(a[0], 2)],
-    glEvalCoord1dv: (a) => [[dv().getFloat64(a[0], true)]], glEvalCoord2dv: (a) => [[dv().getFloat64(a[0], true), dv().getFloat64(a[0] + 8, true)]],
+    glEvalCoord1dv: (a) => [[G.getf64(a[0])]], glEvalCoord2dv: (a) => [[G.getf64(a[0]), G.getf64(a[0] + 8)]],
     glCallLists: (a) => {
-      const [n, type, p] = a, at = (k, size, get) => dv()[get](p + k * size, true);
+      const [n, type, p] = a, at = (k, size, get) => G[READER[get]](p + k * size);
       const names = Array.from({ length: n }, (_, k) => {
         switch (type) {
           case 0x1400: return at(k, 1, 'getInt8'); case 0x1401: return at(k, 1, 'getUint8');
           case 0x1402: return at(k, 2, 'getInt16'); case 0x1403: return at(k, 2, 'getUint16');
           case 0x1404: return at(k, 4, 'getInt32'); case 0x1405: return at(k, 4, 'getUint32'); case 0x1406: return at(k, 4, 'getFloat32');
-          case 0x1407: return M.u8[p + 2 * k] * 256 + M.u8[p + 2 * k + 1];                         // GL_2_BYTES: big-endian
-          case 0x1408: return (M.u8[p + 3 * k] << 16) + M.u8[p + 3 * k + 1] * 256 + M.u8[p + 3 * k + 2];
-          case 0x1409: return ((M.u8[p + 4 * k] << 24) >>> 0) + (M.u8[p + 4 * k + 1] << 16) + M.u8[p + 4 * k + 2] * 256 + M.u8[p + 4 * k + 3];
+          case 0x1407: return G.get8(p + 2 * k) * 256 + G.get8(p + 2 * k + 1);                         // GL_2_BYTES: big-endian
+          case 0x1408: return (G.get8(p + 3 * k) << 16) + G.get8(p + 3 * k + 1) * 256 + G.get8(p + 3 * k + 2);
+          case 0x1409: return ((G.get8(p + 4 * k) << 24) >>> 0) + (G.get8(p + 4 * k + 1) << 16) + G.get8(p + 4 * k + 2) * 256 + G.get8(p + 4 * k + 3);
           default: throw new Error(`gl: glCallLists type 0x${type.toString(16)}`);
         }
       });
       return [n, type, names];
     },
-    glPolygonStipple: (a) => [Array.from({ length: 32 }, (_, j) => ((M.u8[a[0] + 4 * j] << 24) | (M.u8[a[0] + 4 * j + 1] << 16) | (M.u8[a[0] + 4 * j + 2] << 8) | M.u8[a[0] + 4 * j + 3]) >>> 0)],
+    glPolygonStipple: (a) => [Array.from({ length: 32 }, (_, j) => ((G.get8(a[0] + 4 * j) << 24) | (G.get8(a[0] + 4 * j + 1) << 16) | (G.get8(a[0] + 4 * j + 2) << 8) | G.get8(a[0] + 4 * j + 3)) >>> 0)],
     glDrawPixels: (a) => [...a.slice(0, 4), toRGBA(a[2], a[0], a[1], a[4], a[3])],
     glTexImage3D: (a) => {
       return [...a.slice(0, 9), a[9] ? toRGBA(a[7], a[3], a[4] * a[5], a[9], a[8]) : null];
     },
     glIndexfv: (a) => [f32(a[0], 1)], glIndexdv: (a) => [read(a[0], 1, 8, 'getFloat64')], glIndexiv: (a) => [read(a[0], 1, 4, 'getInt32')],
-    glIndexsv: (a) => [read(a[0], 1, 2, 'getInt16')], glIndexubv: (a) => [[M.u8[a[0]]]], glEdgeFlagv: (a) => [[M.u8[a[0]]]],
+    glIndexsv: (a) => [read(a[0], 1, 2, 'getInt16')], glIndexubv: (a) => [[G.get8(a[0])]], glEdgeFlagv: (a) => [[G.get8(a[0])]],
     glPixelMapfv: (a) => [a[0], a[1], f32(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)))],
     glPixelMapuiv: (a) => [a[0], a[1], read(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)), 4, 'getUint32')],
     glPixelMapusv: (a) => [a[0], a[1], read(a[2], Math.max(0, Math.min(a[1], MAX_PIXEL_MAP)), 2, 'getUint16')],
@@ -2706,8 +2728,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   };
   for (const { name, family, n, t, v } of immediate) {
     if (!v) continue;
-    const [, size, get] = IMM_TYPES[t], at = family === 'glMultiTexCoord' ? 1 : 0;
-    ARRAYS[name] = (a) => { const r = Array.from({ length: n }, (_, k) => dv()[get](a[at] + size * k, true)); return at ? [a[0], r] : [r]; };
+    const [, size, get] = IMM_TYPES[t], rd = READER[get], at = family === 'glMultiTexCoord' ? 1 : 0;
+    ARRAYS[name] = (a) => { const r = Array.from({ length: n }, (_, k) => G[rd](a[at] + size * k)); return at ? [a[0], r] : [r]; };
   }
   // Only these leave the fragment state alone; every other command may change it, display lists included.
   const VERTEX_ONLY = new Set(['glBegin', 'glEnd', 'glVertex2f', 'glVertex3f', 'glVertex3fv', 'glNormal3f',
@@ -2753,7 +2775,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).ptr;
     const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
     if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
-    return Array.from({ length: count }, (_, i) => (size === 4 ? dv().getUint32(ptr + 4 * i, true) : size === 2 ? dv().getUint16(ptr + 2 * i, true) : M.u8[ptr + i]));
+    const at = indexReader(ptr, size, count);
+    return Array.from({ length: count }, (_, i) => at(i));
   };
   const LIST_DEREF = {
     glArrayElement: ([i]) => [snapElement(i)],
@@ -2876,25 +2899,25 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glIsList: (n) => (s.lists.has(n >>> 0) ? 1 : 0),
     glGetString: (name) => {
       // GL_PROGRAM_ERROR_STRING_ARB changes with every program loaded: interned anew
-      if (name === 0x8874) return M.mod.intern([...new TextEncoder().encode(arb.errorString()), 0]);
+      if (name === 0x8874) return G.string(arb.errorString());
       const text = { 0x1f00: 'PRISM', 0x1f01: 'PRISM software rasteriser', 0x1f02: version, 0x1f03: extensionString }[name];
       if (text === undefined) return 0;
-      if (!s.strings.has(name)) s.strings.set(name, M.mod.intern([...new TextEncoder().encode(text), 0]));
-      return s.strings.get(name);
+      if (!strings().has(name)) strings().set(name, G.string(text));
+      return strings().get(name);
     },
     glGetFloatv: (p, out) => {
-      if (p === 0x0b07 || p === 0x0b04) { const r = s.raster; (p === 0x0b07 ? [r.x, r.y, r.z, 1] : r.colour).forEach((v, k) => dv().setFloat32(out + 4 * k, v, true)); return; }
-      if (p === 0x0b08) { dv().setFloat32(out, s.raster.valid ? 1 : 0, true); return; }
+      if (p === 0x0b07 || p === 0x0b04) { const r = s.raster; (p === 0x0b07 ? [r.x, r.y, r.z, 1] : r.colour).forEach((v, k) => G.setf32(out + 4 * k, v)); return; }
+      if (p === 0x0b08) { G.setf32(out, s.raster.valid ? 1 : 0); return; }
       const v = floatState(p) ?? intState(p);
       if (!v) throw new Error(`gl: glGetFloatv 0x${p.toString(16)}`);
-      v.forEach((x, k) => dv().setFloat32(out + 4 * k, x, true));
+      v.forEach((x, k) => G.setf32(out + 4 * k, x));
     },
     // The same state as doubles: Mesa keeps it as floats and widens it.
     glGetDoublev: (p, out) => {
-      if (p === 0x0b70) { s.depthRange.forEach((v, k) => dv().setFloat64(out + 8 * k, v, true)); return; }   // DEPTH_RANGE
+      if (p === 0x0b70) { s.depthRange.forEach((v, k) => G.setf64(out + 8 * k, v)); return; }   // DEPTH_RANGE
       const f = floatState(p), v = f ? f.map(Math.fround) : intState(p);
       if (!v) throw new Error(`gl: glGetDoublev 0x${p.toString(16)}`);
-      v.forEach((x, k) => dv().setFloat64(out + 8 * k, x, true));
+      v.forEach((x, k) => G.setf64(out + 8 * k, x));
     },
     // A 1D image's texels are a row of its one level: written as glTexSubImage2D writes a 2D one's.
     glTexSubImage1D: (target, level, x, w, format, type, ptr) => {
@@ -2980,37 +3003,40 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (format === 0x1902 && type === 0x1406) {
         readBuffer();                                        // whatever is pending is drawn first
         const d = webgl ? webgl.readDepth(x, y, w, h) : null;
-        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) dv().setFloat32(out + 4 * (j * w + i), d ? d[j * w + i] : s.depth[(y + j) * s.width + x + i], true);
+        const line = new Uint8Array(4 * w), v = new DataView(line.buffer);
+        for (let j = 0; j < h; j++) {
+          for (let i = 0; i < w; i++) v.setFloat32(4 * i, d ? d[j * w + i] : s.depth[(y + j) * s.width + x + i], true);
+          G.copyOut(out + 4 * j * w, line);
+        }
         return;
       }
       const { data: fb, width: W } = readBuffer(), n = format === FMT.RGBA ? 4 : format === FMT.RGB ? 3 : 0;
       if (!n || type !== 0x1401) throw new Error('gl: glReadPixels wants GL_RGB or GL_RGBA, GL_UNSIGNED_BYTE');
-      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-        const o = ((y + j) * W + x + i) * 4, d = out + (j * w + i) * n;
-        for (let k = 0; k < n; k++) M.u8[d + k] = fb[o + k];
+      const line = new Uint8Array(w * n);
+      for (let j = 0; j < h; j++) {
+        for (let i = 0; i < w; i++) for (let o = ((y + j) * W + x + i) * 4, d = i * n, k = 0; k < n; k++) line[d + k] = fb[o + k];
+        G.copyOut(out + j * w * n, line);
       }
     },
-    glDeleteTextures: (n, ids) => { for (let k = 0; k < n; k++) { const id = dv().getUint32(ids + 4 * k, true); if (id) { s.textures.delete(id); s.genTextures.delete(id); if (s.bound === id) s.bound = 0; if (s.bound3D === id) s.bound3D = 0; for (const u of s.units) if (u?.bound === id) u.bound = 0; } } },
+    glDeleteTextures: (n, ids) => { for (let k = 0; k < n; k++) { const id = G.get32(ids + 4 * k); if (id) { s.textures.delete(id); s.genTextures.delete(id); if (s.bound === id) s.bound = 0; if (s.bound3D === id) s.bound3D = 0; for (const u of s.units) if (u?.bound === id) u.bound = 0; } } },
     // The one error kept is the one a refused call reports and GL ignores (a pixel map's size); anything else is thrown.
     glGetError: () => { const e = s.error ?? 0; s.error = 0; return e; },
     glGetBooleanv: (p, out) => {
       const v = p === 0x0c32 ? [1] : p === 0x0b72 ? [+s.depthMask] : s.caps.has(p) ? [1] : intState(p) ?? floatState(p);   // DOUBLEBUFFER, DEPTH_WRITEMASK, a capability
       if (v === null) throw new Error(`gl: glGetBooleanv 0x${p.toString(16)}`);
-      v.forEach((x, k) => { M.u8[out + k] = x ? 1 : 0; });
+      v.forEach((x, k) => { G.set8(out + k, x ? 1 : 0); });
     },
     glGetTexLevelParameteriv: (target, level, p, out) => {
       const L = target === 0x8064 ? s.proxy2D[level] : targetTexture(target)?.levels[level];
       // GL_TEXTURE_INTERNAL_FORMAT (GL_TEXTURE_COMPONENTS) as the program gave it, as Mesa answers.
       const v = p === 0x1000 ? (L?.w ?? 0) : p === 0x1001 ? (L?.h ?? 0) : p === 0x1003 ? (L?.internal ?? 1) : null;
       if (v === null) throw new Error(`gl: glGetTexLevelParameteriv 0x${p.toString(16)}`);
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
     // the same answers, as floats (GL 1.1 has both)
     glGetTexLevelParameterfv: (target, level, p, out) => {
-      const tmp = M.rt.malloc(4);
-      exec.glGetTexLevelParameteriv(target, level, p, tmp);
-      dv().setFloat32(out, dv().getInt32(tmp, true), true);
-      M.rt.free(tmp);
+      exec.glGetTexLevelParameteriv(target, level, p, out);
+      G.setf32(out, G.gets32(out));
     },
     /*
      * The integer state Quake III asks for. MAX_TEXTURE_SIZE: this layer has no limit of its own and
@@ -3027,11 +3053,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
        */
       if (p === 0x821b || p === 0x821c || p === 0x821d) {
         const [major, minor] = (/^(\d+)\.(\d+)/.exec(version) ?? [0, '1', '1']).slice(1).map(Number);
-        if (major >= 3) dv().setInt32(out, p === 0x821b ? major : p === 0x821c ? minor : 0, true);
+        if (major >= 3) G.set32(out, p === 0x821b ? major : p === 0x821c ? minor : 0);
         return;
       }
       if (!vals) throw new Error(`gl: glGetIntegerv 0x${p.toString(16)}`);
-      vals.forEach((v, k) => dv().setInt32(out + 4 * k, v, true));
+      vals.forEach((v, k) => G.set32(out + 4 * k, v));
     },
     // glDrawElements: the enabled arrays, element by element, as if each index were glArrayElement.
     // The arrays' elements first..first+count-1, between a Begin and an End of the mode.
@@ -3051,7 +3077,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).ptr;
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
       if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
-      const indexAt = size === 4 ? (i) => dv().getUint32(ptr + 4 * i, true) : size === 2 ? (i) => dv().getUint16(ptr + 2 * i, true) : (i) => M.u8[ptr + i];
+      const indexAt = indexReader(ptr, size, count);
       indexAt.raw = { ptr, size };
       if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
       if (arb.active()) { arb.draw(mode, count, indexAt); return; }
@@ -3065,8 +3091,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       // Reused across calls and stamped with a generation, so a call allocates nothing.
       const gen = ++drawGen;
       for (let i = 0; i < count; i++) {
-        const at = ptr + i * size;
-        const ix = size === 4 ? dv().getUint32(at, true) : size === 2 ? dv().getUint16(at, true) : M.u8[at];
+        const ix = indexAt(i);
         if (drawStamp[ix] === gen) { s.verts.push(drawSeen[ix]); continue; }
         const before = s.verts.length;
         exec.glArrayElement(ix);
@@ -3081,7 +3106,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       for (let k = 0; k < n; k++) {
         while (s.buffers.has(s.nextBuffer)) s.nextBuffer++;
         s.buffers.set(s.nextBuffer, newBuffer());
-        dv().setUint32(out + 4 * k, s.nextBuffer++, true);
+        G.set32(out + 4 * k, s.nextBuffer++);
       }
     },
     glBindBufferARB: (target, id) => {
@@ -3097,19 +3122,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const old = b.ptr;
       if (old) M.rt.free(old);
       b.ptr = size ? M.rt.calloc(1, size) : 0; b.size = size; b.gen++;
-      if (data && size) M.u8.copyWithin(b.ptr, data, data + size);
+      if (data && size) G.move(b.ptr, data, (data + size) - (data));
       for (const a of Object.values(s.arrays)) if (a.buffer === id) a.ptr = b.ptr + a.offset;
     },
     glBufferSubDataARB: (target, offset, size, data) => {
       const b = s.buffers.get(target === 0x8892 ? s.arrayBuffer : s.elementBuffer);
       if (!b || offset + size > b.size) throw new Error('gl: glBufferSubData outside the buffer');
-      M.u8.copyWithin(b.ptr + offset, data, data + size);
+      G.move(b.ptr + offset, data, (data + size) - (data));
       if (offset < b.lo) b.lo = offset;
       if (offset + size > b.hi) b.hi = offset + size;
     },
     glDeleteBuffersARB: (n, ids) => {
       for (let k = 0; k < n; k++) {
-        const id = dv().getUint32(ids + 4 * k, true), b = s.buffers.get(id);
+        const id = G.get32(ids + 4 * k), b = s.buffers.get(id);
         if (!b) continue;
         if (b.ptr) M.rt.free(b.ptr);
         s.buffers.delete(id);
@@ -3124,7 +3149,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       for (let k = 0; k < n; k++) {
         while (s.textures.has(s.nextTexture) || s.genTextures.has(s.nextTexture)) s.nextTexture++;
         s.genTextures.add(s.nextTexture);
-        dv().setUint32(out + 4 * k, s.nextTexture, true);
+        G.set32(out + 4 * k, s.nextTexture);
       }
     },
     glPolygonMode: (face, mode) => {
@@ -3158,8 +3183,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * it, truncated), anything else truncated -- glGetMaterialiv's shininess and the maps' values rounded.
    * Every *fv/*iv/*dv form is one answer written three ways.
    */
-  const writeAs = (kind, out, vals) => vals.forEach((v, k) => (kind === 'f' ? dv().setFloat32(out + 4 * k, v, true)
-    : kind === 'd' ? dv().setFloat64(out + 8 * k, Math.fround(v), true) : dv().setInt32(out + 4 * k, v | 0, true)));
+  const writeAs = (kind, out, vals) => vals.forEach((v, k) => (kind === 'f' ? G.setf32(out + 4 * k, v)
+    : kind === 'd' ? G.setf64(out + 8 * k, Math.fround(v)) : G.set32(out + 4 * k, v | 0)));
   const colourOrNot = (kind, out, vals, colour, round = Math.trunc) => writeAs(kind, out, kind !== 'i' ? vals : vals.map(colour ? floatToInt : round));
   const lightState = (li, p) => {
     const L = s.lights[li - CAP.LIGHT0];
@@ -3221,28 +3246,28 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glGetClipPlane: (plane, out) => {
       const i = plane - CAP.CLIP_PLANE0;
       if (i < 0 || i > 5) refuse('glGetClipPlane', plane);
-      (s.clipPlanes[i] ?? [0, 0, 0, 0]).forEach((v, k) => dv().setFloat64(out + 8 * k, Math.fround(v), true));
+      (s.clipPlanes[i] ?? [0, 0, 0, 0]).forEach((v, k) => G.setf64(out + 8 * k, Math.fround(v)));
     },
     // The 32 rows of the stipple, packed as glReadPixels packs a bitmap: a row of 4 bytes, padded to GL_PACK_ALIGNMENT.
     glGetPolygonStipple: (out) => {
       const row = Math.ceil(4 / s.packAlign) * s.packAlign;
-      s.polyStipple.forEach((r, j) => { for (let b = 0; b < 4; b++) M.u8[out + j * row + b] = (r >>> (24 - 8 * b)) & 255; });
+      s.polyStipple.forEach((r, j) => { for (let b = 0; b < 4; b++) G.set8(out + j * row + b, (r >>> (24 - 8 * b)) & 255); });
     },
     glGetPixelMapfv: (map, out) => {
       const v = s.pixelMaps[map - 0x0c70];
       if (!v) refuse('glGetPixelMapfv', map);
-      v.forEach((x, k) => dv().setFloat32(out + 4 * k, x, true));
+      v.forEach((x, k) => G.setf32(out + 4 * k, x));
     },
     // An index map's values as integers; a colour map's scaled from [0, 1] as Mesa answers: to 32 bits truncated, to 16 rounded.
     glGetPixelMapuiv: (map, out) => {
       const v = s.pixelMaps[map - 0x0c70];
       if (!v) refuse('glGetPixelMapuiv', map);
-      v.forEach((x, k) => dv().setUint32(out + 4 * k, map <= 0x0c71 ? x >>> 0 : Math.trunc(x * 4294967295) >>> 0, true));
+      v.forEach((x, k) => G.set32(out + 4 * k, map <= 0x0c71 ? x >>> 0 : Math.trunc(x * 4294967295) >>> 0));
     },
     glGetPixelMapusv: (map, out) => {
       const v = s.pixelMaps[map - 0x0c70];
       if (!v) refuse('glGetPixelMapusv', map);
-      v.forEach((x, k) => dv().setUint16(out + 2 * k, map <= 0x0c71 ? x & 0xffff : Math.round(x * 65535), true));
+      v.forEach((x, k) => G.set16(out + 2 * k, map <= 0x0c71 ? x & 0xffff : Math.round(x * 65535)));
     },
     /*
      * A level's image (6.1.4): the texture's components put into R, G, B and A by its base format as table
@@ -3261,13 +3286,14 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const base = tex.base, size = type === 0x1406 ? 4 : 1, w = L.w, h = (L.h ?? 1) * (L.d ?? 1);
       const has = { L: [1, 0, 0, 0], LA: [1, 0, 0, 1], I: [1, 0, 0, 0], A: [0, 0, 0, 1], RGB: [1, 1, 1, 0], RGBA: [1, 1, 1, 1] }[base];
       const row = Math.ceil(w * order.length * size / s.packAlign) * s.packAlign;
-      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const line = new Uint8Array(w * order.length * size), lv = new DataView(line.buffer);
+      for (let j = 0; j < h; j++) { for (let i = 0; i < w; i++) {
         const o = (j * w + i) * 4, c = [0, 1, 2, 3].map((k) => (has[k] ? L.data[o + k] : k === 3 ? 255 : 0));
         order.forEach((k, n) => {
-          const v = k === 'L' ? Math.min(255, c[0] + c[1] + c[2]) : c[k], at = out + j * row + (i * order.length + n) * size;
-          if (size === 4) dv().setFloat32(at, v / 255, true); else M.u8[at] = v;
+          const v = k === 'L' ? Math.min(255, c[0] + c[1] + c[2]) : c[k], at = (i * order.length + n) * size;
+          if (size === 4) lv.setFloat32(at, v / 255, true); else line[at] = v;
         });
-      }
+      } G.copyOut(out + j * row, line); }
     },
     // Every texture is resident (3.8.7): GL_TRUE, and the residences left as they were.
     glAreTexturesResident: () => 1,
@@ -3687,11 +3713,11 @@ void main() {
     if (!r) { r = { buf: g.createBuffer(), gen: -1, size: -1 }; progBuffers.set(id, r); }
     if (r.gen !== b.gen || r.size !== b.size) {
       g.bindBuffer(g.ARRAY_BUFFER, r.buf);
-      g.bufferData(g.ARRAY_BUFFER, M.u8.slice(b.ptr, b.ptr + b.size), g.DYNAMIC_DRAW);
+      g.bufferData(g.ARRAY_BUFFER, guestOf(M).copyIn(b.ptr, b.size), g.DYNAMIC_DRAW);
       r.gen = b.gen; r.size = b.size; b.lo = Infinity; b.hi = 0;
     } else if (b.lo < b.hi) {
       g.bindBuffer(g.ARRAY_BUFFER, r.buf);
-      g.bufferSubData(g.ARRAY_BUFFER, b.lo, M.u8.slice(b.ptr + b.lo, b.ptr + b.hi));
+      g.bufferSubData(g.ARRAY_BUFFER, b.lo, guestOf(M).copyIn(b.ptr + b.lo, b.hi - b.lo));
       b.lo = Infinity; b.hi = 0;
     }
     return r.buf;

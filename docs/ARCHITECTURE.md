@@ -1033,7 +1033,7 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
 - **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
-  both guests, twelve red controls -- the restart and the deferred callThen are still to come): each
+  both guests, thirteen red controls -- the restart and the deferred callThen are still to come): each
   migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
@@ -1091,5 +1091,9 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    frame for frame. Its memory is on the guest (2026-12-12). Who runs the callbacks is the host's: PRISM has no
    threads and calls them at pump points with M.icall; a host with guest threads gives `threads(api,
    state, G)`, which answers the audio device, the timers, the threads, the waits and the clock itself.
-   SDL_mixer's hooks stay PRISM's.
-4. fxmesa, opengl32, DirectSound and DirectInput, an ALSA environment for both, threads; Direct3D 9 last.
+   SDL_mixer's hooks stay PRISM's. **SDL 2** and the OpenAL mixer are on the guest too, their callbacks on M.icall.
+4. **OpenGL** (`src/env/gl.js`, glu.js, glarb.js, glsl.js), on the guest since 2026-12-12. Measured on MIRAGE
+   before it (Quake II's ref_glx, 100 frames, software rasteriser): guest memory was 755 ms of 17292 under the
+   GL modules, 697 of them reading texels, so texels are read in one piece; a paged guest's index arrays are
+   copied once a draw, its vertex arrays read a component at a time in the software path.
+5. fxmesa, opengl32, DirectSound and DirectInput, an ALSA environment for both, threads; Direct3D 9 last.

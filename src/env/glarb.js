@@ -8,6 +8,7 @@
 // Doom 3's ARB2 path (renderer/draw_arb2.cpp) is what this is for: its interaction, shadow and post-process
 // programs over vertex.attrib[8..11], seven texture units and cube maps.
 
+import { guestOf } from '../runtime/guest.js';
 import { parseProgram, linkPrograms, ArbError } from './arbprog.js';
 
 const VP = 0x8620, FP = 0x8804;
@@ -19,7 +20,7 @@ const MAX_ENV = 256, MAX_LOCAL = 256, ATTRIBS = 16;
  */
 export function makeArbPrograms(ctx) {
   const { s, M } = ctx;
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   const st = {
     programs: new Map(), next: 1,
     bound: { [VP]: 0, [FP]: 0 },
@@ -48,7 +49,7 @@ export function makeArbPrograms(ctx) {
     if (!p) { p = { target, ir: null, version: 0, local: new Float32Array(4 * MAX_LOCAL) }; st.programs.set(id, p); }
     return p;
   };
-  const four = (ptr, dbl = false) => [0, 1, 2, 3].map((k) => (dbl ? dv().getFloat64(ptr + 8 * k, true) : dv().getFloat32(ptr + 4 * k, true)));
+  const four = (ptr, dbl = false) => [0, 1, 2, 3].map((k) => (dbl ? G.getf64(ptr + 8 * k) : G.getf32(ptr + 4 * k)));
   const setEnv = (target, i, v) => { if (i >= 0 && i < MAX_ENV) st.env[target].set(v, 4 * i); };
   const setLocal = (target, i, v) => { if (i >= 0 && i < MAX_LOCAL) object(target).local.set(v, 4 * i); };
 
@@ -57,12 +58,12 @@ export function makeArbPrograms(ctx) {
       for (let k = 0; k < n; k++) {
         while (st.programs.has(st.next)) st.next++;
         st.programs.set(st.next, null);
-        dv().setUint32(out + 4 * k, st.next++, true);
+        G.set32(out + 4 * k, st.next++);
       }
     },
     glDeleteProgramsARB: (n, ids) => {
       for (let k = 0; k < n; k++) {
-        const id = dv().getUint32(ids + 4 * k, true);
+        const id = G.get32(ids + 4 * k);
         st.programs.delete(id);
         for (const t of [VP, FP]) if (st.bound[t] === id) st.bound[t] = 0;
       }
@@ -80,7 +81,7 @@ export function makeArbPrograms(ctx) {
      * reads back after each load (draw_arb2.cpp R_LoadARBProgram).
      */
     glProgramStringARB: (target, _format, len, ptr) => {
-      const bytes = M.u8.subarray ? M.u8.subarray(ptr, ptr + len) : Uint8Array.from({ length: len }, (_, k) => M.u8[ptr + k]);
+      const bytes = G.copyIn(ptr, len);
       const text = String.fromCharCode(...bytes);
       try {
         const ir = parseProgram(text);
@@ -103,8 +104,8 @@ export function makeArbPrograms(ctx) {
     glProgramLocalParameter4dARB: (target, i, x, y, z, w) => setLocal(target, i, [x, y, z, w]),
     glProgramLocalParameter4fvARB: (target, i, p) => setLocal(target, i, four(p)),
     glProgramLocalParameter4dvARB: (target, i, p) => setLocal(target, i, four(p, true)),
-    glGetProgramEnvParameterfvARB: (target, i, out) => { for (let k = 0; k < 4; k++) dv().setFloat32(out + 4 * k, st.env[target][4 * i + k], true); },
-    glGetProgramLocalParameterfvARB: (target, i, out) => { for (let k = 0; k < 4; k++) dv().setFloat32(out + 4 * k, object(target).local[4 * i + k], true); },
+    glGetProgramEnvParameterfvARB: (target, i, out) => { for (let k = 0; k < 4; k++) G.setf32(out + 4 * k, st.env[target][4 * i + k]); },
+    glGetProgramLocalParameterfvARB: (target, i, out) => { for (let k = 0; k < 4; k++) G.setf32(out + 4 * k, object(target).local[4 * i + k]); },
     // The limits a GL 2.0-class card answered; under the native limits, always (one translation, no fallback).
     glGetProgramivARB: (target, pname, out) => {
       const p = object(target);
@@ -115,7 +116,7 @@ export function makeArbPrograms(ctx) {
         0x88a1: 4096, 0x88a3: 4096, 0x88a5: 32, 0x88a7: 32, 0x88ad: 16, 0x88af: 16, // MAX_*: instructions, temporaries, attributes
         0x88b4: MAX_LOCAL, 0x88b5: MAX_ENV, 0x88a9: 96, 0x88ab: 96,                  // MAX_LOCAL/ENV_PARAMETERS, MAX_PARAMETERS
       }[pname] ?? 0;
-      dv().setInt32(out, v, true);
+      G.set32(out, v);
     },
     glVertexAttribPointerARB: (i, size, type, norm, stride, ptr) => {
       if (i >= ATTRIBS) throw new Error(`gl: vertex attribute ${i}`);
@@ -127,13 +128,13 @@ export function makeArbPrograms(ctx) {
       for (let k = 0; k < n; k++) {
         while (vaos.has(nextVao)) nextVao++;
         vaos.set(nextVao, { attribs: newArrays(), element: 0 });
-        dv().setUint32(out + 4 * k, nextVao++, true);
+        G.set32(out + 4 * k, nextVao++);
       }
     },
     glBindVertexArray: (id) => bindVao(id >>> 0),
     glDeleteVertexArrays: (n, ids) => {
       for (let k = 0; k < n; k++) {
-        const id = dv().getUint32(ids + 4 * k, true);
+        const id = G.get32(ids + 4 * k);
         if (!id || !vaos.has(id)) continue;
         if (id === vao) bindVao(0);             // deleting the bound object binds 0 (2.10)
         vaos.delete(id);
@@ -238,7 +239,7 @@ export function makeArbPrograms(ctx) {
     const uploads = [], attribs = [];
     ranges.forEach((r, i) => {
       const base = r.start & ~3;
-      uploads.push(M.u8.slice(base, r.end));
+      uploads.push(G.copyIn(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
@@ -302,7 +303,7 @@ export function makeArbPrograms(ctx) {
     const uploads = [], attribs = [];
     ranges.forEach((r, i) => {
       const base = r.start & ~3;
-      uploads.push(M.u8.slice(base, r.end));
+      uploads.push(G.copyIn(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
