@@ -181,7 +181,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       motion_buffer: 256, min_keycode: xf86 ? MIN_KEYCODE : 1, max_keycode: xf86 ? MAX_KEYCODE : 255 };
     each('display', d, displayFields);
     // keysyms: XKeysymToString's names, in this display's storage -- a program run after another gets its own.
-    const parts = { d, s, pseudo, trueColor, keysyms: mutation === 'keysymShared' ? keysymStrings : new Map() };
+    const parts = { d, s, pseudo, trueColor, glxNames: new Map(), keysyms: mutation === 'keysymShared' ? keysymStrings : new Map() };
     displays.set(d, parts);
     lastDisplay = parts;
     return d;
@@ -337,6 +337,8 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   }
   function setFrame(id) { if (frameId === id) return; frameId = id; syncWin(); }
   state.frameWindow = () => frameId;
+  // What XOpenDisplay made for the display `d` (glx.js keeps its strings there).
+  state.displayOf = displayOf;
   // Whether the client holds the pointer (XGrabPointer, or the DGA mouse): a page then sends motion, not a place.
   state.grabbed = () => !!(srv.grab && !srv.grab.implicit) || state.dgaMouse;
   // The Visual of that depth (8 PseudoColor, 24 TrueColor) on the display `d` opened, or 0.
@@ -1271,7 +1273,6 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   const typeOf = (r) => new DataView(r.buffer).getInt32(0, true) & 0x7f;
   const windowOf = (r) => new DataView(r.buffer).getUint32(16, true);
   const masked = (r, mask) => eventMatchesMask(typeOf(r), new DataView(r.buffer).getUint32(48, true), mask >>> 0);
-  let predEvent = 0;
   /*
    * XIfEvent's predicate, a C function each queued event is shown to in guest memory, in order: k(i)
    * with the first one it accepts, or -1. A call into the guest is a continuation (callThen): PRISM
@@ -1283,9 +1284,10 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     return askIf(d, fn, arg, queue[from], (yes) => (yes ? k(from) : findIf(d, fn, arg, k, from + 1)));
   }
   function askIf(d, fn, arg, r, k) {
-    if (!predEvent) predEvent = G.malloc(L.event.size);
-    G.copyOut(predEvent, LY.eventOut(r));
-    return G.callThen(fn >>> 0, [d, predEvent, arg], 'i32', (v) => k((v | 0) !== 0));
+    // Asked for and given back each time: an address kept here would be another process's, on a host that runs several.
+    const ev = G.malloc(L.event.size);
+    G.copyOut(ev, LY.eventOut(r));
+    return G.callThen(fn >>> 0, [d, ev, arg], 'i32', (v) => { G.free(ev); return k((v | 0) !== 0); });
   }
   /*
    * XCheckIfEvent, as ChkIfEv.c: what is queued, then the output flushed and read again -- and the
@@ -1516,7 +1518,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
        */
       const del = state.atoms.get('WM_DELETE_WINDOW');
       // ClientMessage { window 16, message_type 20, format 24, data.l[0] 28 }, sent by the manager
-      if (del && state.protocols.includes(del)) send(rawEvent(33, [[16, frameId], [20, M.rt.XInternAtom(0, scratchString('WM_PROTOCOLS'))], [24, 32], [28, del]], true));
+      if (del && state.protocols.includes(del)) send(rawEvent(33, [[16, frameId], [20, withString('WM_PROTOCOLS', (p) => M.rt.XInternAtom(0, p))], [24, 32], [28, del]], true));
       else M.rt.exit(1);
     }
   }
@@ -1529,12 +1531,12 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     const win = srv.get(w) ?? frameWin();
     return rawEvent(12, [[16, win ? win.id : WINDOW], [28, win ? win.w : state.win.w], [32, win ? win.h : state.win.h]]);
   }
-  let scratch = 0;
   const keysymStrings = new Map();
-  function scratchString(s) {
-    if (!scratch) scratch = M.rt.malloc(64);
-    G.copyOut(scratch, latin1(s, true));
-    return scratch;
+  /** fn(the address of `s` in the program's memory), for the length of the call. */
+  function withString(s, fn) {
+    const p = G.malloc(s.length + 1);
+    G.copyOut(p, latin1(s, true));
+    try { return fn(p); } finally { G.free(p); }
   }
 
   function publishGeometry() {

@@ -11,6 +11,8 @@
 //      event shown to the predicate once, in queue order, the first it accepts taken (or copied).
 //      After it: VidMode's gamma ramp and X Input's refusal with env x11 alone, and glxnames.c, GLX's strings.
 //   4. tests/sdl/alphablit.c (SDL 1.2's alpha blits) prints the same on both guests.
+//   5. The X library keeps no address of the program's between calls (a host runs several processes), and SDL 1.2
+//      hands its threads, waits and clock to a host that gives its own (tests/sdl/hostthreads.c).
 //   3. The same output on the SCATTERED guest (makeScatteredGuest: views refused across a page and
 //      handed as copies), and its views were asked for (a control that never fires proves nothing).
 // RED CONTROLS, mutated in place and undone, each turning a claim red:
@@ -37,18 +39,30 @@ if (process.argv[2] === '--child') {
   const { makeScatteredGuest } = await import(pathToFileURL(join(ROOT, 'src', 'runtime', 'guest.js')));
   const scattered = process.argv[3] === 'scattered';
   let g = null;
-  let stdout = '';
+  let stdout = '', kept = 0;
   for (const [name, env] of [['xifevent', ['stdio', 'x11']], ['glxnames', ['stdio', 'x11', 'gl', 'glx']]]) {
     const target = { name, dir: 'tests/x11', units: { list: [`${name}.c`] }, env, compile: { memory: 16 } };
     const { program } = buildTarget(target, { root: ROOT, envExtra: env.includes('gl') ? { gl: { backend: 'soft' } } : {},
       onProgram: (p) => { if (scattered) { const was = g?.counts; p.M.guest = g = makeScatteredGuest(p.M); if (was) g.counts.views += was.views; } } });
+    // What the X library asks for and must give back: its predicate's event, 96 bytes, freed after each call.
+    const { malloc, free } = program.M.guest, out = new Set();
+    program.M.guest.malloc = (n) => { const p = malloc(n); if (n === 96) out.add(p); return p; };
+    program.M.guest.free = (p) => { out.delete(p); free(p); };
     stdout += program.run([name]).stdout;
+    kept += out.size;
   }
   // SDL 1.2's pixel paths: tests/sdl/alphablit.c, held to SDL 1.2.15 itself by gate-sdl12-alphablit.
   const { program } = buildTarget({ name: 'alphablit', dir: 'tests/sdl', units: { list: ['alphablit.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } },
     { root: ROOT, onProgram: (p) => { if (scattered) { const was = g.counts; p.M.guest = g = makeScatteredGuest(p.M); g.counts.views += was.views; } } });
   const sdl = program.run(['alphablit']).stdout;
-  process.stdout.write(JSON.stringify({ stdout, sdl, counts: g?.counts ?? null }));
+  // A host with threads answers its own names, with PRISM's functions at hand, and adds its entry points.
+  let threads = '';
+  for (const host of [null, (api, state, G) => ({ SDL_GetTicks: () => 4242, SDL_ThreadID: () => 9, SDL_Delay: () => {}, SDL_host_loop: () => typeof api.SDL_PollEvent + typeof G.callThen })]) {
+    const t = buildTarget({ name: 'hostthreads', dir: 'tests/sdl', units: { list: ['hostthreads.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } },
+      { root: ROOT, envExtra: { sdl12: { threads: host } } }).program;
+    threads += t.run(['hostthreads']).stdout + `entries [${t.M.sdl.hostEntries}] ${t.M.rt.SDL_host_loop?.() ?? ''}\n`;
+  }
+  process.stdout.write(JSON.stringify({ stdout, sdl, kept, threads, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -66,6 +80,14 @@ ramp 256: 257 32896 65535, set 20000, modes 0
 xinput 1: 0 0, state 0
 client 1.1, server 1.1, extensions [] [], unknown 0
 same string 1, glBegin 1, glNope 0
+another display, its own string 1
+`;
+const THREADS = `wait 0, again 1, value 0
+ticks own, thread 1
+entries []${' '}
+wait 0, again 1, value 0
+ticks host, thread 9
+entries [SDL_host_loop] functionfunction
 `;
 
 const lint = () => [...MIGRATED, ...MEMORY_ONLY].flatMap((f) => readFileSync(join(ROOT, f), 'utf8').split('\n').map((l) => (MEMORY_ONLY.includes(f) ? l.replace(/M\.icall/g, '') : l))
@@ -80,6 +102,8 @@ const claims = () => {
     [hits.length === 0, `lint: no direct memory access in ${MIGRATED.length + MEMORY_ONLY.length} migrated modules${hits.length ? `: ${hits.slice(0, 4).join(' ')}` : ''}`],
     [flat.stdout === WANT, `xifevent on PRISM's guest: ${flat.error ?? JSON.stringify(flat.stdout).slice(0, 140)}`],
     [sc.stdout === WANT && sc.counts?.views > 0, `xifevent on the scattered guest, its views asked for: ${sc.error ?? `${sc.stdout === WANT ? 'same output' : JSON.stringify(sc.stdout).slice(0, 140)}, ${JSON.stringify(sc.counts)}`}`],
+    [flat.kept === 0 && sc.kept === 0, `no address kept between calls: ${flat.kept} and ${sc.kept} predicate events not given back`],
+    [flat.threads === THREADS, `SDL 1.2's threads and clock, PRISM's then a host's: ${flat.threads === THREADS ? 'as given' : JSON.stringify(flat.threads)}`],
     [flat.sdl?.length > 500 && flat.sdl === sc.sdl, `SDL 1.2's blits the same on both guests: ${flat.sdl?.length ?? 0} and ${sc.sdl?.length ?? 0} characters`],
   ];
 };
@@ -89,6 +113,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ['the predicate event is not given back', 'src/env/x11.js', '{ G.free(ev); return k(', '{ return k('],
+  ['GLX strings shared by two displays', 'src/env/glx.js', 'xs().displayOf(d)?.glxNames ?? new Map()', '(s.names ??= new Map())'],
+  ["the host's thread functions are ignored", 'src/env/sdl12.js', 'Object.assign(M.rt, api, own);', 'Object.assign(M.rt, api);'],
   ["a blit does not write its row back", 'src/env/sdl12.js', '      if (!flat) G.copyOut(dRow, dst);\n', ''],
   ['the gamma ramp set is not kept', 'src/env/x11.js', 'gammaRamp()[c][i] = G.get16(p + 2 * i);', 'G.get16(p + 2 * i);'],
   ['a direct M.u8 read in x11.js', 'src/env/x11.js', "else G.set8(at, pixel & 0xff);", "else M.u8[at] = pixel & 0xff;"],

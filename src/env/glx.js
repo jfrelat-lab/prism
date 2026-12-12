@@ -55,9 +55,11 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
   const destroyWindow = M.rt.XDestroyWindow;
   if (destroyWindow) M.rt.XDestroyWindow = (d, w) => { gl.dropDrawable(w >>> 0); s.sizes.delete(w >>> 0); return destroyWindow(d, w); };
   // GLX_VENDOR 1, GLX_VERSION 2, GLX_EXTENSIONS 3, for the client's, the server's and the screen's: one library
-  // answers for all three, at glXQueryVersion's 1.1, with no extension of its own. One string each, kept.
-  const NAMES = { 1: 'PRISM', 2: '1.1', 3: '' }, strings = new Map();
-  const nameString = (n) => {
+  // answers for all three, at glXQueryVersion's 1.1, with no extension of its own. One string each a display, whose
+  // memory is the program's that opened it.
+  const NAMES = { 1: 'PRISM', 2: '1.1', 3: '' };
+  const nameString = (d, n) => {
+    const strings = xs().displayOf(d)?.glxNames ?? new Map();
     if (NAMES[n] === undefined) return 0;
     if (!strings.has(n)) { const b = new TextEncoder().encode(NAMES[n] + '\0'), p = G.malloc(b.length); G.copyOut(p, b); strings.set(n, p); }
     return strings.get(n);
@@ -143,9 +145,9 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
       if (value) G.set32(value, v);
       return 0;
     },
-    glXGetClientString: (_d, name) => nameString(name | 0),
-    glXQueryServerString: (_d, _screen, name) => nameString(name | 0),
-    glXQueryExtensionsString: () => nameString(3),
+    glXGetClientString: (d, name) => nameString(d, name | 0),
+    glXQueryServerString: (d, _screen, name) => nameString(d, name | 0),
+    glXQueryExtensionsString: (d) => nameString(d, 3),
     // VidMode's gamma ramp and the DGA mouse are the X server's (src/env/x11.js), for a program with or without GL.
   });
   M.rt.glXGetProcAddress = M.rt.glXGetProcAddressARB;      // GLX 1.4's name for it

@@ -104,6 +104,7 @@ int SDL_SemWait(SDL_sem *sem);
 int SDL_SemPost(SDL_sem *sem);
 Uint32 SDL_SemValue(SDL_sem *sem);
 int SDL_SemTryWait(SDL_sem *sem);
+int SDL_SemWaitTimeout(SDL_sem *sem, Uint32 ms);
 /* condition variables: a type and its calls (DOSBox keeps one in its sdl state) */
 struct SDL_cond;
 typedef struct SDL_cond SDL_cond;

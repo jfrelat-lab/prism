@@ -132,7 +132,7 @@ import { audioCvtApi } from './sdl12-audiocvt.js';
 import { guestOf } from '../runtime/guest.js';
 
 export function installSDL12(M, { onPresent = null, onPalette = null, keyboard = null,
-                                 clock = freeRunningClock() } = {}) {
+                                 clock = freeRunningClock(), threads = null } = {}) {
   const G = guestOf(M);
   // Guest bytes [p, p+n), to read now: a view where the guest gives one, else a copy.
   const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);
@@ -992,6 +992,13 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       G.set32(s, v - 1);
       return 0;
     },
+    // SDL_CondWaitTimeout's reasoning: only a callback could post, so the wait runs them, a millisecond at a time.
+    SDL_SemWaitTimeout: (s, ms) => {
+      if (!s) return -1;
+      if ((ms >>> 0) === 0xffffffff) return api.SDL_SemWait(s);      // SDL_MUTEX_MAXWAIT
+      for (let left = ms >>> 0; !G.get32(s) && left > 0; left--) { state.clock.delay(1); state.pump(); }
+      return api.SDL_SemTryWait(s);
+    },
     SDL_SemWait: (s) => {
       if (!s) return -1;
       const v = G.get32(s);
@@ -1156,10 +1163,20 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     if (M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES;
   };
 
-  Object.assign(M.rt, api);
+  /*
+   * A HOST WITH THREADS (MIRAGE-LINUX): `threads(api, state, G)` gives the functions it answers itself, by
+   * name, in place of these -- the audio device and its loop, the timers, the threads, the waits (SDL_Delay,
+   * SDL_WaitEvent, the semaphores, mutexes and conditions), the clock, the swap's pacing. Each is called with the
+   * program's arguments and what it returns is the call's result, a restart token included. `api` is what it
+   * may call here (SDL_PollEvent inside SDL_WaitEvent). A name SDL has not is an entry point of the host's
+   * own, which its thread loops trap into: added, and listed in M.sdl.hostEntries.
+   */
+  const own = threads ? threads({ ...api }, state, G) : {};
+  const hostEntries = Object.keys(own).filter((n) => !(n in api));
+  Object.assign(M.rt, api, own);
   // Reachable as M.sdl, the way the DAC is M.dac: a harness that wants the display or the palette
   // has nowhere else to ask.
-  M.sdl = { state, pumpAudio, surfacePixels };
+  M.sdl = { state, pumpAudio, surfacePixels, hostEntries };
   return M.sdl;
 }
 
@@ -1209,7 +1226,7 @@ export function sdl12Builtins(T) {
     SDL_OpenAudio: f(I, P, P), SDL_MixAudio: f(V, P, P, U, I),
     SDL_CreateMutex: f(P), SDL_DestroyMutex: f(V, P), SDL_mutexP: f(I, P), SDL_mutexV: f(I, P),
     SDL_CreateThread: f(P, P, P), SDL_WaitThread: f(V, P, P), SDL_KillThread: f(V, P), SDL_ThreadID: f(U),
-    SDL_CreateSemaphore: f(P, U), SDL_DestroySemaphore: f(V, P), SDL_SemValue: f(U, P), SDL_SemPost: f(I, P), SDL_SemTryWait: f(I, P), SDL_SemWait: f(I, P),
+    SDL_CreateSemaphore: f(P, U), SDL_DestroySemaphore: f(V, P), SDL_SemValue: f(U, P), SDL_SemPost: f(I, P), SDL_SemTryWait: f(I, P), SDL_SemWait: f(I, P), SDL_SemWaitTimeout: f(I, P, U),
     SDL_JoystickName: f(P, I),
     SDL_SetColors: f(I, P, P, I, I),
     SDL_SetColorKey: f(I, P, U, U),
