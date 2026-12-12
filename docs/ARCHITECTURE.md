@@ -975,3 +975,100 @@ the shell needs, a pipe for popen) and wait4 for its status. An environment writ
    for an HLE process, and (phase 3) end the Worker after an `execve` it served for one.
 4. **Time** (open, MIRAGE's decision): a PRISM process computing between calls does not move the
    guest's clock headless; a program that busy-waits on gettimeofday needs its time charged.
+
+## Environment modules written once: the guest interface (reviewed by MIRAGE, 2026-12-12)
+
+MIRAGE already answers its programs' libX11, libGL, libGLU, SDL2.dll, SDL2_mixer.dll and d3d9.dll with
+PRISM's modules (vendor/prism/src/env), each through an adapter of its own; it keeps its own SDL 1.2,
+fxmesa, opengl32, DirectSound, DirectInput, ALSA and Direct3D 9 because PRISM's modules read guest memory
+as one flat buffer (`M.u8[p]`, `M.mod.dv`) and MIRAGE's is paged. Its adapter for GL proxies `M.u8` over
+the page map, a property access per byte. This section is the contract that lets a module be written once
+and run on three hosts: PRISM's runtime (flat memory), MIRAGE's x86 machines (paged, i386 and x86-64), and
+a PRISM process of MIRAGE-LINUX (flat again, in its worker). Nothing here changes a PRISM build's output.
+
+### The guest object
+
+A module gets `g = M.guest` and touches the program through it alone. Addresses are JavaScript Numbers
+up to 2^53 (an x86-64 process's), never assumed to fit an int32; multi-byte values are little-endian.
+
+| member | contract |
+|---|---|
+| `get8/get16/get32(a)`, `gets8/gets16/gets32(a)`, `getf32/getf64(a)`, `get64(a)` (a BigInt) | read one value. An address the program never touched reads 0: the host commits the page, it never throws for it |
+| `set8/set16/set32(a, v)`, `setf32/setf64(a, v)`, `set64(a, v)` | write one value |
+| `cstr(a, max = Infinity)` | the NUL-terminated string at `a`, as Latin-1 (a module decodes UTF-8 itself where its API says so) |
+| `copyIn(a, n)` | a NEW Uint8Array holding n bytes from `a` (the module may keep it) |
+| `copyOut(a, bytes)` | write `bytes` (a Uint8Array) at `a` |
+| `fill(a, n, byte)` | memset |
+| `view(a, n)` | a Uint8Array over the guest's own bytes, or `null` when the host cannot give one (MIRAGE: frames not consecutive). READ-ONLY by contract, valid until the module returns to the program OR calls `callThen` (guest code may unmap or remap in between). The fast path for uploads (a texture, an XPutImage, an audio buffer); the module falls back to copyIn when it is null |
+| `malloc(n)`, `calloc(n, size)`, `free(a)` | memory for what a library hands back (an XImage, an SDL_Surface, a string). PRISM: the program's malloc; MIRAGE: an arena of its own (calling the program's libc would be a guest call). Memory from `g.malloc` is freed by `g.free` only: the module frees its own objects (XFree, SDL_FreeSurface); a program handing it to libc's free() is undefined |
+| `string(text)` | a NUL-terminated copy of `text` in the guest that lives as long as the program (for a library's constant answers: XDisplayName, glGetString). The host may intern it |
+| `callThen(fn, args, ret, then)` | call the program's function at `fn` with integer/pointer `args` (`ret`: `'i32'`, `'f64'`, `'void'`), then run `then(result)`; whatever `then` returns becomes the API call's result. The module's entry RETURNS what callThen returns: `return g.callThen(handler, [dpy, ev], 'i32', (r) => r ? 1 : 0)`. PRISM: `then(M.icall(...))`, free. MIRAGE: no nested CPU run exists (the scheduler, preemption and the callee's own system calls go through its outer loop), so the CPU is redirected to `fn` and `then` runs when it returns, as Win32's DispatchMessage already works there. Hence: no JS state kept across the call except what the closure holds; a sequence of calls (qsort-like, XIfEvent's predicate over the queue) is a chain of thens; the callee may run any guest code, including calls back into the same module. An X error handler or a predicate is this; SDL's audio and timer callbacks are the host's (threads, later) |
+| `entry(name, impl)` | an address the program can call that runs `impl` (glXGetProcAddress, SDL_GL_GetProcAddress). PRISM: `M.mod.bindFunc`; MIRAGE: a stub `mov eax, HLE_BASE+id ; int 80h ; ret` |
+| `now()` | the guest's monotonic clock in milliseconds (SDL_GetTicks, X's CurrentTime) |
+| `layout` | `'i386'`, `'lp64'` or `'llp64'` (Win64: long stays 32-bit, reserved for d3d9/opengl32): which structure offsets the program was compiled with (src/env/x11-layout.js already takes the first two) |
+
+**Waiting.** A call that must wait (XNextEvent on an empty queue, SDL_WaitEvent) returns the host's
+WAIT and is made again FROM THE START when input comes (PRISM: the wait hook; MIRAGE: lx.BLOCK restarts
+the int 80h). So nothing observable may happen before the decision to wait: no write, no malloc, no
+event dequeued. x11.js behaves so today; a migrated module must keep it.
+
+**Why writes never go through `view`.** A page MIRAGE holds translated code for must be invalidated
+when it is written; `set*`, `copyOut` and `fill` are the host's calls, so the host does it. A raw write
+into a view would skip it. On PRISM a view is a subarray of `M.u8` and the rule costs nothing to keep.
+
+**What stays the host's.** Threads and atomics (a module may not block a guest thread on its own;
+SDL's threads come in a later version of this contract, with MIRAGE's threadcalls.js and PRISM's
+runtime/threads.js behind one interface), the display and audio rings (the process interface's format 2,
+above, already shared: a module publishes through `src/env/webhost.js`'s slots and helpers), files
+(`M.hostFiles`).
+
+### How it is implemented
+
+- **PRISM** (`src/runtime/guest.js`, to write): `makeGuest(M)` over the flat memory. `view` is
+  `M.u8.subarray(a, a + n)`, never null; `get32` is `M.mod.dv.getUint32(a, true)`. Installed as
+  `M.guest` before any environment, so a migrated module costs PRISM nothing.
+- **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
+  null; `copyIn`/`copyOut` go page by page; every write path invalidates.
+- **The gate** (`tools/gate-guest.mjs`, to write): each migrated module's own gate is run a second time
+  on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
+  `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
+  still reads `M.u8`, `M.mod.dv` or `M.mod.cstr` fails a lint in the same gate. The scattered guest also
+  RESTARTS: it answers WAIT once on the first try of every waiting call, then runs it again, and the
+  output must not change (a side effect before the wait decision shows). Its `callThen` defers `then`
+  to a later turn, as MIRAGE's does, so a module keeping state across a call shows too. Red controls:
+  a module that writes through a view (the scattered guest makes views of copies, so the write is lost
+  and the output changes), a direct `M.u8` read put back, a write before a wait decision, and a value
+  read after callThen outside its closure.
+
+### Performance: measured on both hosts, or not merged
+
+The interface is worth having only if neither host pays for it.
+
+- **PRISM pays nothing.** `makeGuest` returns one object of closures over `M.u8` and `M.mod.dv`, built
+  once, monomorphic, so V8 inlines `g.get32(a)` into the DataView read it is today. `view` never fails,
+  so every bulk path stays zero-copy. Nothing allocates per call except `copyIn`, which a module uses
+  only when it keeps the bytes.
+- **MIRAGE stops paying the Proxy.** Hot paths are written bulk-first: a blit, a texture upload or an
+  audio buffer asks `view` once and falls back to one `copyIn` (a memcpy per page), never a loop of
+  `get8`. Typed `get*`/`set*` are for structure fields, a handful per call.
+- **The rule for module code**: no per-byte or per-pixel `g.get*` loop over a range; bulk ranges go
+  through `view`/`copyIn`/`copyOut`. The lint of the gate flags a `get8`/`set8` inside a loop in a
+  migrated file.
+- **The numbers**, before and after each migration, on each host, in the module's commit: PRISM, the
+  module's existing gate timings and its page benchmark (Quake II and DOOM on X11: frames per second;
+  a GL program: frames per second); MIRAGE, the same programs as OASIS images (Quake II :prism, DOOM
+  :gcc-1997, an X11 intro), frames per second and host time. A slowdown on either side beyond noise
+  blocks the migration.
+
+### The order
+
+1. This contract, reviewed by MIRAGE.
+2. **X11 and its extensions** (`src/env/x11.js`, x11-draw.js, x11-windows.js) on it: one table of
+   extensions answering XQueryExtension and each extension's own query; MIRAGE's x11-more.js entry
+   points and xinput.js moved in; MIT-SHM as today (`shm`); XFree86-VidMode answered with the one mode
+   there is; **XFree86-DGA's mouse for real**: XF86DGADirectVideo with XF86DGADirectMouse sets
+   MOUSE_MODE 2 (captured, motion reported, already in format 2) and MotionNotify then carries relative
+   motion as DGA's does; the runner asks the page for Pointer Lock on a click while MOUSE_MODE is 2.
+3. **SDL 1.2** (`src/env/sdl12.js`) in place of MIRAGE's src/hle/sdl12.js, its Linux intros the oracle
+   frame for frame.
+4. fxmesa, opengl32, DirectSound and DirectInput, an ALSA environment for both, threads; Direct3D 9 last.
