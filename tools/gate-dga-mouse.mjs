@@ -15,12 +15,15 @@
 //
 //   node tools/gate-dga-mouse.mjs
 import { join, dirname } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
 import { buildTarget } from '../src/target.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /* The host's mouse: one delta each time the client drains its queue, then a click. */
+const last = {};
 function run({ dga = true } = {}) {
   const moves = [[5, -3], [0, 0], [2, 7], [-4, 1], [0, 0], [6, 6], [1, -2], [0, 0], [3, 3], [0, 0]];
   const levels = [0, 0, 0, 0, 1, 1, 0, 0, 0, 0];
@@ -28,7 +31,12 @@ function run({ dga = true } = {}) {
   const mouse = {
     take: () => { if (pendingMove === null) pendingMove = moves[Math.min(i, moves.length - 1)]; const [dx, dy] = pendingMove; pendingMove = [0, 0]; return { dx, dy }; },
     state: () => levels[Math.min(i, levels.length - 1)],
+    // The page's side of MOUSE_MODE (webhost's mouse.want/wanted): what the X server asked for, in order.
+    mode: 1, wants: [],
+    want(m) { this.mode = m; this.wants.push(m); },
+    wanted() { return this.mode; },
   };
+  last.mouse = mouse;
   const target = { name: 'dgamouse', dir: 'tests/x11', units: { list: ['dgamouse.c'] }, env: ['stdio', 'x11'], compile: { memory: 16 } };
   // X11 alone: the DGA mouse is the X server's, so a program without GL (Quake II's ref_softx) has it too.
   const { program } = buildTarget(target, { root: ROOT, envExtra: { x11: { mouse } } });
@@ -67,6 +75,25 @@ if (got !== WANT) for (let k = 0; k < Math.max(a.length, b.length); k++) if (a[k
 let plain;
 try { plain = run({ dga: false }); } catch (e) { plain = `threw: ${e.message.split('\n')[0]}`; }
 report(plain !== WANT && !plain.startsWith('threw'), 'control: DirectMouse accepted but not switched on is told apart', `${plain.split('\n').filter((l, k) => l !== a[k]).length} line(s) differ`);
+
+/*
+ * The page follows the grab: DGA on asks for MOUSE_MODE 2 (motion; MIRAGE takes Pointer Lock), DGA off gives
+ * back the mode before it. Control: x11.js's request removed in place, read back by a child run of this gate.
+ */
+try { run(); } catch {}
+const wants = JSON.stringify(last.mouse?.wants ?? null);
+report(wants === '[2,1]', 'MOUSE_MODE follows the DGA mouse: 2 when on, 1 again when off', wants);
+const X11 = join(ROOT, 'src', 'env', 'x11.js'), from = 'modeBeforeGrab = mouse.wanted?.() ?? 1; mouse.want(2);';
+const src = readFileSync(X11, 'utf8');
+if (!src.includes(from)) report(false, 'control: could not place the mutation (the source changed?)');
+else if (!process.env.GATE_CHILD) {
+  const { spawnSync } = await import('node:child_process');
+  try {
+    writeFileSync(X11, src.replace(from, 'modeBeforeGrab = 1;'));
+    const r = spawnSync(process.execPath, ['--stack-size=7000', fileURLToPath(import.meta.url)], { env: { ...process.env, GATE_CHILD: '1' }, encoding: 'utf8' });
+    report(/BAD +MOUSE_MODE follows/.test(r.stdout), 'control: the X server never asks for MOUSE_MODE 2 -- told apart', r.stdout.match(/MOUSE_MODE follows[^\n]*/)?.[0]?.replace(/\s+/g, ' ') ?? '');
+  } finally { writeFileSync(X11, src); }
+}
 
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log('\nThe DGA mouse reports motion the way its clients read it.');

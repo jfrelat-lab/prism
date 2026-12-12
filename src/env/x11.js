@@ -1185,8 +1185,22 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     const o = frameOrigin();
     srv.pointer.x = o.x + (at.x | 0); srv.pointer.y = o.y + (at.y | 0);
   }
+  /*
+   * The page's pointer follows the grab: while the client holds the pointer (an active XGrabPointer, or
+   * the DGA mouse) the host is asked for MOUSE_MODE 2, motion rather than a place (webhost's mouse.want;
+   * MIRAGE's page then takes Pointer Lock on a click), and given back the mode it had when the grab ends.
+   * A client that never grabs never writes the slot.
+   */
+  let modeBeforeGrab = null;
+  function syncPointerMode() {
+    if (!mouse.want) return;
+    const grabbed = state.grabbed();
+    if (grabbed && modeBeforeGrab === null) { modeBeforeGrab = mouse.wanted?.() ?? 1; mouse.want(2); }
+    else if (!grabbed && modeBeforeGrab !== null) { mouse.want(modeBeforeGrab || 1); modeBeforeGrab = null; }
+  }
   function pumpMouse() {
     if (!mouse) return;
+    syncPointerMode();
     for (let guard = 0; guard < 64; guard++) {
       const now = mouse.state(), changed = now ^ state.buttons, at = mouse.position?.();
       if (at && (at.x !== state.pointer.x || at.y !== state.pointer.y)) {
