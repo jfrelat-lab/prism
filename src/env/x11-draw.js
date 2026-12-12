@@ -13,10 +13,10 @@
 // A window gets its surface on the first request that draws into it, so a program that only ever
 // XPutImages an 8-bit frame (Doom, Quake) never has one and is shown exactly as before.
 //
-// Where a surface lives: in guest memory (M.rt.malloc, viewed over M.u8.buffer: the page reads the
-// window from there) when the host's memory has a buffer; in a host array otherwise, or wherever the
-// `surface(bytes)` hook says. Guest memory is read in bulk through M.u8.subarray, which a host with
-// paged memory answers with a copy.
+// Where a surface lives: in guest memory (M.rt.malloc, viewed over the guest's `flat` buffer: the page
+// reads the window from there) when the guest has one; in a host array otherwise, or wherever the
+// `surface(bytes)` hook says. Guest memory is read through the guest interface (src/runtime/guest.js):
+// in bulk with view, or copyIn where the host gives no view.
 //
 // What the server does is transcribed from the sample server it was in 1997, XFree86 3.3's mi/cfb
 // (the protocol leaves zero-width lines to the server, so ties are the server's): zero-width lines
@@ -31,6 +31,7 @@
 // metrics: ascent 12, descent 4. Arcs follow X's angles, 64ths of a degree counter-clockwise from 3
 // o'clock; polygons fill by the GC's rule (even-odd by default).
 import { fontPath } from './x11-font.js';
+import { guestOf } from '../runtime/guest.js';
 
 /* GC function codes (X.h): what a pixel becomes, given the source s and what is there, d. */
 const GX = { clear: 0, and: 1, copy: 3, noop: 5, xor: 6, or: 7, set: 15 };
@@ -114,12 +115,12 @@ const constantMetrics = (f) => ['lb', 'rb', 'w', 'asc', 'desc'].every((k) => f.i
  * `font`: the VGA ROM's 8x16 glyphs, the one core font when there is no font path.
  * `fonts`: a font path, x11-font.js's fontPath() or the array of directories it takes.
  * `surface(bytes)`: where a drawable's pixels live, a Uint32Array of bytes/4 the host gives (MIRAGE:
- * its guest memory is paged, so it has no M.u8.buffer to view). Without it: guest memory when M.u8
+ * its guest memory is paged, so it has no flat buffer to view). Without it: guest memory when the guest
  * has a buffer, a host array when it has not.
  * `lineBias`: the server's zero-line bias (miline.h), XFree86's by default; 0 is X.org's non-XFree86 servers'.
  */
 export function installX11Draw(M, { font = null, fonts = null, surface: surfaceHook = null, lineBias: bias = XFREE86_ZERO_LINE_BIAS } = {}) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   const gcs = new Map();          // GC id -> its values
   const drawables = new Map();    // Window or Pixmap id -> { addr, px, w, h, depth, bg, window }
   let nextGC = 0x7400_0001, nextPixmap = 0x7300_0001;
@@ -134,9 +135,9 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
   gcs.set(DEFAULT_GC, newGC());
 
   // ---------------------------------------------------------------- memory
-  const hasBuffer = () => { const b = M.u8?.buffer; return b instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && b instanceof SharedArrayBuffer); };
-  /** Guest bytes [p, p+n), in one read: a view where memory is one buffer, a copy where it is paged. */
-  const bytes = (p, n) => M.u8.subarray(p, p + n);
+  const hasBuffer = () => !!G.flat;
+  /** Guest bytes [p, p+n), to read now: a view where the guest gives one, else a copy. */
+  const bytes = (p, n) => G.view(p, n) ?? G.copyIn(p, n);
 
   /** A drawable's pixels, made on first use: the window's background, as a server clears it. */
   function surface(id) {
@@ -154,7 +155,7 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
   // A view into guest memory is rebuilt when the heap's buffer changes (growth detaches the old one).
   function pixels(d) {
     if (!d.addr) return d.px;
-    if (!d.px || d.px.buffer !== M.u8.buffer) d.px = new Uint32Array(M.u8.buffer, d.addr, d.w * d.h);
+    if (!d.px || d.px.buffer !== G.flat.buffer) d.px = new Uint32Array(G.flat.buffer, d.addr, d.w * d.h);
     return d.px;
   }
   const gcOf = (gc) => gcs.get(gc >>> 0) ?? gcs.get(DEFAULT_GC);
@@ -450,11 +451,11 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
         pv.setInt16(i * 12 + 6, g.asc, true); pv.setInt16(i * 12 + 8, g.desc, true); pv.setUint16(i * 12 + 10, g.attr ?? 0, true);
       }
       perChar = M.rt.malloc(pc.length);
-      M.u8.set(pc, perChar);
+      G.copyOut(perChar, pc);
     }
     v.setUint32(68, perChar, true);
     const p = M.rt.malloc(80);
-    M.u8.set(st, p);
+    G.copyOut(p, st);
     structs.set(p, { font: f, fid: fid >>> 0, perChar });
     return p;
   }
@@ -492,14 +493,14 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
   }
   function writeExtents(fs, codes, dir, asc, desc, overall) {
     const { f, all } = extents(fs, codes);
-    if (dir) dv().setInt32(dir, f ? f.direction : 0, true);
-    if (asc) dv().setInt32(asc, f ? f.ascent : 0, true);
-    if (desc) dv().setInt32(desc, f ? f.descent : 0, true);
+    if (dir) G.set32(dir, f ? f.direction : 0);
+    if (asc) G.set32(asc, f ? f.ascent : 0);
+    if (desc) G.set32(desc, f ? f.descent : 0);
     if (overall) {
       const o = new Uint8Array(12), v = new DataView(o.buffer);
       v.setInt16(0, all.lb, true); v.setInt16(2, all.rb, true); v.setInt16(4, all.w, true);
       v.setInt16(6, all.asc, true); v.setInt16(8, all.desc, true); v.setUint16(10, all.attr, true);
-      M.u8.set(o, overall);
+      G.copyOut(overall, o);
     }
     return 1;
   }
@@ -535,9 +536,9 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
   }
   /* XColor is { unsigned long pixel; unsigned short red, green, blue; char flags, pad; }. */
   function fillColor(ptr, [r, g, b]) {
-    dv().setUint16(ptr + 4, r, true); dv().setUint16(ptr + 6, g, true); dv().setUint16(ptr + 8, b, true);
-    dv().setUint32(ptr, ((r >> 8) << 16) | ((g >> 8) << 8) | (b >> 8), true);
-    M.u8[ptr + 10] = 7;                 // DoRed | DoGreen | DoBlue
+    G.set16(ptr + 4, r); G.set16(ptr + 6, g); G.set16(ptr + 8, b);
+    G.set32(ptr, ((r >> 8) << 16) | ((g >> 8) << 8) | (b >> 8));
+    G.set8(ptr + 10, 7);                // DoRed | DoGreen | DoBlue
   }
   function applyGCValues(g, mask, ptr) {
     if (!ptr || !mask) return;
@@ -568,8 +569,8 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
       clip_x_origin: g.clipX, clip_y_origin: g.clipY, clip_mask: g.clipMask, dash_offset: g.dashOffset, arc_mode: g.arcMode };
     GC_FIELDS.forEach((k, i) => {
       if (!(mask & (1 << i))) return;
-      if (k === 'dashes') M.u8[ptr + GCV.dashes] = g.dashes[0];
-      else dv().setUint32(ptr + GCV[k], vals[k] >>> 0, true);
+      if (k === 'dashes') G.set8(ptr + GCV.dashes, g.dashes[0]);
+      else G.set32(ptr + GCV[k], vals[k] >>> 0);
     });
   }
   function newPixmap(w, h, depth) {
@@ -690,11 +691,11 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
       if (!p) return 1;
       x = s16(x); y = s16(y);
       for (let i = 0; i < (n | 0); i++) {
-        const it = items + i * 16, fid = dv().getUint32(it + 12, true);
+        const it = items + i * 16, fid = G.get32(it + 12);
         if (fid) p.g.font = fid;
-        x += dv().getInt32(it + 8, true);
+        x += G.gets32(it + 8);
         const f = gcFont(p.g);
-        if (f) x = glyphs(p, f, x, y, codes8(dv().getUint32(it, true), dv().getInt32(it + 4, true)), p.put);
+        if (f) x = glyphs(p, f, x, y, codes8(G.get32(it), G.gets32(it + 4)), p.put);
       }
       return 1;
     },
@@ -742,33 +743,33 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
         const v = xs >= 0 && ys >= 0 && xs < s.w && ys < s.h ? sp[ys * s.w + xs] & 0xffffff & pm : 0, o = (j * w + i) * 4;
         out[o] = v & 255; out[o + 1] = (v >> 8) & 255; out[o + 2] = (v >> 16) & 255;
       }
-      M.u8.set(out, data);
+      G.copyOut(data, out);
       return M.rt.XCreateImage(d, 0, 24, 2, 0, data, w, h, 32, w * 4);
     },
 
     XAllocColor: (_d, _cmap, c) => {
-      fillColor(c, [dv().getUint16(c + 4, true), dv().getUint16(c + 6, true), dv().getUint16(c + 8, true)]);
+      fillColor(c, [G.get16(c + 4), G.get16(c + 6), G.get16(c + 8)]);
       return 1;
     },
-    XParseColor: (_d, _cmap, spec, c) => { const rgb = parseColor(M.mod.cstr(spec)); if (!rgb) return 0; fillColor(c, rgb); return 1; },
+    XParseColor: (_d, _cmap, spec, c) => { const rgb = parseColor(G.cstr(spec)); if (!rgb) return 0; fillColor(c, rgb); return 1; },
     XLookupColor: (_d, _cmap, spec, exact, screen) => {
-      const rgb = parseColor(M.mod.cstr(spec));
+      const rgb = parseColor(G.cstr(spec));
       if (!rgb) return 0;
       if (exact) fillColor(exact, rgb);
       if (screen) fillColor(screen, rgb);
       return 1;
     },
     XAllocNamedColor: (_d, _cmap, spec, screen, exact) => {
-      const rgb = parseColor(M.mod.cstr(spec));
+      const rgb = parseColor(G.cstr(spec));
       if (!rgb) return 0;
       if (screen) fillColor(screen, rgb);
       if (exact) fillColor(exact, rgb);
       return 1;
     },
 
-    XLoadFont: (_d, name) => openFont(M.mod.cstr(name)),
+    XLoadFont: (_d, name) => openFont(G.cstr(name)),
     XQueryFont: (_d, fid) => queryFont(fid),
-    XLoadQueryFont: (_d, name) => { const id = openFont(M.mod.cstr(name)); return id ? queryFont(id) : 0; },
+    XLoadQueryFont: (_d, name) => { const id = openFont(G.cstr(name)); return id ? queryFont(id) : 0; },
     XUnloadFont: (_d, fid) => { fontsById.delete(fid >>> 0); return 1; },
     XFreeFont: (_d, fs) => {
       const s = structs.get(fs >>> 0);
@@ -788,14 +789,14 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
     },
     // char ** of the names a pattern matches, in guest memory; XFreeFontNames gives it back.
     XListFonts: (_d, pattern, max, count) => {
-      const names = path ? path.list(M.mod.cstr(pattern), max | 0) : (vga ? ['fixed'] : []);
-      if (count) dv().setInt32(count, names.length, true);
+      const names = path ? path.list(G.cstr(pattern), max | 0) : (vga ? ['fixed'] : []);
+      if (count) G.set32(count, names.length);
       if (!names.length) return 0;
       const arr = M.rt.malloc(4 * names.length);
       names.forEach((nm, i) => {
         const b = new TextEncoder().encode(nm + '\0'), p = M.rt.malloc(b.length);
-        M.u8.set(b, p);
-        dv().setUint32(arr + 4 * i, p, true);
+        G.copyOut(p, b);
+        G.set32(arr + 4 * i, p);
       });
       return arr;
     },

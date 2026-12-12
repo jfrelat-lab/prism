@@ -21,6 +21,7 @@
 // server here offers.
 
 import { layoutOf } from './x11-layout.js';
+import { guestOf } from '../runtime/guest.js';
 
 /*
  * Host options: `procAddress(name)` answers glXGetProcAddressARB with an entry address of the host's
@@ -100,11 +101,12 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
       // XVisualInfo in the program's layout (x11.js's: i386's 40 bytes, or x86-64's 64)
       const ly = xs()?.layout ?? layoutOf('i386'), size = ly.L.visualInfo.size;
       const vi = M.rt.malloc(size);
-      M.u8.fill(0, vi, vi + size);
+      const G = guestOf(M);
+      G.fill(vi, size, 0);
       // The display's 24-bit TrueColor Visual (x11.js), which a program reads for its XCreateWindow and colormap.
       for (const [f, v] of [['visual', xs()?.visualFor?.(_d, 24) ?? 0], ['visualid', 2], ['screen', _screen | 0], ['depth', 24],
         ['class', 4 /* TrueColor */], ['red_mask', 0xff0000], ['green_mask', 0x00ff00], ['blue_mask', 0x0000ff], ['colormap_size', 256],
-        ['bits_per_rgb', 8]]) ly.put(dv(), vi, 'visualInfo', f, v);
+        ['bits_per_rgb', 8]]) ly.put(G, vi, 'visualInfo', f, v);
       return vi;
     },
     // A context: its handle, and the viewport and scissor box it keeps (null until first made current).

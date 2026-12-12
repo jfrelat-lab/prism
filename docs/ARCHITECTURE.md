@@ -999,12 +999,15 @@ up to 2^53 (an x86-64 process's), never assumed to fit an int32; multi-byte valu
 | `copyIn(a, n)` | a NEW Uint8Array holding n bytes from `a` (the module may keep it) |
 | `copyOut(a, bytes)` | write `bytes` (a Uint8Array) at `a` |
 | `fill(a, n, byte)` | memset |
+| `move(to, from, n)` | memmove inside guest memory (glBufferSubData, an XImage row copy), so no host copy is needed where the guest is flat |
 | `view(a, n)` | a Uint8Array over the guest's own bytes, or `null` when the host cannot give one (MIRAGE: frames not consecutive). READ-ONLY by contract, valid until the module returns to the program OR calls `callThen` (guest code may unmap or remap in between). The fast path for uploads (a texture, an XPutImage, an audio buffer); the module falls back to copyIn when it is null |
 | `malloc(n)`, `calloc(n, size)`, `free(a)` | memory for what a library hands back (an XImage, an SDL_Surface, a string). PRISM: the program's malloc; MIRAGE: an arena of its own (calling the program's libc would be a guest call). Memory from `g.malloc` is freed by `g.free` only: the module frees its own objects (XFree, SDL_FreeSurface); a program handing it to libc's free() is undefined |
 | `string(text)` | a NUL-terminated copy of `text` in the guest that lives as long as the program (for a library's constant answers: XDisplayName, glGetString). The host may intern it |
 | `callThen(fn, args, ret, then)` | call the program's function at `fn` with integer/pointer `args` (`ret`: `'i32'`, `'f64'`, `'void'`), then run `then(result)`; whatever `then` returns becomes the API call's result. The module's entry RETURNS what callThen returns: `return g.callThen(handler, [dpy, ev], 'i32', (r) => r ? 1 : 0)`. PRISM: `then(M.icall(...))`, free. MIRAGE: no nested CPU run exists (the scheduler, preemption and the callee's own system calls go through its outer loop), so the CPU is redirected to `fn` and `then` runs when it returns, as Win32's DispatchMessage already works there. Hence: no JS state kept across the call except what the closure holds; a sequence of calls (qsort-like, XIfEvent's predicate over the queue) is a chain of thens; the callee may run any guest code, including calls back into the same module. An X error handler or a predicate is this; SDL's audio and timer callbacks are the host's (threads, later) |
 | `entry(name, impl)` | an address the program can call that runs `impl` (glXGetProcAddress, SDL_GL_GetProcAddress). PRISM: `M.mod.bindFunc`; MIRAGE: a stub `mov eax, HLE_BASE+id ; int 80h ; ret` |
 | `now()` | the guest's monotonic clock in milliseconds (SDL_GetTicks, X's CurrentTime) |
+| `wait()` | a call with nothing to deliver asks it, as x11.js's `wait` option always has: a number is the host's restart token, which the call returns at once (MIRAGE: lx.BLOCK); `true`, look again; anything else, nothing is coming (see Waiting) |
+| `flat` | the whole memory as one Uint8Array where the host has one (PRISM), else null (MIRAGE). Only for an optimisation with a path without it: x11-draw keeps a drawable's pixels in guest memory there, where a page in another thread reads them |
 | `layout` | `'i386'`, `'lp64'` or `'llp64'` (Win64: long stays 32-bit, reserved for d3d9/opengl32): which structure offsets the program was compiled with (src/env/x11-layout.js already takes the first two) |
 
 **Waiting.** A call that must wait (XNextEvent on an empty queue, SDL_WaitEvent) returns the host's
@@ -1024,12 +1027,14 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 
 ### How it is implemented
 
-- **PRISM** (`src/runtime/guest.js`, to write): `makeGuest(M)` over the flat memory. `view` is
-  `M.u8.subarray(a, a + n)`, never null; `get32` is `M.mod.dv.getUint32(a, true)`. Installed as
-  `M.guest` before any environment, so a migrated module costs PRISM nothing.
+- **PRISM** (`src/runtime/guest.js`): `makeGuest(M)` over the flat memory. `view` is
+  `M.u8.subarray(a, a + n)`, never null; `get32` is `M.mod.dv.getUint32(a, true)`. A module takes
+  `guestOf(M)`: `M.guest` when the host set one (MIRAGE: before installing), else PRISM's, made once.
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
-- **The gate** (`tools/gate-guest.mjs`, to write): each migrated module's own gate is run a second time
+- **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
+  both guests, three red controls -- the restart and the deferred callThen are still to come): each
+  migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
   still reads `M.u8`, `M.mod.dv` or `M.mod.cstr` fails a lint in the same gate. The scattered guest also
@@ -1061,6 +1066,9 @@ The interface is worth having only if neither host pays for it.
   blocks the migration.
 
 ### The order
+
+The owner's order (2026-12-12): X11, SDL, OpenGL, Windows; whether SDL or OpenGL comes first is to be
+checked (an SDL program's OpenGL window is gl.js's framebuffer).
 
 1. This contract, reviewed by MIRAGE.
 2. **X11 and its extensions** (`src/env/x11.js`, x11-draw.js, x11-windows.js) on it: one table of

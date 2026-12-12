@@ -171,22 +171,23 @@ export function layoutOf(name = 'i386', { shmEvent = -1 } = {}) {
   const L = lp64 ? XLIB_LP64 : XLIB_I386;
   const long = Object.fromEntries(Object.entries(LONG).map(([s, f]) => [s, new Set(f)]));
   const sizeOf = (s, f, wide) => SIZES[`${s}.${f}`] ?? (long[s].has(f) ? (wide ? 8 : 4) : 4);
-  // A value into a field: a LONG gets its upper half cleared on x86-64, since the memory may hold anything.
-  function put(dv, base, s, f, v) {
+  // A value into a field, through the guest interface `m` (src/runtime/guest.js): a LONG gets its upper
+  // half cleared on x86-64, since the memory may hold anything.
+  function put(m, base, s, f, v) {
     const at = base + L[s][f], n = sizeOf(s, f, lp64);
-    if (n === 2) dv.setUint16(at, v & 0xffff, true);
-    else if (n === 1) dv.setUint8(at, v & 0xff);
-    else { dv.setUint32(at, v >>> 0, true); if (n === 8) dv.setUint32(at + 4, 0, true); }
+    if (n === 2) m.set16(at, v & 0xffff);
+    else if (n === 1) m.set8(at, v & 0xff);
+    else { m.set32(at, v >>> 0); if (n === 8) m.set32(at + 4, 0); }
   }
   // A field's value; a LONG's low 32 bits, which hold any address or XID a 32-bit server hands out.
-  function get(dv, base, s, f) {
+  function get(m, base, s, f) {
     const at = base + L[s][f], n = sizeOf(s, f, lp64);
-    return n === 2 ? dv.getUint16(at, true) : n === 1 ? dv.getUint8(at) : dv.getUint32(at, true);
+    return n === 2 ? m.get16(at) : n === 1 ? m.get8(at) : m.get32(at);
   }
   // A pointer-sized cell (an out-parameter Window*, Atom*, KeySym*, or an array element).
   const word = lp64 ? 8 : 4;
-  const putWord = (dv, at, v) => { dv.setUint32(at, v >>> 0, true); if (lp64) dv.setUint32(at + 4, 0, true); };
-  const getWord = (dv, at) => dv.getUint32(at, true);
+  const putWord = (m, at, v) => { m.set32(at, v >>> 0); if (lp64) m.set32(at + 4, 0); };
+  const getWord = (m, at) => m.get32(at);
 
   function convert(src, from, dst, to, type) {
     const sv = new DataView(src.buffer, src.byteOffset, src.byteLength), dvv = new DataView(dst.buffer, dst.byteOffset, dst.byteLength);
