@@ -9,12 +9,14 @@
 //
 // The values of the GL attributes and flags are SDL 2's own (SDL_video.h, read in the oracle).
 
+import { guestOf } from '../runtime/guest.js';
+
 const SDL_WINDOW_OPENGL = 0x2;
 const ATTR = { RED: 0, GREEN: 1, BLUE: 2, ALPHA: 3, BUFFER: 4, DOUBLEBUFFER: 5, DEPTH: 6, STENCIL: 7,
   STEREO: 12, MULTISAMPLEBUFFERS: 13, MULTISAMPLESAMPLES: 14, ACCELERATED: 15, MAJOR: 17, MINOR: 18 };
 
 export function installSDL2GL(M) {
-  const sdl = M.sdl, dv = () => M.mod.dv;
+  const sdl = M.sdl, G = guestOf(M);
   if (!sdl) throw new Error('sdl2gl: the sdl2 environment must be installed first');
   if (!M.gl) throw new Error('sdl2gl: the gl environment must be installed first');
   const asked = new Map();
@@ -54,9 +56,9 @@ export function installSDL2GL(M) {
     SDL_GL_UnloadLibrary: () => {},
     SDL_GL_ResetAttributes: () => { asked.clear(); },
     SDL_GL_SetAttribute: (a, v) => { asked.set(a, v); return 0; },
-    SDL_GL_GetAttribute: (a, p) => { if (p) dv().setInt32(p, actual(a), true); return 0; },
+    SDL_GL_GetAttribute: (a, p) => { if (p) G.set32(p, actual(a)); return 0; },
     SDL_GL_CreateContext: () => {
-      if (!sdl.opengl) { sdl.error = M.mod.intern([...new TextEncoder().encode('The specified window isn\'t an OpenGL window'), 0]); return 0; }
+      if (!sdl.opengl) { sdl.error = G.string('The specified window isn\'t an OpenGL window'); return 0; }
       M.gl.stencilBits = actual(ATTR.STENCIL);
       M.gl.resize(sdl.winW, sdl.winH);
       return (context = 0x51700000);
@@ -68,8 +70,8 @@ export function installSDL2GL(M) {
     SDL_GL_SetSwapInterval: (n) => { interval = n | 0; return 0; },
     SDL_GL_GetSwapInterval: () => interval,
     SDL_GL_ExtensionSupported: (namePtr) => {
-      const list = M.mod.cstr(M.rt.glGetString(0x1f03)).split(' ');
-      return list.includes(M.mod.cstr(namePtr)) ? 1 : 0;
+      const list = G.cstr(M.rt.glGetString(0x1f03)).split(' ');
+      return list.includes(G.cstr(namePtr)) ? 1 : 0;
     },
     // A frame: what was drawn is published, and the window system's events are read.
     SDL_GL_SwapWindow: () => { sdl.pump?.(); if (out.onSwap) out.onSwap(M.gl); },

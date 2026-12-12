@@ -14,6 +14,8 @@
 //
 // tools/gate-sdl2-surface.mjs holds it to the real SDL 2 in the oracle container.
 
+import { guestOf } from '../runtime/guest.js';
+
 /* SDL_Surface and SDL_PixelFormat, as src/env/headers-sdl2.js declares them. */
 const S_FLAGS = 0, S_FORMAT = 4, S_W = 8, S_H = 12, S_PITCH = 16, S_PIXELS = 20, S_CLIP = 36,
       S_REFCOUNT = 56, S_SIZE = 60;
@@ -74,19 +76,22 @@ export const SURFACE_RULES = {
 };
 
 export function surfaceApi(M, state, { setErr, intern, cstr }) {
-  const dv = () => M.mod.dv;
-  const side = state.surfaceSide = new Map();        // surface -> { colorKey, blend, alphaMod }
+  const G = guestOf(M);
+  // Guest bytes [p, p+n), to read now: a view where the guest gives one, else a copy.
+  const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);
+  // surface -> { colorKey, blend, alphaMod }, the running address space's (sdl2.js)
+  const side = { get: (p) => state.surfaceSide.get(p), set: (p, v) => state.surfaceSide.set(p, v), delete: (p) => state.surfaceSide.delete(p) };
   const shiftOf = (mask) => { let s = 0; if (mask) while (!((mask >>> s) & 1)) s++; return s; };
   const lossOf = (mask) => { let n = 0; for (let m = mask >>> shiftOf(mask); m & 1; m >>>= 1) n++; return mask ? 8 - n : 8; };
 
   function makePalette(ncolors) {
     const colors = M.rt.malloc(ncolors * 4);
-    M.u8.fill(0xff, colors, colors + ncolors * 4);    // SDL_AllocPalette: every entry white, opaque
-    const p = M.rt.malloc(P_SIZE), d = dv();
-    d.setInt32(p + P_NCOLORS, ncolors, true);
-    d.setUint32(p + P_COLORS, colors, true);
-    d.setUint32(p + P_VERSION, 1, true);
-    d.setInt32(p + P_REFCOUNT, 1, true);
+    G.fill(colors, ncolors * 4, 0xff);    // SDL_AllocPalette: every entry white, opaque
+    const p = M.rt.malloc(P_SIZE);
+    G.set32(p + P_NCOLORS, ncolors);
+    G.set32(p + P_COLORS, colors);
+    G.set32(p + P_VERSION, 1);
+    G.set32(p + P_REFCOUNT, 1);
     return p;
   }
 
@@ -95,45 +100,46 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     format >>>= 0;
     const lay = LAYOUT[format];
     if (!lay) return 0;
-    const p = M.rt.malloc(F_SIZE), d = dv();
-    M.u8.fill(0, p, p + F_SIZE);
-    d.setUint32(p + F_FORMAT, format, true);
-    M.u8[p + F_BITS] = lay[0]; M.u8[p + F_BYTES] = lay[1];
+    const p = M.rt.malloc(F_SIZE);
+    G.fill(p, F_SIZE, 0);
+    G.set32(p + F_FORMAT, format);
+    G.set8(p + F_BITS, lay[0]); G.set8(p + F_BYTES, lay[1]);
     for (let c = 0; c < 4; c++) {
-      d.setUint32(p + F_RMASK + 4 * c, lay[2 + c], true);
-      M.u8[p + F_LOSS + c] = lossOf(lay[2 + c]); M.u8[p + F_SHIFT + c] = shiftOf(lay[2 + c]);
+      G.set32(p + F_RMASK + 4 * c, lay[2 + c]);
+      G.set8(p + F_LOSS + c, lossOf(lay[2 + c])); G.set8(p + F_SHIFT + c, shiftOf(lay[2 + c]));
     }
-    d.setInt32(p + F_REFCOUNT, 1, true);
+    G.set32(p + F_REFCOUNT, 1);
     state.formats.set(p, { format, bpp: lay[1] });
     return p;
   }
 
   /* What a format pointer says, read from guest memory: the program may have built its own. */
   function fmtOf(f) {
-    const d = dv();
-    const r = d.getUint32(f + F_RMASK, true), g = d.getUint32(f + F_GMASK, true),
-          b = d.getUint32(f + F_BMASK, true), a = d.getUint32(f + F_AMASK, true);
-    return { ptr: f, format: d.getUint32(f + F_FORMAT, true), bytes: M.u8[f + F_BYTES], palette: d.getUint32(f + F_PALETTE, true),
+    const r = G.get32(f + F_RMASK), g = G.get32(f + F_GMASK),
+          b = G.get32(f + F_BMASK), a = G.get32(f + F_AMASK);
+    return { ptr: f, format: G.get32(f + F_FORMAT), bytes: G.get8(f + F_BYTES), palette: G.get32(f + F_PALETTE),
              r, g, b, a, rs: shiftOf(r), gs: shiftOf(g), bs: shiftOf(b), as: shiftOf(a),
              rl: lossOf(r), gl: lossOf(g), bl: lossOf(b), al: lossOf(a) };
   }
   function surf(p) {
     if (!p) return null;
-    const d = dv();
-    return { ptr: p, w: d.getInt32(p + S_W, true), h: d.getInt32(p + S_H, true), pitch: d.getInt32(p + S_PITCH, true),
-             pixels: d.getUint32(p + S_PIXELS, true), fmt: fmtOf(d.getUint32(p + S_FORMAT, true)),
-             clip: { x: d.getInt32(p + S_CLIP, true), y: d.getInt32(p + S_CLIP + 4, true), w: d.getInt32(p + S_CLIP + 8, true), h: d.getInt32(p + S_CLIP + 12, true) },
+    return { ptr: p, w: G.gets32(p + S_W), h: G.gets32(p + S_H), pitch: G.gets32(p + S_PITCH),
+             pixels: G.get32(p + S_PIXELS), fmt: fmtOf(G.get32(p + S_FORMAT)),
+             clip: { x: G.gets32(p + S_CLIP), y: G.gets32(p + S_CLIP + 4), w: G.gets32(p + S_CLIP + 8), h: G.gets32(p + S_CLIP + 12) },
              side: side.get(p) ?? { colorKey: null, blend: BLEND.NONE, alphaMod: 255 } };
   }
 
-  const readPixel = (at, bytes) => {
-    const u8 = M.u8;
+  /*
+   * A pixel of a ROW: where the guest has one flat buffer, that buffer and the row's address, changed in
+   * place; where it has not, the row's bytes from 0 (bytesAt to read it, copyIn to change it and copyOut
+   * after), so a blit asks a paged guest two or three times a row, never once a pixel.
+   */
+  const readPixel = (u8, at, bytes) => {
     return bytes === 1 ? u8[at] : bytes === 2 ? u8[at] | (u8[at + 1] << 8)
       : bytes === 3 ? u8[at] | (u8[at + 1] << 8) | (u8[at + 2] << 16)
       : (u8[at] | (u8[at + 1] << 8) | (u8[at + 2] << 16) | (u8[at + 3] << 24)) >>> 0;
   };
-  const writePixel = (at, bytes, v) => {
-    const u8 = M.u8;
+  const writePixel = (u8, at, bytes, v) => {
     u8[at] = v; if (bytes > 1) u8[at + 1] = v >>> 8; if (bytes > 2) u8[at + 2] = v >>> 16; if (bytes > 3) u8[at + 3] = v >>> 24;
   };
   /* A channel narrower than eight bits is widened by repeating its top bits, as SDL does. */
@@ -142,10 +148,10 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
 
   /** SDL_FindColor: the palette entry nearest a colour, alpha included. */
   function nearest(pal, r, g, b, a) {
-    const d = dv(), n = d.getInt32(pal + P_NCOLORS, true), colors = d.getUint32(pal + P_COLORS, true), u8 = M.u8;
+    const n = G.gets32(pal + P_NCOLORS), u8 = bytesAt(G.get32(pal + P_COLORS), 4 * n);
     let best = 0, bestD = Infinity;
     for (let i = 0; i < n; i++) {
-      const at = colors + 4 * i, dr = u8[at] - r, dg = u8[at + 1] - g, db = u8[at + 2] - b, da = u8[at + 3] - a;
+      const at = 4 * i, dr = u8[at] - r, dg = u8[at + 1] - g, db = u8[at + 2] - b, da = u8[at + 3] - a;
       const dist = dr * dr + dg * dg + db * db + da * da;
       if (dist < bestD) { bestD = dist; best = i; if (!dist) break; }
     }
@@ -169,88 +175,92 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     return SURFACE_RULES.expand((pixel & mask) >>> shift, max);
   };
   function getColor(pixel, fmtPtr, rp, gp, bp, ap) {
-    const f = fmtOf(fmtPtr), u8 = M.u8;
+    const f = fmtOf(fmtPtr);
     pixel >>>= 0;
     let rgba;
     if (f.palette && !f.r) {
-      const d = dv(), n = d.getInt32(f.palette + P_NCOLORS, true), at = d.getUint32(f.palette + P_COLORS, true) + 4 * pixel;
-      rgba = pixel < n ? [u8[at], u8[at + 1], u8[at + 2], u8[at + 3]] : [0, 0, 0, 0];
+      const n = G.gets32(f.palette + P_NCOLORS), at = G.get32(f.palette + P_COLORS) + 4 * pixel;
+      rgba = pixel < n ? [G.get8(at), G.get8(at + 1), G.get8(at + 2), G.get8(at + 3)] : [0, 0, 0, 0];
     } else {
       rgba = [unpack(pixel, f.r) ?? 0, unpack(pixel, f.g) ?? 0, unpack(pixel, f.b) ?? 0, unpack(pixel, f.a) ?? 255];
     }
-    if (rp) u8[rp] = rgba[0];
-    if (gp) u8[gp] = rgba[1];
-    if (bp) u8[bp] = rgba[2];
-    if (ap) u8[ap] = rgba[3];
+    if (rp) G.set8(rp, rgba[0]);
+    if (gp) G.set8(gp, rgba[1]);
+    if (bp) G.set8(bp, rgba[2]);
+    if (ap) G.set8(ap, rgba[3]);
   }
 
   function createSurface(w, h, format, from = null) {
     const fmt = makeFormat(format);
     if (!fmt) return 0;
     const lay = LAYOUT[format >>> 0];
-    if (lay[1] === 1) dv().setUint32(fmt + F_PALETTE, makePalette(256), true);
+    if (lay[1] === 1) G.set32(fmt + F_PALETTE, makePalette(256));
     w |= 0; h |= 0;
     // SDL pads a surface row to four bytes; a surface over the program's pixels has the program's pitch.
     const pitch = from ? from.pitch | 0 : (w * lay[1] + 3) & ~3;
     const pixels = from ? from.pixels : M.rt.malloc(Math.max(pitch * h, 1));
-    if (!from) M.u8.fill(0, pixels, pixels + pitch * h);
-    const p = M.rt.malloc(S_SIZE), d = dv();
-    M.u8.fill(0, p, p + S_SIZE);
-    d.setUint32(p + S_FORMAT, fmt, true);
-    d.setInt32(p + S_W, w, true); d.setInt32(p + S_H, h, true);
-    d.setInt32(p + S_PITCH, pitch, true);
-    d.setUint32(p + S_PIXELS, pixels, true);
-    d.setInt32(p + S_CLIP + 8, w, true); d.setInt32(p + S_CLIP + 12, h, true);
-    d.setInt32(p + S_REFCOUNT, 1, true);
+    if (!from) G.fill(pixels, pitch * h, 0);
+    const p = M.rt.malloc(S_SIZE);
+    G.fill(p, S_SIZE, 0);
+    G.set32(p + S_FORMAT, fmt);
+    G.set32(p + S_W, w); G.set32(p + S_H, h);
+    G.set32(p + S_PITCH, pitch);
+    G.set32(p + S_PIXELS, pixels);
+    G.set32(p + S_CLIP + 8, w); G.set32(p + S_CLIP + 12, h);
+    G.set32(p + S_REFCOUNT, 1);
     // A surface with an alpha channel is set up for blending from the start.
     side.set(p, { colorKey: null, blend: lay[5] ? BLEND.BLEND : BLEND.NONE, alphaMod: 255, prealloc: !!from });
-    if (from) d.setUint32(p, 0x00000001, true);       // SDL_PREALLOC, in flags: the pixels are not SDL's to free
+    if (from) G.set32(p, 0x00000001);       // SDL_PREALLOC, in flags: the pixels are not SDL's to free
     state.surfaces.set(p, { w, h, pitch, pixels, bpp: lay[1] });
     return p;
   }
 
-  const rectOf = (p) => (p ? { x: dv().getInt32(p, true), y: dv().getInt32(p + 4, true), w: dv().getInt32(p + 8, true), h: dv().getInt32(p + 12, true) } : null);
-  const putRect = (p, r) => { if (p) { const d = dv(); d.setInt32(p, r.x, true); d.setInt32(p + 4, r.y, true); d.setInt32(p + 8, r.w, true); d.setInt32(p + 12, r.h, true); } };
+  const rectOf = (p) => (p ? { x: G.gets32(p), y: G.gets32(p + 4), w: G.gets32(p + 8), h: G.gets32(p + 12) } : null);
+  const putRect = (p, r) => { if (p) { G.set32(p, r.x); G.set32(p + 4, r.y); G.set32(p + 8, r.w); G.set32(p + 12, r.h); } };
 
   /*
    * One row-by-row copy from a source rectangle to a destination of the same size (or, scaled, of
    * another), with whatever the source carries: a colour key, a blend mode, an alpha modulation.
    */
   function lowerBlit(s, sr, d, dr, opts = {}) {
-    const sf = s.fmt, df = d.fmt, u8 = M.u8, view = dv();
+    const sf = s.fmt, df = d.fmt, flat = G.flat;
     const key = opts.ignoreKey ? null : s.side.colorKey, blend = opts.copy ? BLEND.NONE : s.side.blend, mod = opts.copy ? 255 : s.side.alphaMod;
     const indexedSrc = !!sf.palette && !sf.r, indexedDst = !!df.palette && !df.r;
     if (indexedDst && !indexedSrc) return setErr('Blit combination not supported');
-    const colors = indexedSrc ? view.getUint32(sf.palette + P_COLORS, true) : 0;
+    // Indexed to indexed copies the indices: the colours are not asked for.
+    const palAt = indexedSrc && !indexedDst ? G.get32(sf.palette + P_COLORS) : 0, colors = flat ? palAt : 0;
+    const pal = flat ?? (palAt ? bytesAt(palAt, 4 * Math.min(G.gets32(sf.palette + P_NCOLORS), 256)) : null);
     const rgbMask = (sf.r | sf.g | sf.b) >>> 0;
     const scaled = dr.w !== sr.w || dr.h !== sr.h;
     for (let y = 0; y < dr.h; y++) {
       const sy = scaled ? Math.floor((y * sr.h) / dr.h) : y;
-      let from = s.pixels + (sr.y + sy) * s.pitch + sr.x * sf.bytes;
-      let to = d.pixels + (dr.y + y) * d.pitch + dr.x * df.bytes;
+      const from = s.pixels + (sr.y + sy) * s.pitch + sr.x * sf.bytes;
+      const row = d.pixels + (dr.y + y) * d.pitch + dr.x * df.bytes;
       // The common case, and the only one both older programs use: same layout, nothing to apply.
       if (!scaled && key === null && blend === BLEND.NONE && mod === 255 && sf.bytes === df.bytes && !indexedSrc &&
           sf.r === df.r && sf.g === df.g && sf.b === df.b && sf.a === df.a) {
-        u8.copyWithin(to, from, from + dr.w * sf.bytes);
+        G.move(row, from, dr.w * sf.bytes);
         continue;
       }
+      const src = flat ?? bytesAt(from, sr.w * sf.bytes), srcAt = flat ? from : 0;
+      const dst = flat ?? G.copyIn(row, dr.w * df.bytes);
+      let to = flat ? row : 0;
       for (let x = 0; x < dr.w; x++, to += df.bytes) {
-        const at = scaled ? s.pixels + (sr.y + sy) * s.pitch + (sr.x + Math.floor((x * sr.w) / dr.w)) * sf.bytes : from + x * sf.bytes;
-        const px = readPixel(at, sf.bytes);
+        const px = readPixel(src, srcAt + (scaled ? Math.floor((x * sr.w) / dr.w) : x) * sf.bytes, sf.bytes);
         let r, g, b, a;
         if (indexedSrc) {
           if (key !== null && px === key) continue;
-          if (indexedDst) { u8[to] = px; continue; }
+          if (indexedDst) { dst[to] = px; continue; }
           const c = colors + 4 * px;
-          r = u8[c]; g = u8[c + 1]; b = u8[c + 2]; a = u8[c + 3];
+          r = pal[c]; g = pal[c + 1]; b = pal[c + 2]; a = pal[c + 3];
         } else {
           if (key !== null && ((px & rgbMask) >>> 0) === ((key & rgbMask) >>> 0)) continue;
           r = widen((px & sf.r) >>> sf.rs, sf.rl); g = widen((px & sf.g) >>> sf.gs, sf.gl); b = widen((px & sf.b) >>> sf.bs, sf.bl);
           a = sf.a ? widen((px & sf.a) >>> sf.as, sf.al) : 255;
         }
         if (mod !== 255) a = Math.trunc((a * mod) / 255);
-        if (blend === BLEND.NONE) { writePixel(to, df.bytes, encode(df, r, g, b, a)); continue; }
-        const dp = readPixel(to, df.bytes);
+        if (blend === BLEND.NONE) { writePixel(dst, to, df.bytes, encode(df, r, g, b, a)); continue; }
+        const dp = readPixel(dst, to, df.bytes);
         const dR = widen((dp & df.r) >>> df.rs, df.rl), dG = widen((dp & df.g) >>> df.gs, df.gl), dB = widen((dp & df.b) >>> df.bs, df.bl);
         const dA = df.a ? widen((dp & df.a) >>> df.as, df.al) : 255;
         let oR, oG, oB, oA = dA;
@@ -262,8 +272,9 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
         } else {
           oR = Math.trunc((r * dR) / 255); oG = Math.trunc((g * dG) / 255); oB = Math.trunc((b * dB) / 255);
         }
-        writePixel(to, df.bytes, encode(df, oR, oG, oB, oA));
+        writePixel(dst, to, df.bytes, encode(df, oR, oG, oB, oA));
       }
+      if (!flat) G.copyOut(row, dst);
     }
     return 0;
   }
@@ -308,13 +319,13 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     if (!s) return 0;
     const out = createSurface(s.w, s.h, format);
     if (!out) { setErr(`Unknown pixel format 0x${(format >>> 0).toString(16)}`); return 0; }
-    const d = surf(out), view = dv();
+    const d = surf(out);
     const srcIndexed = !!s.fmt.palette && !s.fmt.r, dstIndexed = d.fmt.bytes === 1;
     if (dstIndexed) {
       const from = palettePtr || (srcIndexed ? s.fmt.palette : 0);
       if (!srcIndexed || !from) { setErr('Blit combination not supported'); return 0; }
-      const n = Math.min(view.getInt32(from + P_NCOLORS, true), 256), a = view.getUint32(from + P_COLORS, true), b = view.getUint32(d.fmt.palette + P_COLORS, true);
-      M.u8.copyWithin(b, a, a + 4 * n);
+      const n = Math.min(G.gets32(from + P_NCOLORS), 256), a = G.get32(from + P_COLORS), b = G.get32(d.fmt.palette + P_COLORS);
+      G.move(b, a, 4 * n);
     }
     /*
      * A paletted source with a colour key, going to a format with an alpha channel: SDL makes the
@@ -328,18 +339,19 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     if (key !== null) {
       if (d.fmt.a && !dstIndexed) {
         const rgbMask = (s.fmt.r | s.fmt.g | s.fmt.b) >>> 0;
-        for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
-          const px = readPixel(s.pixels + y * s.pitch + x * s.fmt.bytes, s.fmt.bytes);
-          if (srcIndexed ? px === key : ((px & rgbMask) >>> 0) === ((key & rgbMask) >>> 0)) {
-            const at = d.pixels + y * d.pitch + x * d.fmt.bytes;
-            writePixel(at, d.fmt.bytes, (readPixel(at, d.fmt.bytes) & ~d.fmt.a) >>> 0);
+        for (let y = 0; y < s.h; y++) {
+          const from = bytesAt(s.pixels + y * s.pitch, s.w * s.fmt.bytes), to = G.copyIn(d.pixels + y * d.pitch, s.w * d.fmt.bytes);
+          for (let x = 0; x < s.w; x++) {
+            const px = readPixel(from, x * s.fmt.bytes, s.fmt.bytes), at = x * d.fmt.bytes;
+            if (srcIndexed ? px === key : ((px & rgbMask) >>> 0) === ((key & rgbMask) >>> 0)) writePixel(to, at, d.fmt.bytes, (readPixel(to, at, d.fmt.bytes) & ~d.fmt.a) >>> 0);
           }
+          G.copyOut(d.pixels + y * d.pitch, to);
         }
         o.blend = BLEND.BLEND;
       } else if (dstIndexed) o.colorKey = key;
       else {
         let r, g, b;
-        if (srcIndexed) { const c = view.getUint32(s.fmt.palette + P_COLORS, true) + 4 * key; r = M.u8[c]; g = M.u8[c + 1]; b = M.u8[c + 2]; }
+        if (srcIndexed) { const c = G.get32(s.fmt.palette + P_COLORS) + 4 * key; r = G.get8(c); g = G.get8(c + 1); b = G.get8(c + 2); }
         else { r = widen((key & s.fmt.r) >>> s.fmt.rs, s.fmt.rl); g = widen((key & s.fmt.g) >>> s.fmt.gs, s.fmt.gl); b = widen((key & s.fmt.b) >>> s.fmt.bs, s.fmt.bl); }
         o.colorKey = encode(d.fmt, r, g, b, 0);
       }
@@ -363,8 +375,8 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     },
     SDL_FreeSurface: (p) => {
       if (!state.surfaces.has(p)) return;
-      const d = dv(), fmt = d.getUint32(p + S_FORMAT, true);
-      if (!side.get(p)?.prealloc) M.rt.free(d.getUint32(p + S_PIXELS, true));
+      const fmt = G.get32(p + S_FORMAT);
+      if (!side.get(p)?.prealloc) M.rt.free(G.get32(p + S_PIXELS));
       state.formats.delete(fmt);
       M.rt.free(fmt);
       M.rt.free(p);
@@ -377,10 +389,10 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
       const r = rectOf(rect) ?? { x: 0, y: 0, w: s.w, h: s.h }, c = s.clip;
       const x0 = Math.max(r.x, c.x), y0 = Math.max(r.y, c.y), x1 = Math.min(r.x + r.w, c.x + c.w), y1 = Math.min(r.y + r.h, c.y + c.h);
       const bytes = s.fmt.bytes;
-      for (let y = y0; y < y1; y++) {
-        let at = s.pixels + y * s.pitch + x0 * bytes;
-        for (let x = x0; x < x1; x++, at += bytes) writePixel(at, bytes, color);
-      }
+      if (x1 <= x0 || y1 <= y0) return 0;
+      const line = new Uint8Array((x1 - x0) * bytes);
+      for (let at = 0; at < line.length; at += bytes) writePixel(line, at, bytes, color);
+      for (let y = y0; y < y1; y++) G.copyOut(s.pixels + y * s.pitch + x0 * bytes, line);
       return 0;
     },
     SDL_UpperBlit: upperBlit,
@@ -415,20 +427,20 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
       if (!s) return setErr('SDL_SetColorKey: passed a NULL surface');
       const rec = side.get(p) ?? s.side;
       side.set(p, rec);
-      if (flag && s.fmt.palette && !s.fmt.r && (key >>> 0) >= dv().getInt32(s.fmt.palette + P_NCOLORS, true)) return setErr('Parameter \'key\' is invalid');
+      if (flag && s.fmt.palette && !s.fmt.r && (key >>> 0) >= G.gets32(s.fmt.palette + P_NCOLORS)) return setErr('Parameter \'key\' is invalid');
       rec.colorKey = flag ? key >>> 0 : null;
       return 0;
     },
     SDL_GetColorKey: (p, keyOut) => {
       const rec = side.get(p);
       if (!rec || rec.colorKey === null) return setErr('Surface doesn\'t have a colorkey');
-      if (keyOut) dv().setUint32(keyOut, rec.colorKey, true);
+      if (keyOut) G.set32(keyOut, rec.colorKey);
       return 0;
     },
     SDL_GetSurfaceBlendMode: (p, modeOut) => {
       const rec = side.get(p);
       if (!rec) return setErr('SDL_GetSurfaceBlendMode: passed a NULL surface');
-      if (modeOut) dv().setInt32(modeOut, rec.blend, true);
+      if (modeOut) G.set32(modeOut, rec.blend);
       return 0;
     },
     SDL_SetSurfaceBlendMode: (p, mode) => {
@@ -446,7 +458,7 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     },
     SDL_SetSurfacePalette: (p, pal) => {
       if (!p || !pal) return setErr('SDL_SetSurfacePalette() passed a NULL parameter');
-      dv().setUint32(dv().getUint32(p + S_FORMAT, true) + F_PALETTE, pal, true);
+      G.set32(G.get32(p + S_FORMAT) + F_PALETTE, pal);
       return 0;
     },
     /*
@@ -456,21 +468,23 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     SDL_SetPaletteColors: (pal, colors, first, n) => {
       first |= 0; n |= 0;
       if (!state.palette) state.palette = new Uint8Array(768);
-      const d = dv(), have = pal ? d.getInt32(pal + P_NCOLORS, true) : 0, to = pal ? d.getUint32(pal + P_COLORS, true) : 0;
+      const have = pal ? G.gets32(pal + P_NCOLORS) : 0, to = pal ? G.get32(pal + P_COLORS) : 0;
+      const given = G.copyIn(colors, 4 * Math.max(n, 0));
       for (let i = 0; i < n; i++) {
-        const idx = first + i, at = colors + i * 4;
+        const idx = first + i, at = i * 4;
         if (idx < 0 || idx > 255) continue;
-        state.palette[idx * 3] = M.u8[at]; state.palette[idx * 3 + 1] = M.u8[at + 1]; state.palette[idx * 3 + 2] = M.u8[at + 2];
-        if (pal && idx < have) M.u8.copyWithin(to + 4 * idx, at, at + 4);
+        state.palette[idx * 3] = given[at]; state.palette[idx * 3 + 1] = given[at + 1]; state.palette[idx * 3 + 2] = given[at + 2];
       }
-      if (pal) d.setUint32(pal + P_VERSION, d.getUint32(pal + P_VERSION, true) + 1, true);
+      const a = Math.max(first, 0), b = Math.min(first + n, have, 256);
+      if (pal && b > a) G.copyOut(to + 4 * a, given.subarray(4 * (a - first), 4 * (b - first)));
+      if (pal) G.set32(pal + P_VERSION, G.get32(pal + P_VERSION) + 1);
       if (state.onPalette) state.onPalette(state.palette);
       return pal && first + n > have ? -1 : 0;
     },
     SDL_AllocFormat: (format) => {
       const p = makeFormat(format);
       if (!p) setErr(`Unknown pixel format 0x${(format >>> 0).toString(16)}`);
-      else if (LAYOUT[format >>> 0][1] === 1) dv().setUint32(p + F_PALETTE, makePalette(256), true);
+      else if (LAYOUT[format >>> 0][1] === 1) G.set32(p + F_PALETTE, makePalette(256));
       return p;
     },
     SDL_FreeFormat: (p) => { if (state.formats.delete(p)) M.rt.free(p); },
@@ -480,7 +494,7 @@ export function surfaceApi(M, state, { setErr, intern, cstr }) {
     SDL_GetRGBA: (pixel, fmtPtr, rp, gp, bp, ap) => getColor(pixel, fmtPtr, rp, gp, bp, ap),
     SDL_GetPixelFormatName: (f) => intern(NAME[f >>> 0] ?? 'SDL_PIXELFORMAT_UNKNOWN'),
     SDL_ConvertSurfaceFormat: (src, format, _flags) => convert(src, format >>> 0),
-    SDL_ConvertSurface: (src, fmt, _flags) => (fmt ? convert(src, dv().getUint32(fmt + F_FORMAT, true), dv().getUint32(fmt + F_PALETTE, true)) : 0),
+    SDL_ConvertSurface: (src, fmt, _flags) => (fmt ? convert(src, G.get32(fmt + F_FORMAT), G.get32(fmt + F_PALETTE)) : 0),
   };
   void cstr;
   return { api, createSurface, surf, makeFormat, readPixel, writePixel, LAYOUT };

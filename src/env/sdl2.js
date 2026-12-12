@@ -30,6 +30,7 @@ const F_FORMAT = 0, F_PALETTE = 4, F_BITS = 8, F_BYTES = 9, F_RMASK = 12, F_GMAS
 const A_FREQ = 0, A_FORMAT = 4, A_CHANNELS = 6, A_SILENCE = 7, A_SAMPLES = 8, A_PADDING = 10,
       A_SIZE_ = 12, A_CALLBACK = 16, A_USERDATA = 20, A_SIZE = 24;
 
+import { guestOf, perSpace } from '../runtime/guest.js';
 import { format } from '../runtime/runtime.js';
 import { freeRunningClock } from './clock.js';
 import { surfaceApi, surfaceBuiltins } from './sdl2-surface.js';
@@ -43,30 +44,36 @@ export const SDL2_RULES = { flushOnSetFilter: true, pollSentinel: true };
 
 export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboard = null,
                                 clock = freeRunningClock() } = {}) {
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
+  const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);      // guest bytes, to read now
   const enc = new TextEncoder();
   const POLLSENTINEL = 0x7f00;
   const typeOf = (e) => (e[0] | (e[1] << 8) | (e[2] << 16) | (e[3] << 24)) >>> 0;
 
   const state = {
-    surfaces: new Map(),     // guest pointer -> { w, h, pitch, pixels, bpp }
     textures: new Map(),     // handle -> { w, h, format, bpp, pixels, pitch }
-    formats: new Map(),
     window: 0, renderer: 0,
     frame: null,             // the last presented texture, as a JS view
     frames: 0,
     clock,                   // SDL_GetTicks and SDL_Delay are two views of THIS, see env/clock.js
     audio: null,             // { callback, userdata, spec, silence }
     events: [],
-    error: 0,
-    initFlags: 0, ignored: new Set(), keyNames: {}, displayName: null,
+    initFlags: 0, ignored: new Set(),
     // The pointer as the program sees it: position, SDL button mask (1 left, 2 middle, 4 right), motion not yet read.
     mouse: { x: 0, y: 0, buttons: 0, relX: 0, relY: 0 }, relative: false, onRelative: null,
     textInput: true,
     quit: false,
-    filter: 0, filterData: 0, filterEvent: 0, // SDL_SetEventFilter's callback, its userdata, a 56-byte event it is shown
+    filter: 0, filterData: 0, // SDL_SetEventFilter's callback and its userdata
     sentinelPending: false,  // an SDL_POLLSENTINEL is in the queue (see SDL_PollEvent)
   };
+  /*
+   * The program's addresses this library keeps, one set an address space (perSpace); `state` reads and writes
+   * the running program's. surfaces: surface -> { w, h, pitch, pixels, bpp }; surfaceSide: what SDL keeps beside
+   * one; filterEvent: the 56-byte event a filter is shown. A host may assign `error` an address of its own.
+   */
+  const kept = perSpace(G, () => ({ surfaces: new Map(), formats: new Map(), surfaceSide: new Map(), error: 0, keyNames: {}, displayName: null,
+    cursors: null, cursor: 0, filterEvent: 0, keyState: 0 }));
+  for (const k of Object.keys(kept())) Object.defineProperty(state, k, { enumerable: true, get: () => kept()[k], set: (v) => { kept()[k] = v; } });
   M.sdl = state;
   /*
    * Every event enters the queue here, as every event enters SDL's through SDL_PushEvent: the filter
@@ -75,9 +82,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   const enqueue = (e) => {
     if (state.filter) {
       state.filterEvent ||= M.rt.malloc(56);
-      M.u8.set(e, state.filterEvent);
+      G.copyOut(state.filterEvent, e);
       if (!M.icall(state.filter, [state.filterData, state.filterEvent])) return 0;
-      e = M.u8.slice(state.filterEvent, state.filterEvent + 56);
+      e = G.copyIn(state.filterEvent, 56);
     }
     if (((e[0] | (e[1] << 8)) >>> 0) === POLLSENTINEL) state.sentinelPending = true;
     state.events.push(e);
@@ -87,8 +94,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   let nextHandle = 0x51000000;
   const handle = () => (nextHandle += 16);
 
-  const cstr = (p) => (p ? M.mod.cstr(p) : '');
-  const intern = (s) => M.mod.intern([...enc.encode(s), 0]);
+  const cstr = (p) => (p ? G.cstr(p) : '');
+  const intern = (s) => G.string(s);
   const setErr = (s) => { state.error = intern(s); return -1; };
 
   /* Surfaces, formats, palettes and blits: src/env/sdl2-surface.js. */
@@ -106,8 +113,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
    */
   const own = (rw) => rw !== 0 && !streams.has(rw);
   const RW_SIZE = 0, RW_SEEK = 4, RW_READ = 8, RW_WRITE = 12, RW_CLOSE = 16;
-  const fn = (rw, at) => dv().getUint32(rw + at, true);
-  const streamBytes = (st) => (st.data ? st.data : M.u8.subarray(st.mem, st.mem + st.size));
+  const fn = (rw, at) => G.get32(rw + at);
+  const streamBytes = (st) => (st.data ? st.data : G.view(st.mem, st.size) ?? G.copyIn(st.mem, st.size));
   /* A named file whole: stdio's in-memory store, or, under the kernel environment, its files. */
   const fileBytes = (name) => {
     if (M.files) { const key = M.files.find(name, { guess: false }); return key === null ? null : M.files.store.get(key); }
@@ -127,8 +134,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
 
   /* The keyboard as SDL_GetKeyboardState shows it, and the modifiers a key event reports. */
   const KEYS = 512;
-  let keyState = 0, modState = 0;
-  const keyArray = () => { if (!keyState) { keyState = M.rt.malloc(KEYS); M.u8.fill(0, keyState, keyState + KEYS); } return keyState; };
+  let modState = 0;
+  const keyArray = () => { if (!state.keyState) { state.keyState = M.rt.malloc(KEYS); G.fill(state.keyState, KEYS, 0); } return state.keyState; };
 
   /* Timers. SDL runs them on a thread; here the due ones run where the program yields to SDL. */
   const timers = new Map();
@@ -155,7 +162,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     const due = Math.floor(((state.clock.now() - a.t0) * a.spec.freq) / (1000 * a.spec.samples)) + 1;
     while (a.done < due) {
       if (!a.buffer) a.buffer = M.rt.malloc(a.size);
-      M.u8.fill(a.silence, a.buffer, a.buffer + a.size);
+      G.fill(a.buffer, a.size, a.silence);
       a.done++;
       M.icall(a.callback, [a.userdata, a.buffer, a.size]);
       if (state.onAudio && due - a.done < 2) state.onAudio(a.buffer, a.spec.samples, a.spec);
@@ -203,9 +210,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     prism_SDL_SetErrorText: (text) => { state.error = intern(cstr(text)); },
     // One display, the page: a 1024x768 desktop at 60 Hz, 32-bit.
     SDL_GetDesktopDisplayMode: (_i, mode) => {
-      const d = dv();
-      d.setUint32(mode, 0x16161804, true); d.setInt32(mode + 4, 1024, true); d.setInt32(mode + 8, 768, true);
-      d.setInt32(mode + 12, 60, true); d.setUint32(mode + 16, 0, true);
+      G.set32(mode, 0x16161804); G.set32(mode + 4, 1024); G.set32(mode + 8, 768);
+      G.set32(mode + 12, 60); G.set32(mode + 16, 0);
       return 0;
     },
     /*
@@ -215,7 +221,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
      */
     SDL_GetWindowDisplayMode: (_w, mode) => {
       if (!mode) return setErr('Parameter \'mode\' is invalid');
-      if ((state.winW | 0) > 1024 || (state.winH | 0) > 768) { M.u8.fill(0, mode, mode + 20); return setErr("Couldn't find display mode match"); }
+      if ((state.winW | 0) > 1024 || (state.winH | 0) > 768) { G.fill(mode, 20, 0); return setErr("Couldn't find display mode match"); }
       return api.SDL_GetDesktopDisplayMode(0, mode);
     },
     // No image file is written here, as in the SDL 1.2 shim: a failure SDL can give, the stream closed if asked.
@@ -243,7 +249,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return (state.keyNames[name] ??= intern(name));
     },
     SDL_GetKeyFromName: (p) => keyFromName(cstr(p)),
-    SDL_GetVersion: (ver) => { M.u8[ver] = 2; M.u8[ver + 1] = 0; M.u8[ver + 2] = 22; },   // headers-sdl2.js's own
+    SDL_GetVersion: (ver) => { G.copyOut(ver, [2, 0, 22]); },   // headers-sdl2.js's own
     SDL_free: (p) => M.rt.free(p),
     SDL_memset: (p, c, n) => M.rt.memset(p, c, n),
     SDL_strlen: (p) => M.rt.strlen(p),
@@ -268,8 +274,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     },
     SDL_strlcpy: (dst, src, maxlen) => {
       const s = cstr(src), n = Math.min(s.length, Math.max(0, (maxlen | 0) - 1));
-      for (let i = 0; i < n; i++) M.u8[dst + i] = s.charCodeAt(i) & 0xff;
-      if (maxlen > 0) M.u8[dst + n] = 0;
+      if (maxlen > 0) G.copyOut(dst, Uint8Array.from({ length: n + 1 }, (_, i) => (i < n ? s.charCodeAt(i) : 0)));
       return s.length;
     },
     SDL_vsnprintf: (dst, n, fmt, ap) => M.rt.vsnprintf(dst, n, fmt, ap),
@@ -294,11 +299,11 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_SetWindowPosition: () => 0,
     SDL_SetWindowFullscreen: () => 0,
     SDL_GetWindowSize: (_w, wp, hp) => {
-      if (wp) dv().setInt32(wp, state.winW | 0, true);
-      if (hp) dv().setInt32(hp, state.winH | 0, true);
+      if (wp) G.set32(wp, state.winW | 0);
+      if (hp) G.set32(hp, state.winH | 0);
     },
     SDL_GetWindowDisplayIndex: () => 0,
-    SDL_GetWindowPosition: (_w, xp, yp) => { if (xp) dv().setInt32(xp, 0, true); if (yp) dv().setInt32(yp, 0, true); },
+    SDL_GetWindowPosition: (_w, xp, yp) => { if (xp) G.set32(xp, 0); if (yp) G.set32(yp, 0); },
     // The page is no driver SDL knows: Dear ImGui then reads the mouse from events, as the page gives it.
     SDL_GetCurrentVideoDriver: () => intern('prism'),
     // The page does not say how dense its pixels are: an error, as SDL answers a driver that cannot.
@@ -309,7 +314,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_CreateSystemCursor: (id) => { state.cursors ??= new Map(); if (!state.cursors.has(id)) state.cursors.set(id, M.rt.malloc(4)); return state.cursors.get(id); },
     SDL_SetCursor: (c) => { if (c) state.cursor = c; },
     // No cursor until one is set: what SDL reports with no default cursor of the driver's.
-    SDL_GetCursor: () => state.cursor ?? 0,
+    SDL_GetCursor: () => state.cursor,
     // A cursor from a bitmap and mask, or from a surface: the page draws its own, so only its identity counts.
     SDL_CreateCursor: () => M.rt.malloc(4),
     SDL_CreateColorCursor: () => M.rt.malloc(4),
@@ -322,9 +327,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // The clipboard is the program's own (a copy, as SDL_GetClipboardText gives one, freed with SDL_free).
     SDL_SetClipboardText: (p) => { state.clipboard = p ? cstr(p) : ''; return 0; },
     SDL_GetClipboardText: () => {
-      const s = new TextEncoder().encode(state.clipboard ?? '');
-      const p = M.rt.malloc(s.length + 1);
-      M.mod.u8.set(s, p); M.mod.u8[p + s.length] = 0;
+      const s = state.clipboard ?? '', p = M.rt.malloc(s.length + 1);      // the bytes it was given, one a character
+      G.copyOut(p, Uint8Array.from({ length: s.length + 1 }, (_, i) => (i < s.length ? s.charCodeAt(i) : 0)));
       return p;
     },
     SDL_HasClipboardText: () => (state.clipboard ? 1 : 0),
@@ -333,48 +337,48 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     /** One display, the size of the window the program asked for. */
     SDL_GetDisplayBounds: (_i, rect) => {
       if (!rect) return -1;
-      dv().setInt32(rect, 0, true); dv().setInt32(rect + 4, 0, true);
-      dv().setInt32(rect + 8, state.winW || 640, true);
-      dv().setInt32(rect + 12, state.winH || 400, true);
+      G.set32(rect, 0); G.set32(rect + 4, 0);
+      G.set32(rect + 8, state.winW || 640);
+      G.set32(rect + 12, state.winH || 400);
       return 0;
     },
     SDL_CreateRenderer: () => (state.renderer = handle()),
     /* One software renderer, which can draw into a texture. */
     SDL_GetRendererInfo: (_r, info) => {
       if (!info) return -1;
-      M.u8.fill(0, info, info + 84);
-      dv().setUint32(info, intern('software'), true);
-      dv().setUint32(info + 4, 0x1 | 0x8, true);            // SDL_RENDERER_SOFTWARE | TARGETTEXTURE
-      dv().setUint32(info + 8, 1, true);
-      dv().setUint32(info + 12, 0x16161804, true);          // SDL_PIXELFORMAT_RGB888
+      G.fill(info, 84, 0);
+      G.set32(info, intern('software'));
+      G.set32(info + 4, 0x1 | 0x8);            // SDL_RENDERER_SOFTWARE | TARGETTEXTURE
+      G.set32(info + 8, 1);
+      G.set32(info + 12, 0x16161804);          // SDL_PIXELFORMAT_RGB888
       return 0;
     },
     SDL_GetRendererOutputSize: (_r, wp, hp) => {
-      if (wp) dv().setInt32(wp, state.winW | 0, true);
-      if (hp) dv().setInt32(hp, state.winH | 0, true);
+      if (wp) G.set32(wp, state.winW | 0);
+      if (hp) G.set32(hp, state.winH | 0);
       return 0;
     },
     SDL_GL_GetDrawableSize: (_w, wp, hp) => {
-      if (wp) dv().setInt32(wp, state.winW | 0, true);
-      if (hp) dv().setInt32(hp, state.winH | 0, true);
+      if (wp) G.set32(wp, state.winW | 0);
+      if (hp) G.set32(hp, state.winH | 0);
     },
     SDL_GetWindowFlags: () => 0,
     SDL_RenderGetLogicalSize: (_r, wp, hp) => {
-      if (wp) dv().setInt32(wp, state.logicalW | 0, true);
-      if (hp) dv().setInt32(hp, state.logicalH | 0, true);
+      if (wp) G.set32(wp, state.logicalW | 0);
+      if (hp) G.set32(hp, state.logicalH | 0);
     },
     // What SDL's UpdateLogicalSize makes of a logical size (gate-sdl2-render): a float scale, and a
     // viewport kept in output pixels and given back divided by that scale, truncated -- 1024 over
     // 3.2f is 319. Abuse scales its mouse by both.
     SDL_RenderGetScale: (_r, xp, yp) => {
       const g = logicalGeometry();
-      if (xp) dv().setFloat32(xp, g.scale, true);
-      if (yp) dv().setFloat32(yp, g.scale, true);
+      if (xp) G.setf32(xp, g.scale);
+      if (yp) G.setf32(yp, g.scale);
     },
     SDL_RenderGetViewport: (_r, rect) => {
       if (!rect) return;
       const g = logicalGeometry();
-      [g.x, g.y, g.w, g.h].forEach((v, k) => dv().setInt32(rect + 4 * k, Math.floor(v / g.scale), true));
+      [g.x, g.y, g.w, g.h].forEach((v, k) => G.set32(rect + 4 * k, Math.floor(v / g.scale)));
     },
     SDL_RenderSetIntegerScale: () => 0,
     /*
@@ -390,7 +394,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_SetRenderDrawColor: () => 0,
     SDL_RenderClear: () => {
       const t = state.target;
-      if (t) M.u8.fill(0, t.pixels, t.pixels + t.pitch * t.h);
+      if (t) G.fill(t.pixels, t.pitch * t.h, 0);
       return 0;
     },
     SDL_ShowCursor: () => 0,
@@ -403,7 +407,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       const bpp = bytesPerPixel(format >>> 0);
       const pitch = (w | 0) * bpp;
       const pixels = M.rt.malloc(pitch * (h | 0));
-      M.u8.fill(0, pixels, pixels + pitch * (h | 0));
+      G.fill(pixels, pitch * (h | 0), 0);
       const t = handle();
       state.textures.set(t, { w: w | 0, h: h | 0, format: format >>> 0, bpp, pixels, pitch });
       return t;
@@ -415,10 +419,10 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_QueryTexture: (t, fp, ap, wp, hp) => {
       const tx = state.textures.get(t);
       if (!tx) return setErr('invalid texture');
-      if (fp) dv().setUint32(fp, tx.format, true);
-      if (ap) dv().setInt32(ap, 1, true);
-      if (wp) dv().setInt32(wp, tx.w, true);
-      if (hp) dv().setInt32(hp, tx.h, true);
+      if (fp) G.set32(fp, tx.format);
+      if (ap) G.set32(ap, 1);
+      if (wp) G.set32(wp, tx.w);
+      if (hp) G.set32(hp, tx.h);
       return 0;
     },
     /*
@@ -428,8 +432,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_LockTexture: (t, _rect, pixelsOut, pitchOut) => {
       const tx = state.textures.get(t);
       if (!tx) return setErr('invalid texture');
-      if (pixelsOut) dv().setUint32(pixelsOut, tx.pixels >>> 0, true);
-      if (pitchOut) dv().setInt32(pitchOut, tx.pitch, true);
+      if (pixelsOut) G.set32(pixelsOut, tx.pixels >>> 0);
+      if (pitchOut) G.set32(pitchOut, tx.pitch);
       return 0;
     },
     SDL_UnlockTexture: () => 0,
@@ -440,11 +444,12 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (tx.bpp !== to.bpp) return setErr('SDL_RenderCopy between textures of different formats is not supported');
       // The whole texture onto the whole target, nearest pixel.
       for (let y = 0; y < to.h; y++) {
-        const from = tx.pixels + Math.floor((y * tx.h) / to.h) * tx.pitch, row = to.pixels + y * to.pitch;
+        const from = bytesAt(tx.pixels + Math.floor((y * tx.h) / to.h) * tx.pitch, tx.w * tx.bpp), line = new Uint8Array(to.w * tx.bpp);
         for (let x = 0; x < to.w; x++) {
-          const a = from + Math.floor((x * tx.w) / to.w) * tx.bpp;
-          for (let k = 0; k < tx.bpp; k++) M.u8[row + x * tx.bpp + k] = M.u8[a + k];
+          const a = Math.floor((x * tx.w) / to.w) * tx.bpp, at = x * tx.bpp;
+          for (let k = 0; k < tx.bpp; k++) line[at + k] = from[a + k];
         }
+        G.copyOut(to.pixels + y * to.pitch, line);
       }
       return 0;
     },
@@ -455,7 +460,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (!tx) return;
       state.frame = {
         w: tx.w, h: tx.h, bpp: tx.bpp, format: tx.format,
-        bytes: M.u8.slice(tx.pixels, tx.pixels + tx.pitch * tx.h), pitch: tx.pitch,
+        bytes: G.copyIn(tx.pixels, tx.pitch * tx.h), pitch: tx.pitch,
       };
       state.frames++;
       if (onPresent) onPresent(state.frame, state.frames);
@@ -473,9 +478,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       state.window = handle();
       state.winW = w | 0; state.winH = h | 0;
       state.renderer = handle();
-      const d = M.mod.dv;
-      if (winOut) d.setUint32(winOut, state.window, true);
-      if (rendOut) d.setUint32(rendOut, state.renderer, true);
+      if (winOut) G.set32(winOut, state.window);
+      if (rendOut) G.set32(rendOut, state.renderer);
       return 0;
     },
     SDL_RenderSetLogicalSize: (_r, w, h) => { state.logicalW = w | 0; state.logicalH = h | 0; return 0; },
@@ -492,21 +496,21 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (!t || !pixels) return -1;
       const src = pitch | 0, dst = t.pitch, n = Math.min(src, dst);
       for (let y = 0; y < t.h; y++) {
-        M.u8.copyWithin(t.pixels + y * dst, pixels + y * src, pixels + y * src + n);
+        G.move(t.pixels + y * dst, pixels + y * src, n);
       }
       return 0;
     },
 
     SDL_GetMouseState: (xp, yp) => {
-      const d = M.mod.dv, m = state.mouse;
-      if (xp) d.setInt32(xp, m.x, true);
-      if (yp) d.setInt32(yp, m.y, true);
+      const m = state.mouse;
+      if (xp) G.set32(xp, m.x);
+      if (yp) G.set32(yp, m.y);
       return m.buttons >>> 0;
     },
     SDL_GetRelativeMouseState: (xp, yp) => {
-      const d = M.mod.dv, m = state.mouse;
-      if (xp) d.setInt32(xp, m.relX, true);
-      if (yp) d.setInt32(yp, m.relY, true);
+      const m = state.mouse;
+      if (xp) G.set32(xp, m.relX);
+      if (yp) G.set32(yp, m.relY);
       m.relX = 0; m.relY = 0;
       return m.buttons >>> 0;
     },
@@ -533,7 +537,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       const e = state.events.shift();
       if (!e) return 0;
       if (typeOf(e) === POLLSENTINEL) { state.sentinelPending = false; return 0; }
-      M.u8.fill(0, evt, evt + 56); M.u8.set(e, evt);
+      G.fill(evt, 56, 0); G.copyOut(evt, e);
       return 1;
     },
     SDL_PumpEvents: () => { pump(); },
@@ -543,7 +547,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       state.events.splice(0, state.events.length, ...keep);
       state.sentinelPending = keep.some((e) => typeOf(e) === POLLSENTINEL);
     },
-    SDL_PushEvent: (evt) => (evt ? enqueue(M.u8.slice(evt, evt + 56)) : 0),
+    SDL_PushEvent: (evt) => (evt ? enqueue(G.copyIn(evt, 56)) : 0),
     // A new filter empties the queue -- what was waiting is gone, not filtered (tests/sdl2/filter.c).
     SDL_SetEventFilter: (filter, userdata) => {
       state.filter = filter >>> 0; state.filterData = userdata >>> 0;
@@ -558,12 +562,12 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return state.userEvents - n;
     },
     SDL_GetEventFilter: (fp, up) => {
-      if (fp) dv().setUint32(fp, state.filter, true);
-      if (up) dv().setUint32(up, state.filterData, true);
+      if (fp) G.set32(fp, state.filter);
+      if (up) G.set32(up, state.filterData);
       return state.filter ? 1 : 0;
     },
     SDL_GetKeyboardState: (numkeys) => {
-      if (numkeys) dv().setInt32(numkeys, KEYS, true);
+      if (numkeys) G.set32(numkeys, KEYS);
       return keyArray();
     },
     SDL_SetTextInputRect: () => 0,
@@ -624,7 +628,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (!st || !(size >>> 0)) return 0;
       const n = Math.min(maxnum >>> 0, Math.floor((st.size - st.pos) / (size >>> 0)));
       if (n <= 0) return 0;
-      M.u8.set(streamBytes(st).subarray(st.pos, st.pos + n * size), ptr);
+      if (st.data) G.copyOut(ptr, st.data.subarray(st.pos, st.pos + n * size));
+      else G.move(ptr, st.mem + st.pos, n * size);
       st.pos += n * size;
       return n;
     },
@@ -634,11 +639,11 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (!st || !st.writable || !bytes) return 0;
       if (st.data) {
         if (st.pos + bytes > st.data.length) { const bigger = new Uint8Array(Math.max(st.data.length * 2, st.pos + bytes)); bigger.set(st.data); st.data = bigger; }
-        st.data.set(M.u8.subarray(ptr, ptr + bytes), st.pos);
+        st.data.set(G.copyIn(ptr, bytes), st.pos);
         st.size = Math.max(st.size, st.pos + bytes);
       } else {
         if (st.pos + bytes > st.size) return 0;
-        M.u8.copyWithin(st.mem + st.pos, ptr, ptr + bytes);
+        G.move(st.mem + st.pos, ptr, bytes);
       }
       st.pos += bytes;
       return num >>> 0;
@@ -669,8 +674,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       // With no `obtained`, SDL writes what it computed back into `desired`: the program reads
       // the silence value and the buffer size from there.
       if (!obtained) {
-        dv().setUint32(desired + A_SIZE_, state.audio.size, true);
-        M.u8[desired + A_SILENCE] = state.audio.silence;
+        G.set32(desired + A_SIZE_, state.audio.size);
+        G.set8(desired + A_SILENCE, state.audio.silence);
       }
       return 0;
     },
@@ -680,19 +685,19 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_OpenAudioDevice: (_dev, _capture, desired, obtained) => {
       if (!desired) return 0;
       const spec = {
-        freq: dv().getInt32(desired + A_FREQ, true),
-        format: dv().getUint16(desired + A_FORMAT, true),
-        channels: M.u8[desired + A_CHANNELS],
-        samples: dv().getUint16(desired + A_SAMPLES, true),
+        freq: G.gets32(desired + A_FREQ),
+        format: G.get16(desired + A_FORMAT),
+        channels: G.get8(desired + A_CHANNELS),
+        samples: G.get16(desired + A_SAMPLES),
       };
-      const callback = dv().getUint32(desired + A_CALLBACK, true);
-      const userdata = dv().getUint32(desired + A_USERDATA, true);
+      const callback = G.get32(desired + A_CALLBACK);
+      const userdata = G.get32(desired + A_USERDATA);
       const size = spec.samples * spec.channels * (spec.format & 0xff) / 8;
       const silence = (spec.format & 0xff) === 8 && !(spec.format & 0x8000) ? 0x80 : 0;
       if (obtained) {
-        M.u8.copyWithin(obtained, desired, desired + A_SIZE);
-        dv().setUint32(obtained + A_SIZE_, size, true);
-        M.u8[obtained + A_SILENCE] = silence;
+        G.move(obtained, desired, A_SIZE);
+        G.set32(obtained + A_SIZE_, size);
+        G.set8(obtained + A_SILENCE, silence);
       }
       state.audio = { callback, userdata, spec, size, silence, paused: true, buffer: 0, t0: 0, done: 0 };
       if (state.onAudioOpen) state.onAudioOpen(spec);
@@ -724,23 +729,22 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
        * OpenTyrian asked malloc for 4,294,550,356 bytes -- which is -416,940 read as unsigned. The
        * struct is packed, so these offsets are SDL's exactly; see headers-sdl2.js.
        */
-      const d = dv();
-      d.setInt32(cvt + 0, 0, true);                       // needed
-      d.setUint16(cvt + 4, srcFormat & 0xffff, true);     // src_format
-      d.setUint16(cvt + 6, dstFormat & 0xffff, true);     // dst_format
-      d.setFloat64(cvt + 8, (dstRate | 0) && (srcRate | 0) ? dstRate / srcRate : 1, true);
-      d.setUint32(cvt + 16, 0, true);                     // buf
-      d.setInt32(cvt + 20, 0, true);                      // len
-      d.setInt32(cvt + 24, 0, true);                      // len_cvt
-      d.setInt32(cvt + 28, 1, true);                      // len_mult
-      d.setFloat64(cvt + 32, 1, true);                    // len_ratio
-      d.setInt32(cvt + 80, 0, true);                      // filter_index
+      G.set32(cvt + 0, 0);                       // needed
+      G.set16(cvt + 4, srcFormat & 0xffff);     // src_format
+      G.set16(cvt + 6, dstFormat & 0xffff);     // dst_format
+      G.setf64(cvt + 8, (dstRate | 0) && (srcRate | 0) ? dstRate / srcRate : 1);
+      G.set32(cvt + 16, 0);                     // buf
+      G.set32(cvt + 20, 0);                      // len
+      G.set32(cvt + 24, 0);                      // len_cvt
+      G.set32(cvt + 28, 1);                      // len_mult
+      G.setf64(cvt + 32, 1);                    // len_ratio
+      G.set32(cvt + 80, 0);                      // filter_index
       return 0;
     },
     /** needed was 0, so the data is already in shape: len_cvt is len, unchanged. */
     SDL_ConvertAudio: (cvt) => {
       if (!cvt) return -1;
-      dv().setInt32(cvt + 24, dv().getInt32(cvt + 20, true), true);
+      G.set32(cvt + 24, G.gets32(cvt + 20));
       return 0;
     },
   };
@@ -756,9 +760,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     const a = state.audio;
     if (!a || a.paused || !a.callback) return null;
     if (!a.buffer) a.buffer = M.rt.malloc(a.size);
-    M.u8.fill(0, a.buffer, a.buffer + a.size);
+    G.fill(a.buffer, a.size, 0);
     M.icall(a.callback, [a.userdata, a.buffer, a.size]);
-    return M.u8.slice(a.buffer, a.buffer + a.size);
+    return G.copyIn(a.buffer, a.size);
   }
 
   /** Queue a key event the way a window system would deliver one. `scancode` is SDL's own. */
@@ -766,7 +770,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     scancode >>>= 0;
     const bit = MOD_BIT[scancode] ?? 0;
     modState = down ? modState | bit : modState & ~bit;
-    if (scancode < KEYS) M.u8[keyArray() + scancode] = down ? 1 : 0;
+    if (scancode < KEYS) G.set8(keyArray() + scancode, down ? 1 : 0);
     const e = new Uint8Array(56);
     const d = new DataView(e.buffer);
     d.setUint32(0, down ? 0x300 : 0x301, true);      // SDL_KEYDOWN / SDL_KEYUP

@@ -31,7 +31,8 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MIGRATED = ['src/env/x11.js', 'src/env/x11-draw.js', 'src/env/x11-layout.js', 'src/env/x11-windows.js', 'src/env/glx.js'];
 // SDL 1.2's memory is the guest's too; its callbacks (the mixer's hooks, the timers) are still M.icall: a host with
 // threads runs them on its own (docs/ARCHITECTURE.md), so the lint lets that one through here.
-const MEMORY_ONLY = ['src/env/sdl12.js', 'src/env/sdl12-audiocvt.js', 'src/env/sdlmixer.js', 'src/env/sdl2-image.js'];
+const MEMORY_ONLY = ['src/env/sdl12.js', 'src/env/sdl12-audiocvt.js', 'src/env/sdlmixer.js', 'src/env/sdl2-image.js',
+  'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2gl.js'];
 const DIRECT = /\bM\.u8\b|\bM\.mod\.dv\b|\bM\.mod\.cstr\b|\bM\.icall\b|(?<![\w.])dv\(\)|\bM\.mod\.u8\b/;
 
 if (process.argv[2] === '--child') {
@@ -55,6 +56,13 @@ if (process.argv[2] === '--child') {
   const { program } = buildTarget({ name: 'alphablit', dir: 'tests/sdl', units: { list: ['alphablit.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } },
     { root: ROOT, onProgram: (p) => { if (scattered) { const was = g.counts; p.M.guest = g = makeScatteredGuest(p.M); g.counts.views += was.views; } } });
   const sdl = program.run(['alphablit']).stdout;
+  // SDL 2: its blits and conversions, its renderer, its event filter, each held to the real SDL 2 by gate-sdl2-*.
+  let sdl2 = '';
+  for (const name of ['surfaces', 'render', 'filter']) {
+    const t = buildTarget({ name, dir: 'tests/sdl2', units: { list: [`${name}.c`] }, env: ['stdio', 'sdl2'], compile: { memory: 16 } },
+      { root: ROOT, envExtra: { stdio: { files: {} } }, onProgram: (p) => { if (scattered) p.M.guest = makeScatteredGuest(p.M); } }).program;
+    sdl2 += t.run([name]).stdout;
+  }
   // A host with threads answers its own names, with PRISM's functions at hand, and adds its entry points.
   let threads = '';
   for (const host of [null, (api, state, G) => ({ SDL_GetTicks: () => 4242, SDL_ThreadID: () => 9, SDL_Delay: () => {}, SDL_host_loop: () => typeof api.SDL_PollEvent + typeof G.callThen })]) {
@@ -86,7 +94,7 @@ if (process.argv[2] === '--child') {
     now = A;
     spaces = `B has ${none ? 'a display' : 'no display'}, ${a.filter((p, i) => p === b[i]).length} shared; A again: display ${M.x11.display()?.d === d}, ${look().filter((p, i) => p === a[i]).length} of ${a.length}`;
   }
-  process.stdout.write(JSON.stringify({ stdout, sdl, bytes, spaces, kept, threads, counts: g?.counts ?? null }));
+  process.stdout.write(JSON.stringify({ stdout, sdl, sdl2, bytes, spaces, kept, threads, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -128,6 +136,7 @@ const claims = () => {
     [sc.stdout === WANT && sc.counts?.views > 0, `xifevent on the scattered guest, its views asked for: ${sc.error ?? `${sc.stdout === WANT ? 'same output' : JSON.stringify(sc.stdout).slice(0, 140)}, ${JSON.stringify(sc.counts)}`}`],
     [flat.kept === 0 && sc.kept === 0, `no address kept between calls: ${flat.kept} and ${sc.kept} predicate events not given back`],
     [flat.spaces === 'B has no display, 0 shared; A again: display true, 3 of 3', `each address space its own addresses: ${flat.spaces}`],
+    [flat.sdl2?.length > 1000 && flat.sdl2 === sc.sdl2, `SDL 2's surfaces, renderer and events the same on both guests: ${flat.sdl2?.length ?? 0} and ${sc.sdl2?.length ?? 0} characters`],
     [flat.bytes === 255 && sc.bytes === 255, `a C string's bytes are its characters' codes: ${flat.bytes} and ${sc.bytes} of 255`],
     [flat.threads === THREADS, `SDL 1.2's threads and clock, PRISM's then a host's: ${flat.threads === THREADS ? 'as given' : JSON.stringify(flat.threads)}`],
     [flat.sdl?.length > 500 && flat.sdl === sc.sdl, `SDL 1.2's blits the same on both guests: ${flat.sdl?.length ?? 0} and ${sc.sdl?.length ?? 0} characters`],
@@ -139,6 +148,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ["an SDL 2 blit does not write its row back", 'src/env/sdl2-surface.js', '      if (!flat) G.copyOut(row, dst);\n', ''],
   ['C strings read as windows-1252', 'src/runtime/guest.js', 'return LATIN1.decode(', "return new TextDecoder('latin1').decode("],
   ['one record for every address space', 'src/runtime/guest.js', 'const now = G.space?.() ?? G;', 'const now = G;'],
   ['the predicate event is not given back', 'src/env/x11.js', '{ G.free(ev); return k(', '{ return k('],
