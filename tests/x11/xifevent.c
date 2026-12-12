@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/extensions/XInput.h>
+#include <X11/extensions/xf86vmode.h>
 
 static int calls;
 static char seen[64];
@@ -74,6 +76,21 @@ int main(void)
     back = XGetImage(d, w, 0, 0, 64, 32, AllPlanes, ZPixmap);
     printf("pixels %06lx %06lx %06lx\n", back ? XGetPixel(back, 1, 1) & 0xffffff : 0UL, back ? XGetPixel(back, 31, 0) & 0xffffff : 0UL,
            back ? XGetPixel(back, 20, 15) & 0xffffff : 0UL);
+  }
+  /* Two extensions without GL: VidMode's gamma ramp (kept; no modes), and X Input (no such extension). */
+  {
+    unsigned short r[256], g[256], b[256], r2[256];
+    int i, size = -1, n = 7, all = 7;
+    XEventClass *l1, *l2;
+    XF86VidModeGetGammaRampSize(d, 0, &size);
+    XF86VidModeGetGammaRamp(d, 0, 256, r, g, b);
+    printf("ramp %d: %d %d %d", size, r[1], g[128], b[255]);
+    for (i = 0; i < 256; i++) r[i] = (unsigned short)(i * 100);
+    XF86VidModeSetGammaRamp(d, 0, 256, r, g, b);
+    XF86VidModeGetGammaRamp(d, 0, 256, r2, g, b);
+    printf(", set %d, modes %d\n", r2[200], XF86VidModeQueryVersion(d, &i, &i));
+    XGetSelectedExtensionEvents(d, w, &n, &l1, &all, &l2);
+    printf("xinput %d: %d %d, state %d\n", XGetExtensionVersion(d, INAME) == (XExtensionVersion *)NoSuchExtension, n, all, XQueryDeviceState(d, 0) != 0);
   }
   XCloseDisplay(d);
   return 0;

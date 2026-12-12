@@ -38,7 +38,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
   const want = frames ? new Set(frames) : null;
   const last = frames ? Math.max(...frames) : Infinity;
   const s = { swaps: 0, window: { w: 640, h: 480 }, sizes: new Map(), context: 0, drawable: 0, contexts: new Map(), nextContext: 1 };
-  const dv = () => M.mod.dv;
+  const G = guestOf(M);
   /*
    * A window's size: its size now in x11.js's tree (it follows XResizeWindow), else what the program's
    * own XCreateWindow(dpy, parent, x, y, w, h, ...) asked for, else the last window made.
@@ -54,26 +54,13 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
   // A window destroyed takes its framebuffer with it.
   const destroyWindow = M.rt.XDestroyWindow;
   if (destroyWindow) M.rt.XDestroyWindow = (d, w) => { gl.dropDrawable(w >>> 0); s.sizes.delete(w >>> 0); return destroyWindow(d, w); };
-  const refuse = (name) => () => { throw new Error(`glx: ${name} after its QueryVersion answered "not present"`); };
-  /*
-   * The gamma ramp, as a server with the VidMode extension keeps it: 256 entries a channel, identity until
-   * a program sets one, which is kept (s.gammaRamp) for a host to apply. Doom 3's glimp.cpp calls these
-   * without asking QueryVersion and reads the ramp size into an uninitialised local, so a display that
-   * answered "missing" left it a garbage size, a NULL malloc and a resample written from address 0 over
-   * the engine's statics. Every X server of its day had the extension; this answers as one did.
-   */
-  const RAMP = 256;
-  const ramp = () => (s.gammaRamp ??= [0, 1, 2].map(() => Uint16Array.from({ length: RAMP }, (_, i) => i * 257)));
-  const gammaRampSize = (_dpy, _screen, out) => { if (out) dv().setInt32(out, RAMP, true); return 1; };
-  const getGammaRamp = (_dpy, _screen, size, r, g, b) => {
-    if (size !== RAMP) return 0;
-    [r, g, b].forEach((p, c) => { if (p) ramp()[c].forEach((v, i) => dv().setUint16(p + 2 * i, v, true)); });
-    return 1;
-  };
-  const setGammaRamp = (_dpy, _screen, size, r, g, b) => {
-    if (size !== RAMP) return 0;
-    [r, g, b].forEach((p, c) => { if (p) for (let i = 0; i < RAMP; i++) ramp()[c][i] = dv().getUint16(p + 2 * i, true); });
-    return 1;
+  // GLX_VENDOR 1, GLX_VERSION 2, GLX_EXTENSIONS 3, for the client's, the server's and the screen's: one library
+  // answers for all three, at glXQueryVersion's 1.1, with no extension of its own. One string each, kept.
+  const NAMES = { 1: 'PRISM', 2: '1.1', 3: '' }, strings = new Map();
+  const nameString = (n) => {
+    if (NAMES[n] === undefined) return 0;
+    if (!strings.has(n)) { const b = new TextEncoder().encode(NAMES[n] + '\0'), p = G.malloc(b.length); G.copyOut(p, b); strings.set(n, p); }
+    return strings.get(n);
   };
   Object.assign(M.rt, {
     /*
@@ -83,7 +70,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
      * with dlsym and asks it for every extension function the GL_EXTENSIONS string advertised.
      */
     glXGetProcAddressARB: (namePtr) => {
-      const name = namePtr ? M.mod.cstr(namePtr) : '';
+      const name = namePtr ? G.cstr(namePtr) : '';
       if (!/^gl/.test(name) || typeof M.rt[name] !== 'function') return 0;
       if (procAddress) return procAddress(name) >>> 0;
       if (!M.mod.bindFunc) return 0;
@@ -93,15 +80,14 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
     glXChooseVisual: (_d, _screen, attribs) => {
       // The one visual there is has no stereo pair, so a list asking for one is matched by nothing.
       // GLX_USE_GL, GLX_RGBA, GLX_DOUBLEBUFFER and GLX_STEREO stand alone; every other name has a value.
-      for (let p = attribs; p && dv().getInt32(p, true) !== 0;) {
-        const name = dv().getInt32(p, true);
+      for (let p = attribs; p && G.gets32(p) !== 0;) {
+        const name = G.gets32(p);
         if (name === 6) return 0;
         p += name === 1 || name === 4 || name === 5 ? 4 : 8;
       }
       // XVisualInfo in the program's layout (x11.js's: i386's 40 bytes, or x86-64's 64)
       const ly = xs()?.layout ?? layoutOf('i386'), size = ly.L.visualInfo.size;
-      const vi = M.rt.malloc(size);
-      const G = guestOf(M);
+      const vi = G.malloc(size);
       G.fill(vi, size, 0);
       // The display's 24-bit TrueColor Visual (x11.js), which a program reads for its XCreateWindow and colormap.
       for (const [f, v] of [['visual', xs()?.visualFor?.(_d, 24) ?? 0], ['visualid', 2], ['screen', _screen | 0], ['depth', 24],
@@ -143,8 +129,8 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
      * rendering is direct (it is all in this address space), and a context has no state apart from gl.js's
      * to copy. glXGetConfig describes the one visual glXChooseVisual answers.
      */
-    glXQueryExtension: (_d, err, ev) => { if (err) dv().setInt32(err, 0, true); if (ev) dv().setInt32(ev, 0, true); return 1; },
-    glXQueryVersion: (_d, major, minor) => { if (major) dv().setInt32(major, 1, true); if (minor) dv().setInt32(minor, 1, true); return 1; },
+    glXQueryExtension: (_d, err, ev) => { if (err) G.set32(err, 0); if (ev) G.set32(ev, 0); return 1; },
+    glXQueryVersion: (_d, major, minor) => { if (major) G.set32(major, 1); if (minor) G.set32(minor, 1); return 1; },
     glXIsDirect: () => 1,
     glXCopyContext: () => {},
     glXWaitGL: () => {},
@@ -154,18 +140,15 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
     glXGetConfig: (_d, _vi, attr, value) => {
       const v = glxConfig(attr | 0, gl);
       if (v === undefined) return 2;               // GLX_BAD_ATTRIBUTE
-      if (value) dv().setInt32(value, v, true);
+      if (value) G.set32(value, v);
       return 0;
     },
-    XF86VidModeQueryVersion: () => 0,
-    // The DGA mouse is the X server's (src/env/x11.js), for a program with or without GL.
-    XF86VidModeGetAllModeLines: refuse('XF86VidModeGetAllModeLines'),
-    XF86VidModeSwitchToMode: refuse('XF86VidModeSwitchToMode'),
-    XF86VidModeSetViewPort: refuse('XF86VidModeSetViewPort'),
-    // the ramp calls (see RAMP above); the 1.0 gamma triple is still refused
-    XF86VidModeGetGamma: refuse('XF86VidModeGetGamma'), XF86VidModeSetGamma: refuse('XF86VidModeSetGamma'),
-    XF86VidModeGetGammaRampSize: gammaRampSize, XF86VidModeGetGammaRamp: getGammaRamp, XF86VidModeSetGammaRamp: setGammaRamp,
+    glXGetClientString: (_d, name) => nameString(name | 0),
+    glXQueryServerString: (_d, _screen, name) => nameString(name | 0),
+    glXQueryExtensionsString: () => nameString(3),
+    // VidMode's gamma ramp and the DGA mouse are the X server's (src/env/x11.js), for a program with or without GL.
   });
+  M.rt.glXGetProcAddress = M.rt.glXGetProcAddressARB;      // GLX 1.4's name for it
   M.glx = s;
   return s;
 }
@@ -189,9 +172,6 @@ export function glxBuiltins(T) {
     glXSwapBuffers: f(V, P, U), glXDestroyContext: f(V, P, P),
     glXQueryExtension: f(I, P, P, P), glXQueryVersion: f(I, P, P, P), glXIsDirect: f(I, P, P), glXCopyContext: f(V, P, P, P, U),
     glXWaitGL: f(V), glXWaitX: f(V), glXGetCurrentDrawable: f(U), glXGetConfig: f(I, P, P, I, P),
-    XF86VidModeQueryVersion: f(I, P, P, P),
-    XF86VidModeGetAllModeLines: f(I, P, I, P, P), XF86VidModeSwitchToMode: f(I, P, I, P),
-    XF86VidModeSetViewPort: f(I, P, I, I, I), XF86VidModeGetGamma: f(I, P, I, P), XF86VidModeSetGamma: f(I, P, I, P),
-    XF86VidModeGetGammaRampSize: f(I, P, I, P), XF86VidModeGetGammaRamp: f(I, P, I, I, P, P, P), XF86VidModeSetGammaRamp: f(I, P, I, I, P, P, P),
+    glXGetProcAddress: f(P, P), glXGetClientString: f(P, P, I), glXQueryServerString: f(P, P, I, I), glXQueryExtensionsString: f(P, P, I),
   };
 }

@@ -2712,6 +2712,41 @@ void XFreeDeviceList(XDeviceInfo *list);
 XDevice *XOpenDevice(Display *d, XID id);
 int XCloseDevice(Display *d, XDevice *dev);
 int XSelectExtensionEvent(Display *d, Window w, XEventClass *classes, int count);
+typedef struct { unsigned char c_class; unsigned char length; } XInputClass;
+typedef struct { XID device_id; int num_classes; XInputClass *data; } XDeviceState;
+int XGetSelectedExtensionEvents(Display *d, Window w, int *this_client_count, XEventClass **this_client_list,
+    int *all_clients_count, XEventClass **all_clients_list);
+XDeviceState *XQueryDeviceState(Display *d, XDevice *dev);
+void XFreeDeviceState(XDeviceState *list);
+#endif
+`;
+
+const XF86VMODE_H = `#ifndef _PRISM_XF86VMODE_H
+#define _PRISM_XF86VMODE_H
+#include <X11/Xlib.h>
+typedef struct {
+    unsigned int dotclock;
+    unsigned short hdisplay, hsyncstart, hsyncend, htotal, hskew;
+    unsigned short vdisplay, vsyncstart, vsyncend, vtotal;
+    unsigned int flags;
+    int privsize;
+#if defined(__cplusplus)
+    int *c_private;  /* as xf86vmode.h spells it for C++ */
+#else
+    int *private;
+#endif
+} XF86VidModeModeInfo;
+Bool XF86VidModeQueryVersion(Display *dpy, int *major, int *minor);
+Bool XF86VidModeGetAllModeLines(Display *dpy, int screen, int *count, XF86VidModeModeInfo ***modes);
+Bool XF86VidModeSwitchToMode(Display *dpy, int screen, XF86VidModeModeInfo *mode);
+Bool XF86VidModeSetViewPort(Display *dpy, int screen, int x, int y);
+/* Gamma: the ramp is kept (src/env/x11.js); the 1.0 gamma triple is not implemented. */
+typedef struct { float red, green, blue; } XF86VidModeGamma;
+Bool XF86VidModeGetGamma(Display *dpy, int screen, XF86VidModeGamma *gamma);
+Bool XF86VidModeSetGamma(Display *dpy, int screen, XF86VidModeGamma *gamma);
+Bool XF86VidModeGetGammaRampSize(Display *dpy, int screen, int *size);
+Bool XF86VidModeGetGammaRamp(Display *dpy, int screen, int size, unsigned short *red, unsigned short *green, unsigned short *blue);
+Bool XF86VidModeSetGammaRamp(Display *dpy, int screen, int size, unsigned short *red, unsigned short *green, unsigned short *blue);
 #endif
 `;
 
@@ -3284,6 +3319,7 @@ int XTestFakeRelativeMotionEvent(Display *d, int x, int y, unsigned long delay);
    * (src/env/x11.js) has its mouse, which GLQuake, Quake II 3.21, Quake III and Enemy Territory read by
    * default; direct framebuffer access is refused.
    */
+  'X11/extensions/xf86vmode.h': XF86VMODE_H,
   'X11/extensions/xf86dga.h': `
 #ifndef _XF86DGA_H_
 #define _XF86DGA_H_

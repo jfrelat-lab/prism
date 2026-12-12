@@ -9,9 +9,11 @@
 //   2. tests/x11/xifevent.c (XIfEvent, XCheckIfEvent, XPeekIfEvent: a C predicate the X library calls
 //      back, the guest's callThen) prints what Xlib's IfEvent.c, ChkIfEv.c and PeekIfEv.c do: each
 //      event shown to the predicate once, in queue order, the first it accepts taken (or copied).
+//      After it: VidMode's gamma ramp and X Input's refusal with env x11 alone, and glxnames.c, GLX's strings.
 //   3. The same output on the SCATTERED guest (makeScatteredGuest: views refused across a page and
 //      handed as copies), and its views were asked for (a control that never fires proves nothing).
 // RED CONTROLS, mutated in place and undone, each turning a claim red:
+//   - a gamma ramp set and not kept (claim 2);
 //   - a direct M.u8 read put back in x11.js (claim 1);
 //   - the XCheckIfEvent rescan of events the predicate has seen (claim 2);
 //   - XCheckIfEvent writing its event through a view instead of copyOut (claim 3: the scattered guest's
@@ -22,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const MIGRATED = ['src/env/x11.js', 'src/env/x11-draw.js', 'src/env/x11-layout.js', 'src/env/x11-windows.js'];
+const MIGRATED = ['src/env/x11.js', 'src/env/x11-draw.js', 'src/env/x11-layout.js', 'src/env/x11-windows.js', 'src/env/glx.js'];
 const DIRECT = /\bM\.u8\b|\bM\.mod\.dv\b|\bM\.mod\.cstr\b|\bM\.icall\b|(?<![\w.])dv\(\)|\bM\.mod\.u8\b/;
 
 if (process.argv[2] === '--child') {
@@ -30,10 +32,14 @@ if (process.argv[2] === '--child') {
   const { makeScatteredGuest } = await import(pathToFileURL(join(ROOT, 'src', 'runtime', 'guest.js')));
   const scattered = process.argv[3] === 'scattered';
   let g = null;
-  const target = { name: 'xifevent', dir: 'tests/x11', units: { list: ['xifevent.c'] }, env: ['stdio', 'x11'], compile: { memory: 16 } };
-  const { program } = buildTarget(target, { root: ROOT, onProgram: (p) => { if (scattered) p.M.guest = g = makeScatteredGuest(p.M); } });
-  const r = program.run(['xifevent']);
-  process.stdout.write(JSON.stringify({ stdout: r.stdout, counts: g?.counts ?? null }));
+  let stdout = '';
+  for (const [name, env] of [['xifevent', ['stdio', 'x11']], ['glxnames', ['stdio', 'x11', 'gl', 'glx']]]) {
+    const target = { name, dir: 'tests/x11', units: { list: [`${name}.c`] }, env, compile: { memory: 16 } };
+    const { program } = buildTarget(target, { root: ROOT, envExtra: env.includes('gl') ? { gl: { backend: 'soft' } } : {},
+      onProgram: (p) => { if (scattered) { const was = g?.counts; p.M.guest = g = makeScatteredGuest(p.M); if (was) g.counts.views += was.views; } } });
+    stdout += program.run([name]).stdout;
+  }
+  process.stdout.write(JSON.stringify({ stdout, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -47,6 +53,10 @@ check 99: 0 keycode -1, predicate shown 10 (1 call)
 if 10: 0 keycode 10, predicate shown 10 (1 call)
 queued 0
 pixels 040800 7c001f 50781b
+ramp 256: 257 32896 65535, set 20000, modes 0
+xinput 1: 0 0, state 0
+client 1.1, server 1.1, extensions [] [], unknown 0
+same string 1, glBegin 1, glNope 0
 `;
 
 const lint = () => MIGRATED.flatMap((f) => readFileSync(join(ROOT, f), 'utf8').split('\n')
@@ -69,6 +79,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ['the gamma ramp set is not kept', 'src/env/x11.js', 'gammaRamp()[c][i] = G.get16(p + 2 * i);', 'G.get16(p + 2 * i);'],
   ['a direct M.u8 read in x11.js', 'src/env/x11.js', "else G.set8(at, pixel & 0xff);", "else M.u8[at] = pixel & 0xff;"],
   ['XCheckIfEvent shows seen events again', 'src/env/x11.js', 'return findIf(d, fn, arg, take, seen);', 'return findIf(d, fn, arg, take);'],
   ['XCheckIfEvent writes its event through a view', 'src/env/x11.js', '      G.copyOut(ev, LY.eventOut(queue.splice(i, 1)[0]));\n      syncQlen();\n      return 1;',

@@ -1033,7 +1033,7 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
 - **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
-  both guests, three red controls -- the restart and the deferred callThen are still to come): each
+  both guests, four red controls -- the restart and the deferred callThen are still to come): each
   migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
@@ -1073,8 +1073,8 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
 1. This contract, reviewed by MIRAGE.
 2. **X11 and its extensions** (`src/env/x11.js`, x11-draw.js, x11-windows.js) on it: one table of
    extensions answering XQueryExtension and each extension's own query; MIRAGE's x11-more.js entry
-   points and xinput.js moved in; MIT-SHM as today (`shm`); XFree86-VidMode answered with the one mode
-   there is; **XFree86-DGA's mouse for real**: XF86DGADirectVideo with XF86DGADirectMouse sets
+   points and xinput.js moved in; MIT-SHM as today (`shm`); XFree86-VidMode's gamma ramp kept
+   and its modes absent (there is no monitor to switch, and a program told otherwise switches it); **XFree86-DGA's mouse for real**: XF86DGADirectVideo with XF86DGADirectMouse sets
    MOUSE_MODE 2 (captured, motion reported, already in format 2) and MotionNotify then carries relative
    motion as DGA's does; the runner asks the page for Pointer Lock on a click while MOUSE_MODE is 2.
 3. **SDL 1.2** (`src/env/sdl12.js`) in place of MIRAGE's src/hle/sdl12.js, its Linux intros the oracle

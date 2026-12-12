@@ -112,6 +112,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   let errorHandler = 0, nextShmSeg = 0x7300_0001;
   const pointerCtl = [2, 1, 4];
   const G = guestOf(M);
+  const RAMP = 256, gammaRamp = () => (state.gammaRamp ??= [0, 1, 2].map(() => Uint16Array.from({ length: RAMP }, (_, i) => i * 257)));
   // A string's bytes (latin1, as Xlib's are), with its NUL when asked.
   const latin1 = (t, nul = false) => { const b = new Uint8Array(t.length + (nul ? 1 : 0)); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 0xff; return b; };
 
@@ -904,6 +905,28 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XF86DGAGetVideoLL: () => 0, XF86DGAGetVideo: () => 0, XF86DGADirectVideoLL: () => 0,
     XF86DGAGetViewPortSize: () => 0, XF86DGASetViewPort: () => 0, XF86DGAGetVidPage: () => 0, XF86DGASetVidPage: () => 0,
     XF86DGAInstallColormap: () => 0, XF86DGAForkApp: () => -1, XF86DGAViewPortChanged: () => 1,
+    /*
+     * XFree86-VidModeExtension: the gamma ramp, as a server with the extension keeps it -- 256 entries a
+     * channel, identity until a program sets one, which is kept (state.gammaRamp) for a host to apply. Doom 3's
+     * glimp.cpp calls these without asking QueryVersion and reads the ramp size into an uninitialised local,
+     * so a display that answered "missing" left it a garbage size, a NULL malloc and a resample written from
+     * address 0 over the engine's statics. QueryVersion says absent: there is no monitor whose mode could
+     * switch, and a program told otherwise goes on to switch it.
+     */
+    XF86VidModeQueryVersion: () => 0,
+    ...Object.fromEntries(['GetAllModeLines', 'SwitchToMode', 'SetViewPort', 'GetGamma', 'SetGamma'].map((n) => [`XF86VidMode${n}`,
+      () => { throw new Error(`x11: XF86VidMode${n} after its QueryVersion answered "not present"`); }])),
+    XF86VidModeGetGammaRampSize: (_d, _s, out) => { if (out) G.set32(out, RAMP); return 1; },
+    XF86VidModeGetGammaRamp: (_d, _s, size, r, g, b) => {
+      if (size !== RAMP) return 0;
+      [r, g, b].forEach((p, c) => { if (p) gammaRamp()[c].forEach((v, i) => G.set16(p + 2 * i, v)); });
+      return 1;
+    },
+    XF86VidModeSetGammaRamp: (_d, _s, size, r, g, b) => {
+      if (size !== RAMP) return 0;
+      [r, g, b].forEach((p, c) => { if (p) for (let i = 0; i < RAMP; i++) gammaRamp()[c][i] = G.get16(p + 2 * i); });
+      return 1;
+    },
     // The X Input extension is refused the same way: NoSuchExtension, and no devices beyond the core pointer.
     XGetExtensionVersion: () => 1,     // NoSuchExtension, which <X11/extensions/XInput.h> defines as (XExtensionVersion *)1
     XListInputDevices: (_d, n) => { if (n) G.set32(n, 0); return 0; },
@@ -911,6 +934,9 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XOpenDevice: () => 0,
     XCloseDevice: () => 0,
     XSelectExtensionEvent: () => 0,
+    XGetSelectedExtensionEvents: (_d, _w, mine, _ml, all, _al) => { for (const p of [mine, all]) if (p) G.set32(p, 0); return 0; },
+    XQueryDeviceState: () => 0,
+    XFreeDeviceState: () => {},
     XShmGetEventBase: () => SHM_EVENT_BASE,
     // XCreateImage's image, with the segment kept in obdata as Xlib keeps it (XShmPutImage reads it back).
     XShmCreateImage: (d, vis, depth, fmt, data, info, w, h) => {
