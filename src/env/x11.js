@@ -872,6 +872,13 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 1;
     },
     XShmPixmapFormat: () => (shm ? 2 /* ZPixmap */ : 0),
+    // XFree86-DGA is absent: the queries answer False, as libXxf86dga's do when the server lacks the extension,
+    // and the rest fail (a program reaches them only after a query said yes).
+    XF86DGAQueryVersion: () => 0,
+    XF86DGAQueryExtension: () => 0,
+    XF86DGAGetVideoLL: () => 0, XF86DGAGetVideo: () => 0, XF86DGADirectVideo: () => 0, XF86DGADirectVideoLL: () => 0,
+    XF86DGAGetViewPortSize: () => 0, XF86DGASetViewPort: () => 0, XF86DGAGetVidPage: () => 0, XF86DGASetVidPage: () => 0,
+    XF86DGAInstallColormap: () => 0, XF86DGAForkApp: () => -1, XF86DGAQueryDirectVideo: () => 0, XF86DGAViewPortChanged: () => 1,
     // The X Input extension is refused the same way: NoSuchExtension, and no devices beyond the core pointer.
     XGetExtensionVersion: () => 1,     // NoSuchExtension, which <X11/extensions/XInput.h> defines as (XExtensionVersion *)1
     XListInputDevices: (_d, n) => { if (n) M.mod.dv.setInt32(n, 0, true); return 0; },

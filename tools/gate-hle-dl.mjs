@@ -1,12 +1,15 @@
 // gate-hle-dl.mjs — a PRISM executable that dlopens one of its own modules finds it when run as a process
-// (src/hle.js), as it does under tools/run.mjs: the soname -> module table travels in the header.
+// (src/hle.js), as it does under tools/run.mjs: the soname -> module table travels in the header, and the
+// module reaches the environment's functions as the main program does.
 //
 //   node --stack-size=7000 tools/gate-hle-dl.mjs
 //
 // THE CLAIM, on a target made here: main.c dlopens "/opt/lib/libhi.so" (a full path, as Quake II's vid_so.c
-// builds one) and calls its `hi`; the module `hi` (soname libhi.so) returns 7. Run as a process, it prints
+// builds one) and calls its `hi`; the module `hi` (soname libhi.so) returns 7 plus what XF86DGAQueryVersion
+// answers (0: the X server has no XFree86-DGA, as Quake II 3.21's rw_x11.c asks). Run as a process, it prints
 // "hi 7" and exits 0; the header's envOptions.dl.modules is { "libhi.so": "hi" }.
-// RED CONTROL, mutated in place and undone: runProcess ignores the header's table (src/hle.js).
+// RED CONTROLS, mutated in place and undone: runProcess ignores the header's table (src/hle.js);
+// XF86DGAQueryVersion missing from BUILTINS (src/compile.js), which leaves a module's call to it unbound.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -27,16 +30,20 @@ int main(void) {
   return 0;
 }
 `;
+const HI = `#include <X11/Xlib.h>
+#include <X11/extensions/xf86dga.h>
+int hi(void) { int major = 0, minor = 0; return 7 + XF86DGAQueryVersion(0, &major, &minor); }
+`;
 
 function run() {
   const dir = mkdtempSync(join(tmpdir(), 'gate-hle-dl-'));
   try {
     writeFileSync(join(dir, 'main.c'), MAIN);
-    writeFileSync(join(dir, 'hi.c'), 'int hi(void) { return 7; }\n');
+    writeFileSync(join(dir, 'hi.c'), HI);
     const exe = join(dir, 't.hle');
     const build = `const { buildHleTarget } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'tools', 'hle.mjs')).href)});
       const { readHle } = await import(${JSON.stringify(pathToFileURL(HLE).href)});
-      const bytes = await buildHleTarget({ name: 't', dir: ${JSON.stringify(dir)}, units: { list: ['main.c'] }, env: ['stdio', 'dl'],
+      const bytes = await buildHleTarget({ name: 't', dir: ${JSON.stringify(dir)}, units: { list: ['main.c'] }, env: ['stdio', 'dl', 'x11'],
         modules: { hi: { units: ['hi.c'], soname: 'libhi.so', exports: ['hi'] } } });
       (await import('node:fs')).writeFileSync(${JSON.stringify(exe)}, bytes);
       console.log(JSON.stringify(readHle(bytes).header.envOptions ?? null));`;
@@ -58,18 +65,22 @@ const r = run();
 if (r.error) check(false, r.error);
 else for (const [ok, what] of verdict(r)) check(ok, what);
 
-// The control: the header still carries the table, the run must not find the module without it.
-const src = readFileSync(HLE, 'utf8');
-const from = 'if (env.includes(\'dl\') && envOptions?.dl) extra.dl = { ...envOptions.dl };';
-if (!src.includes(from)) check(false, 'control: could not place the mutation (the source changed?)');
-else if (bad) console.log('skip control: the unmutated run is red');
-else {
+const MUTATIONS = {
+  'runProcess ignores the table': [HLE, 'if (env.includes(\'dl\') && envOptions?.dl) extra.dl = { ...envOptions.dl };',
+    'if (false) extra.dl = { ...envOptions.dl };'],
+  'XF86DGAQueryVersion missing from BUILTINS': [join(ROOT, 'src', 'compile.js'),
+    '  XF86DGAQueryVersion: { ret: I, params: [P, P, P] }, ', '  '],
+};
+if (bad) console.log('skip controls: the unmutated run is red');
+else for (const [name, [file, from, to]] of Object.entries(MUTATIONS)) {
+  const src = readFileSync(file, 'utf8');
+  if (!src.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }
   try {
-    writeFileSync(HLE, src.replace(from, 'if (false) extra.dl = { ...envOptions.dl };'));
+    writeFileSync(file, src.replace(from, to));
     const m = run();
     const failed = m.error ? ['the run fails'] : verdict(m).filter(([ok]) => !ok).map(([, w]) => w.split(':')[0]);
-    check(failed.length > 0, `control: runProcess ignores the table -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
-  } finally { writeFileSync(HLE, src); }
+    check(failed.length > 0, `control: ${name} -- ${failed.length ? `red: ${failed.join('; ')}` : 'went UNNOTICED'}`);
+  } finally { writeFileSync(file, src); }
 }
 console.log(bad ? `${bad} FAILED` : 'all green');
 process.exit(bad ? 1 : 0);

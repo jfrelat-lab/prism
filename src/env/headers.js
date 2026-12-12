@@ -3279,6 +3279,53 @@ int XTestFakeRelativeMotionEvent(Display *d, int x, int y, unsigned long delay);
   'X11/Xatom.h': XATOM,
   'X11/keysym.h': KEYSYMDEF,
   'X11/extensions/XShm.h': XSHM,
+  /*
+   * XFree86-DGA as XFree86 3.x's xf86dga.h (v3.5, 1996) declares it, the client half. The server has no such
+   * extension (src/env/x11.js): Quake II 3.21's rw_x11.c asks XF86DGAQueryVersion for its DGA mouse, is told
+   * no and sets in_dgamouse 0, its own fallback.
+   */
+  'X11/extensions/xf86dga.h': `
+#ifndef _XF86DGA_H_
+#define _XF86DGA_H_
+#include <X11/Xlib.h>
+#define X_XF86DGAQueryVersion 0
+#define X_XF86DGAGetVideoLL 1
+#define X_XF86DGADirectVideo 2
+#define X_XF86DGAGetViewPortSize 3
+#define X_XF86DGASetViewPort 4
+#define X_XF86DGAGetVidPage 5
+#define X_XF86DGASetVidPage 6
+#define X_XF86DGAInstallColormap 7
+#define X_XF86DGAQueryDirectVideo 8
+#define X_XF86DGAViewPortChanged 9
+#define XF86DGADirectPresent 0x0001
+#define XF86DGADirectGraphics 0x0002
+#define XF86DGADirectMouse 0x0004
+#define XF86DGADirectKeyb 0x0008
+#define XF86DGAHasColormap 0x0100
+#define XF86DGADirectColormap 0x0200
+#define XF86DGANumberEvents 0
+#define XF86DGAClientNotLocal 0
+#define XF86DGANoDirectVideoMode 1
+#define XF86DGAScreenNotActive 2
+#define XF86DGADirectNotActivated 3
+#define XF86DGANumberErrors (XF86DGADirectNotActivated + 1)
+Bool XF86DGAQueryVersion(Display *dpy, int *majorVersion, int *minorVersion);
+Bool XF86DGAQueryExtension(Display *dpy, int *event_base, int *error_base);
+Status XF86DGAGetVideoLL(Display *dpy, int screen, int *base, int *width, int *bank_size, int *ram_size);
+Status XF86DGAGetVideo(Display *dpy, int screen, char **base, int *width, int *bank_size, int *ram_size);
+Status XF86DGADirectVideo(Display *dpy, int screen, int enable);
+Status XF86DGADirectVideoLL(Display *dpy, int screen, int enable);
+Status XF86DGAGetViewPortSize(Display *dpy, int screen, int *width, int *height);
+Status XF86DGASetViewPort(Display *dpy, int screen, int x, int y);
+Status XF86DGAGetVidPage(Display *dpy, int screen, int *vid_page);
+Status XF86DGASetVidPage(Display *dpy, int screen, int vid_page);
+Status XF86DGAInstallColormap(Display *dpy, int screen, Colormap cmap);
+int XF86DGAForkApp(int screen);
+Status XF86DGAQueryDirectVideo(Display *dpy, int screen, int *flags);
+Bool XF86DGAViewPortChanged(Display *dpy, int screen, int n);
+#endif
+`,
   'X11/extensions/XInput.h': XINPUT,
   'X11/extensions/XI.h': XINPUT,
   'values.h': `
