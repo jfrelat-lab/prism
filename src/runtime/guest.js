@@ -15,6 +15,25 @@ const LATIN1 = new TextDecoder('latin1');
 /** The machine's guest: the host's (M.guest, MIRAGE sets its own), else PRISM's over its flat memory, made once. */
 export const guestOf = (M) => M.guest ?? (M.guest = makeGuest(M));
 
+/**
+ * What a module keeps of the program's addresses, one record (`make()`) for each address space: a host that
+ * runs several processes answers G.space() with the object that stands for the one running, so an address
+ * made in one is never used in another, nor after an execve. Returns the function that gives the record.
+ */
+export function perSpace(G, make) {
+  const records = new WeakMap();
+  let space = null, record = null;        // the last one asked for, which is nearly always the one
+  return () => {
+    const now = G.space?.() ?? G;
+    if (now !== space) {
+      record = records.get(now);
+      if (!record) records.set(now, record = make());
+      space = now;
+    }
+    return record;
+  };
+}
+
 export function makeGuest(M, { layout = 'i386', wait = null } = {}) {
   const mod = M.mod, u8 = mod?.u8 ?? M.u8, dv = mod?.dv ?? M.dv;
   const g = {
@@ -60,6 +79,7 @@ export function makeGuest(M, { layout = 'i386', wait = null } = {}) {
     },
     callThen: (fn, args, _ret, then) => then(M.icall(fn, args)),
     entry: (name, impl) => mod.bindFunc(name, impl).addr,
+    space: () => M,                 // one program, one address space
     now: () => (M.timeMs ? M.timeMs() : performance.now()),
     /*
      * A call that has nothing to deliver asks this, as x11.js's `wait` option always has: a number is

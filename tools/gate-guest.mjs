@@ -62,7 +62,23 @@ if (process.argv[2] === '--child') {
       { root: ROOT, envExtra: { sdl12: { threads: host } } }).program;
     threads += t.run(['hostthreads']).stdout + `entries [${t.M.sdl.hostEntries}] ${t.M.rt.SDL_host_loop?.() ?? ''}\n`;
   }
-  process.stdout.write(JSON.stringify({ stdout, sdl, kept, threads, counts: g?.counts ?? null }));
+  // A second address space (another process, or the same after execve): what the first one was given is not its.
+  let spaces = '';
+  {
+    const { M } = buildTarget({ name: 'spaces', dir: 'tests/sdl', units: { list: ['hostthreads.c'] }, env: ['stdio', 'sdl12', 'x11'], compile: { memory: 16 } }, { root: ROOT }).program;
+    const A = {}, B = {};
+    let now = A;
+    M.guest.space = () => now;
+    const look = () => [M.rt.SDL_GetKeyState(0), M.rt.SDL_Linked_Version(), M.rt.SDL_GetError()];
+    M.rt.SDL_CreateThread(0, 0);          // it fails, which sets SDL_GetError's text
+    const d = M.rt.XOpenDisplay(0), a = look();
+    now = B;
+    M.rt.SDL_CreateThread(0, 0);
+    const none = M.x11.display(), b = look();
+    now = A;
+    spaces = `B has ${none ? 'a display' : 'no display'}, ${a.filter((p, i) => p === b[i]).length} shared; A again: display ${M.x11.display()?.d === d}, ${look().filter((p, i) => p === a[i]).length} of ${a.length}`;
+  }
+  process.stdout.write(JSON.stringify({ stdout, sdl, spaces, kept, threads, counts: g?.counts ?? null }));
   process.exit(0);
 }
 
@@ -103,6 +119,7 @@ const claims = () => {
     [flat.stdout === WANT, `xifevent on PRISM's guest: ${flat.error ?? JSON.stringify(flat.stdout).slice(0, 140)}`],
     [sc.stdout === WANT && sc.counts?.views > 0, `xifevent on the scattered guest, its views asked for: ${sc.error ?? `${sc.stdout === WANT ? 'same output' : JSON.stringify(sc.stdout).slice(0, 140)}, ${JSON.stringify(sc.counts)}`}`],
     [flat.kept === 0 && sc.kept === 0, `no address kept between calls: ${flat.kept} and ${sc.kept} predicate events not given back`],
+    [flat.spaces === 'B has no display, 0 shared; A again: display true, 3 of 3', `each address space its own addresses: ${flat.spaces}`],
     [flat.threads === THREADS, `SDL 1.2's threads and clock, PRISM's then a host's: ${flat.threads === THREADS ? 'as given' : JSON.stringify(flat.threads)}`],
     [flat.sdl?.length > 500 && flat.sdl === sc.sdl, `SDL 1.2's blits the same on both guests: ${flat.sdl?.length ?? 0} and ${sc.sdl?.length ?? 0} characters`],
   ];
@@ -113,6 +130,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 for (const [ok, what] of claims()) check(ok, what);
 
 const MUT = [
+  ['one record for every address space', 'src/runtime/guest.js', 'const now = G.space?.() ?? G;', 'const now = G;'],
   ['the predicate event is not given back', 'src/env/x11.js', '{ G.free(ev); return k(', '{ return k('],
   ['GLX strings shared by two displays', 'src/env/glx.js', 'xs().displayOf(d)?.glxNames ?? new Map()', '(s.names ??= new Map())'],
   ["the host's thread functions are ignored", 'src/env/sdl12.js', 'Object.assign(M.rt, api, own);', 'Object.assign(M.rt, api);'],

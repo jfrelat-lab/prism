@@ -31,7 +31,7 @@
 // metrics: ascent 12, descent 4. Arcs follow X's angles, 64ths of a degree counter-clockwise from 3
 // o'clock; polygons fill by the GC's rule (even-odd by default).
 import { fontPath } from './x11-font.js';
-import { guestOf } from '../runtime/guest.js';
+import { guestOf, perSpace } from '../runtime/guest.js';
 
 /* GC function codes (X.h): what a pixel becomes, given the source s and what is there, d. */
 const GX = { clear: 0, and: 1, copy: 3, noop: 5, xor: 6, or: 7, set: 15 };
@@ -375,7 +375,7 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
 
   // ---------------------------------------------------------------- fonts and text
   const fontsById = new Map();      // Font id -> font
-  const structs = new Map();        // XFontStruct address -> { font, fid, perChar }
+  const structs = perSpace(G, () => new Map());        // XFontStruct address -> { font, fid, perChar }
   let nextFont = FONT_BASE, defaultFont = undefined;
   /** A font by name: the font path's, or the VGA font for any name when there is no path. */
   function openFont(name) {
@@ -456,10 +456,10 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
     v.setUint32(68, perChar, true);
     const p = M.rt.malloc(80);
     G.copyOut(p, st);
-    structs.set(p, { font: f, fid: fid >>> 0, perChar });
+    structs().set(p, { font: f, fid: fid >>> 0, perChar });
     return p;
   }
-  const fontOfStruct = (fs) => structs.get(fs >>> 0)?.font ?? null;
+  const fontOfStruct = (fs) => structs().get(fs >>> 0)?.font ?? null;
   const codes8 = (s, n) => Array.from(bytes(s, Math.max(0, n | 0)));
   const codes16 = (s, n) => { const b = bytes(s, Math.max(0, n | 0) * 2), out = []; for (let i = 0; i + 1 < b.length; i += 2) out.push((b[i] << 8) | b[i + 1]); return out; };
 
@@ -772,8 +772,8 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
     XLoadQueryFont: (_d, name) => { const id = openFont(G.cstr(name)); return id ? queryFont(id) : 0; },
     XUnloadFont: (_d, fid) => { fontsById.delete(fid >>> 0); return 1; },
     XFreeFont: (_d, fs) => {
-      const s = structs.get(fs >>> 0);
-      if (s) { if (s.perChar) M.rt.free(s.perChar); M.rt.free(fs >>> 0); structs.delete(fs >>> 0); fontsById.delete(s.fid); }
+      const s = structs().get(fs >>> 0);
+      if (s) { if (s.perChar) M.rt.free(s.perChar); M.rt.free(fs >>> 0); structs().delete(fs >>> 0); fontsById.delete(s.fid); }
       return 1;
     },
     XGetFontProperty: () => 0,
@@ -783,7 +783,7 @@ export function installX11Draw(M, { font = null, fonts = null, surface: surfaceH
     XTextExtents16: (fs, s, n, dir, asc, desc, overall) => writeExtents(fs, codes16(s, n), dir, asc, desc, overall),
     // The server's answer for a font id is the client's for its XFontStruct: the same metrics.
     XQueryTextExtents: (_d, fid, s, n, dir, asc, desc, overall) => {
-      let fs = [...structs].find(([, v]) => v.fid === (fid >>> 0))?.[0];
+      let fs = [...structs()].find(([, v]) => v.fid === (fid >>> 0))?.[0];
       if (!fs) fs = queryFont(fid);
       return writeExtents(fs, codes8(s, n), dir, asc, desc, overall);
     },

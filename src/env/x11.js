@@ -62,7 +62,7 @@ import { SLOT } from './webhost.js';
 import { installX11Draw } from './x11-draw.js';
 import { layoutOf, XLIB_I386 } from './x11-layout.js';
 import { createWindows, ROOT, MASK, eventMatchesMask } from './x11-windows.js';
-import { guestOf } from '../runtime/guest.js';
+import { guestOf, perSpace } from '../runtime/guest.js';
 import { MIN_KEYCODE, MAX_KEYCODE, PER_KEYCODE, MODMAP, KEYMAP, keyboardState, keycodeToKeysym, keysymToKeycode, translateKey,
   keysymChars, keysymName, keysymOf } from './x11-keymap.js';
 
@@ -151,10 +151,10 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   /*
    * THE DISPLAY a program can read: _XPrivDisplay, one Screen, the two Visuals with a Depth each, and
    * a ScreenFormat for each depth, in guest memory as Xlib would have left them. Built anew by each
-   * XOpenDisplay, as Xlib does; `displays` maps a Display's address to its parts.
+   * XOpenDisplay, as Xlib does; `opened` maps a Display's address to its parts.
    */
-  const displays = new Map();
-  let lastDisplay = null;
+  // The displays a program opened and the last of them, by address space: two processes may be given the same address.
+  const opened = perSpace(G, () => ({ all: new Map(), last: null, keysyms: new Map() }));
   const zalloc = (n) => { const p = alloc ? alloc(n) : M.rt.malloc(n); G.fill(p, n, 0); return p; };
   const gstr = (s) => { const p = zalloc(s.length + 1); G.copyOut(p, latin1(s)); return p; };
   function openDisplay(name) {
@@ -182,17 +182,17 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     each('display', d, displayFields);
     // keysyms: XKeysymToString's names, in this display's storage -- a program run after another gets its own.
     const parts = { d, s, pseudo, trueColor, glxNames: new Map(), keysyms: mutation === 'keysymShared' ? keysymStrings : new Map() };
-    displays.set(d, parts);
-    lastDisplay = parts;
+    opened().all.set(d, parts);
+    opened().last = parts;
     return d;
   }
   // The parts of the display `d` names, or of the last one opened when `d` is not one (a caller that passes 0).
-  const displayOf = (d) => displays.get(d >>> 0) ?? lastDisplay;
+  const displayOf = (d) => opened().all.get(d >>> 0) ?? opened().last;
   const screenOf = (d, n = 0) => { const p = displayOf(d); return p ? p.s + L.screen.size * (n | 0) : 0; };
   // A Screen this file made, or null: the accessors read it, as the macros would.
-  const isScreen = (s) => [...displays.values()].some((p) => p.s === (s >>> 0));
+  const isScreen = (s) => [...opened().all.values()].some((p) => p.s === (s >>> 0));
   const syncQlen = () => {
-    for (const p of displays.values()) G.set32(p.d + L.display.qlen, queue.length);
+    for (const p of opened().all.values()) G.set32(p.d + L.display.qlen, queue.length);
   };
 
   /*
@@ -216,7 +216,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     set('width', w); set('height', h); set('xoffset', offset); set('format', 2 /* ZPixmap */); set('data', data);
     set('byte_order', 0); set('bitmap_unit', 32); set('bitmap_bit_order', 0); set('bitmap_pad', pad || 32);
     set('depth', depth); set('bytes_per_line', bpl); set('bits_per_pixel', bpp);
-    const V = L.visual, ours = [...displays.values()].some((p) => p.pseudo === (visual >>> 0) || p.trueColor === (visual >>> 0));
+    const V = L.visual, ours = [...opened().all.values()].some((p) => p.pseudo === (visual >>> 0) || p.trueColor === (visual >>> 0));
     const masks = ours ? [V.red_mask, V.green_mask, V.blue_mask].map((o) => G.get32(visual + o)) : bpp > 8 ? [0xff0000, 0xff00, 0xff] : [0, 0, 0];
     set('red_mask', masks[0]); set('green_mask', masks[1]); set('blue_mask', masks[2]);
     IMAGE_FUNCS.forEach((n, i) => set(`f.${IMAGE_SLOTS[i]}`, imageFunc(n)));
@@ -296,7 +296,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   // An event this file makes itself: its type, then [offset, value] for each int field.
   const rawEvent = (type, fields, sent = false) => {
     const raw = new Uint8Array(96), v = new DataView(raw.buffer);
-    v.setInt32(0, type, true); v.setInt32(8, sent ? 1 : 0, true); v.setUint32(12, (lastDisplay?.d ?? 0) >>> 0, true);
+    v.setInt32(0, type, true); v.setInt32(8, sent ? 1 : 0, true); v.setUint32(12, (opened().last?.d ?? 0) >>> 0, true);
     for (const [o, x] of fields) v.setInt32(o, x | 0, true);
     return raw;
   };
@@ -312,7 +312,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     if (whole && !draw.pixels(id)) { draw.map(id); return; }
     for (const [x1, y1, x2, y2] of boxes) draw.api.XClearArea(0, id, x1, y1, x2 - x1, y2 - y1, 0);
   };
-  const srv = createWindows({ screen, send, display: () => lastDisplay?.d ?? 0, now: () => clock(), paint, mutation });
+  const srv = createWindows({ screen, send, display: () => opened().last?.d ?? 0, now: () => clock(), paint, mutation });
   srv.setMods(() => kbd.mods());
   state.windows = srv;
   /*
@@ -345,17 +345,17 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
   // The program's structure layout (x11-layout.js), for glx.js's XVisualInfo.
   state.layout = LY;
   state.visualFor = (d, depth) => { const p = displayOf(d); return p ? ((depth | 0) > 8 ? p.trueColor : p.pseudo) : 0; };
-  state.display = () => lastDisplay && { ...lastDisplay };
+  state.display = () => opened().last && { ...opened().last };
 
   const api = {
     XOpenDisplay: (name) => openDisplay(name ? G.cstr(name) : ''),
-    XCloseDisplay: (d) => { const p = displays.get(d >>> 0); if (p) { displays.delete(d >>> 0); if (lastDisplay === p) lastDisplay = [...displays.values()].pop() ?? null; } return 0; },
+    XCloseDisplay: (d) => { const p = opened().all.get(d >>> 0); if (p) { opened().all.delete(d >>> 0); if (opened().last === p) opened().last = [...opened().all.values()].pop() ?? null; } return 0; },
     /*
      * Xlib's functions for what its macros read, for a client that calls them (a binary may: they are
      * exported by libX11 beside the macros). Each reads the Display or Screen as the macro would.
      */
     XDisplayString: (d) => (displayOf(d) ? G.get32(displayOf(d).d + L.display.display_name) : 0),
-    XDisplayName: (name) => name || (lastDisplay ? G.get32(lastDisplay.d + L.display.display_name) : gstr(':0')),
+    XDisplayName: (name) => name || (opened().last ? G.get32(opened().last.d + L.display.display_name) : gstr(':0')),
     XScreenCount: () => 1,
     XScreenOfDisplay: (d, n) => screenOf(d, n),
     XDefaultScreenOfDisplay: (d) => screenOf(d, 0),
@@ -732,7 +732,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
       return 1;
     },
     // The Visual's own id, read as Xlib reads it; 1 for something that is not one of ours.
-    XVisualIDFromVisual: (v) => ([...displays.values()].some((p) => p.pseudo === (v >>> 0) || p.trueColor === (v >>> 0))
+    XVisualIDFromVisual: (v) => ([...opened().all.values()].some((p) => p.pseudo === (v >>> 0) || p.trueColor === (v >>> 0))
       ? G.get32(v + L.visual.visualid) : PSEUDO_ID),
     // The root's Visual, as DefaultVisual reads it; 1 (a non-null Visual *) before any display is open.
     XDefaultVisual: (d) => state.visualFor(d, 8) || 1,
@@ -1171,7 +1171,7 @@ export function installX11(M, { publish = null, keyboard = null, mouse = null, o
     XKeysymToString: (ks) => {
       const name = keysymName(ks >>> 0);
       if (!name) return 0;
-      const names = lastDisplay?.keysyms ?? keysymStrings;
+      const names = opened().last?.keysyms ?? opened().keysyms;
       if (!names.has(name)) names.set(name, gstr(name));
       return names.get(name);
     },

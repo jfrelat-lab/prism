@@ -1033,7 +1033,7 @@ above, already shared: a module publishes through `src/env/webhost.js`'s slots a
 - **MIRAGE**: over its page map. `view` returns a subarray when the run's frames are consecutive, else
   null; `copyIn`/`copyOut` go page by page; every write path invalidates.
 - **The gate** (`tools/gate-guest.mjs`; today: the lint over the X11 modules, tests/x11/xifevent.c on
-  both guests, eight red controls -- the restart and the deferred callThen are still to come): each
+  both guests, nine red controls -- the restart and the deferred callThen are still to come): each
   migrated module's own gate is run a second time
   on a SCATTERED guest -- a test implementation whose pages are 4 KiB frames placed in random order,
   `view` null whenever a range crosses a page -- and must give the same output. A migrated file that
@@ -1070,7 +1070,10 @@ same frames): no visible gain. DOOM's timedemo spends 57-66 ms of about 5300 ins
 software renderer 45 of 11800: X11 is about 1 % of such a run. What X11 gained is one implementation.
 
 **A module keeps no address of the program's in a variable of its own** beyond what belongs to one display
-or one device: a host runs several processes, and the address is another one's after execve.
+or one device: a host runs several processes, and the address is another one's after execve. What it must
+keep goes in `perSpace(G, make)` (`src/runtime/guest.js`): one record for each object `G.space()` answers,
+a constant on PRISM, the running process's page map on a host with several. The address alone is no key:
+two processes can be given the same one.
 
 ### The order
 

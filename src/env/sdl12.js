@@ -129,7 +129,7 @@ import { pngToSurface } from './sdl2-image.js';
 import { format } from '../runtime/runtime.js';
 import { isPng } from './png.js';
 import { audioCvtApi } from './sdl12-audiocvt.js';
-import { guestOf } from '../runtime/guest.js';
+import { guestOf, perSpace } from '../runtime/guest.js';
 
 export function installSDL12(M, { onPresent = null, onPalette = null, keyboard = null,
                                  clock = freeRunningClock(), threads = null } = {}) {
@@ -148,12 +148,9 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     onPresent,
     onPalette,
     keyboard,
-    surface: 0,             // the display surface's guest address
     width: 0,
     height: 0,
-    pixels: 0,              // its pixel buffer
     palette: new Uint8Array(768),   // 0..255 per channel, as a host would want it
-    error: 0,
     opengl: false,          // the display is an OpenGL context: gl.js draws, SDL only swaps
     onSwap: null,           // host hook: called at SDL_GL_SwapBuffers with the GL layer
     mouse: null,            // host hook: { poll() -> { x, y, buttons } }, buttons as SDL's mask
@@ -166,19 +163,26 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   // step a guest's own reading takes; the clock is read at call time, as a host may replace it.
   M.timeSeconds = () => Math.floor(state.clock.peek() / 1000);
 
-  const intern = (s) => M.mod.intern([...enc.encode(s), 0]);
-  const noError = intern('');
-  state.error = noError;
+  /*
+   * The program's addresses this library keeps, one set an address space (perSpace): the display surface and
+   * its pixels, SDL_GetError's text ('' until one is set), the key array, the two static answers, the key
+   * names, the files open. `state` reads and writes the running program's.
+   */
+  const kept = perSpace(G, () => ({ surface: 0, pixels: 0, error: 0, noError: 0, keyArray: 0, linkedVersion: 0, videoInfo: 0, videoInfoFormat: 0, keyNames: null, rwFiles: new Map() }));
+  for (const k of ['surface', 'pixels', 'keyArray', 'linkedVersion', 'videoInfo', 'videoInfoFormat', 'keyNames']) {
+    Object.defineProperty(state, k, { enumerable: true, get: () => kept()[k], set: (v) => { kept()[k] = v; } });
+  }
+  Object.defineProperty(state, 'error', { enumerable: true, get: () => { const r = kept(); return r.error || (r.error = r.noError = G.string('')); }, set: (v) => { kept().error = v; } });
   /* SDL_GetError's text, which SDL_mixer sets too: Mix_GetError is the same string there. */
   state.setError = (text) => {
-    if (state.error !== noError) M.rt.free(state.error);
+    if (state.error !== kept().noError) M.rt.free(state.error);
     const bytes = enc.encode(text);
     state.error = M.rt.malloc(bytes.length + 1);
     G.copyOut(state.error, bytes); G.set8(state.error + bytes.length, 0);
   };
 
   /* Files opened by SDL_RWFromFile: the handle is a guest block, so it is non-NULL and its own. */
-  const rwFiles = new Map();
+  const rwFiles = { get: (rw) => kept().rwFiles.get(rw), set: (rw, b) => kept().rwFiles.set(rw, b), delete: (rw) => kept().rwFiles.delete(rw) };
   const readRW = (rw) => {
     const bytes = rwFiles.get(rw) ?? null;
     if (rwFiles.delete(rw)) M.rt.free(rw);
@@ -796,7 +800,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
         307: 'right alt', 308: 'left alt', 309: 'right meta', 310: 'left meta', 311: 'left super', 312: 'right super', 313: 'alt gr', 314: 'compose' };
       const name = named[key] ?? (key > 32 && key < 127 ? String.fromCharCode(key) : key >= 256 && key <= 265 ? `[${key - 256}]`
         : key >= 282 && key <= 296 ? `f${key - 281}` : 'unknown key');
-      return (state.keyNames ??= new Map()).get(name) ?? (state.keyNames.set(name, intern(name)), state.keyNames.get(name));
+      return (state.keyNames ??= new Map()).get(name) ?? (state.keyNames.set(name, G.string(name)), state.keyNames.get(name));
     },
     SDL_GetMouseState: (xp, yp) => {
       if (xp) G.set32(xp, pointer.x);
@@ -894,7 +898,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_JoystickClose: () => 0,
     SDL_JoystickGetAxis: () => 0,
     SDL_JoystickGetButton: () => 0,
-    SDL_JoystickName: () => noError,
+    SDL_JoystickName: () => { void state.error; return kept().noError; },
     SDL_JoystickNumAxes: () => 0, SDL_JoystickNumBalls: () => 0, SDL_JoystickNumHats: () => 0, SDL_JoystickNumButtons: () => 0,
     SDL_JoystickGetHat: () => 0,
     SDL_JoystickUpdate: () => {},
