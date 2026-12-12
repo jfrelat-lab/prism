@@ -1050,7 +1050,10 @@ function unitTokens(pp, source, file, cxx) {
   const compiler = cxxCompiler(cxx);
   for (const [k, v] of Object.entries({ ...cxxDefines(cxx), ...(compiler === 'msvc' ? MSVC_DEFINES : {}) })) pp.defineText(k, v);
   // The C library this compiler knows without a header (BUILTINS) is the C++ unit's to call too.
-  const c = cxxToC(pp.run(source, file), { file, builtins: BUILTINS, compiler, std11: cxxStd11(cxx) });
+  // The unit's tag names its static constructors and anonymous namespace (__prism_cxx_init_<tag>): the path
+  // as __FILE__ gives it (relative to the target's directory), never the builder's absolute one.
+  const tag = pp.fileLabel && typeof file === 'string' && file.startsWith('/') ? pp.fileLabel(file) : file;
+  const c = cxxToC(pp.run(source, file), { file: tag, builtins: BUILTINS, compiler, std11: cxxStd11(cxx) });
   return new Preprocessor({}).run(c, file);
 }
 

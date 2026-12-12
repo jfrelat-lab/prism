@@ -11,8 +11,11 @@
 //   4. Nothing in the executable names where it was built: `headers` is relative to the target's directory,
 //      the tree's path is nowhere in the file, and __FILE__ is "main.c" and "local.h", relative to the
 //      target's directory as a makefile's gcc sees them.
+//   5. A C++ unit's static constructor and destructor are named from its relative path
+//      (__prism_cxx_init_ctor_cpp), and the build directory is absent in its mangled form too.
 // RED CONTROLS, mutated in place and undone: buildTarget's onHeader never called (src/target.js),
-// `display` always false (src/hle.js), __FILE__ left absolute (src/target.js). Each must turn a claim red.
+// `display` always false (src/hle.js), __FILE__ left absolute (src/target.js),
+// the C++ unit tag left absolute (src/compile.js). Each must turn a claim red.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -35,6 +38,13 @@ if (process.argv[2] === '--child') {
   out.leak = has(dir) || has(realpathSync(dir));
   out.fileNames = [has('\0main.c\0'), has('\0local.h\0')];
   writeFileSync(join(dir, 'local.h'), '#define ANSWER 43\nstatic const char *in_header = __FILE__;\n');
+  // A C++ unit with a static constructor: its init/fini functions are named from the unit's path, mangled
+  // to an identifier (/ and . become _), so the plain path search above cannot see that form.
+  writeFileSync(join(dir, 'ctor.cpp'), '#include <stdio.h>\nstruct S { S() { puts("ctor"); } ~S() { puts("dtor"); } } s;\nint main() { return 0; }\n');
+  const cxFile = Buffer.from(await buildHleTarget({ name: 'c', dir, units: { list: ['ctor.cpp'] }, env: ['stdio'] }));
+  const mangle = (t) => t.replace(/[^A-Za-z0-9_]/g, '_');
+  out.cxxLeak = [dir, realpathSync(dir)].some((d) => cxFile.includes(Buffer.from(mangle(d))) || cxFile.includes(Buffer.from(d)));
+  out.cxxInit = cxFile.includes(Buffer.from('__prism_cxx_init_ctor_cpp'));
   const b = await header(['stdio']);
   const s = await header(['sdl2']);
   Object.assign(out, { a: a.headers, b: b.headers, displayStdio: a.display, displaySdl2: s.display });
@@ -57,6 +67,7 @@ const claims = (m) => {
     [JSON.stringify(m.a) === want(42), `headers names the tree's local.h and its sha256, and not <stdio.h>: ${JSON.stringify(m.a)?.slice(0, 120)}`],
     [JSON.stringify(m.b) === want(43), `edited, local.h's sha256 follows: ${JSON.stringify(m.b)?.slice(0, 120)}`],
     [m.leak === false && JSON.stringify(m.fileNames) === '[true,true]', `no build path in the file, __FILE__ relative (main.c, local.h): leak ${m.leak}, names ${JSON.stringify(m.fileNames)}`],
+    [m.cxxLeak === false && m.cxxInit === true, `C++ static constructors named from the relative path (__prism_cxx_init_ctor_cpp), not the build directory: leak ${m.cxxLeak}, relative name ${m.cxxInit}`],
     [m.displayStdio === false && m.displaySdl2 === true, `display: ${m.displayStdio} with stdio, ${m.displaySdl2} with sdl2`],
   ];
 };
@@ -70,6 +81,7 @@ else for (const [ok, what] of claims(base)) check(ok, what);
 const MUT = [
   ["buildTarget's onHeader never called", join(ROOT, 'src', 'target.js'), "if (hit?.path && !hit.path.startsWith('<')) onHeader(hit.path);", ''],
   ['__FILE__ left absolute', join(ROOT, 'src', 'target.js'), "fileLabel: (f) => (f.startsWith('/') ? relativePath(base, f) : f),", 'fileLabel: null,'],
+  ["C++ unit tag left absolute", join(ROOT, 'src', 'compile.js'), "const tag = pp.fileLabel && typeof file === 'string' && file.startsWith('/') ? pp.fileLabel(file) : file;", 'const tag = file;'],
   ['display always false', join(ROOT, 'src', 'hle.js'), 'display: env.some((e) => DISPLAY_ENVS.includes(e)),', 'display: false,'],
 ];
 if (!bad) for (const [name, file, from, to] of MUT) {
