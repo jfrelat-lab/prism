@@ -183,6 +183,28 @@ m_int MGL_sizey(MGLDC *dc) { return dc ? dc->mi.yRes : 0; }
 void MGL_beginDirectAccess(void) { }
 void MGL_endDirectAccess(void) { }
 
+#ifdef PRISM_HOST_WINDOWS
+/*
+ * On the host's real windows (src/env/win32-host.js): a blit to the windowed DC draws into the HDC the program
+ * gave with MGL_setWinDC, through the palette it set.
+ */
+static HDC mgl_winDC = 0;
+static void present(MGLDC *src, m_int left, m_int top, m_int w, m_int h, m_int x, m_int y, m_int dw, m_int dh)
+{
+    struct { BITMAPINFOHEADER h; RGBQUAD c[256]; } bi;
+    if (!mgl_winDC || w <= 0 || h <= 0) return;
+    memset(&bi.h, 0, sizeof bi.h);
+    bi.h.biSize = sizeof bi.h;
+    bi.h.biWidth = src->mi.bytesPerLine;
+    bi.h.biHeight = -h;                          /* top row first, from row `top` */
+    bi.h.biPlanes = 1;
+    bi.h.biBitCount = 8;
+    memcpy(bi.c, prism_mgl_palette, sizeof bi.c);    /* both blue, green, red, one spare */
+    StretchDIBits(mgl_winDC, x, y, dw, dh, left, 0, w, h, (uchar *)src->surface + (long)top * src->mi.bytesPerLine,
+                  (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCCOPY);
+}
+#endif
+
 static void blit(MGLDC *dst, MGLDC *src, m_int left, m_int top, m_int right, m_int bottom,
                  m_int dstLeft, m_int dstTop)
 {
@@ -208,6 +230,9 @@ void MGL_bitBltCoord(MGLDC *dst, MGLDC *src, m_int left, m_int top, m_int right,
 {
     (void)op;
     blit(dst, src, left, top, right, bottom, dstLeft, dstTop);
+#ifdef PRISM_HOST_WINDOWS
+    if (dst && !dst->surface && src && src->surface) present(src, left, top, right - left, bottom - top, dstLeft, dstTop, right - left, bottom - top);
+#endif
 }
 
 /*
@@ -220,6 +245,9 @@ void MGL_stretchBltCoord(MGLDC *dst, MGLDC *src, m_int left, m_int top, m_int ri
 {
     (void)dstRight; (void)dstBottom;
     blit(dst, src, left, top, right, bottom, dstLeft, dstTop);
+#ifdef PRISM_HOST_WINDOWS
+    if (dst && !dst->surface && src && src->surface) present(src, left, top, right - left, bottom - top, dstLeft, dstTop, dstRight - dstLeft, dstBottom - dstTop);
+#endif
 }
 
 void MGL_setPalette(MGLDC *dc, palette_t *pal, m_int numColors, m_int startIndex)
@@ -258,6 +286,13 @@ void MGL_fatalError(const char *msg)
 void MGL_appActivate(MGLDC *winDC, bool active) { (void)winDC; (void)active; }
 void MGL_setAppInstance(MGL_HINSTANCE hInstApp) { (void)hInstApp; }
 void MGL_setSuspendAppCallback(MGL_suspend_cb_t saveState) { (void)saveState; }
-bool MGL_setWinDC(MGLDC *dc, MGL_HDC hdc) { (void)dc; (void)hdc; return true; }
+bool MGL_setWinDC(MGLDC *dc, MGL_HDC hdc)
+{
+    (void)dc; (void)hdc;
+#ifdef PRISM_HOST_WINDOWS
+    mgl_winDC = (HDC)hdc;
+#endif
+    return true;
+}
 /* MGLWIN.H's, not MGRAPH.H's: the fullscreen window registration, which this build has none of. */
 void MGL_registerFullScreenWindow(MGL_HWND hwnd) { (void)hwnd; }

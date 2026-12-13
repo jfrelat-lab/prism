@@ -1,7 +1,7 @@
 // hle.mjs — PRISM executables (src/hle.js): build one from C sources or a target, run one as a process.
 //
 //   node tools/hle.mjs build <file.c>... -o <out> [--memory=MB]     C sources, env ['kernel']
-//   node tools/hle.mjs build targets/<name>.json -o <out>          a target, its stdio/popen replaced by kernel
+//   node tools/hle.mjs build targets/<name>.json[:variant] -o <out>  a target, its stdio/popen replaced by kernel
 //   node --stack-size=7000 tools/hle.mjs run <exe> [args...]       the executable against this machine's
 //                                                                   files (src/host/nodefs-kernel.js), with
 //                                                                   this terminal's stdin/stdout/stderr
@@ -74,9 +74,10 @@ if (process.argv[1] === SELF) {
     const mem = rest.find((a) => a.startsWith('--memory='));
     if (!out || !inputs.length) { console.error('usage: node tools/hle.mjs build <file.c>...|targets/<name>.json -o <out>'); process.exit(2); }
     let bytes;
-    if (inputs.length === 1 && inputs[0].endsWith('.json')) {
+    const target = inputs.length === 1 && /^(.*\.json)(?::(.+))?$/.exec(inputs[0]);
+    if (target) {
       const { loadTarget } = await import('../src/target.js');
-      bytes = await buildHleTarget(loadTarget(resolve(inputs[0])));
+      bytes = await buildHleTarget(loadTarget(resolve(target[1]), target[2] ?? null));
     } else {
       bytes = buildHle(inputs.map((f) => ({ file: basename(f), source: readFileSync(f, 'utf8') })),
         { name: basename(out), memory: mem ? Number(mem.slice(9)) << 20 : 16 << 20 });

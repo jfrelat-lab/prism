@@ -40,8 +40,10 @@ async function page({ control, memory, pictures, done }) {
   for (let i = 0; i < 200 && !Atomics.load(v.ctrl, SLOT.PIXELS); i++) await wait(50);
   await wait(500); shot(0);
   await press(146, 184); await wait(400); shot(1);                  // less than a second after: the clock still says 0:00
+  // Nobody touches anything: only the clock of the status bar draws.
+  const before = Atomics.load(v.ctrl, SLOT.FRAME); await wait(2200);
+  Atomics.store(new Int32Array(done), 0, Atomics.load(v.ctrl, SLOT.FRAME) - before);
   await press(256, 35);
-  Atomics.store(new Int32Array(done), 0, 1);
 }
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), OUT = join(ROOT, '.oracle', 'win32-host');
@@ -167,6 +169,8 @@ check(inside.exit === null, 'a click beside it does not');
   const off = [differ(want.play[0], rgb(0)), differ(want.play[1], rgb(1))];
   // Before any pointer event MIRAGE draws none; after the click it is where the script's is.
   check(off.every((k) => k === 0), 'a process: the board, and the board after a click, as mines.exe\'s', `pixels off: ${off.join(' ')}; ${Atomics.load(ctrl, SLOT.FRAME)} frames`);
+  const ticks = new Int32Array(done)[0];
+  check(ticks >= 2 && ticks <= 4, 'a process: what it draws with nobody at the mouse is announced too', `${ticks} frames in 2.2 s of a clock`);
   check(differ(rgb(0), rgb(1)) > 0, 'a process: the click changed the picture');
   await thread.terminate();
 }

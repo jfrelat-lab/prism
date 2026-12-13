@@ -2394,6 +2394,7 @@ BOOL WINAPI StretchBlt(HDC dst, int x, int y, int w, int h, HDC src, int sx, int
 int WINAPI GetDIBits(HDC dc, HBITMAP bm, UINT start, UINT lines, LPVOID bits, struct tagBITMAPINFO *bmi, UINT usage);
 int WINAPI SetDIBits(HDC dc, HBITMAP bm, UINT start, UINT lines, const void *bits, const struct tagBITMAPINFO *bmi, UINT usage);
 typedef BOOL (CALLBACK *MONITORENUMPROC)(HMONITOR, HDC, LPRECT, LPARAM);
+int WINAPI StretchDIBits(HDC dc, int x, int y, int w, int h, int sx, int sy, int sw, int sh, const void *bits, const struct tagBITMAPINFO *bmi, UINT usage, DWORD rop);
 BOOL WINAPI EnumDisplayMonitors(HDC dc, LPCRECT clip, MONITORENUMPROC fn, LPARAM data);
 LONG WINAPI CompareFileTime(const FILETIME *a, const FILETIME *b);
 BOOL WINAPI CreateDirectory(LPCSTR path, LPSECURITY_ATTRIBUTES sa);

@@ -4,8 +4,11 @@
 // The host gives `display.win32`: { win32Apis, guestMemory, fonts, desk? }, MIRAGE's two functions and the TrueType
 // files its windows draw text with (src/hle.js runProcess). Each process has a desktop of its own.
 import { SLOT, STOPPED } from './webhost.js';
+import { installSpinDamping } from '../runtime/runtime.js';
 import { installWin32Host } from './win32-host.js';
 import { WIN32_NAMES } from './win32-names.js';
+
+const ASKS_A_FRAME = 8;            // PeekMessage, GetCursorPos, the buttons: what one turn of a game's loop asks
 
 /** `screen` is what runProcess made over the control block: views, park, keyboard, mouse, reader. */
 export function installWin32Display(M, { host = null, screen = null, log = () => {} } = {}) {
@@ -19,7 +22,7 @@ export function installWin32Display(M, { host = null, screen = null, log = () =>
   const { views: { ctrl }, park, keyboard, mouse, reader } = screen, t0 = performance.now();
   const mono = () => (performance.now() - t0) / 1000;
   const at = { x: -1, y: -1, buttons: 0 };
-  let version = -1, shown = 0, moved = false;
+  let version = -1, presented = -1, shown = 0, moved = false, idle = 0;
 
   /** Keys, then the pointer. Returns whether there was anything. */
   function deliver() {
@@ -37,9 +40,10 @@ export function installWin32Display(M, { host = null, screen = null, log = () =>
   }
   /** The desktop, when it has changed: it is in guest memory already, B,G,R,0. The pointer is drawn into it. */
   function publish() {
-    const s = win.screen(), v = win.tables.wm.version;
-    if (!s || (v === version && !moved)) return;
-    version = v; moved = false;
+    const s = win.screen(), { wm, input } = win.tables, drawn = wm.presented(), v = wm.version();
+    // `version` also counts the cursor put back by a game that holds it, hidden: nothing to show.
+    if (!s || (drawn === presented && !moved && (v === version || input.captures()))) return false;
+    version = v; presented = drawn; moved = false;
     if (shown !== s.at) {
       shown = s.at;
       Atomics.store(ctrl, SLOT.WIDTH, s.w); Atomics.store(ctrl, SLOT.HEIGHT, s.h);
@@ -47,6 +51,7 @@ export function installWin32Display(M, { host = null, screen = null, log = () =>
     }
     Atomics.add(ctrl, SLOT.FRAME, 1);
     reader.endFrame();
+    return true;
   }
   const stopped = () => { if (Atomics.load(ctrl, SLOT.STOP)) throw new Error(STOPPED); };
   const win = installWin32Host(M, {
@@ -57,7 +62,16 @@ export function installWin32Display(M, { host = null, screen = null, log = () =>
       stopped();
       park(Math.min(Math.max(1, (until - mono()) * 1000), 16));
     },
-    poll() { deliver(); publish(); stopped(); },
+    /*
+     * A game's loop that never waits: Quake asks PeekMessage over and over until its next frame is due. Asked
+     * again with nothing drawn and nothing to deliver since, it is waiting, and the thread sleeps a millisecond.
+     */
+    poll() {
+      const news = deliver(), drawn = publish();
+      stopped();
+      idle = news || drawn ? 0 : idle + 1;
+      if (idle > ASKS_A_FRAME) park(1);
+    },
   });
   return {
     win,
@@ -65,6 +79,8 @@ export function installWin32Display(M, { host = null, screen = null, log = () =>
     bind(program) {
       const mine = own(program);
       for (const n of WIN32_NAMES) if (!mine.has(n) && M.rt[n]) program.F[n] = M.rt[n];
+      // A loop that asks only the clock until its next frame (Quake's Host_FilterTime): each ask is a system call.
+      installSpinDamping(M, { park, frame: () => Atomics.load(ctrl, SLOT.FRAME), services: { gettimeofday: 64, prism_now_ms: 64 } });
     },
   };
 }

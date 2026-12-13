@@ -143,6 +143,47 @@
         "dsound"
       ]
     },
+    "windows": {
+      "title": "QUAKE (Win32 on MIRAGE's windows, id386=0)",
+      "_doc": "WinQuake as the win variant builds it, run as a process with a display (tools/hle.mjs): its window, messages and mouse are MIRAGE's user32 and gdi32 (env win32, src/env/win32-display.js) and src/env/mgl.c draws into the window's HDC (PRISM_HOST_WINDOWS). Run with -window, id1/ in the current directory.",
+      "addUnits": [
+        "sys_win.c",
+        "vid_win.c",
+        "in_win.c",
+        "conproc.c",
+        "snd_win.c",
+        "snd_dma.c",
+        "snd_mem.c",
+        "snd_mix.c",
+        "cd_win.c",
+        "net_none.c"
+      ],
+      "include": [
+        "dxsdk/SDK/INC",
+        "scitech/INCLUDE"
+      ],
+      "generated": [
+        "tools/quake-win-vars.c",
+        "src/env/mgl.c",
+        "src/env/win32-app.c",
+        "src/env/win32.c",
+        "src/env/win32-gui.c",
+        "src/env/win32-net.c",
+        "src/env/dsound.c"
+      ],
+      "defines": {
+        "_WIN32": "1",
+        "WIN32": "1",
+        "PRISM_HOST_WINDOWS": "1"
+      },
+      "env": [
+        "stdio",
+        "win32",
+        "wsock",
+        "vgafont",
+        "dsound"
+      ]
+    },
     "x11": {
       "host": "x11",
       "title": "QUAKE (Linux/X11, id386=0)",

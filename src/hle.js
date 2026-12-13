@@ -117,6 +117,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
       onFrame: () => { screen.reader.endFrame(); screen.pace(); },
       font: display.font ?? null,
     };
+    extra.dsound = { publish: { ctrl: v.ctrl, audio: v.audio } };
     extra.win32 = { host: display.win32 ?? null, screen, log: display.log };
     if (env.includes('gl')) {
       publishGL = makeGlPublisher({ name: 'GL', M: program.M, ctrl: v.ctrl, onBitmap: display.onBitmap ?? null, log: say });
