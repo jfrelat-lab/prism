@@ -574,6 +574,25 @@ double fma(double x, double y, double z);
 #endif
 `;
 
+/*
+ * C99's <tgmath.h> (7.22): the function of <math.h> whose type the arguments ask for -- float when every one is
+ * float, else double. No complex ones, and only the functions <math.h> has in both types.
+ */
+const TGMATH = `
+#ifndef _PRISM_TGMATH_H
+#define _PRISM_TGMATH_H
+#include <math.h>
+#define _PRISM_TG1(fn, x) _Generic((x), float: fn##f, default: fn)(x)
+#define _PRISM_TG2(fn, x, y) _Generic((x), float: _Generic((y), float: fn##f, default: fn), default: fn)(x, y)
+${'sqrt sin cos tan asin acos atan sinh cosh tanh exp log log2 log10 cbrt ceil floor round trunc fabs'.split(' ').map((f) => `#undef ${f}\n#define ${f}(x) _PRISM_TG1(${f}, x)`).join('\n')}
+${'atan2 pow fmod fmin fmax'.split(' ').map((f) => `#undef ${f}\n#define ${f}(x, y) _PRISM_TG2(${f}, x, y)`).join('\n')}
+#undef ldexp
+#define ldexp(x, e) _Generic((x), float: ldexpf, default: ldexp)(x, e)
+#undef lrint
+#define lrint(x) _Generic((x), float: lrintf, default: lrint)(x)
+#endif
+`;
+
 // The i386 values, which is the whole reason this file cannot borrow the host's limits.h.
 const LIMITS = `
 #define PATH_MAX 4096
@@ -4154,6 +4173,7 @@ char *if_indextoname(unsigned int index, char *name);
   // m68kmame.c includes it for memset.
   'mem.h': '#include <string.h>\n',
   'math.h': MATH,
+  'tgmath.h': TGMATH,
   'limits.h': LIMITS,
   'assert.h': ASSERT,
   // The C++ runtime (CXX_EXCEPTION above); <new.h> is the pre-standard name, its names global as

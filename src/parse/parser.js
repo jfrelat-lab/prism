@@ -1659,12 +1659,38 @@ export class Parser {
       this.expectP(')');
       return e;
     }
+    if (t.k === ID && t.v === '_Generic' && this.isP('(')) return this.#generic(t);
     if (t.k === ID && !this.#kw(t.v)) {
       const sym = this.scope.lookup(t.v);
       if (sym?.kind === 'enumconst') return { n: 'num', value: sym.value, type: this.ty.INT };
       return { n: 'ident', name: t.v, type: sym?.type ?? null, sym };
     }
     throw new ParseError(`unexpected '${t.v || 'end of file'}' in expression`, t);
+  }
+
+  /**
+   * C11's `_Generic(expression, type: expression, ..., default: expression)` (6.5.1.1): the one whose type is
+   * compatible with the controlling expression's, after lvalue conversion (no qualifiers, an array or a function as
+   * its pointer, as gcc does). Chosen here, where types are known; the others are parsed and never evaluated.
+   */
+  #generic(at) {
+    this.expectP('(');
+    const on = this.assignment(), type = T.unqual(this.ty.decay(on.type ?? this.ty.INT));
+    let chosen = null, fallback = null;
+    while (this.eatP(',')) {
+      let target = null;
+      if (this.isKw('default')) this.i++; else target = this.#typeName();
+      this.expectP(':');
+      const e = this.assignment();
+      if (!target) fallback = e;
+      else if (compatible(type, target)) {
+        if (chosen) throw new ParseError(`_Generic: two associations are compatible with '${T.typeName(type)}'`, at);
+        chosen = e;
+      }
+    }
+    this.expectP(')');
+    if (!chosen && !fallback) throw new ParseError(`_Generic: no association for '${T.typeName(type)}'`, at);
+    return chosen ?? fallback;
   }
 
   /** An integer constant expression, evaluated now. Used by array sizes, bitfields, enums, cases. */
@@ -1959,6 +1985,26 @@ function applyMode(ty, type, mode, at) {
 }
 
 /** The keywords a type name may START with -- shared by the three lookaheads, which disagreed. */
+/**
+ * Are two types compatible (C11 6.2.7), their qualifiers included? A struct, union or enum is itself only, and a
+ * struct's qualifiers are not seen: types.js's qualify() does not keep them.
+ */
+const cvOf = (t) => `${t.cv?.const ? 'c' : ''}${t.cv?.volatile ? 'v' : ''}`;
+function compatible(a, b) {
+  if (a === b) return true;
+  if (a.k !== b.k || cvOf(a) !== cvOf(b)) return false;
+  if (a.k === 'scalar') return a.name === b.name && a.complexOf === b.complexOf;
+  if (a.k === 'ptr') return a.size === b.size && compatible(a.to, b.to);
+  if (a.k === 'array') return (a.n == null || b.n == null || a.n === b.n) && compatible(a.of, b.of);
+  if (a.k === 'func') {
+    if (!compatible(a.ret, b.ret)) return false;
+    if (a.oldStyle || b.oldStyle) return true;
+    const p = a.params ?? [], q = b.params ?? [];
+    return !!a.variadic === !!b.variadic && p.length === q.length && p.every((x, i) => compatible(T.unqual(x.type ?? x), T.unqual(q[i].type ?? q[i])));
+  }
+  return a.k === 'void' || (a.tag != null && a.tag === b.tag && a.members === b.members);
+}
+
 const TYPE_STARTERS = ['void', 'char', 'short', 'int', 'long', 'float', 'double', 'signed',
   'unsigned', '_Bool', 'struct', 'union', 'enum', 'typeof', '__typeof__'];
 /** `_Complex`, `__complex__`, `__complex`, `_Complex_` -- gcc accepts them all. */

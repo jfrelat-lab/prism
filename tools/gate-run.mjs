@@ -299,6 +299,34 @@ int main(void) {
 }
 `);
 
+// C11's _Generic, and <tgmath.h> written with it: which association is taken for each kind of type (the
+// controlling expression loses its qualifiers and an array is its pointer; what it points to keeps them), only
+// that one evaluated -- Simon Tatham's puzzles include <tgmath.h>.
+C('c11-generic', `
+#include <stdio.h>
+#include <tgmath.h>
+struct s { int a; }; struct u { int a; }; typedef unsigned int word; enum e { A, B = -1 };
+#define KIND(x) _Generic((x), char: "char", signed char: "schar", unsigned char: "uchar", short: "short", int: "int", \\
+    word: "uint", long: "long", unsigned long: "ulong", long long: "llong", float: "float", double: "double", long double: "ldouble", \\
+    char *: "char*", const char *: "cchar*", int *: "int*", struct s: "s", struct u *: "u*", int (*)(int): "fn", void *: "void*", default: "other")
+static int f(int x) { return x + 1; }
+static int touched;
+int main(void)
+{
+    const float cf = 2; char c = 1; const char arr[3] = "ab"; struct s s = { 4 }; struct u u = { 5 }; const volatile int ci = 3; int n[2]; enum e e = A;
+    volatile float r1 = sqrt(cf), r2 = atan2(cf, cf), r3 = pow(cf, cf);   /* stored: the x87 keeps more of a result than its type */
+    printf("%s %s %s %s %s\\n", KIND(cf), KIND(c), KIND(+c), KIND('a'), KIND((signed char)1));
+    printf("%s %s %s %s %s\\n", KIND(arr), KIND("x"), KIND(n), KIND(&u), KIND(s));
+    printf("%s %s %s %s %s\\n", KIND(f), KIND(&f), KIND((void *)0), KIND(ci), KIND(1.0));
+    printf("%s %s %s %s %s %s\\n", KIND(1u), KIND(1L), KIND(1ULL), KIND(1LL), KIND(&s), KIND((long double)1));
+    printf("%d\\n", _Generic(1.0f, float: 10, default: touched++) + _Generic(touched++, int: 20) + touched);
+    printf("%d %d %d\\n", (int)sizeof(sqrt(cf)), (int)sizeof(sqrt(2.0)), (int)sizeof(sqrt(2)));
+    printf("%.17g %.17g %.17g %.17g\\n", r1, sqrt(2.0), sqrt(2), r2);
+    printf("%.17g %.17g %.17g %d\\n", r3, pow(cf, 0.5), (double)fabs(-cf), (int)floor(2.5f));
+    return (int)sizeof(_Generic(e, int: 1, unsigned: 2, default: 3));
+}
+`);
+
 // C99's hexadecimal floats through strtod, as Lua's POSIX build reads back every "%a" that
 // string.format("%q") writes. PRISM's parsed "0x1.921fb54442d18p+1" as 1: parseInt stopped at the point.
 C('strtod-hex-float', `
