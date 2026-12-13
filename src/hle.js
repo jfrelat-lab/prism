@@ -32,7 +32,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2', 'x11', 'glut'];
+export const DISPLAY_ENVS = ['sdl2', 'x11', 'glut', 'win32'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
@@ -117,6 +117,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
       onFrame: () => { screen.reader.endFrame(); screen.pace(); },
       font: display.font ?? null,
     };
+    extra.win32 = { host: display.win32 ?? null, screen, log: display.log };
     if (env.includes('gl')) {
       publishGL = makeGlPublisher({ name: 'GL', M: program.M, ctrl: v.ctrl, onBitmap: display.onBitmap ?? null, log: say });
       const frame = () => { screen.reader.endFrame(); screen.pace(); };
@@ -128,6 +129,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
     }
   }
   const env2 = buildEnv(program.M, env, extra);
+  env2.win32?.bind(program);
   bindLateBuiltins(program);
   if (screen) {
     const sdl = env2.sdl2 ? attachSDL2Display(program, env2, { ...screen, log: display.log }) : null;
@@ -150,7 +152,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
 /**
  * Run a PRISM executable. `kernel` is the interface; `argv` and `envp`, when given, stand for the
  * kernel's own; `expectPrism` is the host's PRISM revision, refused when the file's differs.
- * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, font?, onReady({ control, memory }) }.
+ * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, font?, win32?, onReady({ control, memory }) }.
  */
 export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, display = null }) {
   const { header, snapshot } = readHle(bytes);

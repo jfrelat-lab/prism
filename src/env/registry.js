@@ -69,6 +69,7 @@ import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
 import { installWgl, wglBuiltins } from './wgl.js';
 import { installD3D9, d3d9Builtins } from './d3d9host.js';
 import { installDsound, dsoundBuiltins } from './dsound.js';
+import { installWin32Display } from './win32-display.js';
 
 /** The port machine, created once. compileProgram already makes one, so this usually finds it. */
 const machineOf = (M) => (M.machine ?? installPorts(M));
@@ -287,6 +288,9 @@ export const ENV = {
   d3d9: { install: (M, _c, o) => installD3D9(M, o), headers: {}, builtins: d3d9Builtins(T) },
   // The host half of src/env/dsound.c (DirectSound): the mixer, and the page's sound. See src/env/dsound.js.
   dsound: { install: (M, _c, o) => installDsound(M, o), headers: {}, builtins: dsoundBuiltins(T) },
+  // user32, gdi32, comctl32 and comdlg32 from the host (MIRAGE's), for a process with a display: src/env/win32-display.js.
+  // The units src/env/win32*.c of a build that names it yield those names (win32-names.js, yieldedBy).
+  win32: { install: (M, _c, o) => installWin32Display(M, o), headers: {} },
   glx: { needs: ['gl', 'x11'], install: (M, _c, o) => installGlx(M, o), headers: GLX_HEADERS, builtins: glxBuiltins(T) },
 
   // svgalib: Quake's OTHER Linux display path, the console framebuffer. See src/env/svgalib.js.

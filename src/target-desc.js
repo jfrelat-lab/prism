@@ -10,6 +10,7 @@
 // to its own files. `reads` lists every path it read or listed, in order: what a cache key over the
 // DESCRIPTION must cover (the headers a unit includes are read by the compiler, not here).
 import { envVars } from './env/registry.js';
+import { yieldedBy } from './env/win32-names.js';
 
 /** Posix normalisation of a root-relative path: '.' and '..' folded, no leading slash kept. */
 export function normPath(p) {
@@ -123,7 +124,8 @@ function* describe(target) {
     const file = normPath(g), source = yield { read: file };
     if (source == null) throw new Error(`target '${target.name}': generated unit missing: ${file}`);
     const over = perUnit[g.toLowerCase()];
-    units.push({ file, source, ...(over ? { defines: over } : {}) });
+    const yields = yieldedBy(file, target.env);
+    units.push({ file, source, ...(over ? { defines: over } : {}), ...(yields ? { yields } : {}) });
   }
   return {
     units, dir, asm,

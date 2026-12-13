@@ -1,0 +1,58 @@
+{
+  "name": "mines",
+  "title": "Mines (Simon Tatham's Portable Puzzle Collection, Win32)",
+  "dir": "corpus/puzzles/puzzles-20261129.8291b01",
+  "fetch": "(chiark.greenend.org.uk, ~sgtatham/puzzles: puzzles-20261129.8291b01.tar.gz) unpack into corpus/puzzles",
+  "_doc": "The puzzles' own Win32 front end (windows.c, printing.c), their common code and mines.c, unmodified. The windows are MIRAGE's (env win32): it runs as a process with a display (tools/hle.mjs, src/env/win32-display.js). Its argument is a game id, 9x9n10#12345.",
+  "units": {
+    "list": [
+      "combi.c",
+      "divvy.c",
+      "draw-poly.c",
+      "drawing.c",
+      "dsf.c",
+      "findloop.c",
+      "grid.c",
+      "latin.c",
+      "laydomino.c",
+      "loopgen.c",
+      "malloc.c",
+      "matching.c",
+      "midend.c",
+      "misc.c",
+      "penrose.c",
+      "penrose-legacy.c",
+      "ps.c",
+      "random.c",
+      "sort.c",
+      "tdq.c",
+      "tree234.c",
+      "version.c",
+      "windows.c",
+      "printing.c",
+      "hat.c",
+      "spectre.c",
+      "mines.c"
+    ]
+  },
+  "defines": {
+    "_WIN32": "1",
+    "WIN32": "1"
+  },
+  "generated": [
+    "src/env/win32-app.c",
+    "src/env/win32.c",
+    "src/env/win32-gui.c",
+    "src/env/win32-net.c"
+  ],
+  "env": [
+    "stdio",
+    "win32",
+    "wsock",
+    "vgafont"
+  ],
+  "compile": {
+    "memory": 64,
+    "collect": true
+  }
+}

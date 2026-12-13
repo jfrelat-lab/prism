@@ -9,6 +9,8 @@
 // MIRAGE is at $PRISM_MIRAGE, else ../mirage: its HEAD is copied to .oracle/mirage-win32 with vendor/prism a link to
 // this checkout. Both sides draw text with the same two TrueType files ($PRISM_ARIAL, $PRISM_ARIAL_BOLD).
 //
+// Then as a process with a display, as OASIS runs it: an executable (src/hle.js), clicked through the control block.
+//
 // Red controls: MulDiv truncating (the dialog's font is then 10 pixels high, not 11), and GetTickCount reading the
 // host's clock instead of the program's (the status bar stays at 0:00).
 //
@@ -18,10 +20,29 @@ import { inflateSync } from 'node:zlib';
 import { join, dirname, resolve, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
+import { Worker, isMainThread, workerData } from 'node:worker_threads';
 import { compileProgram, builtinHeaderResolver, bindLateBuiltins } from '../src/compile.js';
 import { installRealClock } from '../src/runtime/runtime.js';
 import { installWin32Host, hostNames } from '../src/env/win32-host.js';
+import { WIN32_NAMES, yieldedBy } from '../src/env/win32-names.js';
+import { readHle, runBundle } from '../src/hle.js';
+import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
+import { makeControl, controlViews, makeMouse, wake, SLOT, STATE } from '../src/env/webhost.js';
+import { buildHle } from './hle.mjs';
 import { skip } from './gate-skip.mjs';
+
+if (!isMainThread) { await page(workerData); process.exit(0); }
+/** The page's side of a process's display, in a thread: the pointer moved and pressed, the desktop read out of guest memory. */
+async function page({ control, memory, pictures, done }) {
+  const v = controlViews(control), mouse = makeMouse(v), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const shot = (i) => { const n = 1024 * 768 * 4; new Uint8Array(pictures, i * n, n).set(new Uint8Array(memory, Atomics.load(v.ctrl, SLOT.PIXELS), n)); };
+  const press = async (x, y) => { mouse.at(x, y); wake(v.ctrl); await wait(60); mouse.buttons(1); wake(v.ctrl); await wait(60); mouse.buttons(0); wake(v.ctrl); };
+  for (let i = 0; i < 200 && !Atomics.load(v.ctrl, SLOT.PIXELS); i++) await wait(50);
+  await wait(500); shot(0);
+  await press(146, 184); await wait(400); shot(1);                  // less than a second after: the clock still says 0:00
+  await press(256, 35);
+  Atomics.store(new Int32Array(done), 0, 1);
+}
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), OUT = join(ROOT, '.oracle', 'win32-host');
 const SRC = join(ROOT, 'corpus', 'puzzles', 'puzzles-20261129.8291b01'), EXE = join(ROOT, 'corpus', 'puzzles', 'exe', 'mines.exe');
@@ -47,7 +68,7 @@ const SCRIPTS = {
   play: { shots: [1, 2.6, 3.6, 4.6, 5.6, 6.6], end: 7, mouse: [...click(2, 146, 184), ...click(3.2, 66, 104, 'r'), ...click(4.2, 91, 55), ...click(5.2, 600, 600)] },
   dialog: { shots: [2.5, 4.3, 5.6, 6.6, 8], end: 8.5, mouse: [...click(2, 91, 55), ...click(3, 114, 328), ...click(5, 252, 195), ...click(6, 100, 222), ...click(7, 82, 243)] },
 };
-const UNITS = 'combi divvy draw-poly drawing dsf findloop grid latin laydomino loopgen malloc matching midend misc penrose penrose-legacy ps random sort tdq tree234 version windows printing hat spectre mines'.split(' ');
+const UNITS = JSON.parse(readFileSync(join(ROOT, 'targets', 'mines.json'), 'utf8')).units.list;
 
 mkdirSync(OUT, { recursive: true });
 let bad = 0;
@@ -62,13 +83,18 @@ function reference(name, { shots, end, mouse }) {
   return shots.map((t) => readFileSync(join(OUT, `${name}-exe-${t}s.png`)));
 }
 
-const names = hostNames(win32Apis), fonts = Object.fromEntries(Object.entries(FONTS).map(([k, f]) => [k, new Uint8Array(readFileSync(f))]));
+const names = hostNames(win32Apis); names.delete('mirageReturn');
+{
+  const gone = [...WIN32_NAMES].filter((n) => !names.has(n)), added = [...names].filter((n) => !WIN32_NAMES.has(n));
+  check(!gone.length && !added.length, `src/env/win32-names.js: the ${names.size} names MIRAGE defines`, [...added.map((n) => `+${n}`), ...gone.map((n) => `-${n}`)].slice(0, 12).join(' '));
+}
+const fonts = Object.fromEntries(Object.entries(FONTS).map(([k, f]) => [k, new Uint8Array(readFileSync(f))]));
+const fromTree = (base) => (n, ...r) => { const f = join(SRC, basename(n)); return existsSync(f) ? { path: f, text: readFileSync(f, 'latin1') } : base(n, ...r); };
+const sources = (edit, list = ['win32-app.c', 'win32.c', 'win32-gui.c', 'win32-net.c']) => [...UNITS.map((u) => ({ file: u, source: readFileSync(join(SRC, u), 'latin1') })),
+  ...list.map((n) => ({ file: `src/env/${n}`, source: edit(n, readFileSync(join(ROOT, 'src', 'env', n), 'utf8')) }))];
+const DEFINES = { _WIN32: '1', WIN32: '1' };
 function compiled(edit = (_n, s) => s) {
-  const base = builtinHeaderResolver({});
-  const resolveHeader = (n, ...r) => { const f = join(SRC, basename(n)); return existsSync(f) ? { path: f, text: readFileSync(f, 'latin1') } : base(n, ...r); };
-  const env = ['win32-app.c', 'win32.c', 'win32-gui.c', 'win32-net.c'].map((n) => ({ file: `src/env/${n}`, source: edit(n, readFileSync(join(ROOT, 'src', 'env', n), 'utf8')), yields: names }));
-  return compileProgram([...UNITS.map((u) => ({ file: `${u}.c`, source: readFileSync(join(SRC, `${u}.c`), 'latin1') })), ...env],
-    { resolve: resolveHeader, collect: true, memory: 64 << 20, defines: { _WIN32: '1', WIN32: '1' } });
+  return compileProgram(sources(edit).map((u) => ({ ...u, yields: yieldedBy(u.file, ['win32']) })), { resolve: fromTree(builtinHeaderResolver({})), collect: true, memory: 64 << 20, defines: DEFINES });
 }
 
 /** The same script on the compiled one, time passing only when the program waits. `rt` overrides host functions. */
@@ -122,6 +148,26 @@ const closed = play('close', { shots: [], end: 5, mouse: click(2, 256, 35) });
 check(closed.exit === 0, 'the close box ends the program', `exit ${closed.exit}`);
 const inside = play('inside', { shots: [], end: 5, mouse: click(2, 256, 200) });
 check(inside.exit === null, 'a click beside it does not');
+
+/*
+ * The same program as a process with a display (src/hle.js, src/env/win32-display.js): an executable file, its C
+ * library the kernel's, its desktop read by a thread out of the memory the process shares, its clicks put in the
+ * control block by that thread.
+ */
+{
+  const exe = buildHle(sources((_n, s) => s), { name: 'mines', env: ['kernel', 'win32', 'wsock', 'vgafont'], memory: 64 << 20, defines: DEFINES, resolve: fromTree });
+  const n = 1024 * 768 * 4, control = makeControl(), pictures = new SharedArrayBuffer(2 * n), done = new SharedArrayBuffer(4), kernel = nodeFsKernel({ argv: ['mines', GAME] });
+  let thread = null;
+  const status = runBundle(exe, { kernel, display: { control, win32: { win32Apis, guestMemory, fonts }, onReady: ({ memory }) => { thread = new Worker(fileURLToPath(import.meta.url), { workerData: { control, memory, pictures, done } }); } } });
+  const ctrl = controlViews(control).ctrl, rgb = (i) => picture(`process-prism-${i + 1}`, { w: 1024, h: 768, px: new Uint32Array(pictures, i * n, n / 4) });
+  check(readHle(exe).header.display === true, 'a process: its header asks for a display');
+  check(status === 0 && Atomics.load(ctrl, SLOT.STATE) === STATE.EXITED && Atomics.load(ctrl, SLOT.PIXFMT) === 32, 'a process: the close box ends it', `status ${status}`);
+  const off = [differ(want.play[0], rgb(0)), differ(want.play[1], rgb(1))];
+  // Before any pointer event MIRAGE draws none; after the click it is where the script's is.
+  check(off.every((k) => k === 0), 'a process: the board, and the board after a click, as mines.exe\'s', `pixels off: ${off.join(' ')}; ${Atomics.load(ctrl, SLOT.FRAME)} frames`);
+  check(differ(rgb(0), rgb(1)) > 0, 'a process: the click changed the picture');
+  await thread.terminate();
+}
 
 const red = (name, how, what) => {
   const { pictures } = play(`red-${name}`, SCRIPTS[name], how), n = pictures.reduce((s, p, i) => s + differ(want[name][i], p), 0);

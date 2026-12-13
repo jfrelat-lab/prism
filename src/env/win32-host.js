@@ -19,24 +19,35 @@ const functionsOf = (tables, dlls) => Object.assign({}, ...dlls.map((d) => table
 /** MIRAGE names FooA as the DLL exports it; <windows.h> without UNICODE calls it Foo. */
 const unsuffixed = (all) => Object.keys(all).filter((n) => n.endsWith('A') && !all[n.slice(0, -1)]).map((n) => n.slice(0, -1));
 
-/** The names the host defines: what the env's own units must yield. */
+/** The names the host defines: what the env's own units must yield. win32-names.js keeps them for a build without MIRAGE. */
 export function hostNames(win32Apis, dlls = HOST_DLLS) {
   const all = functionsOf(win32Apis({}), dlls);
   return new Set([...Object.keys(all), ...unsuffixed(all), 'CreateWindow']);
 }
 
+const ASKS = new Set(['GetMessageA', 'PeekMessageA', 'GetAsyncKeyState', 'GetKeyState', 'GetCursorPos']);
+
 /**
  * Put them in M.rt, before the program's undefined names are bound. `fonts` and `desk` are win32Apis'. `mono()` is the
  * guest's time in seconds, and `block(until)` is called when the program waits (GetMessage on an empty queue): it
- * delivers input and lets time pass, up to `until`. Returns win32Apis' tables (`tables.input`) and `screen()`, the
- * desktop as 0xRRGGBB pixels once something has been drawn.
+ * delivers input and lets time pass, up to `until`. `poll()` is called first by the functions a program that never
+ * waits asks for its input with. Returns win32Apis' tables (`tables.input`, `tables.wm`) and `screen()`: the desktop
+ * once something has been drawn, { w, h, at, px }, 0xRRGGBB pixels at guest address `at`.
  */
-export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null, mono, block, dlls = HOST_DLLS, say = () => {} }) {
+export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null, mono, block, poll = null, dlls = HOST_DLLS, say = () => {} }) {
   const mod = M.mod, rt = M.rt, tables = win32Apis({ fonts, desk }), all = functionsOf(tables, dlls);
   let screen = null, wake = 0;
   const lx = { pid: 1, phys: (p) => p, alive: () => true, mono, now: () => 0, epoch: 0, wake: null, runNext() {}, threadExits: new Map(),
     onOutput: (_fd, bytes) => say(new TextDecoder().decode(bytes)), romFont: () => null,
-    fbView: (w, h) => { if (!screen || screen.w !== w || screen.h !== h) screen = { w, h, px: new Uint32Array(w * h) }; return screen.px; } };
+    fbView: (w, h) => {
+      if (!screen || screen.w !== w || screen.h !== h) {
+        if (screen) rt.free(screen.at);
+        const at = rt.malloc(w * h * 4);
+        screen = { w, h, at, px: new Uint32Array(mod.u8.buffer, mod.u8.byteOffset + at, w * h) };
+        screen.px.fill(0);
+      }
+      return screen.px;
+    } };
   const mem = guestMemory(lx, { u8: mod.u8, dv: mod.dv });
   const reg = new Uint32Array(8); reg[4] = rt.malloc(STACK) + STACK - 64;
   const sizes = new Map(), entries = new Map();
@@ -73,6 +84,7 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
   }
   function call(name, args) {
     const [sig, fn] = all[name], a = Array.from(sig, (c, i) => (c === 'i' ? args[i] | 0 : args[i] >>> 0));
+    if (poll && ASKS.has(name)) poll();
     for (;;) {
       const sp0 = reg[4], sp = sp0 - 4 * (a.length + 2);
       let r;

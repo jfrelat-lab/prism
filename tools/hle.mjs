@@ -16,6 +16,7 @@ import { compileProgram, builtinHeaderResolver, snapshotProgram } from '../src/c
 import { envHeaders, envBuiltins, envNames } from '../src/env/registry.js';
 import { prismHash } from '../src/build-cache.js';
 import { writeHle, runBundle } from '../src/hle.js';
+import { WIN32_NAMES, yieldedBy } from '../src/env/win32-names.js';
 import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -31,9 +32,12 @@ export function prismCommit() {
 export const hleEnv = (env = ['stdio']) => ['kernel', ...envNames(env).filter((n) => n !== 'stdio' && n !== 'popen' && n !== 'kernel')];
 
 /** An executable from C sources ({ file, source }). */
-export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {} } = {}) {
-  const program = compileProgram(units, { resolve: builtinHeaderResolver(envHeaders(env)), memory, extraBuiltins: envBuiltins(env), defines });
-  if (program.undefined.length) throw new Error(`${name}: unresolved ${program.undefined.map((u) => u.name).join(' ')}`);
+export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {}, resolve: find = (base) => base } = {}) {
+  const given = units.map((u) => ({ yields: yieldedBy(u.file, env), ...u }));
+  const program = compileProgram(given, { resolve: find(builtinHeaderResolver(envHeaders(env))), memory, extraBuiltins: envBuiltins(env), defines });
+  // the host's own windows answer at run time (src/env/win32-display.js)
+  const missing = program.undefined.filter((u) => !(env.includes('win32') && WIN32_NAMES.has(u.name)));
+  if (missing.length) throw new Error(`${name}: unresolved ${missing.map((u) => u.name).join(' ')}`);
   return writeHle(snapshotProgram(program), { name, env, prism: prismHash(), commit: prismCommit() });
 }
 

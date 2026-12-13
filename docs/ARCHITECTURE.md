@@ -919,8 +919,11 @@ reaches a running program. Two SharedArrayBuffers make the channel, and neither 
 
 The executable does not change: a display is a member the HOST passes, so one file runs headless or
 on a screen. **The runner's side.** `runBundle(bytes, { kernel, display })`, `display` being
-`{ control?, fps?, log?, font?, onBitmap?(bitmap), onReady({ control, memory }) }`. With a display the memory is created shared
+`{ control?, fps?, log?, font?, win32?, onBitmap?(bitmap), onReady({ control, memory }) }`. With a display the memory is created shared
 (headless it stays a plain ArrayBuffer), the control block is `display.control` or a new one, and
+`win32`, `{ win32Apis, guestMemory, fonts, desk? }`, is MIRAGE's windows for a program built with the environment
+`win32` (`src/env/win32-display.js`): the process has a desktop of its own, kept in its memory and published as
+PIXFMT 32, the keys and the pointer taken from the block. The runner imports all of it before it starts the program.
 `onReady` is called once, after the environment is installed and before `main`, with both buffers.
 The worker posts them to the page from there: it can still SEND while main runs, only not receive.
 The program's SDL 2 calls are wired by `src/env/sdl2-display.js`, the same module web/worker.js uses.
