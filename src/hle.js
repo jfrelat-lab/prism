@@ -77,7 +77,8 @@ export function readHle(bytes) {
  * the host reports it its own way (MIRAGE's worker: FAIL).
  */
 export function runProcess(program, env, kernel, display = null, envOptions = null) {
-  const extra = { kernel: { kernel } };
+  // wsock.js would open the host's own sockets under Node: a process has its kernel's network, or none.
+  const extra = { kernel: { kernel }, wsock: { sockets: false } };
   // dlopen's table, soname -> module (tools/hle.mjs writes it into the header).
   if (env.includes('dl') && envOptions?.dl) extra.dl = { ...envOptions.dl };
   let screen = null, publishGL = null;
@@ -108,7 +109,8 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
      * An X client draws through Xlib's shim into the same block, as on PRISM's page (web/worker.js):
      * PIXFMT 32 for what core requests drew, PIXFMT 0 and the palette slots for an 8-bit XImage (DOOM).
      * A call that waits for an event parks up to a frame, cut short by input. `display.font` is the
-     * VGA ROM's 8x16 glyphs for the core font (assets/vga-rom-8x16.bin); without it, no core font.
+     * VGA ROM's 8x16 glyphs (assets/vga-rom-8x16.bin) for the core font -- without it, none -- and for vgafont,
+     * which reads them from the file under Node and has no other source in a page.
      */
     const { views: v, keyboard: kb } = screen;
     extra.x11 = {
@@ -119,6 +121,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
       onFrame: () => { screen.reader.endFrame(); screen.pace(); },
       font: display.font ?? null,
     };
+    extra.vgafont = { bytes: display.font ?? null };
     extra.dsound = { publish: { ctrl: v.ctrl, audio: v.audio } };
     extra.win32 = { host: display.win32 ?? null, screen, log: display.log };
     if (env.includes('gl')) {

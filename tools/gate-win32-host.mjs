@@ -161,8 +161,13 @@ check(inside.exit === null, 'a click beside it does not');
 {
   const exe = buildHle(sources((_n, s) => s), { name: 'mines', env: ['kernel', 'win32', 'wsock', 'vgafont'], memory: 64 << 20, defines: DEFINES, resolve: fromTree });
   const n = 1024 * 768 * 4, control = makeControl(), pictures = new SharedArrayBuffer(2 * n), done = new SharedArrayBuffer(4), kernel = nodeFsKernel({ argv: ['mines', GAME] });
+  // Glyphs no file holds: those the program gets must be the display's, the only ones a page has.
+  const font = Uint8Array.from({ length: 4096 }, (_v, i) => (i * 167 + (i >> 8) * 59) & 255);
+  let threads = -1, shared = null;                                  // its own reader is the one expected
+  const onWorker = () => { threads++; };
+  process.on('worker', onWorker);
   let thread = null;
-  const status = runBundle(exe, { kernel, display: { control, win32: { win32Apis, guestMemory, fonts }, onReady: ({ memory }) => { thread = new Worker(fileURLToPath(import.meta.url), { workerData: { control, memory, pictures, done } }); } } });
+  const status = runBundle(exe, { kernel, display: { control, font, win32: { win32Apis, guestMemory, fonts }, onReady: ({ memory }) => { shared = memory; thread = new Worker(fileURLToPath(import.meta.url), { workerData: { control, memory, pictures, done } }); } } });
   const ctrl = controlViews(control).ctrl, rgb = (i) => picture(`process-prism-${i + 1}`, { w: 1024, h: 768, px: new Uint32Array(pictures, i * n, n / 4) });
   check(readHle(exe).header.display === true, 'a process: its header asks for a display');
   check(status === 0 && Atomics.load(ctrl, SLOT.STATE) === STATE.EXITED && Atomics.load(ctrl, SLOT.PIXFMT) === 32, 'a process: the close box ends it', `status ${status}`);
@@ -172,6 +177,10 @@ check(inside.exit === null, 'a click beside it does not');
   const ticks = new Int32Array(done)[0];
   check(ticks >= 2 && ticks <= 4, 'a process: what it draws with nobody at the mouse is announced too', `${ticks} frames in 2.2 s of a clock`);
   check(differ(rgb(0), rgb(1)) > 0, 'a process: the click changed the picture');
+  check(Buffer.from(shared).indexOf(Buffer.from(font)) > 0, 'a process: its font is the display\'s');
+  await new Promise((r) => setTimeout(r, 50));
+  process.off('worker', onWorker);
+  check(threads === 0, 'a process: no thread of the host\'s sockets', `${threads} more than the page\'s`);
   await thread.terminate();
 }
 

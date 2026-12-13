@@ -52,7 +52,7 @@ export async function buildHleTarget(target) {
   // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
-  buildTarget({ ...target, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
+  buildTarget({ ...target, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
   // Relative to the target's directory, as __FILE__ is (src/target.js), sorted: the same build writes the same
   // header, and nothing in it names where the tree was laid out (an absolute path, or one relative to PRISM's
   // root, put the builder's directories into the header).

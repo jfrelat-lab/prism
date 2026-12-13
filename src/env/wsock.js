@@ -94,13 +94,14 @@ prism_net_wait: f(I, I),
   };
 }
 
-export function installWsock(M, { onStop = null } = {}) {
+/** `sockets: false` (a process, whose network is its kernel's): no thread, as in a browser. */
+export function installWsock(M, { onStop = null, sockets = true } = {}) {
   const sab = new SharedArrayBuffer(CTRL_SLOTS * 4 + MAX * RING);
   const ctrl = new Int32Array(sab, 0, CTRL_SLOTS);
   const rings = new Uint8Array(sab, CTRL_SLOTS * 4);
   // No thread where there are no sockets: a browser gets a layer whose every connect fails through
   // Winsock's own error path, which is the path a refused connection already takes.
-  const worker = NodeWorker ? new NodeWorker(NET_WORKER, { workerData: { sab, MAX, RING } }) : null;
+  const worker = NodeWorker && sockets ? new NodeWorker(NET_WORKER, { workerData: { sab, MAX, RING } }) : null;
   worker?.unref();                                 // the guest's exit must not wait on it
 
   const used = new Array(MAX).fill(false);
