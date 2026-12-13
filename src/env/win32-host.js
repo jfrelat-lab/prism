@@ -11,7 +11,6 @@
 // procedure is left to call.
 //
 // Not served: PE resources (a compiled program has none), and windows shared between threads.
-import { isFuncPtr } from '../link/module.js';
 
 export const HOST_DLLS = ['user32', 'gdi32', 'comctl32', 'comdlg32'];
 const STACK = 1 << 18, BLOCK = Symbol('block');
@@ -57,20 +56,19 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
   let pending = null;             // the procedure of the program's to call before the API answers
   const x = {
     ...mem, lx, backend: { swapReady: () => true, swap() {} }, sleep: () => 0,
-    // DispatchMessageA JUMPS to the procedure, its own arguments replaced: what that returns is the answer.
-    cpu: { reg, get eip() { return 1; }, set eip(fn) { const sp = reg[4]; pending = { fn, args: [0, 1, 2, 3].map((i) => mem.r32(sp + 4 + 4 * i)), jump: true }; } },
+    cpu: { reg, eip: 1 },
     waitUntil: (t) => { if (mono() >= t) return 0; wake = t; return BLOCK; },
     abi: { slot: 4, sp: () => reg[4], setSp: (v) => { reg[4] = v; }, rd: (a) => mem.r32(a), wr: (a, v) => mem.w32(a, v >>> 0), argAt: (i) => reg[4] + 4 + 4 * i,
       enter: (fn, args) => { pending = { fn, args }; },
       // Called synchronously, often inside mirageReturn (a dialog's loop begins as its WM_INITDIALOG ends): below the frame in use.
-      modal: (data) => enter({ fn: 0, args: [data] }), jump: (fn, args) => enter({ fn, args }),
+      modal: (data) => below(() => modalLoop(data)), jump: (fn, args) => procedure({ fn, args }),
       leave: (sp) => { reg[4] = sp; },
       again: () => { throw new Error('win32-host: a message sent to a window of another thread'); } },
     win: { base: 0x400000, path: 'C:\\prog.exe', args: '', heapAlloc, heapFree, heapSize: (p) => sizes.get(p), made: () => false, say,
       load: (name) => ({ name }), proc: (_module, name) => (name === 2600 ? 0xffff : entry(name)) },   // 2600: mirageReturn, never called by address
   };
 
-  /** MIRAGE's modal loop is x86 code it writes into the heap (createDialog, windows.js): the same loop. */
+  /** A modal dialog's loop, which MIRAGE runs as x86 code for a .exe (createDialog, windows.js). */
   function modalLoop(data) {
     const dlg = mem.r32(data + 4), msg = data + 12;
     while (!mem.r32(data) && call('GetMessageA', [msg, 0, 0, 0])) {
@@ -80,11 +78,8 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
     call('DestroyWindow', [dlg]);
     return mem.r32(data + 8);
   }
-  function enter({ fn, args }) {
-    const sp = reg[4]; reg[4] = sp - 256;
-    try { return isFuncPtr(fn | 0) ? M.icall(fn, args.map((v) => v | 0)) : modalLoop(args[0]); }
-    finally { reg[4] = sp; }
-  }
+  const below = (run) => { const sp = reg[4]; reg[4] = sp - 256; try { return run(); } finally { reg[4] = sp; } };
+  const procedure = ({ fn, args }) => below(() => M.icall(fn, args.map((v) => v | 0)));
   function call(name, args) {
     const [sig, fn] = all[name], a = Array.from(sig, (c, i) => (c === 'i' ? args[i] | 0 : args[i] >>> 0));
     if (poll && ASKS.has(name)) poll();
@@ -97,8 +92,7 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
         r = fn(x, ...a);
         while (pending) {
           const p = pending; pending = null;
-          const eax = enter(p);
-          if (p.jump) { r = eax; break; }
+          const eax = procedure(p);
           reg[4] -= 4; mem.w32(reg[4], eax);
           r = all.mirageReturn[1](x);
         }
