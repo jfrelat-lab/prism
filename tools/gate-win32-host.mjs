@@ -67,6 +67,8 @@ const GAME = '9x9n10#12345', click = (t, x, y, b = '') => [[t, `${x},${y},${b}do
 const SCRIPTS = {
   play: { shots: [1, 2.6, 3.6, 4.6, 5.6, 6.6], end: 7, mouse: [...click(2, 146, 184), ...click(3.2, 66, 104, 'r'), ...click(4.2, 91, 55), ...click(5.2, 600, 600)] },
   dialog: { shots: [2.5, 4.3, 5.6, 6.6, 8], end: 8.5, mouse: [...click(2, 91, 55), ...click(3, 114, 328), ...click(5, 252, 195), ...click(6, 100, 222), ...click(7, 82, 243)] },
+  about: { shots: [2.5, 4, 5.5], end: 6, mouse: [...click(2, 128, 55), ...click(3, 145, 76), ...click(5, 145, 222)] },
+  message: { shots: [2.5, 4, 5.5], end: 6, mouse: [...click(2, 49, 55), ...click(3, 60, 270), ...click(5, 145, 227)] },
 };
 const UNITS = JSON.parse(readFileSync(join(ROOT, 'targets', 'mines.json'), 'utf8')).units.list;
 
@@ -142,7 +144,7 @@ for (const [name, script] of Object.entries(SCRIPTS)) {
   want[name] = reference(name, script);
   const { pictures } = play(name, script), off = script.shots.map((_t, i) => differ(want[name][i], pictures[i]));
   check(off.every((n) => n === 0), `${name}: ${script.shots.length} screens as mines.exe's`, `pixels off: ${off.join(' ')}`);
-  check(new Set(want[name].map((b) => b.toString('latin1'))).size >= 4, `${name}: the screens are not all one picture`);
+  check(new Set(want[name].map((b) => b.toString('latin1'))).size >= Math.min(4, script.shots.length), `${name}: the screens are not all one picture`);
 }
 const closed = play('close', { shots: [], end: 5, mouse: click(2, 256, 35) });
 check(closed.exit === 0, 'the close box ends the program', `exit ${closed.exit}`);

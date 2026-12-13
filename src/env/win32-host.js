@@ -61,7 +61,10 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
     cpu: { reg, get eip() { return 1; }, set eip(fn) { const sp = reg[4]; pending = { fn, args: [0, 1, 2, 3].map((i) => mem.r32(sp + 4 + 4 * i)), jump: true }; } },
     waitUntil: (t) => { if (mono() >= t) return 0; wake = t; return BLOCK; },
     abi: { slot: 4, sp: () => reg[4], setSp: (v) => { reg[4] = v; }, rd: (a) => mem.r32(a), wr: (a, v) => mem.w32(a, v >>> 0), argAt: (i) => reg[4] + 4 + 4 * i,
-      enter: (fn, args) => { pending = { fn, args }; }, leave: (sp) => { reg[4] = sp; },
+      enter: (fn, args) => { pending = { fn, args }; },
+      // Called synchronously, often inside mirageReturn (a dialog's loop begins as its WM_INITDIALOG ends): below the frame in use.
+      modal: (data) => enter({ fn: 0, args: [data] }), jump: (fn, args) => enter({ fn, args }),
+      leave: (sp) => { reg[4] = sp; },
       again: () => { throw new Error('win32-host: a message sent to a window of another thread'); } },
     win: { base: 0x400000, path: 'C:\\prog.exe', args: '', heapAlloc, heapFree, heapSize: (p) => sizes.get(p), made: () => false, say,
       load: (name) => ({ name }), proc: (_module, name) => (name === 2600 ? 0xffff : entry(name)) },   // 2600: mirageReturn, never called by address
