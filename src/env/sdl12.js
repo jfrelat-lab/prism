@@ -154,6 +154,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     opengl: false,          // the display is an OpenGL context: gl.js draws, SDL only swaps
     onSwap: null,           // host hook: called at SDL_GL_SwapBuffers with the GL layer
     mouse: null,            // host hook: { poll() -> { x, y, buttons } }, buttons as SDL's mask
+    cursor: 1,              // shown (SDL_ShowCursor)
     mods: 0,                // the modifier keys held, as SDLMod bits
     clock,                   // one clock for GetTicks and Delay both, see env/clock.js
     ...MIXER_STATE,          // the mixer's bookkeeping, shared with the SDL 2 environment
@@ -416,10 +417,12 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_GetTicks: () => { state.pump(); return state.clock.now(); },
     SDL_RWFromFile: (name, _mode) => {
       const path = G.cstr(name);
+      // stdio's store, or the kernel's files for a process (M.hostFiles, src/env/kernel.js).
       const key = M.files ? M.files.find(path, { guess: false }) : null;
-      if (key === null) { state.setError(`Couldn't open ${path}`); return 0; }
+      const bytes = M.files ? (key === null ? null : M.files.store.get(key)) : M.hostFiles?.read(path) ?? null;
+      if (!bytes) { state.setError(`Couldn't open ${path}`); return 0; }
       const rw = M.rt.malloc(4);
-      rwFiles.set(rw, M.files.store.get(key));
+      rwFiles.set(rw, bytes);
       return rw;
     },
 
@@ -595,7 +598,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_WM_SetCaption: () => 0,
     SDL_WM_SetIcon: () => 0,
     SDL_WM_ToggleFullScreen: () => 0,   // 0 = refused, which the program treats as "stay windowed"
-    SDL_ShowCursor: () => 0,
+    /* SDL_mouse.c: the answer is what it was before. */
+    SDL_ShowCursor: (toggle) => { const was = state.cursor; if ((toggle | 0) >= 0) state.cursor = toggle ? 1 : 0; return was; },
 
     /*
      * The palette, in BOTH places it has to be: the surface's own SDL_Color array, because the

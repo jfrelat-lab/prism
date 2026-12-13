@@ -23,6 +23,9 @@
 //   7. OpenGL (tests/kernel/kgl.c) through both window systems a process has, SDL 2 (sdl2gl) and GLUT:
 //      each swap of gl.js's frame reaches the block as PIXFMT 32, B,G,R,A (blue, then yellow), the keys
 //      queued reach SDL_PollEvent and glutKeyboardFunc; the header says display: true.
+//   8. SDL 1.2 (tests/kernel/ksdl12.c): an 8-bit surface as PIXFMT 0 with the palette slots, a 32-bit one and
+//      OpenGL as PIXFMT 32; an arrow key (its 0xE0 prefix), the middle button at the pointer's position, the
+//      page told to show its pointer; a BMP written with fopen read back by SDL_LoadBMP.
 //   5. Headless (no display) the same executable still runs and prints the same colour line; built
 //      with pthread too (which needs stdio), it still prints through the kernel.
 // RED CONTROLS, each a mutated module loaded through a resolve hook: the kernel environment not
@@ -35,6 +38,7 @@
 // getRandomValues directly. Each must turn a claim red.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -106,6 +110,21 @@ if (process.argv[2] === '--child') {
       out.gl[mode] = { display: (await import('../src/hle.js')).readHle(exe).header.display, status, stdout: Buffer.from(k.stdout ?? []).toString(),
         w: Atomics.load(v.ctrl, SLOT.WIDTH), h: Atomics.load(v.ctrl, SLOT.HEIGHT), fmt, px: mem && at ? [...mem.subarray(at, at + 8)] : null };
     }
+    // SDL 1.2: an 8-bit surface, a 32-bit one, and OpenGL.
+    const sdl12 = buildHle([{ file: 'ksdl12.c', source: readFileSync(join(ROOT, 'tests', 'kernel', 'ksdl12.c'), 'utf8') }], { name: 'ksdl12', env: ['kernel', 'gl', 'sdl12'] });
+    out.sdl12 = { display: (await import('../src/hle.js')).readHle(sdl12).header.display };
+    for (const mode of ['8', '32', 'gl']) {
+      const c = makeControl(), v = controlViews(c), kb = makeKeyboard(v), m = makeMouse(v);
+      m.at(10, 20); m.buttons(4);
+      kb.push(0x48, 0, 1); kb.push(0x48 | 0x80, 0, 1); kb.push(0x10, 'q'.charCodeAt(0)); kb.push(0x10 | 0x80, 0);
+      Atomics.store(v.ctrl, SLOT.PIXFMT, 99);                  // a block another program left
+      let mem = null;
+      const k = nodeFsKernel({ argv: ['ksdl12', mode], cwd: tmpdir(), sleep: false });
+      const status = runBundle(sdl12, { kernel: k, display: { control: c, onReady: (r) => { mem = new Uint8Array(r.memory); } } });
+      const at = Atomics.load(v.ctrl, SLOT.PIXELS), fmt = Atomics.load(v.ctrl, SLOT.PIXFMT);
+      out.sdl12[mode] = { status, stdout: Buffer.from(k.stdout ?? []).toString(), w: Atomics.load(v.ctrl, SLOT.WIDTH), h: Atomics.load(v.ctrl, SLOT.HEIGHT), fmt,
+        px: mem && at ? (fmt === 32 ? [...mem.subarray(at, at + 8)] : [mem[at], mem[at + 1]]) : null, pal: [...v.pal.subarray(3, 9)], pointer: Atomics.load(v.ctrl, SLOT.MOUSE_MODE) };
+    }
     // With pthread, which needs stdio: the kernel's C library must still be the one printing.
     const withThreads = buildHle([{ file: 'kdisplay.c', source: readFileSync(TEST, 'utf8') }], { name: 'kdisplay', env: ['kernel', 'sdl2', 'pthread'] });
     { const k = nodeFsKernel({ argv: ['kdisplay'], sleep: false }); const status = runBundle(withThreads, { kernel: k }); out.threads = { status, stdout: Buffer.from(k.stdout ?? []).toString() }; }
@@ -142,6 +161,13 @@ const verdict = (m) => {
     c.push([g?.display === true && g?.status === 0 && g?.stdout === 'key r\nkey q\n' && g?.w === 32 && g?.h === 16 && g?.fmt === 32
       && JSON.stringify(g?.px) === '[255,0,0,255,0,255,255,255]', `OpenGL through ${mode === 'sdl' ? 'SDL 2' : 'GLUT'}, PIXFMT 32, keys: ${JSON.stringify(g)}`]);
   }
+  for (const mode of ['8', '32', 'gl']) {
+    const g = m.sdl12?.[mode];
+    c.push([m.sdl12?.display === true && g?.status === 0 && g?.w === 64 && g?.h === 48 && g?.pointer === 1
+      && (mode === '8' ? g.fmt === 0 && JSON.stringify(g.px) === '[1,2]' && JSON.stringify(g.pal) === '[0,0,255,255,255,0]' : g?.fmt === 32 && JSON.stringify(g.px) === '[255,0,0,255,0,255,255,255]')
+      && g.stdout.startsWith('SDL_LoadBMP 2x1, second pixel 255,0,0\n') && ['key up\n', 'key q\n', 'button 2 at 10,20\n'].every((s) => g.stdout.includes(s)),
+    `SDL 1.2 ${mode === 'gl' ? 'through OpenGL' : `${mode}-bit`}, its keys, pointer and files: ${JSON.stringify(g)}`]);
+  }
   c.push([m.threads?.stdout === `frames 3 color ff000000\n${FILES}`, `with pthread (which needs stdio), still printed through the kernel: ${JSON.stringify(m.threads?.stdout)}`]);
   return c;
 };
@@ -160,6 +186,11 @@ const MUTATIONS = {
   "SDL's file reads left on stdio's store": ['    return M.hostFiles?.read(name) ?? null;', '    return null;', join(ROOT, 'src', 'env', 'sdl2.js')],
   "SDL's file writes left on stdio's store": ['    else M.hostFiles?.write(name, bytes);', '', join(ROOT, 'src', 'env', 'sdl2.js')],
   'the pixel format published as 0': ['Atomics.store(ctrl, SLOT.PIXFMT, 32);', 'Atomics.store(ctrl, SLOT.PIXFMT, 0);'],
+  'an 8-bit SDL 1.2 surface leaving PIXFMT as it was': ['      Atomics.store(ctrl, SLOT.PIXFMT, 0);\n', '', join(ROOT, 'src', 'env', 'sdl12-display.js')],
+  'SDL 1.2 given no page': ['if (program.M.sdl?.state && !env2.sdl2) attachSDL12Display', 'if (false) attachSDL12Display', join(ROOT, 'src', 'hle.js')],
+  "SDL 1.2's palette not published": ['onPalette: (palette) => { views.pal.set(palette);', 'onPalette: () => {', join(ROOT, 'src', 'hle.js')],
+  "SDL 1.2's arrow keys without their prefix": ['extended: !!e.extended,', '', join(ROOT, 'src', 'env', 'sdl12-display.js')],
+  "SDL 1.2's file reads left on stdio's store": [': M.hostFiles?.read(path) ?? null;', ': null;', join(ROOT, 'src', 'env', 'sdl12.js')],
   'the keys not delivered where the program polls': ['prog.M.rt.SDL_PollEvent = function (...a) { deliverKeys(); return innerPoll.apply(this, a); };', ''],
   "the buttons passed in the page's order": ['(b & 1) | ((b & 4) >> 1) | ((b & 2) << 1)', 'b'],
   'x11 given no block to publish into': ['      publish: { ctrl: v.ctrl, pal: v.pal },', '      publish: null,', join(ROOT, 'src', 'hle.js')],

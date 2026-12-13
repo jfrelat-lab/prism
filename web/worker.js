@@ -34,6 +34,7 @@ import { installGL } from '../src/env/gl.js';
 import { installGlx } from '../src/env/glx.js';
 import { installGlu } from '../src/env/glu.js';
 import { installSDL12 } from '../src/env/sdl12.js';
+import { attachSDL12Display } from '../src/env/sdl12-display.js';
 import { installThreads } from '../src/runtime/threads.js';
 import { installFxMesa } from '../src/env/fxmesa.js';
 import { installDsp } from '../src/env/dsp.js';
@@ -1795,139 +1796,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
         "the page reads. Name it in the target's env list.");
     }
 
-    /*
-     * One page event becomes one SDL event, and `extended` has to survive the trip: the arrows and
-     * the numeric keypad share scan code 72, SDL 1.2 gives them different symbols, and this game
-     * binds them to two different players. Dropping the flag would merge their controls silently.
-     */
-    sdl.state.keys = keyNames(options.keys);
-    sdl.state.keyboard = {
-      next: () => {
-        const e = keyboard.nextEvent();
-        // `ascii` is SDL's `unicode`: text, so always the visitor's layout, as on a real machine.
-        return e ? { scan: e.scan, extended: !!e.extended, down: e.down, ascii: e.down ? e.ascii : 0 } : null;
-      },
-    };
-
-    /*
-     * THE MOUSE, as a position. The page reports relative motion; SDL reports where the pointer
-     * is, so the motion is accumulated and kept inside the display. The page's button mask is left,
-     * right, middle; SDL numbers them left, middle, right.
-     */
-    const pointer = { x: 0, y: 0 };
-    sdl.state.mouse = {
-      poll: () => {
-        const { dx, dy } = mouse.take(), b = mouse.state();
-        const w = sdl.state.width || 640, h = sdl.state.height || 480;
-        pointer.x = Math.max(0, Math.min(w - 1, pointer.x + dx));
-        pointer.y = Math.max(0, Math.min(h - 1, pointer.y + dy));
-        const at = mouse.position();       // the page's own position, when it reports one (Live C)
-        if (at) { pointer.x = at.x; pointer.y = at.y; }
-        return { x: pointer.x, y: pointer.y, buttons: (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1) };
-      },
-      warp: (x, y) => { pointer.x = x; pointer.y = y; },
-    };
-
-    /*
-     * SOUND. SDL_mixer's buffers go into the ring the page plays, at the rate and channel count the
-     * program opened the device with; an 8-bit device is widened here, because the ring is 16-bit.
-     * A buffer the ring has no room for is dropped: the page is the clock, and a mixer that waited
-     * for it would stall the game for its sound.
-     */
-    let audioWritten = 0;
-    sdl.state.onAudioOpen = (s) => {
-      Atomics.store(ctrl, SLOT.AUDIO_CHANNELS, s.outChannels);
-      Atomics.store(ctrl, SLOT.AUDIO_RATE, s.audioOpen ? s.freq : 0);
-      if (s.audioOpen) log(`SDL_mixer device ${s.freq} Hz, ${s.format & 0xff}-bit, ${s.outChannels === 2 ? 'stereo' : 'mono'}, ${s.chunkFrames} frames a buffer`);
-    };
-    sdl.state.onAudio = (buf, frames, s) => {
-      const n = frames * s.outChannels, mask = audio.length - 1;
-      const read = Atomics.load(ctrl, SLOT.AUDIO_READ);
-      if (audio.length - (audioWritten - read) * s.outChannels < n) return;
-      const at = audioWritten * s.outChannels, dv = prog.M.mod.dv, u8 = prog.M.u8;
-      if ((s.format & 0xff) === 16) for (let i = 0; i < n; i++) audio[(at + i) & mask] = dv.getInt16(buf + 2 * i, true);
-      else for (let i = 0; i < n; i++) audio[(at + i) & mask] = (u8[buf + i] - 128) << 8;
-      audioWritten += frames;
-      Atomics.store(ctrl, SLOT.AUDIO_WRITE, audioWritten);
-    };
-
-    /*
-     * AN OPENGL DISPLAY: the frame gl.js drew, published at every SDL_GL_SwapBuffers by glPublisher.
-     */
-    const publishGL = glPublisher('SDL 1.2 OpenGL', prog);
-    sdl.state.onSwap = (gl) => {
-      publishGL(gl);
-      reader.endFrame();
-      pace();
-    };
-
-    let published = 0;
-    // The 16-bit display's B,G,R,A copy. Its own, not glPublisher's: when that one took its buffer
-    // into a closure these went with it, and every ScummVM present threw "out is not defined".
-    let out = 0, outW = 0, outH = 0;
-    sdl.state.onPresent = () => {
-      const { width: w, height: h, pixels } = sdl.state;
-      if (!w || !h || !pixels) return;
-      /*
-       * A 16-BIT DISPLAY -- ScummVM's, 5-6-5, which its scalers write -- goes out as B,G,R,A like the
-       * OpenGL one above, converted whole at every present: a component's high bits repeated into its
-       * low ones, so that 31 is white. A 5-5-5 display (the masks say which) the same way. A 32-bit
-       * one is R,G,B,A in memory (src/env/sdl12.js DEFAULT_MASKS) and only needs R and B swapped:
-       * Chocolate Doom asks for the display's own depth, and that depth is 32.
-       */
-      const depth = sdl.state.depth;
-      if (depth === 15 || depth === 16 || depth === 32) {
-        if (!out || w !== outW || h !== outH) {
-          if (out) prog.M.rt.free(out);
-          out = prog.M.rt.malloc(w * h * 4);
-          outW = w; outH = h;
-          Atomics.store(ctrl, SLOT.WIDTH, w);
-          Atomics.store(ctrl, SLOT.HEIGHT, h);
-          Atomics.store(ctrl, SLOT.PIXELS, out);
-          Atomics.store(ctrl, SLOT.PIXFMT, 32);
-          Atomics.store(ctrl, SLOT.TEXTMODE, 0);
-          log(`SDL 1.2 display ${w}x${h}, ${depth}-bit`);
-        }
-        const u8 = prog.M.u8, pitch = prog.M.mod.dv.getUint16(sdl.state.surface + 16, true);
-        const g6 = depth === 16;
-        if (depth === 32) {
-          for (let y = 0; y < h; y++) {
-            let src = pixels + y * pitch, dst = out + y * w * 4;
-            for (let x = 0; x < w; x++, src += 4, dst += 4) {
-              u8[dst] = u8[src + 2]; u8[dst + 1] = u8[src + 1]; u8[dst + 2] = u8[src]; u8[dst + 3] = 255;
-            }
-          }
-          reader.endFrame();
-          pace();
-          return;
-        }
-        for (let y = 0; y < h; y++) {
-          let src = pixels + y * pitch, dst = out + y * w * 4;
-          for (let x = 0; x < w; x++, src += 2, dst += 4) {
-            const p = u8[src] | (u8[src + 1] << 8);
-            const b = p & 31, g = g6 ? (p >> 5) & 63 : (p >> 5) & 31, r = g6 ? p >> 11 : (p >> 10) & 31;
-            u8[dst] = (b << 3) | (b >> 2);
-            u8[dst + 1] = g6 ? (g << 2) | (g >> 4) : (g << 3) | (g >> 2);
-            u8[dst + 2] = (r << 3) | (r >> 2);
-            u8[dst + 3] = 255;
-          }
-        }
-        reader.endFrame();
-        pace();
-        return;
-      }
-      // Republished only when the mode actually changes; the surface does not move per frame.
-      if (published !== pixels) {
-        published = pixels;
-        Atomics.store(ctrl, SLOT.WIDTH, w);
-        Atomics.store(ctrl, SLOT.HEIGHT, h);
-        Atomics.store(ctrl, SLOT.PIXELS, pixels);
-        Atomics.store(ctrl, SLOT.TEXTMODE, 0);
-        log(`SDL 1.2 display ${w}x${h}, 8-bit`);
-      }
-      reader.endFrame();
-      pace();
-    };
+    // Its keys, pointer, sound and frames on the control block: src/env/sdl12-display.js, which a process's display uses too.
+    attachSDL12Display(prog, { views: { ctrl, pal, audio }, keyboard, mouse, reader, pace, publishGL: glPublisher('SDL 1.2 OpenGL', prog), keys: keyNames(options.keys), log });
 
   } else if (platform === 'svgalib') {
     /*

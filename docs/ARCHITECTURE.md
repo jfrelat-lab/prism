@@ -926,7 +926,7 @@ on a screen. **The runner's side.** `runBundle(bytes, { kernel, display })`, `di
 PIXFMT 32, the keys and the pointer taken from the block. The runner imports all of it before it starts the program.
 `onReady` is called once, after the environment is installed and before `main`, with both buffers.
 The worker posts them to the page from there: it can still SEND while main runs, only not receive.
-The program's SDL 2 calls are wired by `src/env/sdl2-display.js`, the same module web/worker.js uses.
+The program's SDL 2 calls are wired by `src/env/sdl2-display.js` and its SDL 1.2 calls by `src/env/sdl12-display.js`, the same modules web/worker.js uses.
 STATE is RUNNING from onReady, EXITED (with EXITCODE) when main returns; `kernel.exit` follows as in
 format 1.
 

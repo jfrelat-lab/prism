@@ -20,6 +20,7 @@
 import { loadSnapshot, bindLateBuiltins } from './compile.js';
 import { buildEnv } from './env/registry.js';
 import { makeControl, controlViews, makeKeyboard, makeMouse, makeKeyReader, makePacer, makeParker, SLOT, STATE } from './env/webhost.js';
+import { attachSDL12Display } from './env/sdl12-display.js';
 import { attachSDL2Display } from './env/sdl2-display.js';
 import { sleepingClock } from './env/clock.js';
 import { makeGlPublisher, makeGlutEvents } from './env/gl-publish.js';
@@ -32,7 +33,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2', 'x11', 'glut', 'win32'];
+export const DISPLAY_ENVS = ['sdl2', 'sdl12', 'x11', 'glut', 'win32'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
@@ -102,6 +103,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
     const park = makeParker(views.ctrl);
     screen = { control, views, park, keyboard: makeKeyboard(views), mouse: makeMouse(views), reader: makeKeyReader(views), pace: makePacer(views.ctrl, display.fps ?? 60) };
     extra.sdl2 = { clock: sleepingClock((ms) => { park(ms); }) };
+    extra.sdl12 = { clock: sleepingClock((ms) => { park(ms); }), onPalette: (palette) => { views.pal.set(palette); Atomics.add(views.ctrl, SLOT.PALGEN, 1); } };
     /*
      * An X client draws through Xlib's shim into the same block, as on PRISM's page (web/worker.js):
      * PIXFMT 32 for what core requests drew, PIXFMT 0 and the palette slots for an 8-bit XImage (DOOM).
@@ -134,6 +136,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
   bindLateBuiltins(program);
   if (screen) {
     const sdl = env2.sdl2 ? attachSDL2Display(program, env2, { ...screen, log: display.log }) : null;
+    if (program.M.sdl?.state && !env2.sdl2) attachSDL12Display(program, { ...screen, publishGL, pointer: true, log: say });
     // An SDL_WINDOW_OPENGL window (sdl2gl): the frame gl.js drew, at every SDL_GL_SwapWindow.
     if (env2.sdl2gl && publishGL) env2.sdl2gl.onSwap = (gl) => { publishGL(gl); sdl.deliverKeys(); screen.reader.endFrame(); screen.pace(); };
     Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.RUNNING);
