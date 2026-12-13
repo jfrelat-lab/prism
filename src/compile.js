@@ -1411,6 +1411,16 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
         const link = isInternal ? `${p.tag}$${d.name}` : qualify(d.name);
         const fn = mod.defineFunc(link, d.type);
         /*
+         * A unit that YIELDS names (`yields`, a Set) gives their definitions up to the host: what is left is a
+         * declaration, bound to M.rt as any function defined nowhere is. src/env/win32.c and win32-gui.c yield
+         * user32 and gdi32 when src/env/win32-host.js supplies them; a program's own function of such a name stands.
+         */
+        if (!isInternal && p.yields?.has(d.name)) {
+          d.weakDuplicate = true;
+          if (!home.funcs.has(d.name)) home.funcs.set(d.name, fn);
+          continue;
+        }
+        /*
          * A SECOND definition of an external name, which a real linker refuses and this silently
          * took the last of. Worth catching rather than tolerating: emitted functions all share one
          * JavaScript scope, so a duplicate `function foo(){}` shadows the earlier one and every call

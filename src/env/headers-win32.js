@@ -394,6 +394,8 @@ typedef struct _DOC_INFO_1A {
 
 void WINAPI InitCommonControls(void);
 #define WC_TREEVIEW "SysTreeView32"
+#define STATUSCLASSNAMEA "msctls_statusbar32"
+#define STATUSCLASSNAME STATUSCLASSNAMEA
 #define PROGRESS_CLASS "msctls_progress32"
 #define PBM_SETRANGE    (WM_USER + 1)
 #define PBM_SETPOS      (WM_USER + 2)
@@ -1183,6 +1185,7 @@ typedef struct _WIN32_FILE_ATTRIBUTE_DATA {
 BOOL WINAPI GetFileAttributesEx(LPCTSTR name, GET_FILEEX_INFO_LEVELS level, void *info);
 #define FILE_ATTRIBUTE_READONLY   0x00000001
 #define FILE_ATTRIBUTE_DIRECTORY  0x00000010
+#define FILE_ATTRIBUTE_DEVICE     0x00000040
 #define FILE_ATTRIBUTE_NORMAL     0x00000080
 #define INVALID_FILE_ATTRIBUTES   0xFFFFFFFF
 #define MAX_PATH 260
@@ -2397,6 +2400,77 @@ BOOL WINAPI CreateDirectory(LPCSTR path, LPSECURITY_ATTRIBUTES sa);
 BOOL WINAPI MoveFile(LPCSTR from, LPCSTR to);
 #define SetCurrentDirectoryA SetCurrentDirectory
 DWORD WINAPI GetLogicalDrives(void);
+/*
+ * What Simon Tatham's puzzles (windows.c, printing.c) and MIRAGE's window samples add: menus, filled shapes, printing.
+ * The values are the XP SP2 SDK's. src/env/win32*.c has none of the functions: user32 and gdi32 come from the host
+ * (src/env/win32-host.js).
+ */
+HANDLE WINAPI LocalFree(HANDLE);
+#define MessageBoxA MessageBox
+#define GetMessageA GetMessage
+#define CreateWindowA(cls, name, style, x, y, w, h, parent, menu, inst, param) CreateWindowExA(0L, cls, name, style, x, y, w, h, parent, menu, inst, param)
+#define DS_MODALFRAME 0x80L
+#define BN_DOUBLECLICKED 5
+#define BN_DBLCLK BN_DOUBLECLICKED
+#define DWLP_DLGPROC (DWLP_MSGRESULT + sizeof(LRESULT))
+#define FF_SWISS (2<<4)
+#define GDI_ERROR (0xFFFFFFFFL)
+#define HGDI_ERROR ((HANDLE)(LONG_PTR)0xFFFFFFFFL)
+#define HORZSIZE 4
+#define VERTSIZE 6
+#define PS_DOT 2
+#define ALTERNATE 1
+#define WINDING 2
+#define HS_HORIZONTAL 0
+#define HS_VERTICAL 1
+#define HS_FDIAGONAL 2
+#define HS_BDIAGONAL 3
+#define HS_CROSS 4
+#define HS_DIAGCROSS 5
+#define HELP_QUIT 0x0002L
+#define HELP_CONTENTS 0x0003L
+#define HELP_FINDER 0x000b
+#define HELP_COMMAND 0x0102L
+#define MOVEFILE_REPLACE_EXISTING 0x00000001
+#define OPENFILENAME_SIZE_VERSION_400 76
+#define GetOpenFileName GetOpenFileNameA
+#define GetSaveFileName GetSaveFileNameA
+typedef struct _DOCINFOA { int cbSize; LPCSTR lpszDocName, lpszOutput, lpszDatatype; DWORD fwType; } DOCINFOA, DOCINFO, *LPDOCINFOA, *LPDOCINFO;
+#define PD_NOSELECTION 0x00000004
+#define PD_NOPAGENUMS 0x00000008
+#define PD_RETURNDC 0x00000100
+#define PD_USEDEVMODECOPIESANDCOLLATE 0x00040000
+typedef struct tagPDA {
+    DWORD lStructSize; HWND hwndOwner; HGLOBAL hDevMode, hDevNames; HDC hDC; DWORD Flags;
+    WORD nFromPage, nToPage, nMinPage, nMaxPage, nCopies; HINSTANCE hInstance; LPARAM lCustData;
+    void *lpfnPrintHook, *lpfnSetupHook; LPCSTR lpPrintTemplateName, lpSetupTemplateName; HGLOBAL hPrintTemplate, hSetupTemplate;
+} PRINTDLGA, PRINTDLG, *LPPRINTDLGA, *LPPRINTDLG;
+BOOL WINAPI PrintDlg(LPPRINTDLG);
+int WINAPI StartDoc(HDC, const DOCINFO *);
+int WINAPI EndDoc(HDC);
+int WINAPI AbortDoc(HDC);
+int WINAPI StartPage(HDC);
+int WINAPI EndPage(HDC);
+BOOL WINAPI Polygon(HDC, const POINT *, int);
+BOOL WINAPI Ellipse(HDC, int, int, int, int);
+int WINAPI SetPolyFillMode(HDC, int);
+int WINAPI GetPolyFillMode(HDC);
+HBRUSH WINAPI CreateHatchBrush(int, COLORREF);
+HMENU WINAPI GetMenu(HWND);
+BOOL WINAPI SetMenu(HWND, HMENU);
+BOOL WINAPI DrawMenuBar(HWND);
+BOOL WINAPI DestroyMenu(HMENU);
+int WINAPI GetMenuItemCount(HMENU);
+BOOL WINAPI GetMenuItemRect(HWND, HMENU, UINT, LPRECT);
+BOOL WINAPI IntersectRect(LPRECT, const RECT *, const RECT *);
+BOOL WINAPI UnionRect(LPRECT, const RECT *, const RECT *);
+BOOL WINAPI WinHelp(HWND, LPCSTR, UINT, ULONG_PTR);
+BOOL WINAPI MoveFileEx(LPCSTR, LPCSTR, DWORD);
+BOOL WINAPI RemoveDirectory(LPCSTR);
+/* Visual C++'s <io.h>: a C file over a Win32 handle. */
+typedef int intptr_t;
+int _open_osfhandle(intptr_t, int);
+#define _fdopen fdopen
 #define MCW_PC _MCW_PC
 #define MCW_RC _MCW_RC
 #define MB_TASKMODAL 0x00002000L
@@ -2549,6 +2623,7 @@ BOOL WINAPI SetSysColors(int, const int *, const COLORREF *);
 
 /* The rest of what sys_win.c, vid_dll.c and in_win.c name and this header lacked. */
 #define FORMAT_MESSAGE_ALLOCATE_BUFFER 0x00000100
+#define FORMAT_MESSAGE_IGNORE_INSERTS  0x00000200
 #define FORMAT_MESSAGE_FROM_SYSTEM     0x00001000
 #define LANG_NEUTRAL                   0x00
 #define SUBLANG_DEFAULT                0x01

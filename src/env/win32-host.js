@@ -1,0 +1,100 @@
+// win32-host.js — user32, gdi32, comctl32 and comdlg32 for a compiled program, as host functions: MIRAGE's
+// (its src/win32), the ones it serves a .exe with, so a program draws the same windows compiled or run as a binary.
+//
+// The host passes MIRAGE's `win32Apis` and `guestMemory`; this file imports nothing of MIRAGE. What stays PRISM's C is
+// kernel32 (src/env/win32-app.c): the units of src/env/win32*.c are compiled with `yields: hostNames(win32Apis)`
+// (compile.js), which gives their user32 and gdi32 up.
+//
+// MIRAGE's functions see an x86 caller: their arguments on the stack, and a window procedure entered by setting EIP
+// and returned from through a stub (`mirageReturn`). Here each call gets such a frame in guest memory; the procedure
+// recorded by abi.enter() is called with M.icall, EAX pushed as the stub would, and mirageReturn run, until no
+// procedure is left to call.
+//
+// Not served: PE resources (a compiled program has none), and windows shared between threads.
+import { isFuncPtr } from '../link/module.js';
+
+export const HOST_DLLS = ['user32', 'gdi32', 'comctl32', 'comdlg32'];
+const STACK = 1 << 18, BLOCK = Symbol('block');
+const functionsOf = (tables, dlls) => Object.assign({}, ...dlls.map((d) => tables.find((t) => t.dll === `${d}.dll`).fns));
+/** MIRAGE names FooA as the DLL exports it; <windows.h> without UNICODE calls it Foo. */
+const unsuffixed = (all) => Object.keys(all).filter((n) => n.endsWith('A') && !all[n.slice(0, -1)]).map((n) => n.slice(0, -1));
+
+/** The names the host defines: what the env's own units must yield. */
+export function hostNames(win32Apis, dlls = HOST_DLLS) {
+  const all = functionsOf(win32Apis({}), dlls);
+  return new Set([...Object.keys(all), ...unsuffixed(all), 'CreateWindow']);
+}
+
+/**
+ * Put them in M.rt, before the program's undefined names are bound. `fonts` and `desk` are win32Apis'. `mono()` is the
+ * guest's time in seconds, and `block(until)` is called when the program waits (GetMessage on an empty queue): it
+ * delivers input and lets time pass, up to `until`. Returns win32Apis' tables (`tables.input`) and `screen()`, the
+ * desktop as 0xRRGGBB pixels once something has been drawn.
+ */
+export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null, mono, block, dlls = HOST_DLLS, say = () => {} }) {
+  const mod = M.mod, rt = M.rt, tables = win32Apis({ fonts, desk }), all = functionsOf(tables, dlls);
+  let screen = null, wake = 0;
+  const lx = { pid: 1, phys: (p) => p, alive: () => true, mono, now: () => 0, epoch: 0, wake: null, runNext() {}, threadExits: new Map(),
+    onOutput: (_fd, bytes) => say(new TextDecoder().decode(bytes)), romFont: () => null,
+    fbView: (w, h) => { if (!screen || screen.w !== w || screen.h !== h) screen = { w, h, px: new Uint32Array(w * h) }; return screen.px; } };
+  const mem = guestMemory(lx, { u8: mod.u8, dv: mod.dv });
+  const reg = new Uint32Array(8); reg[4] = rt.malloc(STACK) + STACK - 64;
+  const sizes = new Map(), entries = new Map();
+  const heapAlloc = (n) => { const p = rt.malloc(Math.max(1, n)); sizes.set(p, n); return p; };
+  const heapFree = (p) => { sizes.delete(p); rt.free(p); };
+  const entry = (name) => { if (!entries.has(name)) entries.set(name, mod.bindFunc(`win32-host$${name}`, (...a) => call(name, a)).addr); return entries.get(name); };
+  let pending = null;             // the procedure of the program's to call before the API answers
+  const x = {
+    ...mem, lx, backend: { swapReady: () => true, swap() {} }, sleep: () => 0,
+    // DispatchMessageA JUMPS to the procedure, its own arguments replaced: what that returns is the answer.
+    cpu: { reg, get eip() { return 1; }, set eip(fn) { const sp = reg[4]; pending = { fn, args: [0, 1, 2, 3].map((i) => mem.r32(sp + 4 + 4 * i)), jump: true }; } },
+    waitUntil: (t) => { if (mono() >= t) return 0; wake = t; return BLOCK; },
+    abi: { slot: 4, sp: () => reg[4], setSp: (v) => { reg[4] = v; }, rd: (a) => mem.r32(a), wr: (a, v) => mem.w32(a, v >>> 0), argAt: (i) => reg[4] + 4 + 4 * i,
+      enter: (fn, args) => { pending = { fn, args }; }, leave: (sp) => { reg[4] = sp; },
+      again: () => { throw new Error('win32-host: a message sent to a window of another thread'); } },
+    win: { base: 0x400000, path: 'C:\\prog.exe', args: '', heapAlloc, heapFree, heapSize: (p) => sizes.get(p), made: () => false, say,
+      load: (name) => ({ name }), proc: (_module, name) => (name === 2600 ? 0xffff : entry(name)) },   // 2600: mirageReturn, never called by address
+  };
+
+  /** MIRAGE's modal loop is x86 code it writes into the heap (createDialog, windows.js): the same loop. */
+  function modalLoop(data) {
+    const dlg = mem.r32(data + 4), msg = data + 12;
+    while (!mem.r32(data) && call('GetMessageA', [msg, 0, 0, 0])) {
+      if (call('IsDialogMessageA', [dlg, msg])) continue;
+      call('TranslateMessage', [msg]); call('DispatchMessageA', [msg]);
+    }
+    call('DestroyWindow', [dlg]);
+    return mem.r32(data + 8);
+  }
+  function enter({ fn, args }) {
+    const sp = reg[4]; reg[4] = sp - 256;
+    try { return isFuncPtr(fn | 0) ? M.icall(fn, args.map((v) => v | 0)) : modalLoop(args[0]); }
+    finally { reg[4] = sp; }
+  }
+  function call(name, args) {
+    const [sig, fn] = all[name], a = Array.from(sig, (c, i) => (c === 'i' ? args[i] | 0 : args[i] >>> 0));
+    for (;;) {
+      const sp0 = reg[4], sp = sp0 - 4 * (a.length + 2);
+      let r;
+      try {
+        reg[4] = sp;
+        a.forEach((v, i) => mem.w32(sp + 4 + 4 * i, v));
+        r = fn(x, ...a);
+        while (pending) {
+          const p = pending; pending = null;
+          const eax = enter(p);
+          if (p.jump) { r = eax; break; }
+          reg[4] -= 4; mem.w32(reg[4], eax);
+          r = all.mirageReturn[1](x);
+        }
+      } finally { reg[4] = sp0; }
+      if (r !== BLOCK) return r === undefined ? 1 : r;
+      block(wake);
+    }
+  }
+
+  for (const name of Object.keys(all)) if (name !== 'mirageReturn') rt[name] = (...a) => call(name, a);
+  for (const name of unsuffixed(all)) rt[name] = rt[`${name}A`];
+  rt.CreateWindow = (...a) => call('CreateWindowExA', [0, ...a]);
+  return { tables, call, screen: () => screen };
+}

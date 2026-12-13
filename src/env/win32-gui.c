@@ -1179,7 +1179,15 @@ BOOL WINAPI GetOpenFileNameW(OPENFILENAMEW *o) { (void)o; return 0; }
 BOOL WINAPI GetSaveFileNameW(OPENFILENAMEW *o) { (void)o; return 0; }
 HINSTANCE WINAPI ShellExecute(HWND h, LPCSTR v, LPCSTR f, LPCSTR p, LPCSTR d, INT s)
 { (void)h; (void)v; (void)f; (void)p; (void)d; (void)s; return (HINSTANCE)0; }
-int WINAPI MulDiv(int a, int b, int c) { return c ? (int)(((long long)a * b) / c) : -1; }
+/* Rounded to the nearest, a half away from zero; -1 when the result does not fit (as Wine's kernel32 has it). */
+int WINAPI MulDiv(int a, int b, int c)
+{
+    long long n = (long long)a * b, d = c;
+    if (!d) return -1;
+    if (d < 0) { n = -n; d = -d; }
+    n = (n >= 0 ? n + d / 2 : n - d / 2) / d;
+    return n > 2147483647LL || n < -2147483647LL ? -1 : (int)n;
+}
 
 /*
  * The last handful, added one run at a time because the report says what a program DECLARES and only

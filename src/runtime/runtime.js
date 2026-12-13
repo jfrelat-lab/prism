@@ -1901,7 +1901,7 @@ function makeLibc(M) {
      * the first caller. It belongs here rather than in a device: a clock is not a socket, and a
      * target that has one and not the other should not have to choose.
      */
-    prism_now_ms: () => { checkLeash(M); return Date.now(); },
+    prism_now_ms: () => { checkLeash(M); return M.realClock ? Math.floor(guestMicros(M) / 1000) : Date.now(); },   // the same clock as timeGetTime, paused with it
 
     /*
      * Bitfields of a 64-bit type, byte-wise in BigInt.

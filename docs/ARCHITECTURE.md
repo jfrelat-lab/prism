@@ -1099,6 +1099,11 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
 5. **Windows: engines, not APIs** (2026-12-12, agreed with MIRAGE). Shared: the Direct3D 9 device model
    (`src/env/d3d9.js`) with its HLSL compiler, and DirectSound's mixer (`src/env/dsound-mix.js`), which takes and
    returns plain arrays: each host keeps its COM objects and its play cursor, gives a function that reads a
-   buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32, user32, gdi32,
+   buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32,
    the COM layers, wgl -- one side compiles a program's source, the other serves a binary.
+   **Windows on the screen are MIRAGE's** (2026-12-13): its user32, gdi32, comctl32 and comdlg32 answer a compiled
+   program too, through `src/env/win32-host.js`, which gives each call the x86 frame they read and calls the window
+   procedures they enter. MIRAGE's two functions are passed in, not imported. src/env/win32.c and win32-gui.c are
+   then compiled with `yields` (compile.js): their user32 and gdi32 become declarations. The Quakes and PuTTY
+   still use the C versions.
 6. fxmesa, DirectInput, an ALSA environment for both, threads; Direct3D 9 last.

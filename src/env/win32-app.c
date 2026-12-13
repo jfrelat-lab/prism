@@ -22,6 +22,9 @@
 #include <windows.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdarg.h>
 
@@ -432,6 +435,45 @@ BOOL WINAPI DeleteFile(LPCSTR name)
     prism_posix_path(p, name, sizeof p);
     if (remove(p) != 0) { SetLastError(2 /* ERROR_FILE_NOT_FOUND */); return 0; }
     return 1;
+}
+BOOL WINAPI MoveFileEx(LPCSTR from, LPCSTR to, DWORD flags)
+{
+    char a[MAX_PATH], b[MAX_PATH];
+    FILE *f;
+    prism_posix_path(a, from, sizeof a); prism_posix_path(b, to, sizeof b);
+    if ((f = fopen(a, "rb")) == NULL) { SetLastError(2 /* ERROR_FILE_NOT_FOUND */); return 0; }
+    fclose(f);
+    if (!(flags & MOVEFILE_REPLACE_EXISTING) && (f = fopen(b, "rb")) != NULL) { fclose(f); SetLastError(183 /* ERROR_ALREADY_EXISTS */); return 0; }
+    if (rename(a, b) != 0) { SetLastError(5 /* ERROR_ACCESS_DENIED */); return 0; }
+    return 1;
+}
+BOOL WINAPI CreateDirectory(LPCSTR path, LPSECURITY_ATTRIBUTES sa)
+{
+    char p[MAX_PATH];
+    (void)sa;
+    prism_posix_path(p, path, sizeof p);
+    if (mkdir(p, 0777) == 0) return 1;
+    SetLastError(errno == EEXIST ? 183 /* ERROR_ALREADY_EXISTS */ : 3 /* ERROR_PATH_NOT_FOUND */);
+    return 0;
+}
+BOOL WINAPI RemoveDirectory(LPCSTR path)
+{
+    char p[MAX_PATH];
+    prism_posix_path(p, path, sizeof p);
+    if (rmdir(p) == 0) return 1;
+    SetLastError(errno == ENOENT ? 2 /* ERROR_FILE_NOT_FOUND */ : 145 /* ERROR_DIR_NOT_EMPTY */);
+    return 0;
+}
+/* A C descriptor over a CreateFile handle, which it owns from then on: closing it closes the file. */
+int _open_osfhandle(intptr_t h, int flags)
+{
+    unsigned i = (unsigned)h - PRISM_FILE_BASE;
+    int fd;
+    (void)flags;
+    if (i >= PRISM_FILES || !prism_files[i]) return -1;
+    fd = fileno(prism_files[i]);
+    prism_files[i] = NULL;
+    return fd;
 }
 BOOL WINAPI CopyFile(LPCSTR from, LPCSTR to, BOOL failIfExists)
 {
