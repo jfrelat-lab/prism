@@ -282,6 +282,7 @@ such an emulator is).
 | P9.6 | ✅ | The cross-platform pixel gate is green, and the 2% it found was Quake's. | M | [log](LOG.md#p9-6) |
 | P9.7 | ✅ | The pixel gate is green at 200 and 400 frames, and the 289 pixels were Quake's own clock. | — | [log](LOG.md#p9-7) |
 | P9.8 | ✅ | A FOURTH platform layer: Quake on SunOS. | M | [log](LOG.md#p9-8) |
+| P9.9 | ⚪ | **Jump 'n Bump's sound (DOS).** Planned 2026-12-14; the game ships silent meanwhile. Its library, Brainchild's `dj`, survives only as `dos/libdj.a`, and the 1998 jumpbump.exe holds the same code. Transcribe its mixer.o, mod.o and sfx.o behind src/env/dj.js, its output going to the page's audio ring in place of the Sound Blaster; hold it to the bytes the real .EXE sent its card (8-bit mono, 20,000 Hz), recorded under MIRAGE | M | |
 
 ## P10 · PuTTY — an application, not a game
 
