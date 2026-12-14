@@ -45,5 +45,6 @@
   "texgen-projective": 23,
   "fog-pass": 6,
   "arb-vbo": 20,
-  "ffp-vbo": 17
+  "ffp-vbo": 17,
+  "lists-kept": 4
 }

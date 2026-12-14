@@ -1014,7 +1014,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     webgl.primitive(st, `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`, tnlCached(), s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null,
       rec.subarray(0, n * REC), n, tri);
     s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
-    // GL_COLOR_MATERIAL: the material follows the current colour, as vertex() leaves it.
+    materialFollows();
+  }
+  // GL_COLOR_MATERIAL: the material follows the current colour, as vertex() leaves it.
+  function materialFollows() {
     if (s.caps.has(CAP.LIGHTING) && s.caps.has(0x0b57)) {
       const { face, mode: cm } = s.colourMaterial;
       for (const m of face === FRONT ? [s.material] : face === BACK ? [s.backMaterial] : [s.material, s.backMaterial]) {
@@ -1026,6 +1029,59 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       }
     }
   }
+  /*
+   * A DISPLAY LIST'S GEOMETRY KEPT ON THE GPU. glEndList makes one command, __listMesh, of each recorded
+   * Begin, elements, End of the arrays (listMeshes): the elements as recorded, and their vertices in
+   * recordVertex's layout. Executed where a primitive would go to the vertex shader, the mesh's vertices
+   * are sent once and drawn from there (makeWebGL's mesh()); anywhere else its elements are replayed one
+   * by one, and so is its first execution, because a list some programs make again every frame is not
+   * worth a place on the GPU. An array that was off when the list was compiled is the CURRENT value
+   * when it is executed: the mesh says which it holds (`has`, a bit a location), the draw gives the rest.
+   */
+  const MESH_MIN_RUNS = 1;
+  function listMeshes(cmds) {
+    const out = [];
+    for (let i = 0; i < cmds.length; i++) {
+      const [name, args] = cmds[i];
+      if (name !== 'glBegin' || args[0] < 4 || args[0] > 9) { out.push(cmds[i]); continue; }
+      let e = i + 1;
+      while (e < cmds.length && cmds[e][0] === '__listElement') e++;
+      if (e === i + 1 || cmds[e]?.[0] !== '__listEndArrays' || !cmds[i + 1][1][0].v) { out.push(cmds[i]); continue; }
+      out.push(['__listMesh', [{ mode: args[0], elements: cmds.slice(i + 1, e).map((c) => c[1][0]), runs: 0, vertices: null, has: 0, far: false, tris: [null, null], place: null }]]);
+      i = e;
+    }
+    return out;
+  }
+  function meshVertices(mesh) {
+    const { elements } = mesh, v = mesh.vertices = new Float32Array(REC * elements.length), e0 = elements[0];
+    mesh.has = 1 | (e0.c ? 2 : 0) | (e0.t ? 4 : 0) | (e0.n ? 16 : 0) | (e0.u?.[1] ? 32 : 0) | (e0.u?.[2] ? 64 : 0);
+    elements.forEach((e, i) => {
+      const o = i * REC;
+      for (const c of e.v) if (c > FAR || c < -FAR) mesh.far = true;
+      putN(v, o, e.v, 3); v[o + 3] = 1;
+      if (e.c) putN(v, o + 4, e.c, 4);
+      if (e.t) { putN(v, o + 8, e.t, e.t.length); v[o + 11] = 1; }
+      if (e.n) putN(v, o + 12, e.n, 3);
+      if (e.u?.[1]) putN(v, o + 15, e.u[1], 4);
+      if (e.u?.[2]) putN(v, o + 19, e.u[2], 4);
+    });
+  }
+  /** Draw a list's mesh from the GPU; false when it has to be replayed. */
+  function drawMesh(mesh) {
+    const flat = s.shade === FLAT, { mode, elements } = mesh;
+    if (!gpuPrimitive(mode) || (flat && mode === 7) || mesh.runs++ < MESH_MIN_RUNS) return false;
+    if (!mesh.vertices) meshVertices(mesh);
+    if (mesh.far) return false;
+    const tri = mesh.tris[flat ? 1 : 0] ??= Uint32Array.from(triangleIndices(mode, elements.map((_, i) => i), flat));
+    const t0 = s.tex, u = s.units, st = gpuState();
+    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
+    if (tri.length && !webgl.mesh(st, `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`, tnlCached(), s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null, mesh, tri, consts)) return false;
+    s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+    s.stats.meshes = (s.stats.meshes ?? 0) + 1;
+    materialFollows();
+    return true;
+  }
+  const forgetList = (n) => { for (const [name, args] of s.lists.get(n) ?? []) if (name === '__listMesh' && args[0].place) webgl?.dropMesh(args[0]); };
   /** Draw `count` elements of the enabled arrays on the GPU; false when the state is not one it covers. */
   function gpuArrays(mode, count, indexAt) {
     if (!webgl || !tnl || s.renderMode !== RENDER || glsl.current() || s.polyMode[0] !== FILL || s.polyMode[1] !== FILL) return false;
@@ -2128,8 +2184,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const other = mask & ~(0x1 | 0x2);
       if (other) throw new Error(`gl: glPushClientAttrib of the groups 0x${other.toString(16)} is not implemented`);
       (s.clientAttribStack ??= []).push({ mask, unpackAlign: s.unpackAlign, packAlign: s.packAlign,
-        unpackRowLength: s.unpackRowLength, unpackSkipRows: s.unpackSkipRows, unpackSkipPixels: s.unpackSkipPixels, arrays: mask & 0x2 ? JSON.parse(JSON.stringify(s.arrays)) : null,
-        unitArrays: mask & 0x2 ? s.units.map((u) => u && JSON.parse(JSON.stringify(u.array))) : null });
+        unpackRowLength: s.unpackRowLength, unpackSkipRows: s.unpackSkipRows, unpackSkipPixels: s.unpackSkipPixels, arrays: mask & 0x2 ? Object.fromEntries(Object.entries(s.arrays).map(([k, x]) => [k, { ...x }])) : null,
+        unitArrays: mask & 0x2 ? s.units.map((u) => u && ({ ...u.array })) : null });
     },
     glPopClientAttrib: () => {
       const a = s.clientAttribStack?.pop();
@@ -2757,12 +2813,14 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const [, size, get] = IMM_TYPES[t], rd = READER[get], at = family === 'glMultiTexCoord' ? 1 : 0;
     ARRAYS[name] = (a) => { const r = Array.from({ length: n }, (_, k) => G[rd](a[at] + size * k)); return at ? [a[0], r] : [r]; };
   }
-  // Only these leave the fragment state alone; every other command may change it, display lists included.
+  // Only these leave the fragment state alone; every other command may change it.
   const VERTEX_ONLY = new Set(['glBegin', 'glEnd', 'glVertex2f', 'glVertex3f', 'glVertex3fv', 'glNormal3f',
     'glColor3f', 'glColor4f', 'glColor3fv', 'glColor4fv', 'glColor3ubv', 'glColor4ubv', 'glTexCoord2f', 'glTexCoord2fv',
     'glArrayElement', 'glLockArraysEXT', 'glUnlockArraysEXT', 'glTexCoord2d', 'glTexCoord2dv', 'glColor3dv', 'glColor4dv',
     'glVertex2dv', 'glVertex3dv', 'glNormal3fv', ...immediate.map((m) => m.name),
-    ...['f', 'd', 'i', 's', 'ub'].flatMap((t) => [`glIndex${t}`, `glIndex${t}v`]), 'glEdgeFlag', 'glEdgeFlagv']);
+    ...['f', 'd', 'i', 's', 'ub'].flatMap((t) => [`glIndex${t}`, `glIndex${t}v`]), 'glEdgeFlag', 'glEdgeFlagv',
+    // ...a list's commands each say for themselves
+    'glCallList', 'glCallLists']);
   for (const name of Object.keys(exec)) {
     if (VERTEX_ONLY.has(name)) continue;
     const run = exec[name];
@@ -2797,6 +2855,18 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   };
   // The End of a recorded glDrawArrays or glDrawElements is one from arrays, as the draw's own is.
   exec.__listEndArrays = () => { s.fromArrays = true; exec.glEnd(); s.fromArrays = false; };
+  // The three as one, from the GPU when they can be (drawMesh). The current colour, normal and texture
+  // coordinates, which GL 1.1 (2.8) leaves indeterminate after such a draw, are what they were, as Mesa has it.
+  exec.__listMesh = (mesh) => {
+    if (drawMesh(mesh)) return;
+    const { colour, normal, tex } = s, coords = s.units.map((u) => u && [...u.coord]);
+    exec.glBegin(mesh.mode);
+    for (const e of mesh.elements) exec.__listElement(e);
+    exec.__listEndArrays();
+    Object.assign(s, { colour, normal, tex });
+    coords.forEach((c, k) => { if (c) c.forEach((x, i) => { s.units[k].coord[i] = x; }); });
+    if (s.renderMode === RENDER) materialFollows();
+  };
   const indicesOf = (count, type, ptr) => {
     if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).ptr;
     const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
@@ -2919,8 +2989,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glGenLists: (range) => { const first = s.nextList; s.nextList += range; return first; },
     glNewList: (n, mode) => { s.recording = []; s.recordMode = mode; s.recordingId = n; },
-    glEndList: () => { s.lists.set(s.recordingId, s.recording); s.recording = null; },
-    glDeleteLists: (n, range) => { for (let k = 0; k < range; k++) s.lists.delete(n + k); },
+    glEndList: () => { forgetList(s.recordingId); s.lists.set(s.recordingId, listMeshes(s.recording)); s.recording = null; },
+    glDeleteLists: (n, range) => { for (let k = 0; k < range; k++) { forgetList(n + k); s.lists.delete(n + k); } },
     // A name is a list once glEndList has stored it (GL 1.1: a name glGenLists returned is not yet one).
     glIsList: (n) => (s.lists.has(n >>> 0) ? 1 : 0),
     glGetString: (name) => {
@@ -3915,14 +3985,52 @@ void main() {
   const IMM = 23, IMMV = 65536, IMMI = 3 * 65536;
   let imm = null, immVao = null, immBuffer = null, immIndexBuffer = null, immData_ = null, immIdx_ = null;
   const immArrays = () => { immData_ ??= new Float32Array(IMMV * IMM); immIdx_ ??= new Uint32Array(IMMI); };
+  /*
+   * The vertices of display lists (installGL's drawMesh), in pages of PAGEV: meshes that follow one another
+   * in a frame are mostly a few triangles each, so what counts is that they can be ONE draw, and that
+   * takes one buffer. A batch of them (`imm` with a page) is indices into its page. A page's room is
+   * taken again once nothing in it is in use.
+   */
+  const PAGEV = 65536, pages = [];
+  const ATTRIBS = [[0, 4, 0], [1, 4, 16], [2, 4, 32], [4, 3, 48], [5, 4, 60], [6, 4, 76]];
+  function placeMesh(mesh) {
+    const nv = mesh.elements.length;
+    let pg = pages.find((x) => x.used + nv <= PAGEV);
+    if (!pg) {
+      pages.push(pg = { owner: pages, buf: g.createBuffer(), used: 0, live: 0, vaos: new Map() });
+      g.bindBuffer(g.ARRAY_BUFFER, pg.buf); g.bufferData(g.ARRAY_BUFFER, PAGEV * IMM * 4, g.STATIC_DRAW);
+    } else g.bindBuffer(g.ARRAY_BUFFER, pg.buf);
+    g.bufferSubData(g.ARRAY_BUFFER, pg.used * IMM * 4, mesh.vertices);
+    g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
+    mesh.place = { page: pg, at: pg.used };
+    pg.used += nv; pg.live++;
+  }
+  function drawPage(p) {
+    const { page, has, consts } = p;
+    let vao = page.vaos.get(has);
+    immIndexBuffer ??= g.createBuffer();
+    if (!vao) {
+      page.vaos.set(has, vao = g.createVertexArray());
+      g.bindVertexArray(vao);
+      g.bindBuffer(g.ARRAY_BUFFER, page.buf);
+      for (const [loc, size, off] of ATTRIBS) if (has & (1 << loc)) { g.enableVertexAttribArray(loc); g.vertexAttribPointer(loc, size, g.FLOAT, false, IMM * 4, off); }
+      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, immIndexBuffer);
+      g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
+    } else g.bindVertexArray(vao);
+    for (const [loc] of ATTRIBS) if (!(has & (1 << loc))) { const c = consts[loc]; g.vertexAttrib4f(loc, c[0], c[1], c[2] ?? 0, c[3] ?? 1); }
+    g.bufferData(g.ELEMENT_ARRAY_BUFFER, immIdx_.subarray(0, p.ni), g.STREAM_DRAW);
+    g.drawElements(g.TRIANGLES, p.ni, g.UNSIGNED_INT, 0);
+    g.bindVertexArray(null);
+  }
   function drawImmediate(p) {
     tnlBind(p.st, p.progKey, p.vu, p.cull);
+    if (p.page) { drawPage(p); return; }
     if (!immVao) {
-      immVao = g.createVertexArray(); immBuffer = g.createBuffer(); immIndexBuffer = g.createBuffer();
+      immVao = g.createVertexArray(); immBuffer = g.createBuffer(); immIndexBuffer ??= g.createBuffer();
       g.bindVertexArray(immVao);
       g.bindBuffer(g.ARRAY_BUFFER, immBuffer);
       const S = IMM * 4;
-      for (const [loc, size, off] of [[0, 4, 0], [1, 4, 16], [2, 4, 32], [4, 3, 48], [5, 4, 60], [6, 4, 76]]) {
+      for (const [loc, size, off] of ATTRIBS) {
         g.enableVertexAttribArray(loc); g.vertexAttribPointer(loc, size, g.FLOAT, false, S, off);
       }
       g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, immIndexBuffer);
@@ -3977,6 +4085,24 @@ void main() {
     const o = n * 11; data.set(v.clip, o); data.set(colour ?? v.colour, o + 4); data[o + 8] = v.tex[0]; data[o + 9] = v.tex[1]; data[o + 10] = v.eyeZ; n++; };
   // gpuState builds every field from primitives in a fixed order, so field-wise equality is identity.
   const same = (a, b) => { if (!a || !b) return false; for (const f in a) if (a[f] !== b[f]) return false; return true; };
+  // A state object is made again after every command that could have changed it, and most of the time
+  // nothing has: of the 1,649 lists SuperTuxKart draws a frame, 68 change something.
+  const sameState = (a, b) => a === b || same(a, b);
+  const sameCull = (a, b) => (a === null ? b === null : b !== null && a[0] === b[0] && a[1] === b[1]);
+  const sameConsts = (has, a, b) => ATTRIBS.every(([loc]) => has & (1 << loc) || sameValues(a[loc], b[loc]));
+  /** The batch of primitives these join: the one pending while nothing differs and there is room, or a new one. */
+  function batch(st, progKey, vu, cull, nv, ni, page, has, consts) {
+    immArrays();
+    const p = imm;
+    if (!p || p.page !== page || !sameState(p.st, st) || p.progKey !== progKey || !sameState(p.vu, vu) || !sameCull(p.cull, cull)
+      || p.n + nv > IMMV || p.ni + ni > IMMI || (page && (p.has !== has || !sameConsts(has, p.consts, consts)))) {
+      flush();
+      // a copy of the current values: the units' are written in place
+      imm = { st, progKey, vu, cull, n: 0, ni: 0, page, has, consts: consts && Object.fromEntries(Object.entries(consts).map(([k, v]) => [k, [...v]])) };
+      key = null;                                     // the next batch of transformed triangles flushes this one
+    }
+    return imm;
+  }
   const begin = (st, m, count) => {
     if (!key || !same(st, pending) || m !== mode || n + count > MAXV) { flush(); key = true; pending = st; mode = m; }
   };
@@ -4150,22 +4276,30 @@ void main() {
     },
     /*
      * One immediate-mode primitive, its vertices as recorded (installGL's recordVertex, IMM floats
-     * each) and its triangles: appended to the batch while the state is the same object, drawn by
+     * each) and its triangles: appended to the batch while the state is the same, drawn by
      * flush() like the batches of transformed triangles.
      */
     primitive(st, progKey, vu, cull, verts, nv, tri) {
-      immArrays();
-      const p = imm;
-      const sameCull = (a, b) => (a === null ? b === null : b !== null && a[0] === b[0] && a[1] === b[1]);
-      if (!p || p.st !== st || p.progKey !== progKey || p.vu !== vu || !sameCull(p.cull, cull) || p.n + nv > IMMV || p.ni + tri.length > IMMI) {
-        flush();
-        imm = { st, progKey, vu, cull, n: 0, ni: 0 };
-        key = null;                                   // the next batch of transformed triangles flushes this one
-      }
-      const q = imm;
+      const q = batch(st, progKey, vu, cull, nv, tri.length, null, 0, null);
       immData_.set(verts, q.n * IMM);
       for (let i = 0; i < tri.length; i++) immIdx_[q.ni + i] = q.n + tri[i];
       q.n += nv; q.ni += tri.length;
+    },
+    /** A display list's mesh (installGL's drawMesh), from its page: false when it is larger than one. */
+    mesh(st, progKey, vu, cull, mesh, tri, consts) {
+      if (mesh.elements.length > PAGEV || tri.length > IMMI) return false;
+      if (mesh.place?.page.owner !== pages) placeMesh(mesh);     // never sent, or to a context since lost
+      const { page, at } = mesh.place, q = batch(st, progKey, vu, cull, 0, tri.length, page, mesh.has, consts), ni = q.ni;
+      for (let i = 0; i < tri.length; i++) immIdx_[ni + i] = at + tri[i];
+      q.ni += tri.length;
+      return true;
+    },
+    dropMesh(mesh) {
+      const pg = mesh.place.page;
+      mesh.place = null;
+      if (pg.owner !== pages || --pg.live) return;
+      if (imm?.page === pg) flush();                  // drawn before its room is written again
+      pg.used = 0;
     },
     line(a, b, st) { begin(st, g.LINES, 2); push(a); push(b); },
     viewport(x, y, vw, vh) { flush(); g.viewport(x, y, vw, vh); view = [x, y, vw, vh]; },

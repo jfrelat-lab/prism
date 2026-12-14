@@ -1027,6 +1027,71 @@ static void display(void) {
     glDeleteLists(base, 4);
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "lists-kept")) {
+    /* Lit lists drawn often enough to be kept on the GPU: what the list holds comes from there, what it
+       does not hold (a colour, a normal) is the current value at each call; a list made again or deleted
+       is not drawn from the old copy; the current colour after a list is what it was before. */
+    static GLfloat v[6][3], n[6][3], c[6][4];
+    static const GLfloat white[4] = { 1, 1, 1, 1 }, dim[4] = { 0.2f, 0.2f, 0.2f, 1 }, pos[4] = { 0.3f, 0.5f, 1, 0 };
+    GLuint base = glGenLists(64);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -50, 50);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_TEXTURE_2D); glDisable(GL_DEPTH_TEST);
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, dim); glLightfv(GL_LIGHT0, GL_DIFFUSE, white); glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE); glEnable(GL_COLOR_MATERIAL);
+    glEnableClientState(GL_VERTEX_ARRAY); glVertexPointer(3, GL_FLOAT, 0, v);
+    glNormalPointer(GL_FLOAT, 0, n); glColorPointer(4, GL_FLOAT, 0, c);
+    for (int i = 0; i < 48; i++) {
+      float x = 8 + (i % 12) * 25, y = 10 + (i / 12) * 24;
+      static const float dx[4] = { 0, 20, 0, 20 }, dy[4] = { 0, 0, 18, 18 };
+      for (int k = 0; k < 4; k++) {
+        float a = 0.5f * k - 0.7f;
+        v[k][0] = x + dx[k] + (k == 3) * (i % 5); v[k][1] = y + dy[k]; v[k][2] = 0;
+        n[k][0] = sinf(a); n[k][1] = 0; n[k][2] = cosf(a);
+        c[k][0] = (i % 7) / 6.0f; c[k][1] = k / 3.0f; c[k][2] = 1 - (i % 5) / 4.0f; c[k][3] = 1;
+      }
+      if (i % 3) glEnableClientState(GL_NORMAL_ARRAY); else glDisableClientState(GL_NORMAL_ARRAY);
+      if (i % 2) glEnableClientState(GL_COLOR_ARRAY); else glDisableClientState(GL_COLOR_ARRAY);
+      glNewList(base + i, GL_COMPILE); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glEndList();
+    }
+    for (int pass = 0; pass < 4; pass++) {
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      glShadeModel(GL_SMOOTH);
+      for (int i = 0; i < 48; i++) {
+        if (!(i & 2)) { glColor4f(0.2f + pass * 0.2f, 0.9f - i / 60.0f, 0.3f, 1); glNormal3f(0.2f, 0.1f * pass, 0.9f); }
+        glCallList(base + i);
+      }
+      glBegin(GL_TRIANGLES); glVertex3f(10, 115, 0); glVertex3f(60, 115, 0); glVertex3f(35, 150, 0); glEnd();
+      /* lists of one form in a row, only the current colour between them, then only the matrix */
+      glPushMatrix(); glTranslatef(4, 160, 0); glScalef(0.25f, 0.5f, 1);
+      for (int i = 0; i < 48; i += 6) { glColor3f(i / 48.0f, 0.8f, 1 - i / 48.0f); glCallList(base + i); }
+      glTranslatef(0, 60, 0); glColor3f(1, 0.5f, 0.1f);
+      for (int i = 0; i < 48; i += 6) { glCallList(base + i); glTranslatef(8, 4, 0); }
+      glPopMatrix();
+      /* the same lists elsewhere, smaller, then flat */
+      glPushMatrix(); glTranslatef(80, 112, 0); glScalef(0.6f, 0.6f, 1);
+      for (int i = 1; i < 48; i += 2) glCallList(base + i);
+      glPopMatrix();
+      glShadeModel(GL_FLAT);
+      glPushMatrix(); glTranslatef(80, 176, 0); glScalef(0.6f, 0.5f, 1);
+      for (int i = 1; i < 48; i += 2) glCallList(base + i);
+      glPopMatrix();
+      if (pass == 1) {                        /* two made again, one gone: the kept copies are stale */
+        glEnableClientState(GL_COLOR_ARRAY); glEnableClientState(GL_NORMAL_ARRAY);
+        for (int k = 0; k < 4; k++) { v[k][0] = 290 + 22 * (k & 1); v[k][1] = 120 + 90 * (k >> 1); c[k][0] = 1; c[k][1] = 0.2f * k; c[k][2] = 0; }
+        glNewList(base + 1, GL_COMPILE); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glEndList();
+        for (int k = 0; k < 4; k++) { v[k][0] -= 30; c[k][0] = 0; c[k][2] = 1; }
+        glNewList(base + 5, GL_COMPILE); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glEndList();
+        glDeleteLists(base + 20, 1);
+      }
+    }
+    glShadeModel(GL_SMOOTH);
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_NORMAL_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    glDisable(GL_COLOR_MATERIAL); glDisable(GL_LIGHTING); glDisable(GL_LIGHT0);
+    glDeleteLists(base, 64);
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
   } else if (!strcmp(scene, "plib-track")) {
     static GLfloat v[4][3] = { { -1, 0, -2 }, { 1, 0, -2 }, { 1, 0, -6 }, { -1, 0, -6 } };
     static GLfloat n[4][3] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 } };
