@@ -15,7 +15,8 @@
 //
 // SOUND EFFECTS ARE REAL: a WAV is loaded and converted to the device's format the way SDL 1.2
 // converts it, channels are mixed the way SDL_mixer 1.2 mixes them, and tools/gate-sdl-mixer.mjs
-// holds the mixed stream, byte for byte, to the real libraries in the oracle. MUSIC IS NOT:
+// holds the mixed stream, byte for byte, to the real libraries in the oracle. MUSIC is real for a target
+// that compiles libmikmod and src/env/sdlmixer-mikmod.c (modules only: MOD, IT, XM, S3M...). For any other,
 // Mix_LoadMUS returns NULL and the program copes -- Jump 'n Bump prints "Couldn't load music" and
 // plays on -- which is the library's own failure path rather than an invented switch.
 //
@@ -303,6 +304,47 @@ export function mixerApi(M, state, { readRW = null } = {}) {
   };
 
   /*
+   * THE MUSIC, when the program was linked with src/env/sdlmixer-mikmod.c: music.c of SDL_mixer 1.2.1 as Debian
+   * woody's library runs it (read in the binary: music_mixer, lowlevel_play, lowlevel_halt). `playing` is the
+   * module, `active` what Mix_PauseMusic clears. Its thread answers Mix_HaltMusic at the next buffer, and the
+   * caller waits for it; here it is done at once.
+   */
+  const FADING_OUT = 1, NO_FADING = 0;
+  const modFunc = (name) => M.mod?.funcs?.get(name);
+  const mod = (name, ...args) => M.icall(modFunc(name).addr, args);
+  const hasMusic = () => !!modFunc('prism_mod_write')?.fn;
+  const music = () => (state.music ??= { open: false, playing: 0, active: 1, loops: 0, fading: NO_FADING, fadeVolume: 0, fadeStep: 0, fadeSteps: 0 });
+  const musicStart = (m) => {
+    mod('prism_mod_volume', state.musicVolume);
+    mod('prism_mod_start', m);
+  };
+  const musicHalt = () => {
+    const mu = music();
+    if (!mu.playing) return;
+    mod('prism_mod_stop');
+    if (mu.fading !== NO_FADING) state.musicVolume = mu.fadeVolume;
+    mu.fading = NO_FADING; mu.playing = 0; mu.active = 0; mu.loops = 0;
+  };
+  const musicVolume = (v) => {
+    state.musicVolume = Math.max(0, Math.min(v, MIX_MAX_VOLUME));
+    if (state.music?.playing) mod('prism_mod_volume', state.musicVolume);
+  };
+  const mixMusic = (stream, len) => {
+    const mu = state.music;
+    if (!mu?.playing || !mu.active) return;
+    if (mu.fading !== NO_FADING) {
+      if (mu.fadeStep++ < mu.fadeSteps) musicVolume(Math.trunc((mu.fadeVolume * (mu.fadeSteps - mu.fadeStep)) / mu.fadeSteps));
+      else { musicHalt(); return; }
+    }
+    if (!mod('prism_mod_active')) {
+      // `if (music_loops && --music_loops)`: -1 goes on for ever. Rewound, then started as from the beginning.
+      if (mu.loops && --mu.loops) { mod('prism_mod_start', mu.playing); musicStart(mu.playing); }
+      else if (state.musicFinished) { musicHalt(); M.icall(state.musicFinished, []); return; }
+    }
+    if (state.musicVolume > 0) mod('prism_mod_write', stream, len);
+  };
+
+  /*
    * One device buffer, as SDL_mixer's mix_channels fills it: silence, then every playing channel
    * added at chunk volume times channel volume, a looping chunk starting again where it ended so a
    * loop has no gap, then the program's own post-mix hook over the result.
@@ -314,8 +356,9 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     if (state.mixerDevice && state.clock) state.clock.now();
     G.fill(stream, len, (state.format & 0xff) === 8 ? 0x80 : 0);
     // The music first, "must be done before the channels are added": a program's own hook
-    // (Mix_HookMusic) is called whether or not music is playing; the built-in one has none to mix.
+    // (Mix_HookMusic) is called whether or not music is playing, and takes the place of the built-in one.
     if (state.musicHook) M.icall(state.musicHook, [state.musicHookArg, stream, len]);
+    else mixMusic(stream, len);
     // Sources mixed by another library on this device: OpenAL's (openal-sdl12.js).
     for (const mixer of state.extraMix ?? []) mixer(stream, len);
     for (const ch of channels()) {
@@ -414,6 +457,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     Mix_CloseAudio: () => {
       // ...and closes it on the last of those openings only.
       if (state.audioOpen && state.mixerDevice && state.opened > 1) { state.opened--; return; }
+      if (state.music?.open) { musicHalt(); mod('prism_mod_close'); state.music = null; }
       state.audioOpen = false;
       if (state.onAudioOpen) state.onAudioOpen(state);
     },
@@ -432,7 +476,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       return errorAt;
     },
     Mix_SetPostMix: (fn, arg) => { state.postMix = fn | 0; state.postMixArg = arg | 0; },
-    /* A NULL function gives the music back to the built-in mixer, which has none here. */
+    /* A NULL function gives the music back to the built-in mixer. */
     Mix_HookMusic: (fn, arg) => { state.musicHook = fn | 0; state.musicHookArg = fn ? arg | 0 : 0; },
     /* _Mix_UnregisterAllEffects_locked: every effect's done callback, then none; 1, or 0 for a bad channel. */
     Mix_UnregisterAllEffects: (chan) => {
@@ -453,7 +497,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       if (!state.mixLinkedVersion) { state.mixLinkedVersion = M.rt.malloc(3); G.copyOut(state.mixLinkedVersion, Uint8Array.of(1, 2, 12)); }
       return state.mixLinkedVersion;
     },
-    /* No music ever plays here (Mix_LoadMUS fails), so there is nothing to seek. */
+    /* Not for a module, in 1.2.1. */
     Mix_SetMusicPosition: () => { setError('Music isn\'t playing'); return -1; },
     /* Appended to the channel's list; a NULL function or a channel out of range is refused, as effect_position's caller sees it. */
     Mix_RegisterEffect: (chan, fn, doneFn, arg) => {
@@ -593,25 +637,53 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       return all[which | 0] && active(all[which | 0]) ? 1 : 0;
     },
 
-    // ---- music: none. Mix_LoadMUS fails, which is the library's own answer to a format it was
-    //      built without, and a program copes with it as it would there. ------------------------
-    Mix_LoadMUS: () => { setError('Unrecognized music format'); return 0; },
+    // ---- music: modules with libmikmod linked in (see mixMusic), else none: Mix_LoadMUS fails, the library's
+    //      own answer to a format it was built without, and a program copes with it as it would there. --------
+    Mix_LoadMUS: (path) => {
+      if (!hasMusic()) { setError('Unrecognized music format'); return 0; }
+      const mu = music(), why = () => setError(M.mod.cstr(mod('prism_mod_error')));
+      if (!mu.open) {
+        if (mod('prism_mod_open', state.freq, (state.format & 0xff) === 16 ? 1 : 0, state.outChannels)) { why(); return 0; }
+        mu.open = true;
+      }
+      const m = mod('prism_mod_load', path) >>> 0;
+      if (!m) why();
+      return m;
+    },
     // The same answer from a stream, which SDL_mixer closes on failure when asked to free it.
     Mix_LoadMUS_RW: (rw, freesrc) => { if (rw && freesrc) M.rt.SDL_RWclose?.(rw); setError('Unrecognized music format'); return 0; },
-    Mix_FreeMusic: () => 0,
-    Mix_PlayMusic: () => { state.musicPlaying = true; return 0; },
-    Mix_PlayingMusic: () => (state.musicPlaying ? 1 : 0),
-    Mix_HaltMusic: () => { state.musicPlaying = false; return 0; },
-    // No music is ever playing here (Mix_LoadMUS fails), so there is nothing to pause or resume.
-    Mix_PauseMusic: () => {}, Mix_ResumeMusic: () => {},
-    Mix_PausedMusic: () => 0,
-    Mix_FadeOutMusic: () => { state.musicPlaying = false; return 1; },
-    // Kept, never called: no music loads here (Mix_LoadMUS), so none ever finishes -- the library's own
-    // behaviour when nothing is playing.
+    Mix_FreeMusic: (m) => {
+      if (!m || !state.music?.open) return;
+      if (state.music.playing === m >>> 0) musicHalt();
+      mod('prism_mod_free', m);
+    },
+    Mix_PlayMusic: (m, loops) => {
+      if (!hasMusic()) { state.musicPlaying = true; return 0; }
+      if (!m) return -1;
+      const mu = music();
+      if (mu.playing) musicHalt();
+      musicStart(m);
+      Object.assign(mu, { playing: m >>> 0, active: 1, loops: loops | 0, fading: NO_FADING });
+      return 0;
+    },
+    Mix_PlayingMusic: () => (state.music?.playing ? (mod('prism_mod_active') ? 1 : 0) : state.musicPlaying ? 1 : 0),
+    Mix_HaltMusic: () => { state.musicPlaying = false; if (state.music) musicHalt(); return 0; },
+    Mix_PauseMusic: () => { if (state.music?.playing) state.music.active = 0; },
+    Mix_ResumeMusic: () => { if (state.music?.playing) state.music.active = 1; },
+    Mix_PausedMusic: () => (state.music && !state.music.active ? 1 : 0),
+    Mix_FadeOutMusic: (ms) => {
+      state.musicPlaying = false;
+      const mu = state.music;
+      if (!mu) return 1;
+      if (!mu.playing || mu.fading !== NO_FADING || state.musicVolume <= 0) return 0;
+      Object.assign(mu, { fading: FADING_OUT, fadeVolume: state.musicVolume, fadeStep: 0, fadeSteps: Math.trunc((ms | 0) / Math.max(1, Math.trunc((state.chunkFrames * 1000) / state.freq))) });
+      return 1;
+    },
+    // Called when a piece ends by itself, its loops done.
     Mix_HookMusicFinished: (fn) => { state.musicFinished = fn >>> 0; },
     Mix_VolumeMusic: (v) => {
       const was = state.musicVolume;
-      if ((v | 0) >= 0) state.musicVolume = v | 0;
+      if ((v | 0) >= 0) musicVolume(v | 0);
       return was;
     },
     Mix_SetMusicCMD: () => 0,
@@ -628,7 +700,7 @@ export function pumpMixer(M, state, buffer, bytes) {
 
 /** The fields mixerApi reads and writes, for an environment building its own state object. */
 export const MIXER_STATE = {
-  postMix: 0, postMixArg: 0, musicHook: 0, musicHookArg: 0, postEffects: null, audioOpen: false, musicPlaying: false, musicVolume: 128,
+  postMix: 0, postMixArg: 0, musicHook: 0, musicHookArg: 0, postEffects: null, audioOpen: false, musicPlaying: false, musicVolume: 128, musicFinished: 0, music: null,
   freq: 44100, format: AUDIO_S16LSB, outChannels: 2, chunkFrames: 0, mixBuf: 0, mixBytes: 0,
   mixT0: 0, buffersMixed: 0, channels: null, mixError: '', onAudio: null, onAudioOpen: null, opened: 0,
 };

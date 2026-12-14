@@ -2,8 +2,8 @@
   "name": "tuxracer",
   "title": "TUX RACER 0.61 (Sunspire Studios, 2001: SDL 1.2 and SDL_mixer, Tcl 8.4, its terrain in C++)",
   "dir": "corpus",
-  "fetch": "Tux Racer 0.61 and Tcl 8.4.20 from SourceForge, unpacked as corpus/tuxracer-0.61 and corpus/tcl8.4.20",
-  "_units": "src/Makefile.am's tuxracer_SOURCES (its three .cpp files -- the quadtree terrain -- compiled by src/cxx), and the Tcl library it links: unix/Makefile.in's GENERIC_OBJS, UNIX_OBJS and NOTIFY_OBJS, with generic/tclLoadNone.c as configure --disable-load selects.",
+  "fetch": "Tux Racer 0.61 and Tcl 8.4.20 from SourceForge, unpacked as corpus/tuxracer-0.61 and corpus/tcl8.4.20; libmikmod 3.1.8 (tools/mikmod-configure.mjs says where), in corpus/mikmod",
+  "_units": "src/Makefile.am's tuxracer_SOURCES (its three .cpp files -- the quadtree terrain -- compiled by src/cxx), and the Tcl library it links: unix/Makefile.in's GENERIC_OBJS, UNIX_OBJS and NOTIFY_OBJS, with generic/tclLoadNone.c as configure --disable-load selects. Then libmikmod 3.1.8, less the drivers of sound cards and their list (mdreg.c): what Debian woody's SDL_mixer 1.2.1 plays the game's .it files with; src/env/sdlmixer-mikmod.c joins it to ours.",
   "units": {
     "list": [
       "tuxracer-0.61/src/alglib.c",
@@ -152,19 +152,64 @@
       "tcl8.4.20/unix/tclUnixInit.c",
       "tcl8.4.20/unix/tclUnixThrd.c",
       "tcl8.4.20/unix/tclUnixCompat.c",
-      "tcl8.4.20/unix/tclUnixNotfy.c"
+      "tcl8.4.20/unix/tclUnixNotfy.c",
+      "mikmod/libmikmod-3.1.8/drivers/drv_nos.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_669.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_amf.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_dsm.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_far.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_gdm.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_imf.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_it.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_m15.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_med.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_mod.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_mtm.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_s3m.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_stm.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_stx.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_ult.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_uni.c",
+      "mikmod/libmikmod-3.1.8/loaders/load_xm.c",
+      "mikmod/libmikmod-3.1.8/mmio/mmalloc.c",
+      "mikmod/libmikmod-3.1.8/mmio/mmerror.c",
+      "mikmod/libmikmod-3.1.8/mmio/mmio.c",
+      "mikmod/libmikmod-3.1.8/playercode/mdriver.c",
+      "mikmod/libmikmod-3.1.8/playercode/mdulaw.c",
+      "mikmod/libmikmod-3.1.8/playercode/mloader.c",
+      "mikmod/libmikmod-3.1.8/playercode/mlreg.c",
+      "mikmod/libmikmod-3.1.8/playercode/mlutil.c",
+      "mikmod/libmikmod-3.1.8/playercode/mplayer.c",
+      "mikmod/libmikmod-3.1.8/playercode/munitrk.c",
+      "mikmod/libmikmod-3.1.8/playercode/mwav.c",
+      "mikmod/libmikmod-3.1.8/playercode/npertab.c",
+      "mikmod/libmikmod-3.1.8/playercode/sloader.c",
+      "mikmod/libmikmod-3.1.8/playercode/virtch.c",
+      "mikmod/libmikmod-3.1.8/playercode/virtch2.c",
+      "mikmod/libmikmod-3.1.8/playercode/virtch_common.c"
     ]
   },
+  "generated": [
+    "src/env/sdlmixer-mikmod.c"
+  ],
   "include": [
     "tuxracer-0.61/src",
     "tcl8.4.20/generic",
-    "tcl8.4.20/unix"
+    "tcl8.4.20/unix",
+    "mikmod-generated",
+    "mikmod/libmikmod-3.1.8/include"
   ],
   "_tree": "The root is corpus/ because the program is two source trees side by side; these are the parts of it the page fetches.",
   "tree": [
     "tuxracer-0.61/src",
     "tcl8.4.20/generic",
-    "tcl8.4.20/unix"
+    "tcl8.4.20/unix",
+    "mikmod-generated",
+    "mikmod/libmikmod-3.1.8/include",
+    "mikmod/libmikmod-3.1.8/drivers",
+    "mikmod/libmikmod-3.1.8/loaders",
+    "mikmod/libmikmod-3.1.8/mmio",
+    "mikmod/libmikmod-3.1.8/playercode"
   ],
   "_defines": "Two configures' answers in one table. Tcl's are what its unix/configure finds (run in the oracle container for the list), less what PRISM's libc is not: no 64-bit file API, no tm_zone/tm_gmtoff, no fts, no langinfo. Tux Racer's choose SDL and SDL_mixer, the build that has sound; HAVE_SDL_JOYSTICKOPEN is left out, as configure leaves it out on a machine with no joystick support.",
   "defines": {
@@ -207,6 +252,9 @@
     "HAVE_ISNAN": "1",
     "HAVE_FINITE": "1",
     "HAVE_GL_GLEXT_H": "1",
+    "HAVE_FCNTL_H": "1",
+    "HAVE_MALLOC_H": "1",
+    "HAVE_SRANDOM": "1",
     "DATA_DIR": "\"/tuxracer-data-0.61\""
   },
   "env": [
