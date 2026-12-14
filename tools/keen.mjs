@@ -15,7 +15,7 @@
 import { readdirSync, readFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadTarget, buildTarget } from '../src/target.js';
+import { loadTarget, buildTarget, dataObjectsFrom } from '../src/target.js';
 import { writeIndexedPng } from './png.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -33,12 +33,8 @@ const target = loadTarget(join(ROOT, 'targets', 'keendreams.json'));
 // source's static/ is 1.93's, and the shareware 1.13 maps need 1.13's MAPHEAD and MAPDICT.
 const staticDir = arg('static') && home(arg('static'));
 if (staticDir) {
-  const have = new Set(readdirSync(staticDir).map((f) => f.toUpperCase()));
-  target.dataObjects = target.dataObjects.map((o) => {
-    const base = o.file.split('/').pop().toUpperCase();
-    return have.has(base) ? { ...o, file: join(staticDir, base) } : o;
-  });
-  console.log(`static from ${staticDir}: ${[...have].join(' ')}`);
+  target.dataObjects = dataObjectsFrom(target, staticDir);
+  console.log(`static from ${staticDir}: ${readdirSync(staticDir).join(' ')}`);
 }
 const { program: p, tasmBound } = buildTarget(target,
   { root: ROOT, envExtra: { stdio: { files }, pcirq: { keys } } });

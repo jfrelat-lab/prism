@@ -35,6 +35,7 @@ import { installGlx } from '../src/env/glx.js';
 import { installGlu } from '../src/env/glu.js';
 import { installSDL12 } from '../src/env/sdl12.js';
 import { attachSDL12Display } from '../src/env/sdl12-display.js';
+import { attachPlanarDisplay, attachEgaDisplay } from '../src/env/dos-display.js';
 import { installThreads } from '../src/runtime/threads.js';
 import { installFxMesa } from '../src/env/fxmesa.js';
 import { installDsp } from '../src/env/dsp.js';
@@ -224,6 +225,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   // Each program starts with the page's own choice of pointer: what the last one asked for is not this one's.
   mouse.want(0);
   Atomics.store(ctrl, SLOT.MOUSE_ABS, 0);
+  Atomics.store(ctrl, SLOT.ASPECT, 0);
   const park = makeParker(ctrl);
   const setState = (s) => Atomics.store(ctrl, SLOT.STATE, s);
 
@@ -313,6 +315,13 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   const wanted = listing.files.filter(f => SOURCE_EXT.test(f)
     && (!program.tree || program.tree.some((p) => f.startsWith(`${p}/`))));
   const tree = new Map();
+  /*
+   * A source file's characters are its BYTES, as Node reads it ('latin1'). Response.text() decodes UTF-8 and
+   * replaces what is not: Keen Dreams' text screen (id_us.c) drew its frame, CP437, as three wrong characters a byte.
+   * Not TextDecoder('latin1'), which is windows-1252.
+   */
+  const latin1 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); return s; };
+  const sourceText = async (r) => latin1(new Uint8Array(await r.arrayBuffer()));
   /* Both keys: units are named relative to the root, includes are searched by repo path. */
   const put = (relKey, text) => {
     tree.set(relKey.toLowerCase(), text);
@@ -322,7 +331,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   // of them at once is a burst the browser answers with "Failed to fetch".
   await pooled(wanted, 24, async (f) => {
     const r = await fetch(at(`${program.root}/${f}`));
-    if (r.ok) put(f, await r.text());
+    if (r.ok) put(f, await sourceText(r));
   });
   /*
    * Include directories that are NOT under the target's root -- PuTTY's generated tree is a sibling
@@ -333,7 +342,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     const out = await (await fetch(at(`__ls?dir=${encodeURIComponent(d)}`))).json().catch(() => ({ files: [] }));
     await Promise.all((out.files ?? []).filter(f => SOURCE_EXT.test(f)).map(async (f) => {
       const r = await fetch(at(`${d}/${f}`));
-      if (r.ok) tree.set(`${d}/${f}`.toLowerCase(), await r.text());
+      if (r.ok) tree.set(`${d}/${f}`.toLowerCase(), await sourceText(r));
     }));
   }
   // Headers that came with the program rather than from a tree: Live C's own .h files, by name.
@@ -341,7 +350,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   /* The units that live outside the target's tree, each fetched from the repository root. */
   for (const f of program.outsideRoot ?? []) {
     const r = await fetch(at(f));
-    if (r.ok) tree.set(f.toLowerCase(), await r.text());
+    if (r.ok) tree.set(f.toLowerCase(), await sourceText(r));
   }
   /*
    * ...and the files BESIDE them, which a unit includes by a name relative to its own directory.
@@ -360,36 +369,27 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       const key = `${d}/${f}`.toLowerCase();
       if (tree.has(key)) return;
       const r = await fetch(at(`${d}/${f}`));
-      if (r.ok) tree.set(key, await r.text());
+      if (r.ok) tree.set(key, await sourceText(r));
     });
   });
-  /*
-   * The assembly to translate, read as LATIN-1 rather than as text. `Response.text()` decodes UTF-8
-   * and replaces any byte that is not valid UTF-8 with U+FFFD, which would silently corrupt a
-   * comment or a string in a file written in 1998 -- the Node build reads these with 'latin1' for
-   * the same reason.
-   */
+  /* The assembly to translate. */
   const asmSources = [];
   for (const entry of program.asmTranslate ?? []) {
     const f = typeof entry === 'string' ? entry : entry.file;
     const r = await fetch(at(f));
     if (!r.ok) throw new Error(`missing assembly ${f}: ${r.status}`);
-    const bytes = new Uint8Array(await r.arrayBuffer());
-    let text = '';
-    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-    asmSources.push({ file: f, text, entry });
+    asmSources.push({ file: f, text: await sourceText(r), entry });
   }
   /*
-   * Turbo Assembler sources, read as LATIN-1 for the reason given above, keyed by their file name
+   * Turbo Assembler sources, keyed by their file name
    * because a module INCLUDEs by name. And the data objects: from the player's own data when it
    * brings a file of that name -- a data set may carry the headers that match it, as Keen Dreams
    * 1.13 does (tools/keen-static.mjs) -- else from the source tree.
    */
-  const latin1 = (bytes) => { let t = ''; for (let i = 0; i < bytes.length; i++) t += String.fromCharCode(bytes[i]); return t; };
   const tasmText = new Map();
   await Promise.all((program.tasmFiles ?? []).map(async (f) => {
     const r = await fetch(at(f));
-    if (r.ok) tasmText.set(f.replace(/^.*\//, '').toLowerCase(), latin1(new Uint8Array(await r.arrayBuffer())));
+    if (r.ok) tasmText.set(f.replace(/^.*\//, '').toLowerCase(), await sourceText(r));
   }));
   const dataBytes = new Map();
   await Promise.all((program.dataObjects ?? []).map(async (o) => {
@@ -1462,87 +1462,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       (bound.refused?.length ? `; ${bound.refused.length} instruction(s) refused where they stand` : ''));
     // The x86 it writes at run time runs on MIRAGE's vendored core, loaded only for a target that asks.
     if (program.x86) { await installTargetX86(prog, program.x86); log(`run-time x86: ${program.x86.executor} (src/vendor/mirage)`); }
-    const ega = prog.M.ega, clock = prog.M.vclock;
-    if (!ega || !clock) throw new Error("host 'borland16' needs the ega and pcirq environments in the target's env list");
-
-    /*
-     * THE PICTURE is planes, not memory, so it is composed: palette indices into a buffer of this
-     * host's own, the colours into the page's palette: the attribute palette's sixteen in mode 0Dh (Keen),
-     * the DAC's 256 in mode 13h, chained or unchained (Wolf3D: src/env/ega.js vga256). Text mode is the
-     * guest's own 0xB8000, which the page already draws.
-     *
-     * The buffer lives at 0xD0000, the upper-memory block where a PC keeps option ROMs: this machine
-     * puts none there and a 16-bit program's far data ends at 0xA0000 (src/link/module.js), while its
-     * whole space is the one megabyte. Not in the program's heap: under dos16m rt.malloc is DGROUP's
-     * near heap, 64K for everything, and the first frame's 64,000 bytes took it ("out of memory in
-     * malloc" on the first key).
-     */
-    const VIEW_AT = 0xd0000;
-    if (prog.M.u8.length < VIEW_AT + 320 * 200) throw new Error("host 'borland16': the guest image is too small for the display buffer");
-    let view = 0, graphics = false;
-    const lastPal = new Uint8Array(768);
-    const compose = () => {
-      if (ega.mode !== 0x0d && ega.mode !== 0x13) {
-        if (graphics) { Atomics.store(ctrl, SLOT.TEXTMODE, 1); graphics = false; }
-        return;
-      }
-      view = VIEW_AT;
-      const f = ega.indexed(prog.M.u8.subarray(view, view + 320 * 200));
-      if (!graphics) {
-        Atomics.store(ctrl, SLOT.WIDTH, 320);
-        Atomics.store(ctrl, SLOT.HEIGHT, 200);
-        Atomics.store(ctrl, SLOT.PIXELS, view);
-        Atomics.store(ctrl, SLOT.TEXTMODE, 0);
-        graphics = true;
-      }
-      let changed = false;
-      f.palette.forEach(([r, g, b], i) => {
-        if (lastPal[3 * i] !== r || lastPal[3 * i + 1] !== g || lastPal[3 * i + 2] !== b) changed = true;
-        lastPal[3 * i] = r; lastPal[3 * i + 1] = g; lastPal[3 * i + 2] = b;
-      });
-      if (changed) { pal.set(lastPal); Atomics.add(ctrl, SLOT.PALGEN, 1); }
-      Atomics.add(ctrl, SLOT.FRAME, 1);
-    };
-
-    /*
-     * THE KEYBOARD is a scancode through port 60h and IRQ1, scheduled at the CURRENT virtual time
-     * (pcirq latches one per interrupt, in order). An extended key is the two bytes the hardware
-     * sends. A release arriving in the same drain as its press is held back one drain, so a quick tap
-     * leaves a moment at which the program can see the key down -- the planar host found that.
-     */
-    const heldBack = [];
-    const drainKeys = () => {
-      const now = clock.us / 1000;
-      const send = (e) => {
-        const codes = e.extended ? [0xe0] : [];
-        codes.push(e.down ? e.scan : (e.scan | 0x80));
-        prog.M.keyboard.at(now, ...codes);
-      };
-      for (const e of heldBack) send(e);
-      heldBack.length = 0;
-      const pressedNow = new Set();
-      for (let e = keyboard.nextEvent(); e; e = keyboard.nextEvent()) {
-        if (!e.down && pressedNow.has(e.scan)) { heldBack.push(e); continue; }
-        if (e.down) pressedNow.add(e.scan);
-        send(e);
-      }
-    };
-
-    const innerSp = prog.M.sp_;
-    let t0 = null, lastShow = 0;
-    prog.M.sp_ = (...a) => {
-      innerSp(...a);
-      if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
-      while (Atomics.load(ctrl, SLOT.PAUSE) && park(50)) t0 = null;
-      const now = performance.now();
-      const pct = Atomics.load(ctrl, SLOT.SPEED);
-      const virt = clock.us / 1000 * (pct ? 100 / pct : 0);
-      if (t0 === null) t0 = now - virt;
-      const ahead = virt - (now - t0);
-      if (pct && ahead > 1) park(ahead);
-      else if (ahead < -250) t0 = now - virt;      // a slow host: resync rather than race to catch up
-      if (now - lastShow >= 16) { lastShow = now; drainKeys(); compose(); }
-    };
+    // Its picture, keys and pace on the control block: src/env/dos-display.js, which a process's display uses too.
+    attachEgaDisplay(prog, { views, keyboard, park });
 
   } else if (platform === 'planar') {
     /*
@@ -1582,114 +1503,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       log(`assembly translated and bound: ${bound.map((b) => b.name).join(" ")}`);
     }
 
-    /*
-     * The de-interleaved frame. Allocated on the first flip rather than up front, because the
-     * geometry is read from the registers the PROGRAM wrote -- width from the Offset register,
-     * height from Vertical Display End and the character height -- and none of them are set until
-     * it has chosen its mode.
-     */
-    const view = { addr: 0, w: 0, h: 0 };
-    const heldBack = [];                 // releases deferred one frame; see the drain below
-    const vga = prog.M.vga;
-    if (!vga) {
-      throw new Error("host 'planar' needs the vgaplanar environment — it is the device that makes " +
-        'the 0xA0000 window four planes. Name it in the target\'s env list.');
-    }
-    const u8 = prog.M.u8;
-    const composeFrame = () => {
-      const g = vga.geometry();
-      if (!g.width || !g.height) return;
-      if (g.width !== view.w || g.height !== view.h) {
-        view.addr = prog.M.rt.malloc(g.width * g.height);
-        view.w = g.width; view.h = g.height;
-        Atomics.store(ctrl, SLOT.WIDTH, g.width);
-        Atomics.store(ctrl, SLOT.HEIGHT, g.height);
-        Atomics.store(ctrl, SLOT.PIXELS, view.addr);
-        Atomics.store(ctrl, SLOT.TEXTMODE, 0);
-        log(`planar display ${g.width}x${g.height}, ${g.rowBytes} bytes a row per plane`);
-      }
-      const start = vga.start, rb = g.rowBytes, planes = vga.planes;
-      for (let y = 0; y < view.h; y++) {
-        const row = view.addr + y * view.w, src = start + y * rb;
-        for (let x = 0; x < view.w; x++) {
-          u8[row + x] = u8[planes + ((x & 3) << 16) + src + (x >> 2)];
-        }
-      }
-    };
-
-    /*
-     * THE KEYBOARD IS AN INTERRUPT, so it must not depend on the program drawing.
-     *
-     * An EXTENDED key is sent as the two bytes the hardware sends, 0xE0 then the code, each its own
-     * interrupt -- the guest's handler reads one byte per interrupt and carries `extended` in a
-     * static between them. Without the prefix the arrows land in keyb[0x48] and the game reads
-     * keyb[0xc8], so player one could never jump.
-     *
-     * A RELEASE THAT ARRIVES IN THE SAME DRAIN AS ITS PRESS IS HELD BACK. The drain runs between two
-     * of the guest's own instructions, so delivering both leaves no moment at which the program can
-     * look and find the key down -- a quick tap is simply lost. Measured on this page: tapping
-     * Escape did nothing, holding it 400 ms quit the game as its menu says it should.
-     */
-    const drainKeys = () => {
-      if (!dosHost || !prog.M.kbd) return;
-      const send = (e) => {
-        if (e.extended) { prog.M.kbd.push(0xe0); dosHost.deliver(0x09); }
-        prog.M.kbd.push(e.down ? e.scan : (e.scan | 0x80));
-        dosHost.deliver(0x09);
-      };
-      for (const e of heldBack) send(e);
-      heldBack.length = 0;
-      const pressedNow = new Set();
-      for (let e = keyboard.nextEvent(); e; e = keyboard.nextEvent()) {
-        if (!e.down && pressedNow.has(e.scan)) { heldBack.push(e); continue; }
-        if (e.down) pressedNow.add(e.scan);
-        send(e);
-      }
-    };
-
-    vga.onFrame = () => {
-      composeFrame();
-      drainKeys();
-      reader.endFrame();
-      pace();
-    };
-
-    /*
-     * ...AND THE SAME TWO THINGS ON A BACK EDGE, because a screen that never flips pages otherwise
-     * gets neither.
-     *
-     * Jump 'n Bump's scoreboard -- the screen Escape in play leads to -- draws once and then loops on
-     * the palette and the retrace without ever writing the CRTC start address. With the page flip as
-     * the only hook, the picture stopped updating AND the keyboard went dead together: the program
-     * reached `while (key_pressed(1) == 1) dj_mix();` (main.c:656) waiting for Escape to be released,
-     * and the release could never be delivered, because delivering it needed a page flip that would
-     * only happen after the release. tools/find-loop.mjs named that loop; 100% of samples after the
-     * freeze were in it. The real game, under DOSBox-X, unwinds and exits -- so this was ours.
-     *
-     * A back edge is the one thing every loop has, which is why the leash is caught here too
-     * (src/runtime/runtime.js). Throttled by wall time rather than by a count: composing a frame is
-     * real work and a spin loop reaches this far more often than a display changes.
-     */
-    const innerSp = prog.M.sp_;
-    let lastPoll = 0;
-    /*
-     * THE INITIAL BUDGET, which matters as much as the hook. spBudget starts at 1<<30, so the FIRST
-     * safepoint call is about a billion back edges away: measured on the hang this fixes, a 40 s run
-     * reached this handler 0 times and the release was never delivered. The refill below keeps it
-     * responsive; this is what makes the first one arrive at all.
-     */
-    prog.M.spBudget = 1 << 18;
-    prog.M.sp_ = (id) => {
-      innerSp.call(prog.M, id);
-      // AFTER the default handler, which refills with 1<<30 when no leash is armed -- and none is
-      // here. Refilling ourselves is what keeps the hook alive past its first call.
-      prog.M.spBudget = 1 << 18;
-      const t = performance.now();
-      if (t - lastPoll < 16) return;              // ~60 Hz, the rate a display would change anyway
-      lastPoll = t;
-      drainKeys();
-      composeFrame();
-    };
+    attachPlanarDisplay(prog, { views, keyboard, reader, pace, host: dosHost, log });
 
   } else if (platform === 'sdl2') {
     /*

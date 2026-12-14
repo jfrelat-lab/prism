@@ -153,6 +153,11 @@ export const SLOT = {
    * waiting and shows the frame rate the program would reach running all the time. Wraps; read as a difference.
    */
   IDLE: 45,        // guest → host
+  /*
+   * THE SHAPE OF THE PICTURE, when its pixels are not square: a PC's monitor shows 320x200, 400x256 or a text screen
+   * on the same 4:3 tube. The ratio, width << 16 | height; 0 says square pixels.
+   */
+  ASPECT: 46,      // guest → host
 };
 
 /** Atomics.wait, its time added to SLOT.IDLE: every wait the guest makes goes through here. */

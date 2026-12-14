@@ -2,6 +2,7 @@
 //
 //   node tools/hle.mjs build <file.c>... -o <out> [--memory=MB]     C sources, env ['kernel']
 //   node tools/hle.mjs build targets/<name>.json[:variant] -o <out>  a target, its stdio/popen replaced by kernel
+//                                  [--static=DIR]  its data objects from the player's data (keen-static.mjs)
 //   node --stack-size=7000 tools/hle.mjs run <exe> [args...]       the executable against this machine's
 //                                                                   files (src/host/nodefs-kernel.js), with
 //                                                                   this terminal's stdin/stdout/stderr
@@ -43,7 +44,7 @@ export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 <
 
 /** An executable from a target description. */
 export async function buildHleTarget(target) {
-  const { buildTarget } = await import('../src/target.js');
+  const { buildTarget, assemblyOf } = await import('../src/target.js');
   const env = hleEnv(target.env);
   // An environment's options (Doom 3's GL extensions) go to the build and, for the run, into the header.
   const given = target.env && !Array.isArray(target.env) ? target.env : {};
@@ -62,7 +63,7 @@ export async function buildHleTarget(target) {
   // the run, where nothing reads the target. Quake II asks for ref_softx.so and gamei386.so.
   const sonames = Object.fromEntries(Object.entries(target.modules ?? {}).filter(([n, m]) => !n.startsWith('_') && m.soname).map(([n, m]) => [m.soname, n]));
   const runOptions = { ...options, ...(env.includes('dl') && Object.keys(sonames).length ? { dl: { ...(options.dl ?? {}), modules: sonames } } : {}) };
-  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, ...(Object.keys(runOptions).length ? { envOptions: runOptions } : {}) });
+  return writeHle(snap, { name: target.name, env, prism: prismHash(), commit: prismCommit(), headers, asm: assemblyOf(target, ROOT), ...(Object.keys(runOptions).length ? { envOptions: runOptions } : {}) });
 }
 
 if (process.argv[1] === SELF) {
@@ -76,8 +77,9 @@ if (process.argv[1] === SELF) {
     let bytes;
     const target = inputs.length === 1 && /^(.*\.json)(?::(.+))?$/.exec(inputs[0]);
     if (target) {
-      const { loadTarget } = await import('../src/target.js');
-      bytes = await buildHleTarget(loadTarget(resolve(target[1]), target[2] ?? null));
+      const { loadTarget, dataObjectsFrom } = await import('../src/target.js');
+      const t = loadTarget(resolve(target[1]), target[2] ?? null), own = rest.find((a) => a.startsWith('--static='));
+      bytes = await buildHleTarget(own ? { ...t, dataObjects: dataObjectsFrom(t, resolve(own.slice(9))) } : t);
     } else {
       bytes = buildHle(inputs.map((f) => ({ file: basename(f), source: readFileSync(f, 'utf8') })),
         { name: basename(out), memory: mem ? Number(mem.slice(9)) << 20 : 16 << 20 });

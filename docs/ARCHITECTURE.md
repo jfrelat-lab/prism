@@ -939,10 +939,21 @@ format 1.
 | PIXELS | the guest address of its first pixel, rows of WIDTH*4 bytes, top row first |
 | PIXFMT | 32: each pixel B, G, R, A in memory order (0 is 8-bit indexed through PAL, 2 a message: not used by SDL 2) |
 | TEXTMODE | 0 once a frame exists |
+| ASPECT | the shape the picture is shown in, width << 16 \| height (a DOS mode fills a 4:3 tube whatever its pixels); 0: square pixels |
+| FRAME | counts the frames presented |
 | MOUSE_MODE | which pointer the program wants: 1 visible, its position reported; 2 captured, its motion reported |
 | AUDIO_RATE, AUDIO_CHANNELS, AUDIO_WRITE | the device the program opened, and the frames written so far into the Int16 ring `views.audio` (AUDIO_RING samples, interleaved, index masked) |
 
 PIXELS changes when the program presents a different texture; the page paints whenever it likes.
+
+**A DOS program** (the environments `vgaplanar`, 32-bit, or `ega`, 16-bit) publishes finished pictures too:
+PIXFMT 0, one byte a pixel through PAL, the planes, the start address and the panning already applied
+(`src/env/dos-display.js`, which web/worker.js shares). A text screen is drawn with `display.font`, the VGA ROM's 8x16,
+as 640x400 pixels with TEXTMODE 0; without a font TEXTMODE is 1 and the text is at 0xB8000. Keys come from the block to
+port 60h and interrupt 9 (a 0xE0 byte first when the key has one), the pointer to `int 33h`. The program's assembly,
+translated when it loads, travels in the file's header (`asm`). In a 16-bit program the environment `kernel` is
+`src/env/dosdisk.js`: C: is the directory it starts in, names without case, read when first used and written back
+when the program closes a file it wrote, or ends. Held by `tools/gate-hle-dos.mjs`.
 
 **What the page writes** (page to guest), through the helpers that do it for PRISM's page:
 

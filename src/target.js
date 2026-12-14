@@ -311,6 +311,49 @@ export function loadTargetBundle(target, snapshot, { envExtra = {}, shared = fal
   return { program, env };
 }
 
+/** A file of `dir` by its name in any case, as text: what a Turbo Assembler module INCLUDEs. */
+function anyCaseReader(dir) {
+  const names = existsSync(dir) ? readdirSync(dir) : [];
+  return (name) => {
+    const f = names.find((x) => x.toLowerCase() === String(name).toLowerCase());
+    return f ? readFileSync(join(dir, f), 'latin1') : null;
+  };
+}
+
+/** The assembly a target has translated (`asmTranslate`), each file preprocessed, as installAsm takes them. */
+function asmSourcesOf(target, dir) {
+  return (target.asmTranslate ?? []).map((e) => {
+    const f = typeof e === 'string' ? e : e.file;
+    // A header the assembly includes and the tree lacks is an error here, not an empty stub: qasm.h
+    // is where `id386` is decided, and without it the whole file preprocesses to nothing.
+    const lost = new Set();
+    const text = asmText(typeof e === 'string' ? e : { ...e, file: join(dir, f) }, readFileSync(join(dir, f), 'latin1'), makeResolver(dir, target, lost, new Set()));
+    if (lost.size) throw new Error(`${f}: missing include(s) ${[...lost].join(', ')}`);
+    return { file: f, text };
+  });
+}
+
+/** A target's data objects, each taken from `staticDir` when it has a file of that name: a data set's own. */
+export function dataObjectsFrom(target, staticDir) {
+  const have = new Map(readdirSync(staticDir).map((f) => [f.toUpperCase(), f]));
+  return (target.dataObjects ?? []).map((o) => {
+    const own = o.file && have.get(o.file.split('/').pop().toUpperCase());
+    return own ? { ...o, file: join(staticDir, own) } : o;
+  });
+}
+
+/**
+ * The assembly of a target as data, for a run that has no source tree (src/hle.js): it is translated when the
+ * program loads, not when it is compiled. `gas` is installAsm's sources; `tasm` names the Turbo Assembler modules
+ * and `files` every text they read. Null for a target with none.
+ */
+export function assemblyOf(target, root) {
+  const { dir } = targetUnits(target, root), files = {}, read = anyCaseReader(dir);
+  const gas = asmSourcesOf(target, dir), tasm = target.tasm ?? [];
+  if (tasm.length) tasmModules(tasm, (n) => { const text = read(n); if (text !== null) files[String(n).toLowerCase()] = text; return text; });
+  return gas.length || tasm.length ? { gas, tasm, files } : null;
+}
+
 export function buildTarget(target, { root, envExtra = {}, compile: overrides = {}, onProgram = null, onHeader = null } = {}) {
   const { units, dir, asm } = targetUnits(target, root);
   const missing = new Set();
@@ -326,10 +369,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
    * a public name at its start -- what static/makeobj.c's `c` and `f` modes write).
    */
   const names = existsSync(dir) ? readdirSync(dir) : [];
-  const readIn = (name) => {
-    const f = names.find((x) => x.toLowerCase() === String(name).toLowerCase());
-    return f ? readFileSync(join(dir, f), 'latin1') : null;
-  };
+  const readIn = anyCaseReader(dir);
   const tasm = tasmModules(target.tasm ?? [], readIn);
   const externData = [
     ...tasmExternData(tasm),
@@ -478,15 +518,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
   }
   const asmBound = target.asmTranslate?.length
     ? installAsm(program, {
-      sources: target.asmTranslate.map((e) => {
-        const f = typeof e === 'string' ? e : e.file;
-        // A header the assembly includes and the tree lacks is an error here, not an empty stub: qasm.h
-        // is where `id386` is decided, and without it the whole file preprocesses to nothing.
-        const lost = new Set();
-        const text = asmText(typeof e === 'string' ? e : { ...e, file: join(dir, f) }, readFileSync(join(dir, f), 'latin1'), makeResolver(dir, target, lost, new Set()));
-        if (lost.size) throw new Error(`${f}: missing include(s) ${[...lost].join(', ')}`);
-        return { file: f, text };
-      }),
+      sources: asmSourcesOf(target, dir),
       symbols: program.globalAddrs ?? {},
       machine: program.M.machine ?? null,
     })

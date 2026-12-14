@@ -10,6 +10,7 @@
 //   <header>\n                              JSON on one line (no newline inside), UTF-8:
 //       { format: 1, prism: <hash of PRISM's src/>, commit: <git commit or null>, name,
 //         env: [environment names, 'kernel' among them], meta: <snapshot meta>,
+//         asm: the program's own assembly, when it has some (src/target.js assemblyOf),
 //         image: <bytes of image>, js: <bytes of JavaScript> }
 //   <image>                                 header.image bytes: the 64 KB pages meta.pages lists
 //   <js>                                    header.js bytes, UTF-8: the emitted module's source
@@ -24,6 +25,9 @@ import { attachSDL12Display } from './env/sdl12-display.js';
 import { attachSDL2Display } from './env/sdl2-display.js';
 import { sleepingClock } from './env/clock.js';
 import { makeGlPublisher, makeGlutEvents } from './env/gl-publish.js';
+import { attachPlanarDisplay, attachEgaDisplay, TEXT_FRAME } from './env/dos-display.js';
+import { installAsm } from './asm/link.js';
+import { tasmModules, installTasm } from './asm/tasm-link.js';
 
 export const HLE_MAGIC = '\0hle prism\n';
 export const HLE_FORMAT = 1;
@@ -33,7 +37,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2', 'sdl12', 'x11', 'glut', 'win32'];
+export const DISPLAY_ENVS = ['sdl2', 'sdl12', 'x11', 'glut', 'win32', 'vgaplanar', 'ega'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
@@ -43,11 +47,11 @@ export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every(
  * `prism` is the emitting revision (src/build-cache.js prismHash() in Node). `headers`: the files of the
  * disk its #includes opened, [path, sha256] (tools/hle.mjs), what a cache of the build must also cover.
  */
-export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null, headers = null, envOptions = null }) {
+export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel'], prism, commit = null, headers = null, envOptions = null, asm = null }) {
   if (!env.includes('kernel')) throw new Error(`an hle bundle runs as a process: its environment must name 'kernel' (has: ${env.join(' ')})`);
   if (!prism) throw new Error('an hle bundle must name the PRISM revision that emitted it');
   const js = new TextEncoder().encode(src);
-  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, display: env.some((e) => DISPLAY_ENVS.includes(e)), ...(headers ? { headers } : {}), ...(envOptions ? { envOptions } : {}), meta, image: image.length, js: js.length })}\n`);
+  const header = new TextEncoder().encode(`${JSON.stringify({ format: HLE_FORMAT, prism, commit, name, env, display: env.some((e) => DISPLAY_ENVS.includes(e)), ...(headers ? { headers } : {}), ...(envOptions ? { envOptions } : {}), ...(asm ? { asm } : {}), meta, image: image.length, js: js.length })}\n`);
   const out = new Uint8Array(MAGIC.length + header.length + image.length + js.length);
   out.set(MAGIC, 0);
   out.set(header, MAGIC.length);
@@ -76,7 +80,7 @@ export function readHle(bytes) {
  * kernel.exit(status). An error that is not the program leaving (a trap, a defect) propagates, so that
  * the host reports it its own way (MIRAGE's worker: FAIL).
  */
-export function runProcess(program, env, kernel, display = null, envOptions = null) {
+export function runProcess(program, env, kernel, display = null, envOptions = null, asm = null) {
   // wsock.js would open the host's own sockets under Node: a process has its kernel's network, or none.
   const extra = { kernel: { kernel }, wsock: { sockets: false } };
   // dlopen's table, soname -> module (tools/hle.mjs writes it into the header).
@@ -122,6 +126,8 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
       font: display.font ?? null,
     };
     extra.vgafont = { bytes: display.font ?? null };
+    extra.vgadac = { onChange: (palette) => { v.pal.set(palette); Atomics.add(v.ctrl, SLOT.PALGEN, 1); } };
+    extra.go32 = { mouse: screen.mouse };
     extra.dsound = { publish: { ctrl: v.ctrl, audio: v.audio } };
     extra.win32 = { host: display.win32 ?? null, screen, log: display.log };
     if (env.includes('gl')) {
@@ -137,11 +143,17 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
   const env2 = buildEnv(program.M, env, extra);
   env2.win32?.bind(program);
   bindLateBuiltins(program);
+  // The program's own assembly, after the environments: a routine that does `out` needs the ports to exist.
+  if (asm?.tasm?.length) installTasm(program, tasmModules(asm.tasm, (n) => asm.files[String(n).toLowerCase()] ?? null));
+  if (asm?.gas?.length) installAsm(program, { sources: asm.gas, symbols: program.globalAddrs ?? {}, machine: program.M.machine ?? null });
   if (screen) {
     const sdl = env2.sdl2 ? attachSDL2Display(program, env2, { ...screen, log: display.log }) : null;
     if (program.M.sdl?.state && !env2.sdl2) attachSDL12Display(program, { ...screen, publishGL, pointer: true, log: say });
     // An SDL_WINDOW_OPENGL window (sdl2gl): the frame gl.js drew, at every SDL_GL_SwapWindow.
     if (env2.sdl2gl && publishGL) env2.sdl2gl.onSwap = (gl) => { publishGL(gl); sdl.deliverKeys(); screen.reader.endFrame(); screen.pace(); };
+    // A DOS program's own drawing (src/env/dos-display.js): the VGA's planes, or the EGA's.
+    if (program.M.vga) attachPlanarDisplay(program, { ...screen, host: env2.go32 ?? null, log: say });
+    else if (program.M.ega) attachEgaDisplay(program, { ...screen, font: display.font ?? null });
     Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.RUNNING);
     display.onReady?.({ control: screen.control, memory: program.M.u8.buffer });
   }
@@ -149,6 +161,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
   try {
     ({ code } = program.run(kernel.argv?.length ? [...kernel.argv] : ['prog']));
   } finally {
+    program.M.syncDisk?.();                    // a DOS program's files it left open (src/env/dosdisk.js)
     if (screen) Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.EXITED);
   }
   if (screen) Atomics.store(screen.views.ctrl, SLOT.EXITCODE, code);
@@ -168,6 +181,6 @@ export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, displ
   }
   const k = argv || envp ? Object.create(kernel, { argv: { value: argv ?? kernel.argv }, envp: { value: envp ?? kernel.envp } }) : kernel;
   // With a display the page reads guest memory while the program runs: it must be shared.
-  return runProcess(loadSnapshot(snapshot, { shared: !!display }), header.env, k, display, header.envOptions ?? null);
+  return runProcess(loadSnapshot(snapshot, { shared: !!display, beyond: display && header.env.includes('ega') ? TEXT_FRAME : 0 }), header.env, k, display, header.envOptions ?? null, header.asm ?? null);
 }
 

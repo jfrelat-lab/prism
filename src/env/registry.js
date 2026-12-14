@@ -41,6 +41,7 @@ import { SDL12_IMAGE_C } from './sdl12-image.js';
 import { installX11 } from './x11.js';
 import { installPopen } from './popen.js';
 import { installKernel, kernelBuiltins } from './kernel.js';
+import { installDosDisk } from './dosdisk.js';
 import { installDsp } from './dsp.js';
 import { installDl } from './dl.js';
 import { installThreads, pthreadBuiltins } from '../runtime/threads.js';
@@ -87,7 +88,9 @@ export const ENV = {
    * satisfied by it. Installed again after the kernel, stdio's store replaced the kernel's fopen,
    * fputs and the rest, and FreeCiv's server under MIRAGE wrote its --help into nowhere.
    */
-  kernel: { provides: ['stdio', 'popen'], install: (M, _c, o) => installKernel(M, o), builtins: kernelBuiltins(T) },
+  kernel: { provides: ['stdio', 'popen'], builtins: kernelBuiltins(T),
+    // A real-mode program has DOS, not i386 Linux's library: src/env/dosdisk.js.
+    install: (M, _c, o) => ((M.mod.model ?? 'i386') === 'i386' ? installKernel(M, o) : installDosDisk(M, o)) },
   console: { install: (M, _c, o) => installConsole(M, o) },
 
   /*

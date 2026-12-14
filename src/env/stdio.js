@@ -2002,7 +2002,7 @@ export function installStdio(M, {
   Object.assign(M.rt, api);
   // Leaving the program flushes every stream, as exit() and a return from main do in C.
   M.flushAll = () => { for (const h of handles.values()) flush(h); };
-  M.files = { store, find, norm, isOpen: (h) => handles.has(h | 0) };
+  M.files = { store, find, norm, isOpen: (h) => handles.has(h | 0), anyOpen: () => handles.size > 0 };
 
   // The three standard streams are ordinary globals a program can take the address of -- each a
   // FILE *, so two bytes under a 16-bit model: a four-byte store put stderr's high half over the

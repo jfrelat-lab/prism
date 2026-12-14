@@ -20,6 +20,7 @@
   "_include": "dj.h sits in dos/ and globals.h asks for it as <dj.h>, so dos/ is on the include path rather than the header being moved.",
   "compile": {
     "memory": 64,
+    "safepoints": true,
     "collect": true
   },
   "host": "planar",

@@ -1918,9 +1918,9 @@ export function snapshotProgram(program) {
  * A program from a snapshot. `factory` is the emitted module already evaluated -- a static bundle
  * ships it as JavaScript the engine parses on import -- or omitted, and then `src` is evaluated here.
  */
-export function loadSnapshot({ meta, image, src = null, factory = null }, { shared = false } = {}) {
+export function loadSnapshot({ meta, image, src = null, factory = null }, { shared = false, beyond = 0 } = {}) {
   if (meta.format !== 1) throw new CompileError(`snapshot: format ${meta.format} is not one this build reads`);
-  const mod = new Module({ memory: meta.memory, ...(meta.stack ? { stack: meta.stack } : {}), shared, model: meta.model });
+  const mod = new Module({ memory: meta.memory, ...(meta.stack ? { stack: meta.stack } : {}), shared, model: meta.model, beyond });
   const M = makeMachine(mod);
   installConsole(M);
   const PAGE = 65536;
