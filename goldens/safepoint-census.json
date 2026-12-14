@@ -2,8 +2,8 @@
  "_about": "tools/gate-safepoint-census.mjs: per target asking for safepoints, compiled with safepoints:'lean', each function's loops as [checked, exempt].",
  "targets": {
   "jumpnbump": {
-   "checked": 40,
-   "exempt": 89,
+   "checked": 39,
+   "exempt": 90,
    "notEmitted": 0,
    "functions": {
     "add_object": [
@@ -95,8 +95,8 @@
      2
     ],
     "update_objects": [
-     1,
-     0
+     0,
+     1
     ],
     "wait_vrt": [
      2,
@@ -109,8 +109,8 @@
    }
   },
   "duke3d": {
-   "checked": 1070,
-   "exempt": 236,
+   "checked": 1009,
+   "exempt": 265,
    "notEmitted": 0,
    "functions": {
     "ANIM_DrawFrame": [
@@ -158,8 +158,8 @@
      0
     ],
     "CONSOLE_HandleInput": [
-     2,
-     0
+     0,
+     2
     ],
     "CONSOLE_ParseCommand": [
      0,
@@ -182,8 +182,8 @@
      0
     ],
     "CONTROL_GetInput": [
-     5,
-     0
+     0,
+     5
     ],
     "CONTROL_Startup": [
      0,
@@ -221,10 +221,6 @@
      1,
      0
     ],
-    "Engine_src_cache$msqrtasm": [
-     1,
-     0
-    ],
     "Engine_src_display$DrawHorizontalRun": [
      0,
      1
@@ -246,10 +242,6 @@
      0
     ],
     "Engine_src_display$init_new_res_vars": [
-     1,
-     0
-    ],
-    "Engine_src_display$msqrtasm": [
      1,
      0
     ],
@@ -373,14 +365,6 @@
      4,
      1
     ],
-    "Engine_src_filesystem$msqrtasm": [
-     1,
-     0
-    ],
-    "Engine_src_fixedPoint_math$msqrtasm": [
-     1,
-     0
-    ],
     "Engine_src_mmulti$connect_to_everyone": [
      5,
      3
@@ -393,15 +377,7 @@
      1,
      0
     ],
-    "Engine_src_mmulti$msqrtasm": [
-     1,
-     0
-    ],
     "Engine_src_mmulti$parse_udp_config": [
-     1,
-     0
-    ],
-    "Engine_src_tiles$msqrtasm": [
      1,
      0
     ],
@@ -409,19 +385,11 @@
      2,
      0
     ],
-    "Game_src_actors$msqrtasm": [
-     1,
-     0
-    ],
     "Game_src_audiolib_dsl$mixer_callback": [
      1,
      0
     ],
     "Game_src_audiolib_multivoc$MV_Mix": [
-     1,
-     0
-    ],
-    "Game_src_audiolib_multivoc$msqrtasm": [
      1,
      0
     ],
@@ -433,30 +401,6 @@
      1,
      0
     ],
-    "Game_src_audiolib_pitch$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_config$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_console$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_control$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_cvar_defs$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_dummy_audiolib$msqrtasm": [
-     1,
-     0
-    ],
     "Game_src_game$SE40_Draw": [
      0,
      4
@@ -465,48 +409,12 @@
      0,
      1
     ],
-    "Game_src_game$msqrtasm": [
-     1,
-     0
-    ],
     "Game_src_game$se40code": [
-     1,
-     0
-    ],
-    "Game_src_gamedef$msqrtasm": [
      1,
      0
     ],
     "Game_src_global$check_pattern_nocase": [
      2,
-     0
-    ],
-    "Game_src_global$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_keyboard$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_menues$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_midi_sdl_midi$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_player$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_premap$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_rts$msqrtasm": [
-     1,
      0
     ],
     "Game_src_scriplib$SCRIPT_findinchildren": [
@@ -519,18 +427,6 @@
     ],
     "Game_src_scriplib$SCRIPT_parseline": [
      2,
-     0
-    ],
-    "Game_src_scriplib$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_sector$msqrtasm": [
-     1,
-     0
-    ],
-    "Game_src_sounds$msqrtasm": [
-     1,
      0
     ],
     "JOYSTICK_UpdateHats": [
@@ -782,7 +678,7 @@
      1
     ],
     "animatesprites": [
-     3,
+     4,
      0
     ],
     "animatewalls": [
@@ -838,7 +734,7 @@
      0
     ],
     "checkcommandline": [
-     11,
+     5,
      0
     ],
     "checkcursectnums": [
@@ -1002,7 +898,7 @@
      1
     ],
     "dobonus": [
-     35,
+     39,
      0
     ],
     "docacheit": [
@@ -1242,8 +1138,8 @@
      0
     ],
     "loadplayer": [
-     9,
-     0
+     3,
+     6
     ],
     "loopnumofsector": [
      0,
@@ -1278,7 +1174,43 @@
      2
     ],
     "menus": [
-     14,
+     1,
+     0
+    ],
+    "menus__prism_arm12": [
+     2,
+     0
+    ],
+    "menus__prism_arm14": [
+     1,
+     0
+    ],
+    "menus__prism_arm18": [
+     1,
+     0
+    ],
+    "menus__prism_arm19": [
+     1,
+     0
+    ],
+    "menus__prism_arm20": [
+     1,
+     0
+    ],
+    "menus__prism_arm29": [
+     2,
+     0
+    ],
+    "menus__prism_arm3": [
+     3,
+     0
+    ],
+    "menus__prism_arm30": [
+     2,
+     0
+    ],
+    "menus__prism_arm4": [
+     1,
      0
     ],
     "menutext": [
@@ -1406,7 +1338,7 @@
      0
     ],
     "moveeffectors__prism_arm22": [
-     3,
+     1,
      0
     ],
     "moveeffectors__prism_arm23": [
@@ -1462,7 +1394,7 @@
      1
     ],
     "movefta": [
-     3,
+     1,
      0
     ],
     "movefx": [
@@ -1534,7 +1466,7 @@
      0
     ],
     "operateactivators": [
-     6,
+     4,
      0
     ],
     "operateforcefields": [
@@ -1554,8 +1486,8 @@
      0
     ],
     "operatesectors": [
-     14,
-     0
+     13,
+     1
     ],
     "palto": [
      1,
@@ -1570,8 +1502,8 @@
      0
     ],
     "parsecommand": [
-     60,
-     0
+     46,
+     14
     ],
     "passone": [
      1,
@@ -1602,7 +1534,15 @@
      0
     ],
     "processinput": [
-     4,
+     2,
+     0
+    ],
+    "processinput__prism_rgn0": [
+     1,
+     0
+    ],
+    "processinput__prism_rgn1": [
+     1,
      0
     ],
     "pushmove": [
@@ -1741,8 +1681,12 @@
      2,
      1
     ],
-    "spawn": [
-     13,
+    "spawn__prism_arm23": [
+     1,
+     0
+    ],
+    "spawn__prism_arm36": [
+     12,
      0
     ],
     "spriteglass": [
@@ -1886,14 +1830,14 @@
      0
     ],
     "xyzsound": [
-     2,
-     0
+     1,
+     1
     ]
    }
   },
   "heretic": {
-   "checked": 314,
-   "exempt": 135,
+   "checked": 308,
+   "exempt": 139,
    "notEmitted": 0,
    "functions": {
     "AM_clearFB": [
@@ -2049,7 +1993,7 @@
      1
     ],
     "EV_DoCeiling": [
-     2,
+     1,
      0
     ],
     "EV_DoDonut": [
@@ -2057,7 +2001,7 @@
      0
     ],
     "EV_DoDoor": [
-     2,
+     1,
      0
     ],
     "EV_DoFloor": [
@@ -2573,16 +2517,16 @@
      0
     ],
     "P_SpawnMapThing": [
-     1,
-     0
+     0,
+     1
     ],
     "P_SpawnPlayer": [
      0,
      1
     ],
     "P_SpawnSpecials": [
-     5,
-     0
+     2,
+     3
     ],
     "P_StartButton": [
      0,
@@ -2959,8 +2903,8 @@
    }
   },
   "hexen": {
-   "checked": 453,
-   "exempt": 189,
+   "checked": 446,
+   "exempt": 194,
    "notEmitted": 0,
    "functions": {
     "AM_DrawDeathmatchStats": [
@@ -3164,11 +3108,11 @@
      0
     ],
     "EV_DoDoor": [
-     2,
+     1,
      0
     ],
     "EV_DoFloor": [
-     2,
+     1,
      0
     ],
     "EV_DoFloorAndCeiling": [
@@ -3680,8 +3624,8 @@
      0
     ],
     "P_DamageMobj": [
-     1,
-     0
+     0,
+     1
     ],
     "P_ENEMY$DragonSeek": [
      1,
@@ -3924,8 +3868,8 @@
      2
     ],
     "P_SpawnSpecials": [
-     5,
-     0
+     2,
+     3
     ],
     "P_StartACS": [
      1,
@@ -3976,8 +3920,8 @@
      1
     ],
     "P_UseArtifact": [
-     1,
-     0
+     0,
+     1
     ],
     "P_XYMovement": [
      1,
@@ -4458,8 +4402,8 @@
    }
   },
   "keendreams": {
-   "checked": 229,
-   "exempt": 55,
+   "checked": 223,
+   "exempt": 56,
    "notEmitted": 0,
    "functions": {
     "AccelerateX": [
@@ -4795,8 +4739,8 @@
      0
     ],
     "US_LineInput": [
-     2,
-     0
+     1,
+     1
     ],
     "US_Print": [
      2,
@@ -4855,8 +4799,8 @@
      0
     ],
     "id_sd$SDL_ALService": [
-     3,
-     0
+     1,
+     1
     ],
     "id_sd$SDL_CheckSB": [
      0,
@@ -4986,27 +4930,11 @@
      0,
      2
     ],
-    "id_us$USL_Show": [
-     1,
-     0
-    ],
-    "id_us$USL_ShowMem": [
-     0,
-     1
-    ],
     "id_us$USL_TrackItem": [
      3,
      0
     ],
     "id_us$USL_TurnOff": [
-     1,
-     0
-    ],
-    "kd_demo$MoveTitleTo": [
-     1,
-     0
-    ],
-    "kd_demo$Wait": [
      1,
      0
     ],
@@ -5045,8 +4973,8 @@
    }
   },
   "mame034": {
-   "checked": 2066,
-   "exempt": 1527,
+   "checked": 1984,
+   "exempt": 1604,
    "notEmitted": 0,
    "functions": {
     "ADPCM_sh_start": [
@@ -5094,8 +5022,8 @@
      2
     ],
     "ChooseWatch": [
-     14,
-     0
+     9,
+     5
     ],
     "ChooseWatchHeader": [
      1,
@@ -5130,8 +5058,8 @@
      0
     ],
     "Dasm6809": [
-     5,
-     0
+     2,
+     3
     ],
     "Dasm8039": [
      4,
@@ -5162,8 +5090,8 @@
      0
     ],
     "EditCheat": [
-     11,
-     0
+     7,
+     4
     ],
     "EditCheatHeader": [
      1,
@@ -5202,8 +5130,8 @@
      14
     ],
     "I86_I86dasm$outhex": [
-     2,
-     0
+     0,
+     2
     ],
     "I86_I86dasm$ua_str": [
      1,
@@ -5358,8 +5286,8 @@
      0
     ],
     "SelectCheat": [
-     26,
-     0
+     23,
+     3
     ],
     "SelectFastSearch": [
      1,
@@ -5498,8 +5426,8 @@
      0
     ],
     "YM2413_data_port_0_w": [
-     1,
-     0
+     0,
+     1
     ],
     "YM2413_sh_start": [
      0,
@@ -5734,8 +5662,8 @@
      0
     ],
     "avg_init_colors": [
-     5,
-     0
+     0,
+     5
     ],
     "avgdvg_init": [
      1,
@@ -6006,8 +5934,8 @@
      0
     ],
     "circus_vh_screenrefresh": [
-     6,
-     0
+     5,
+     1
     ],
     "circusc_vh_convert_color_prom": [
      3,
@@ -6046,12 +5974,12 @@
      2
     ],
     "common$drawgfx_core16": [
-     43,
-     0
+     42,
+     1
     ],
     "common$drawgfx_core8": [
-     43,
-     0
+     42,
+     1
     ],
     "commsega_vh_screenrefresh": [
      2,
@@ -6106,8 +6034,8 @@
      1
     ],
     "cps1_vh_screenrefresh": [
-     2,
-     0
+     1,
+     1
     ],
     "cps1_vh_start": [
      0,
@@ -6270,8 +6198,8 @@
      0
     ],
     "draw_sprites": [
-     2,
-     0
+     1,
+     1
     ],
     "drawgfx_backdrop": [
      8,
@@ -6730,8 +6658,8 @@
      2
     ],
     "frontend_help": [
-     25,
-     0
+     20,
+     5
     ],
     "fuzzycmp": [
      2,
@@ -6766,8 +6694,8 @@
      4
     ],
     "galaxian_vh_screenrefresh": [
-     15,
-     0
+     4,
+     11
     ],
     "galivan_draw_background": [
      0,
@@ -6986,8 +6914,8 @@
      2
     ],
     "initmemoryhandlers": [
-     12,
-     0
+     10,
+     2
     ],
     "inptport$readint": [
      1,
@@ -7002,8 +6930,8 @@
      1
     ],
     "install_mem_read_handler": [
-     1,
-     0
+     0,
+     1
     ],
     "install_mem_write_handler": [
      0,
@@ -7218,8 +7146,8 @@
      3
     ],
     "lazercmd_rom_decode": [
-     3,
-     0
+     0,
+     3
     ],
     "lazercmd_vh_screenrefresh": [
      1,
@@ -7778,8 +7706,8 @@
      1
     ],
     "nemesis_vh_screenrefresh": [
-     17,
-     0
+     5,
+     12
     ],
     "neogeo_mgd2_vh_start": [
      3,
@@ -8058,8 +7986,8 @@
      0
     ],
     "osd_fopen": [
-     1,
-     0
+     0,
+     1
     ],
     "osd_fread_swap": [
      1,
@@ -8454,12 +8382,12 @@
      1
     ],
     "rotate_shift_Byte": [
-     4,
-     0
+     0,
+     4
     ],
     "rotate_shift_Word": [
-     4,
-     0
+     0,
+     4
     ],
     "run_machine": [
      2,
@@ -8762,12 +8690,12 @@
      0
     ],
     "sound_stop": [
-     1,
-     0
+     0,
+     1
     ],
     "sound_update": [
-     1,
-     0
+     0,
+     1
     ],
     "spacefb_vh_convert_color_prom": [
      1,
@@ -9314,8 +9242,8 @@
      1
     ],
     "usrintrf$settraksettings": [
-     3,
-     0
+     1,
+     2
     ],
     "usrintrf$setup_menu": [
      1,
@@ -9540,10 +9468,6 @@
     "vidhrdw_eprom$eprom_debug": [
      2,
      6
-    ],
-    "vidhrdw_eprom$redraw_playfield_chunk": [
-     2,
-     0
     ],
     "vidhrdw_exctsccr$exctsccr_drawsprites": [
      2,
@@ -9841,10 +9765,6 @@
      2,
      6
     ],
-    "vidhrdw_turbo$ClearSpritesCollisionTable": [
-     2,
-     1
-    ],
     "vidhrdw_turbo$DrawSprites": [
      0,
      1
@@ -9994,8 +9914,8 @@
      0
     ],
     "wms_dma2_w": [
-     24,
-     0
+     22,
+     2
     ],
     "wms_dma_w": [
      22,
@@ -10134,8 +10054,8 @@
      2
     ],
     "zaxxon_sound_w": [
-     1,
-     0
+     0,
+     1
     ],
     "zaxxon_vh_convert_color_prom": [
      2,
@@ -10160,8 +10080,8 @@
    }
   },
   "opendune": {
-   "checked": 592,
-   "exempt": 31,
+   "checked": 574,
+   "exempt": 36,
    "notEmitted": 0,
    "functions": {
     "Animation_Start": [
@@ -10433,8 +10353,8 @@
      0
     ],
     "GUI_Widget_ActionPanel_Draw": [
-     2,
-     0
+     0,
+     2
     ],
     "GUI_Widget_DrawAll": [
      1,
@@ -10469,7 +10389,7 @@
      0
     ],
     "GUI_Widget_Viewport_Draw": [
-     20,
+     9,
      0
     ],
     "GUI_Widget_Viewport_RedrawMap": [
@@ -10601,7 +10521,7 @@
      0
     ],
     "Map_FindLocationTile": [
-     4,
+     2,
      0
     ],
     "Map_Load": [
@@ -10809,8 +10729,8 @@
      0
     ],
     "Structure_GetBuildable": [
-     3,
-     0
+     0,
+     3
     ],
     "Structure_GetStructuresBuilt": [
      1,
@@ -11439,8 +11359,8 @@
    }
   },
   "wolf3d": {
-   "checked": 314,
-   "exempt": 89,
+   "checked": 315,
+   "exempt": 93,
    "notEmitted": 0,
    "functions": {
     "A_StartDeathCam": [
@@ -11704,8 +11624,8 @@
      0
     ],
     "EnterCtrlData": [
-     9,
-     0
+     6,
+     3
     ],
     "FizzleFade": [
      2,
@@ -11768,10 +11688,6 @@
      0
     ],
     "ID_SD$SDL_SBStopSample": [
-     1,
-     0
-    ],
-    "ID_SD$SDL_SSService": [
      1,
      0
     ],
@@ -12196,7 +12112,7 @@
      0
     ],
     "US_ControlPanel": [
-     1,
+     7,
      0
     ],
     "US_DrawWindow": [
@@ -12204,8 +12120,8 @@
      0
     ],
     "US_LineInput": [
-     2,
-     0
+     1,
+     1
     ],
     "US_Print": [
      2,
@@ -12322,8 +12238,8 @@
    }
   },
   "catacomb3d": {
-   "checked": 198,
-   "exempt": 91,
+   "checked": 197,
+   "exempt": 92,
    "notEmitted": 2,
    "functions": {
     "AddPoints": [
@@ -12871,8 +12787,8 @@
      0
     ],
     "US_LineInput": [
-     2,
-     0
+     1,
+     1
     ],
     "US_Print": [
      2,
@@ -12941,9 +12857,9 @@
    }
   },
   "duke3d-dos": {
-   "checked": 1151,
-   "exempt": 236,
-   "notEmitted": 3,
+   "checked": 976,
+   "exempt": 265,
+   "notEmitted": 1,
    "functions": {
     "AL_AllNotesOff": [
      1,
@@ -13090,7 +13006,7 @@
      1
     ],
     "MIDI_LoadTimbres": [
-     3,
+     2,
      0
     ],
     "MIDI_PlaySong": [
@@ -13138,24 +13054,24 @@
      1
     ],
     "MUSIC_Init": [
-     1,
-     0
+     0,
+     1
     ],
     "MV_CreateVolumeTable": [
      1,
      1
     ],
     "MV_Init": [
-     2,
-     0
+     1,
+     1
     ],
     "MV_KillAllVoices": [
      1,
      0
     ],
     "MV_Shutdown": [
-     1,
-     0
+     0,
+     1
     ],
     "MV_StartPlayback": [
      1,
@@ -13258,7 +13174,7 @@
      1
     ],
     "animatesprites": [
-     3,
+     4,
      0
     ],
     "animatewalls": [
@@ -13306,12 +13222,12 @@
      0
     ],
     "audiolib_zip_audiolib_SOURCE_MIDI$_MIDI_InitEMIDI": [
-     6,
+     5,
      0
     ],
     "audiolib_zip_audiolib_SOURCE_MIDI$_MIDI_InterpretControllerInfo": [
-     2,
-     0
+     0,
+     2
     ],
     "audiolib_zip_audiolib_SOURCE_MIDI$_MIDI_MetaEvent": [
      0,
@@ -13393,46 +13309,6 @@
      1,
      0
     ],
-    "buildengine_src_CACHE1D$chainblit": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$copybufreverse": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$limitrate": [
-     2,
-     0
-    ],
-    "buildengine_src_CACHE1D$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$redblueblit": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$swapbuf4": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$vlin16": [
-     1,
-     0
-    ],
-    "buildengine_src_CACHE1D$vlin16first": [
-     2,
-     0
-    ],
-    "buildengine_src_ENGINE$chainblit": [
-     1,
-     0
-    ],
     "buildengine_src_ENGINE$copybufreverse": [
      1,
      0
@@ -13461,51 +13337,11 @@
      1,
      0
     ],
-    "buildengine_src_ENGINE$swapbuf4": [
-     1,
-     0
-    ],
     "buildengine_src_ENGINE$vlin16": [
      1,
      0
     ],
     "buildengine_src_ENGINE$vlin16first": [
-     2,
-     0
-    ],
-    "buildengine_src_MMULTI$chainblit": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$copybufreverse": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$limitrate": [
-     2,
-     0
-    ],
-    "buildengine_src_MMULTI$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$redblueblit": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$swapbuf4": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$vlin16": [
-     1,
-     0
-    ],
-    "buildengine_src_MMULTI$vlin16first": [
      2,
      0
     ],
@@ -13570,7 +13406,7 @@
      0
     ],
     "checkcommandline": [
-     4,
+     3,
      0
     ],
     "checkcursectnums": [
@@ -13698,7 +13534,7 @@
      1
     ],
     "dobonus": [
-     35,
+     39,
      0
     ],
     "docacheit": [
@@ -13790,8 +13626,8 @@
      12
     ],
     "drawvox": [
-     6,
-     0
+     4,
+     2
     ],
     "enterlevel": [
      2,
@@ -13990,8 +13826,8 @@
      0
     ],
     "loadplayer": [
-     9,
-     0
+     3,
+     6
     ],
     "loadtables": [
      0,
@@ -14034,7 +13870,23 @@
      0
     ],
     "menus": [
-     8,
+     1,
+     0
+    ],
+    "menus__prism_arm20": [
+     2,
+     0
+    ],
+    "menus__prism_arm21": [
+     2,
+     0
+    ],
+    "menus__prism_arm3": [
+     3,
+     0
+    ],
+    "menus__prism_arm4": [
+     1,
      0
     ],
     "menutext": [
@@ -14158,7 +14010,7 @@
      0
     ],
     "moveeffectors__prism_arm22": [
-     3,
+     1,
      0
     ],
     "moveeffectors__prism_arm23": [
@@ -14214,7 +14066,7 @@
      1
     ],
     "movefta": [
-     3,
+     1,
      0
     ],
     "movefx": [
@@ -14274,7 +14126,7 @@
      0
     ],
     "operateactivators": [
-     6,
+     4,
      0
     ],
     "operateforcefields": [
@@ -14294,8 +14146,8 @@
      0
     ],
     "operatesectors": [
-     14,
-     0
+     13,
+     1
     ],
     "palto": [
      1,
@@ -14314,8 +14166,8 @@
      0
     ],
     "parsecommand": [
-     60,
-     0
+     46,
+     14
     ],
     "passone": [
      1,
@@ -14354,7 +14206,15 @@
      0
     ],
     "processinput": [
-     4,
+     2,
+     0
+    ],
+    "processinput__prism_rgn0": [
+     1,
+     0
+    ],
+    "processinput__prism_rgn1": [
+     1,
      0
     ],
     "pushmove": [
@@ -14501,404 +14361,16 @@
      2,
      1
     ],
-    "source_ACTORS$chainblit": [
-     1,
-     0
-    ],
-    "source_ACTORS$copybufreverse": [
-     1,
-     0
-    ],
-    "source_ACTORS$limitrate": [
-     2,
-     0
-    ],
-    "source_ACTORS$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_ACTORS$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_ACTORS$redblueblit": [
-     1,
-     0
-    ],
-    "source_ACTORS$swapbuf4": [
-     1,
-     0
-    ],
-    "source_ACTORS$vlin16": [
-     1,
-     0
-    ],
-    "source_ACTORS$vlin16first": [
-     2,
-     0
-    ],
-    "source_CONFIG$chainblit": [
-     1,
-     0
-    ],
-    "source_CONFIG$copybufreverse": [
-     1,
-     0
-    ],
-    "source_CONFIG$limitrate": [
-     2,
-     0
-    ],
-    "source_CONFIG$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_CONFIG$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_CONFIG$redblueblit": [
-     1,
-     0
-    ],
-    "source_CONFIG$swapbuf4": [
-     1,
-     0
-    ],
-    "source_CONFIG$vlin16": [
-     1,
-     0
-    ],
-    "source_CONFIG$vlin16first": [
-     2,
-     0
-    ],
-    "source_GAME$chainblit": [
-     1,
-     0
-    ],
-    "source_GAME$copybufreverse": [
-     1,
-     0
-    ],
-    "source_GAME$limitrate": [
-     2,
-     0
-    ],
-    "source_GAME$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_GAME$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_GAME$redblueblit": [
-     1,
-     0
-    ],
-    "source_GAME$swapbuf4": [
-     1,
-     0
-    ],
-    "source_GAME$vlin16": [
-     1,
-     0
-    ],
-    "source_GAME$vlin16first": [
-     2,
-     0
-    ],
-    "source_GAMEDEF$chainblit": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$copybufreverse": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$limitrate": [
-     2,
-     0
-    ],
-    "source_GAMEDEF$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$redblueblit": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$swapbuf4": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$vlin16": [
-     1,
-     0
-    ],
-    "source_GAMEDEF$vlin16first": [
-     2,
-     0
-    ],
-    "source_GLOBAL$chainblit": [
-     1,
-     0
-    ],
-    "source_GLOBAL$copybufreverse": [
-     1,
-     0
-    ],
-    "source_GLOBAL$limitrate": [
-     2,
-     0
-    ],
-    "source_GLOBAL$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_GLOBAL$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_GLOBAL$redblueblit": [
-     1,
-     0
-    ],
-    "source_GLOBAL$swapbuf4": [
-     1,
-     0
-    ],
-    "source_GLOBAL$vlin16": [
-     1,
-     0
-    ],
-    "source_GLOBAL$vlin16first": [
-     2,
-     0
-    ],
-    "source_MENUES$chainblit": [
-     1,
-     0
-    ],
-    "source_MENUES$copybufreverse": [
-     1,
-     0
-    ],
     "source_MENUES$limitrate": [
      2,
      0
     ],
-    "source_MENUES$qinterpolatedown16": [
+    "spawn__prism_arm23": [
      1,
      0
     ],
-    "source_MENUES$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_MENUES$redblueblit": [
-     1,
-     0
-    ],
-    "source_MENUES$swapbuf4": [
-     1,
-     0
-    ],
-    "source_MENUES$vlin16": [
-     1,
-     0
-    ],
-    "source_MENUES$vlin16first": [
-     2,
-     0
-    ],
-    "source_PLAYER$chainblit": [
-     1,
-     0
-    ],
-    "source_PLAYER$copybufreverse": [
-     1,
-     0
-    ],
-    "source_PLAYER$limitrate": [
-     2,
-     0
-    ],
-    "source_PLAYER$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_PLAYER$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_PLAYER$redblueblit": [
-     1,
-     0
-    ],
-    "source_PLAYER$swapbuf4": [
-     1,
-     0
-    ],
-    "source_PLAYER$vlin16": [
-     1,
-     0
-    ],
-    "source_PLAYER$vlin16first": [
-     2,
-     0
-    ],
-    "source_PREMAP$chainblit": [
-     1,
-     0
-    ],
-    "source_PREMAP$copybufreverse": [
-     1,
-     0
-    ],
-    "source_PREMAP$limitrate": [
-     2,
-     0
-    ],
-    "source_PREMAP$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_PREMAP$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_PREMAP$redblueblit": [
-     1,
-     0
-    ],
-    "source_PREMAP$swapbuf4": [
-     1,
-     0
-    ],
-    "source_PREMAP$vlin16": [
-     1,
-     0
-    ],
-    "source_PREMAP$vlin16first": [
-     2,
-     0
-    ],
-    "source_RTS$chainblit": [
-     1,
-     0
-    ],
-    "source_RTS$copybufreverse": [
-     1,
-     0
-    ],
-    "source_RTS$limitrate": [
-     2,
-     0
-    ],
-    "source_RTS$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_RTS$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_RTS$redblueblit": [
-     1,
-     0
-    ],
-    "source_RTS$swapbuf4": [
-     1,
-     0
-    ],
-    "source_RTS$vlin16": [
-     1,
-     0
-    ],
-    "source_RTS$vlin16first": [
-     2,
-     0
-    ],
-    "source_SECTOR$chainblit": [
-     1,
-     0
-    ],
-    "source_SECTOR$copybufreverse": [
-     1,
-     0
-    ],
-    "source_SECTOR$limitrate": [
-     2,
-     0
-    ],
-    "source_SECTOR$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_SECTOR$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_SECTOR$redblueblit": [
-     1,
-     0
-    ],
-    "source_SECTOR$swapbuf4": [
-     1,
-     0
-    ],
-    "source_SECTOR$vlin16": [
-     1,
-     0
-    ],
-    "source_SECTOR$vlin16first": [
-     2,
-     0
-    ],
-    "source_SOUNDS$chainblit": [
-     1,
-     0
-    ],
-    "source_SOUNDS$copybufreverse": [
-     1,
-     0
-    ],
-    "source_SOUNDS$limitrate": [
-     2,
-     0
-    ],
-    "source_SOUNDS$qinterpolatedown16": [
-     1,
-     0
-    ],
-    "source_SOUNDS$qinterpolatedown16short": [
-     1,
-     0
-    ],
-    "source_SOUNDS$redblueblit": [
-     1,
-     0
-    ],
-    "source_SOUNDS$swapbuf4": [
-     1,
-     0
-    ],
-    "source_SOUNDS$vlin16": [
-     1,
-     0
-    ],
-    "source_SOUNDS$vlin16first": [
-     2,
-     0
-    ],
-    "spawn": [
-     13,
+    "spawn__prism_arm36": [
+     12,
      0
     ],
     "spriteglass": [
@@ -14986,8 +14458,8 @@
      1
     ],
     "xyzsound": [
-     2,
-     0
+     1,
+     1
     ]
    }
   }
