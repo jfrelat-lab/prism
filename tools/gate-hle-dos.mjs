@@ -33,7 +33,7 @@ if (process.argv[2] === '--child') {
   try {
     const { buildHle, buildHleTarget } = await import('./hle.mjs');
     const { runBundle, readHle } = await import('../src/hle.js'), { nodeFsKernel } = await import('../src/host/nodefs-kernel.js');
-    const { makeControl, controlViews, makeKeyboard, SLOT, KBD_EXTENDED } = await import('../src/env/webhost.js');
+    const { makeControl, controlViews, makeKeyboard, makeMouse, SLOT, KBD_EXTENDED } = await import('../src/env/webhost.js');
     const { loadTarget, dataObjectsFrom } = await import('../src/target.js'), { vgaHash } = await import('./dosref.mjs');
     if (which === 'disk') {
       const { compileProgram, builtinHeaderResolver, snapshotProgram } = await import('../src/compile.js');
@@ -92,10 +92,12 @@ if (process.argv[2] === '--child') {
       // Virtual milliseconds: the text screen a key, the title Enter, the control panel Enter (gate-keen-pixels).
       const keys = jnb ? [] : [[3000, 57, 0], [3400, 57, 1], [7000, 28, 0], [7400, 28, 1], [10000, 28, 0], [10400, 28, 1]];
       Atomics.store(v.ctrl, SLOT.SPEED, SPEED);
+      if (which === 'jnbmouse') makeMouse(v).present(true);   // the machine has a mouse: the page says so, before the start
       let mem = null;
       const look = () => {                                  // the page: what the block says is on the screen now
         while (keys.length && at(keys[0][0])) { const [, scan, up] = keys.shift(); kb.push(up ? scan | 0x80 : scan, 0); }
         if (which === 'jnbkey' && shots.length === KEY_AT) kb.push(0x4d, 0, KBD_EXTENDED);   // the right arrow, held: the first player's
+        if (which === 'jnbmouse' && shots.length === KEY_AT) makeMouse(v).buttons(2);   // the right button, held: Fizz, the mouse's player
         const w = g('WIDTH'), h = g('HEIGHT'), px = g('PIXELS');
         if (w && !g('TEXTMODE') && !g('PIXFMT')) {
           const c = new Uint8Array(w * h * (jnb ? 3 : 1)), level = (x) => Math.round(x / 85);
@@ -137,6 +139,10 @@ const verdict = {
     const a = seen.jnb?.shots ?? [], b = m.shots ?? [], first = b.findIndex((x, i) => x.hash !== a[i]?.hash);
     return [[a.length === b.length && first >= KEY_AT && first < KEY_AT + 30, `Jump 'n Bump: the right arrow at page ${KEY_AT}, and the pages part from the run without it at ${first}`]];
   },
+  jnbmouse: (m) => {
+    const a = seen.jnb?.shots ?? [], b = m.shots ?? [], first = b.findIndex((x, i) => x.hash !== a[i]?.hash);
+    return [[a.length === b.length && first >= KEY_AT && first < KEY_AT + 30, `Jump 'n Bump: a mouse button at page ${KEY_AT}, and the pages part from the run without it at ${first}`]];
+  },
   keen: (m) => {
     const s = m.shots ?? [], ref = golden('keen-pixels.json'), times = new Map();
     for (const x of s) if (x.size === '320x200') times.set(x.hash, (times.get(x.hash) ?? 0) + 1);
@@ -155,7 +161,7 @@ const verdict = {
 const seen = {};
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-const runs = { disk: true, jnb: existsSync(join(JNB, 'jumpbump.dat')), jnbkey: existsSync(join(JNB, 'jumpbump.dat')), keen: existsSync(join(KEEN, 'KDREAMS.EGA')) && existsSync(join(KEEN, 'static')), heretic: existsSync(join(HTIC, 'HERETIC1.WAD')) };
+const runs = { disk: true, jnb: existsSync(join(JNB, 'jumpbump.dat')), jnbkey: existsSync(join(JNB, 'jumpbump.dat')), jnbmouse: existsSync(join(JNB, 'jumpbump.dat')), keen: existsSync(join(KEEN, 'KDREAMS.EGA')) && existsSync(join(KEEN, 'static')), heretic: existsSync(join(HTIC, 'HERETIC1.WAD')) };
 for (const which of Object.keys(runs)) {
   if (!runs[which]) { console.log(`      not checked: ${which} (its data is not here)`); continue; }
   const m = seen[which] = child(which);
@@ -169,6 +175,7 @@ const CONTROLS = [
   ['jnb', "the assembly left out of the executable's start", 'hle.js', 'if (asm?.gas?.length)', 'if (false)'],
   ['jnbkey', 'the arrow without its E0 byte', 'env/dos-display.js', 'prog.M.kbd.push(0xe0);', ''],
   ['jnbkey', 'no interrupt for a key', 'env/dos-display.js', 'prog.M.kbd.push(e.down ? e.scan : (e.scan | 0x80));\n      dosHost.deliver(0x09);', 'prog.M.kbd.push(e.down ? e.scan : (e.scan | 0x80));'],
+  ['jnbmouse', 'the mouse not handed to INT 33h', 'hle.js', 'extra.go32 = { mouse: screen.mouse };', ''],
   ['keen', 'the keys not delivered', 'env/dos-display.js', 'prog.M.keyboard.at(now, ...codes);', ''],
   ['heretic', "a file's name looked for as it is written", 'env/registry.js', "=== 'i386' && !o.dos ?", "=== 'i386' ?"],
   ['heretic', 'the header silent about the display', 'hle.js', "'vgaplanar', 'ega', 'watcom'", "'vgaplanar', 'ega'"],
