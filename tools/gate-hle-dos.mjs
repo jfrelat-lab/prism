@@ -10,6 +10,10 @@
 //   3. Keen Dreams (EGA, 16-bit): its text screen arrives as 640x400 pixels, keys queued in the block take it to the
 //      title and into the game, and the screens are those KDREAMS.EXE showed (goldens/keen-pixels.json), but for one
 //      read in the middle of being drawn. Needs PRISM_KEEN_DATA.
+//   4. Heretic (mode 13h, Watcom), its WAD's name in lower case: the title held on its screen is the WAD's own TITLE
+//      lump through its PLAYPAL and the game's first gamma table, but for the advisory's corner; its time runs at the 35 tics a second it asks for, the process asleep between them; by
+//      Escape, up, Enter and Y it leaves through its menu, status 0, its settings on the disk. No picture of the real
+//      HERETIC.EXE is compared. Needs PRISM_HERETIC_DATA (a directory with HERETIC1.WAD).
 // RED CONTROLS, modules replaced through a resolve hook: the disk not written back; a file opened to write not noted; the
 // planes read as one; the assembly forgotten; the keys dropped; the text screen left to the page.
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, readdirSync, copyFileSync } from 'node:fs';
@@ -20,7 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url), ROOT = dirname(dirname(SELF)), HOME = process.env.HOME ?? '';
-const JNB = process.env.PRISM_JNB_DATA ?? join(HOME, 'games/jumpnbump'), KEEN = process.env.PRISM_KEEN_DATA ?? join(HOME, 'games/keendreams');
+const JNB = process.env.PRISM_JNB_DATA ?? join(HOME, 'games/jumpnbump'), KEEN = process.env.PRISM_KEEN_DATA ?? join(HOME, 'games/keendreams'), HTIC = process.env.PRISM_HERETIC_DATA ?? join(HOME, 'games/heretic');
 const KEY_AT = 100;
 const golden = (n) => new Set(JSON.parse(readFileSync(join(ROOT, 'goldens', n), 'utf8')).screens);
 
@@ -45,6 +49,38 @@ if (process.argv[2] === '--child') {
       out.status = runBundle(exe, { kernel: k });
       out.stdout = Buffer.from(k.stdout ?? []).toString();
       out.files = Object.fromEntries(readdirSync(work).filter((f) => f !== 'Levels').sort().map((f) => [f, readFileSync(join(work, f), 'latin1')]));
+    } else if (which === 'heretic') {
+      const wad = readFileSync(join(HTIC, 'HERETIC1.WAD')), lump = {};
+      writeFileSync(join(work, 'heretic1.wad'), wad);
+      for (let i = 0, at = wad.readUInt32LE(8); i < wad.readUInt32LE(4); i++, at += 16) lump[wad.toString('latin1', at + 8, at + 16).replace(/\0.*/, '')] ??= wad.subarray(wad.readUInt32LE(at), wad.readUInt32LE(at) + wad.readUInt32LE(at + 4));
+      const exe = await buildHleTarget(loadTarget(join(ROOT, 'targets/heretic.json')));
+      const control = makeControl(), v = controlViews(control), kb = makeKeyboard(v), g = (s) => Atomics.load(v.ctrl, SLOT[s]), add = Atomics.add, frames = [];
+      Atomics.store(v.ctrl, SLOT.SPEED, 100);
+      const keys = [[0x01, 0], [0x01, 1], [0x48, 0], [0x48, 1], [0x1c, 0], [0x1c, 1], [0x15, 0], [0x15, 1]];
+      const gamma = (c) => (c < 128 ? c + 1 : c);          // V_VIDEO.C's gammatable[0]
+      let mem = null, n = 0;
+      out.title = 0;
+      Atomics.add = (a, i, x) => {
+        const was = add(a, i, x);
+        if (i !== SLOT.FRAME || a.buffer !== control) return was;
+        frames.push(performance.now());
+        if (g('WIDTH') === 320 && g('HEIGHT') === 200 && !g('PIXFMT') && !g('TEXTMODE')) {
+          const px = g('PIXELS');
+          let same = 0;
+          for (let i = 0; i < 320 * 155; i++) { const c = mem[px + i], w = lump.TITLE[i]; if ([0, 1, 2].every((k) => v.pal[3 * c + k] >> 2 === gamma(lump.PLAYPAL[3 * w + k]) >> 2)) same++; }
+          if (same === 320 * 155) out.title++;
+        }
+        if (++n >= 70 && n % 8 === 0 && keys.length) { const [scan, up] = keys.shift(); kb.push(up ? scan | 0x80 : scan, 0); }
+        if (n > 400) throw new Error('__done');
+        return was;
+      };
+      const k = nodeFsKernel({ argv: ['heretic'], cwd: work });
+      try { out.status = runBundle(exe, { kernel: k, display: { control, onReady: (d) => { mem = new Uint8Array(d.memory); } } }); } catch (e) { if (e.message !== '__done') throw e; }
+      out.aspect = `${g('ASPECT') >> 16}:${g('ASPECT') & 0xffff}`;
+      out.hz = (frames.length - 1) * 1000 / (frames.at(-1) - frames[0]);
+      out.idle = g('IDLE') / 10 / (frames.at(-1) - frames[0]);   // tenths of a millisecond asleep, over the run
+      out.files = readdirSync(work).sort();
+      out.cfg = out.files.includes('HERETIC.CFG') && /^mouse_sensitivity\s+5/m.test(readFileSync(join(work, 'HERETIC.CFG'), 'latin1'));
     } else {
       const jnb = which !== 'keen', data = jnb ? JNB : KEEN, t = loadTarget(join(ROOT, 'targets', `${jnb ? 'jumpnbump' : 'keendreams'}.json`));
       for (const f of readdirSync(data).filter((x) => (jnb ? /^jumpbump\.dat$/i : /^KDREAMS\.(AUD|CFG|CMP|EGA|MAP)$/i).test(x))) copyFileSync(join(data, f), join(work, f));
@@ -108,11 +144,16 @@ const verdict = {
     return [[text > 3, `Keen Dreams: its text screen as pixels, ${text} frames`],
       [m.display === true && times.size >= 25 && miss.every(([, n]) => n === 1) && miss.length <= 1, `Keen Dreams: ${times.size} different screens, ${miss.length} of them not KDREAMS.EXE's`]];
   },
+  heretic: (m) => [
+    [m.title >= 20 && m.aspect === '4:3', `Heretic: its title, the WAD's own pixel for pixel, on ${m.title} frames (${m.aspect})`],
+    [Math.abs(m.hz - 35) < 1.5, `Heretic: ${m.hz?.toFixed(1)} tics a second`],
+    [m.idle > 0.6, `Heretic: asleep ${Math.round(100 * m.idle)}% of the time`],
+    [m.status === 0 && m.cfg === true, `Heretic: left through its menu with status ${m.status}, leaving ${m.files}`]],
 };
 const seen = {};
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-const runs = { disk: true, jnb: existsSync(join(JNB, 'jumpbump.dat')), jnbkey: existsSync(join(JNB, 'jumpbump.dat')), keen: existsSync(join(KEEN, 'KDREAMS.EGA')) && existsSync(join(KEEN, 'static')) };
+const runs = { disk: true, jnb: existsSync(join(JNB, 'jumpbump.dat')), jnbkey: existsSync(join(JNB, 'jumpbump.dat')), keen: existsSync(join(KEEN, 'KDREAMS.EGA')) && existsSync(join(KEEN, 'static')), heretic: existsSync(join(HTIC, 'HERETIC1.WAD')) };
 for (const which of Object.keys(runs)) {
   if (!runs[which]) { console.log(`      not checked: ${which} (its data is not here)`); continue; }
   const m = seen[which] = child(which);
@@ -127,6 +168,10 @@ const CONTROLS = [
   ['jnbkey', 'the arrow without its E0 byte', 'env/dos-display.js', 'prog.M.kbd.push(0xe0);', ''],
   ['jnbkey', 'no interrupt for a key', 'env/dos-display.js', 'prog.M.kbd.push(e.down ? e.scan : (e.scan | 0x80));\n      dosHost.deliver(0x09);', 'prog.M.kbd.push(e.down ? e.scan : (e.scan | 0x80));'],
   ['keen', 'the keys not delivered', 'env/dos-display.js', 'prog.M.keyboard.at(now, ...codes);', ''],
+  ['heretic', "a file's name looked for as it is written", 'env/registry.js', "=== 'i386' && !o.dos ?", "=== 'i386' ?"],
+  ['heretic', 'the timer at the BIOS rate', 'env/watcom.js', 'state.serviceHz || 1193182', '1193182'],
+  ['heretic', 'the wait for a tic left spinning', 'env/dos-display.js', 'if (park && waits.has(id))', 'if (false)'],
+  ['heretic', 'the palette not published', 'hle.js', 'v.pal.set(palette); Atomics.add(v.ctrl, SLOT.PALGEN, 1); } };\n    extra.go32', '} };\n    extra.go32'],
   ['keen', 'the text screen left to the page', 'env/dos-display.js', 'if (font) showText();', 'if (false) showText();'],
 ];
 const hook = join(ROOT, 'src', '.gate-hle-dos-hook.mjs'), loader = join(ROOT, 'src', '.gate-hle-dos-loader.mjs');

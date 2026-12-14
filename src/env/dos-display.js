@@ -252,3 +252,45 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
     if (now - lastShow >= 16) { lastShow = now; drainKeys(); compose(); }
   };
 }
+
+/**
+ * A WATCOM / DOS4GW PROGRAM (src/env/watcom.js): mode 13h, so the page is told the address the program writes to,
+ * 0xA0000, and there is nothing to compose. Heretic, Hexen, OpenDUNE.
+ *
+ * Their time is an interrupt, waited for inside a loop of their OWN C -- Heretic's TryRunTics spins on `ticcount`,
+ * which only the handler writes, calling no service and reading no port -- and a safepoint is the only place this
+ * runtime can reach into it. The rate comes from the CLOCK: Heretic's world advances one tic an interrupt, so tics a
+ * second IS the speed of the game. (tools/raven.mjs counts safepoints instead: a headless run wants determinism.)
+ * `ticHz` is that rate; without it, the one the program asked for: its timer service's, else the PIT's.
+ *
+ * `idle` names the functions whose own loops are that wait (the target says: watcom.idle). A safepoint in one parks
+ * until the next tic: without it Heretic spins and a core is busy whatever the game does.
+ */
+export function attachWatcomDisplay(prog, { views, keyboard, park = null, host = prog.M.watcomHost, ticHz = null, budget = 20000, idle = [] }) {
+  const { ctrl } = views, M = prog.M;
+  if (!host) throw new Error("a Watcom display needs the watcom environment in the target's env list");
+  Atomics.store(ctrl, SLOT.ASPECT, MONITOR);
+  let nextTic = 0;
+  const waits = new Set((M.mod.safepoints ?? []).flatMap((site, id) => (idle.includes(String(site).split('#')[0]) ? [id] : [])));
+  if (idle.length && !waits.size) throw new Error(`watcom.idle names no loop of this program: ${idle.join(' ')}`);
+  M.spBudget = budget;
+  M.sp_ = (id) => {
+    M.spBudget = budget;
+    if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
+    while (park && Atomics.load(ctrl, SLOT.PAUSE) && park(50)) nextTic = 0;
+    let now = performance.now() * 1000;
+    if (park && waits.has(id)) while (now < nextTic && park((nextTic - now) / 1000)) now = performance.now() * 1000;
+    if (now < nextTic) return;
+    const usPerTic = 1e6 / (ticHz ?? host.timerHz());
+    // Catch up at most a few tics: a page that was in a background tab must not then run the game at a
+    // thousand tics a second to make up for it.
+    if (nextTic === 0 || now - nextTic > 10 * usPerTic) nextTic = now;
+    nextTic += usPerTic;
+    host.deliverTimer();
+    // The program waits for a key in that same loop: a scan code through the 8042, the release bit part of it.
+    for (let e = keyboard.nextEvent(); e; e = keyboard.nextEvent()) {
+      if (e.scan) host.deliverKeyboard(e.down ? e.scan : (e.scan | 0x80));
+    }
+    if (host.state.mode === 0x13) Atomics.add(ctrl, SLOT.FRAME, 1);
+  };
+}

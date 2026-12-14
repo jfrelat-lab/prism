@@ -35,7 +35,7 @@ import { installGlx } from '../src/env/glx.js';
 import { installGlu } from '../src/env/glu.js';
 import { installSDL12 } from '../src/env/sdl12.js';
 import { attachSDL12Display } from '../src/env/sdl12-display.js';
-import { attachPlanarDisplay, attachEgaDisplay } from '../src/env/dos-display.js';
+import { attachPlanarDisplay, attachEgaDisplay, attachWatcomDisplay } from '../src/env/dos-display.js';
 import { installThreads } from '../src/runtime/threads.js';
 import { installFxMesa } from '../src/env/fxmesa.js';
 import { installDsp } from '../src/env/dsp.js';
@@ -920,53 +920,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       onPresent: () => { reader.endFrame(); pace(); },
     });
 
-    /*
-     * The safepoint, and the reason these games need one at all.
-     *
-     * Their time comes from an interrupt, and they wait for it inside a loop of their OWN C --
-     * Heretic's TryRunTics spins on `ticcount`, which only the ISR writes, calling no service and
-     * reading no port. A safepoint is the only place this runtime can reach into such a loop. Drive
-     * nothing and the game waits for ever, which looks exactly like a hang; that cost an hour and a
-     * bisection before I read tools/raven.mjs, which had reached the same conclusion first.
-     *
-     * The rate is counted in safepoint hits rather than in seconds because that is what is available
-     * deterministically here, and it is what makes a run reproducible.
-     */
-    /*
-     * The tic rate comes from the CLOCK, not from a count of safepoints.
-     *
-     * Counting safepoint hits is what tools/raven.mjs does, and it is right there: a headless run
-     * wants determinism, not real time. In front of a person the opposite is true -- Heretic's world
-     * advances one tic per interrupt, so N tics per second IS the speed of the game, and a rate tied
-     * to how fast the host happens to run made it play far too fast.
-     */
-    const TIC_HZ = program.ticHz || 35;
-    const BUDGET = program.safepointBudget || 20000;
-    const usPerTic = 1e6 / TIC_HZ;
-    let nextTic = 0;
-    prog.M.spBudget = BUDGET;
-    prog.M.sp_ = () => {
-      prog.M.spBudget = BUDGET;
-      if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
-      const now = performance.now() * 1000;
-      if (now < nextTic) return;
-      // Catch up at most a few tics: a page that was in a background tab must not then run the game
-      // at a thousand tics a second to make up for it.
-      if (nextTic === 0 || now - nextTic > 10 * usPerTic) nextTic = now;
-      nextTic += usPerTic;
-      host.deliverTimer();
-      /*
-       * A keypress arrives while the game is inside that same loop, so it is delivered from the same
-       * place -- as a scan code through the 8042, which is where the program looks for one.
-       *
-       * The release bit is part of the SCAN CODE, not a separate argument: deliverKeyboard's second
-       * parameter is the keyboard object, and passing `down` there made the game throw
-       * "kbd.push is not a function" the moment a key was pressed.
-       */
-      for (let e = keyboard.nextEvent(); e; e = keyboard.nextEvent()) {
-        if (e.scan) host.deliverKeyboard(e.down ? e.scan : (e.scan | 0x80));
-      }
-    };
+    attachWatcomDisplay(prog, { views, keyboard, park, host, ticHz: program.ticHz || 35, budget: program.safepointBudget || 20000, idle: program.env?.watcom?.idle });
   } else if (platform === 'mgl') {
     /*
      * A WIN32 host: WinQuake. src/env/win32.c and src/env/mgl.c are compiled INTO the program, so

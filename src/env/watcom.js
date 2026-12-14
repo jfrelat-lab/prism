@@ -344,7 +344,7 @@ export function installWatcom(M, {
      * TSM_DelService can find it again.
      */
     TSM_Install: () => 0,
-    TSM_NewService: (fn) => { state.services.push(fn >>> 0); return state.services.length; },
+    TSM_NewService: (fn, hz) => { state.services.push(fn >>> 0); state.serviceHz = hz | 0 || state.serviceHz; return state.services.length; },
     TSM_DelService: (h) => { if (h > 0) state.services[h - 1] = 0; return 0; },
     TSM_Remove: () => { state.services.length = 0; return 0; },
   };
@@ -372,13 +372,22 @@ export function installWatcom(M, {
    * was never set. Answered: INT 10h AH=00h. DOS AH=48h (conventional memory, for a real-mode buffer)
    * is REFUSED with CF and AX=8, insufficient memory -- there is no low arena here, and an untouched
    * AX would have been read back as a segment. Anything else is left alone, CF clear, as a BIOS
-   * leaves a service it does not know.
+   * leaves a service it does not know. INT 33h AX=3 and 11, when the host gives a mouse.
    */
   function simulateRealMode(intr, rm) {
     const eax = dv().getUint32(rm + 28, true);
     const ah = (eax >> 8) & 0xff;
     let flags = dv().getUint16(rm + 32, true) & ~1;
     if (intr === 0x10 && ah === 0) setVideoMode(eax & 0xff);
+    else if (intr === 0x33 && mouse?.take) {
+      // Heretic reads the mouse this way (I_ReadMouse): the buttons, then how far it moved.
+      if ((eax & 0xffff) === 3) dv().setUint32(rm + 16, mouse.state() & 7, true);
+      else if ((eax & 0xffff) === 11) {
+        mouse.want?.(2);                               // motion, not a position: the page captures the pointer
+        const { dx, dy } = mouse.take();
+        dv().setUint32(rm + 24, dx & 0xffff, true); dv().setUint32(rm + 20, dy & 0xffff, true);
+      }
+    }
     else if (intr === 0x21 && ah === 0x48) {
       dv().setUint32(rm + 28, (eax & 0xffff0000) | 8, true);
       flags |= 1;
@@ -458,6 +467,9 @@ export function installWatcom(M, {
     return fired;
   }
 
+  /** The rate the program asked its timer for: DMX's service (Heretic: 35), else the PIT's counter 0. */
+  const timerHz = () => state.serviceHz || 1193182 / (M.pit?.reload ?? 0x10000);
+
   /**
    * Deliver a keyboard interrupt: queue the scan code where port 0x60 will read it, then call the
    * handler the program installed.
@@ -490,7 +502,7 @@ export function installWatcom(M, {
   }
 
   Object.assign(M.rt, api);
-  M.watcomHost = { state, deliverKeyboard, tapKey, deliverTimer, publishGeometry, keys, onPresent, stopAfterFrames };
+  M.watcomHost = { state, deliverKeyboard, tapKey, deliverTimer, timerHz, publishGeometry, keys, onPresent, stopAfterFrames };
   return M.watcomHost;
 }
 

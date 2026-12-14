@@ -25,7 +25,7 @@ import { attachSDL12Display } from './env/sdl12-display.js';
 import { attachSDL2Display } from './env/sdl2-display.js';
 import { sleepingClock } from './env/clock.js';
 import { makeGlPublisher, makeGlutEvents } from './env/gl-publish.js';
-import { attachPlanarDisplay, attachEgaDisplay, TEXT_FRAME } from './env/dos-display.js';
+import { attachPlanarDisplay, attachEgaDisplay, attachWatcomDisplay, TEXT_FRAME } from './env/dos-display.js';
 import { installAsm } from './asm/link.js';
 import { tasmModules, installTasm } from './asm/tasm-link.js';
 
@@ -82,7 +82,7 @@ export function readHle(bytes) {
  */
 export function runProcess(program, env, kernel, display = null, envOptions = null, asm = null) {
   // wsock.js would open the host's own sockets under Node: a process has its kernel's network, or none.
-  const extra = { kernel: { kernel }, wsock: { sockets: false } };
+  const extra = { kernel: { kernel, dos: env.includes('watcom') }, wsock: { sockets: false } };
   // dlopen's table, soname -> module (tools/hle.mjs writes it into the header).
   if (env.includes('dl') && envOptions?.dl) extra.dl = { ...envOptions.dl };
   let screen = null, publishGL = null;
@@ -128,6 +128,8 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
     extra.vgafont = { bytes: display.font ?? null };
     extra.vgadac = { onChange: (palette) => { v.pal.set(palette); Atomics.add(v.ctrl, SLOT.PALGEN, 1); } };
     extra.go32 = { mouse: screen.mouse };
+    extra.watcom = { publish: { ctrl: v.ctrl, pal: v.pal }, mouse: screen.mouse };
+    if (env.includes('watcom')) extra.pit = { micros: () => performance.now() * 1000 };
     extra.dsound = { publish: { ctrl: v.ctrl, audio: v.audio } };
     extra.win32 = { host: display.win32 ?? null, screen, log: display.log };
     if (env.includes('gl')) {
@@ -153,6 +155,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
     if (env2.sdl2gl && publishGL) env2.sdl2gl.onSwap = (gl) => { publishGL(gl); sdl.deliverKeys(); screen.reader.endFrame(); screen.pace(); };
     // A DOS program's own drawing (src/env/dos-display.js): the VGA's planes, or the EGA's.
     if (program.M.vga) attachPlanarDisplay(program, { ...screen, host: env2.go32 ?? null, log: say });
+    else if (program.M.watcomHost) attachWatcomDisplay(program, { ...screen, idle: envOptions?.watcom?.idle });
     else if (program.M.ega) attachEgaDisplay(program, { ...screen, font: display.font ?? null });
     Atomics.store(screen.views.ctrl, SLOT.STATE, STATE.RUNNING);
     display.onReady?.({ control: screen.control, memory: program.M.u8.buffer });

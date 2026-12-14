@@ -1,7 +1,7 @@
-// dosdisk.js — env 'kernel' for a 16-bit DOS program: its C: drive is the directory the process starts in.
+// dosdisk.js — env 'kernel' for a DOS program, 16-bit or Watcom's: its C: drive is the directory the process starts in.
 //
-// src/env/kernel.js is i386 Linux's C library, whose structures and pointers a real-mode program does not have. Such
-// a program meets DOS, and DOS here is stdio.js's store under `int 21h` and Borland's library (dos.js,
+// src/env/kernel.js is i386 Linux's C library: a real-mode program does not have its structures and pointers, and a
+// Watcom one asks for HERETIC1.WAD whatever case the file has. Such a program meets DOS, and DOS here is stdio.js's store under `int 21h` and Borland's library (dos.js,
 // borland-lib.js): names without case, handles DOS numbers. So the store stays and is given the kernel's files: each
 // name of the directory, read when the program first looks at it, and written back when it closes one it opened to
 // write, or ends. What the program prints goes to descriptor 1, and its clock is the kernel's.
@@ -12,7 +12,7 @@ const O_RDONLY = 0, O_WRONLY = 1, O_CREAT = 0x40, O_TRUNC = 0x200, O_DIRECTORY =
 const DT_DIR = 4, DT_REG = 8;
 const DEPTH = 4;                         // directories below the program's own that are read
 
-export function installDosDisk(M, { kernel, ...options } = {}) {
+export function installDosDisk(M, { kernel, dos: _dos, ...options } = {}) {
   const K = kernel, BASE = K.base >>> 0, kb = K.buf, CHUNK = Math.min(K.size - 4096, 1 << 20) & ~7, AT = 4096;
   // The window: names below AT, data from there on.
   const path = (s) => { const b = new TextEncoder().encode(`${s}\0`); if (b.length > AT) throw new Error(`dosdisk: a path of ${b.length} bytes`); kb.set(b, 0); return BASE; };

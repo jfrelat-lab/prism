@@ -17,7 +17,8 @@
   "caseInsensitive": true,
 
   "_compile": "pack 1 is the makefile's CCOPTS /zp1 -- byte alignment, so EVERY struct in the program changes size. Not a detail: it is the on-disk layout of the game's own saved games and its lump structures.",
-  "compile": { "memory": 96, "pack": 1, "collect": true },
+  "compile": { "memory": 96, "pack": 1, "collect": true, "safepoints": true },
 
-  "env": ["stdio", "crtstatus", "vgadac", "kbd8042", "pit", "watcom"]
+  "env": { "stdio": {}, "crtstatus": {}, "vgadac": {}, "kbd8042": {}, "pit": {}, "watcom": { "idle": ["TryRunTics"] } },
+  "_idle": "The function whose own loop waits for the next tic (D_NET.C): a host sleeps there instead of spinning (src/env/dos-display.js)."
 }

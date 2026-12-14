@@ -89,8 +89,8 @@ export const ENV = {
    * fputs and the rest, and FreeCiv's server under MIRAGE wrote its --help into nowhere.
    */
   kernel: { provides: ['stdio', 'popen'], builtins: kernelBuiltins(T),
-    // A real-mode program has DOS, not i386 Linux's library: src/env/dosdisk.js.
-    install: (M, _c, o) => ((M.mod.model ?? 'i386') === 'i386' ? installKernel(M, o) : installDosDisk(M, o)) },
+    // A DOS program that names its files as DOS does -- every real-mode one, and `dos` -- has src/env/dosdisk.js.
+    install: (M, _c, o) => ((M.mod.model ?? 'i386') === 'i386' && !o.dos ? installKernel(M, o) : installDosDisk(M, o)) },
   console: { install: (M, _c, o) => installConsole(M, o) },
 
   /*

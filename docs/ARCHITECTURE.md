@@ -946,13 +946,14 @@ format 1.
 
 PIXELS changes when the program presents a different texture; the page paints whenever it likes.
 
-**A DOS program** (the environments `vgaplanar`, 32-bit, or `ega`, 16-bit) publishes finished pictures too:
+**A DOS program** (the environments `vgaplanar` and `watcom`, 32-bit, or `ega`, 16-bit) publishes finished pictures too:
 PIXFMT 0, one byte a pixel through PAL, the planes, the start address and the panning already applied
 (`src/env/dos-display.js`, which web/worker.js shares). A text screen is drawn with `display.font`, the VGA ROM's 8x16,
 as 640x400 pixels with TEXTMODE 0; without a font TEXTMODE is 1 and the text is at 0xB8000. Keys come from the block to
 port 60h and interrupt 9 (a 0xE0 byte first when the key has one), the pointer to `int 33h`. The program's assembly,
-translated when it loads, travels in the file's header (`asm`). In a 16-bit program the environment `kernel` is
-`src/env/dosdisk.js`: C: is the directory it starts in, names without case, read when first used and written back
+translated when it loads, travels in the file's header (`asm`). A target's `watcom.idle` names
+the functions whose own loops wait for the timer, where the process sleeps instead (Heretic's TryRunTics). In a 16-bit
+program, and a Watcom one, the environment `kernel` is `src/env/dosdisk.js`: C: is the directory it starts in, names without case, read when first used and written back
 when the program closes a file it wrote, or ends. Held by `tools/gate-hle-dos.mjs`.
 
 **What the page writes** (page to guest), through the helpers that do it for PRISM's page:
@@ -963,6 +964,7 @@ when the program closes a file it wrote, or ends. Held by `tools/gate-hle-dos.mj
 | `makeMouse(views).at(x, y)` / `.move(dx, dy)` / `.buttons(mask)` | the pointer in the frame's pixels (MOUSE_MODE 1), motion accumulated (MOUSE_MODE 2), buttons bit 0 left, 1 right, 2 middle |
 | `Atomics.store(ctrl, SLOT.FOCUS, 1 or 0)` | whether the page has the focus |
 | `Atomics.store(ctrl, SLOT.AUDIO_READ, n)` | the frames the page's player has consumed (web/audio-worklet.js reads the ring and writes this) |
+| `Atomics.store(ctrl, SLOT.SPEED, 100)` | percent of normal speed, to be set before the program starts: 0, what a new block holds, is UNTHROTTLED. A DOS game paced by its page flips then runs as fast as the host does (Jump 'n Bump, 29 times too fast) and never sleeps. At 100 a program is held to `display.fps` presents a second (60) |
 | `Atomics.store(ctrl, SLOT.STOP, 1)` then `wake(ctrl)` | ask the program to stop |
 
 Input is taken where the program asks for it (SDL_PollEvent) and where it presents, so an event the
