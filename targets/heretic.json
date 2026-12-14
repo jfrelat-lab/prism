@@ -20,5 +20,6 @@
   "compile": { "memory": 96, "pack": 1, "collect": true, "safepoints": true },
 
   "env": { "stdio": {}, "crtstatus": {}, "vgadac": {}, "kbd8042": {}, "pit": {}, "watcom": { "idle": ["TryRunTics"] } },
+  "_licence": "Raven's source, first released in January 1999 under an EULA, released again under the GPL 2.0 on 2008-09-04 (https://doomwiki.org/wiki/Heretic_source_code, https://sourceforge.net/projects/heretic/). The copy here (github.com/videogamepreservation/heretic) carries no licence text and was not compared with SourceForge's.",
   "_idle": "The function whose own loop waits for the next tic (D_NET.C): a host sleeps there instead of spinning (src/env/dos-display.js)."
 }

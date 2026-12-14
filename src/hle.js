@@ -37,7 +37,7 @@ const MAGIC = Uint8Array.from(HLE_MAGIC, (c) => c.charCodeAt(0));
  * The environments that draw: a process with one of them gets a display when its runner has one
  * (runProcess), and its header says so (`display: true`), so a runner need not keep the list.
  */
-export const DISPLAY_ENVS = ['sdl2', 'sdl12', 'x11', 'glut', 'win32', 'vgaplanar', 'ega'];
+export const DISPLAY_ENVS = ['sdl2', 'sdl12', 'x11', 'glut', 'win32', 'vgaplanar', 'ega', 'watcom'];
 
 /** Is it a PRISM executable? */
 export const isHlePrism = (b) => !!b && b.length >= MAGIC.length && MAGIC.every((c, i) => b[i] === c);
