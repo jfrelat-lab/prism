@@ -202,6 +202,10 @@ FILE *stderr;
 #define FOPEN_MAX 64
 #define L_tmpnam 20
 #define TMP_MAX 238328
+/* glibc's. PHP makes it "" when it is missing, and then has no temporary directory. */
+#if !defined(__PRISM_REALMODE__) && !defined(__WATCOMC__) && !defined(_WIN32)
+#define P_tmpdir "/tmp"
+#endif
 int printf(const char *fmt, ...);
 int fprintf(FILE *stream, const char *fmt, ...);
 int sprintf(char *dst, const char *fmt, ...);
@@ -1258,6 +1262,9 @@ struct lconv *localeconv(void);
 const UNISTD = `
 #ifndef _PRISM_UNISTD_H
 #define _PRISM_UNISTD_H
+/* glibc's values for what clock_gettime does here (PHP's hrtime() asks before it calls). */
+#define _POSIX_TIMERS 200809L
+#define _POSIX_MONOTONIC_CLOCK 0
 #include <stddef.h>
 #include <sys/types.h>
 #include <getopt.h>
@@ -1649,6 +1656,9 @@ const SYS_MMAN = `
 #define MAP_FAILED ((void *) -1)
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off);
 int munmap(void *addr, size_t len);
+#define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
+void *mremap(void *addr, size_t from, size_t to, int flags);
 int mprotect(void *addr, size_t len, int prot);
 int msync(void *addr, size_t len, int flags);
 #endif

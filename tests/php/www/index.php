@@ -1,0 +1,1 @@
+<?php header('X-Test: prism'); echo "<h1>PHP ", PHP_VERSION, "</h1>", $_SERVER['REQUEST_METHOD'], ' ', $_SERVER['REQUEST_URI'], ' ', htmlspecialchars($_GET['q'] ?? ''), ' ', file_get_contents('php://input'), ' ', PHP_SAPI, "\n";

@@ -1901,12 +1901,22 @@ export function installStdio(M, {
       return p;
     },
     /*
-     * mremap SHRINKING in place, which is the only use here: Hunk_End hands back everything the hunk
-     * did not use and requires the base to be unchanged (`if (n != membase) Sys_Error`). Returning
-     * the same pointer is therefore not a shortcut, it is the contract; the tail simply stays
-     * allocated, which costs address space this host has and a real one did not.
+     * In place: shrinking gives the tail back (Quake II's Hunk_End requires the base unchanged), growing takes the
+     * pages after it when they are free. Otherwise it moves with MREMAP_MAYMOVE and fails without, which PHP's
+     * zend_mm_chunk_extend expects: told yes, it would write over whatever lies there.
      */
-    mremap: (addr, _oldSize, _newSize, _flags) => addr,
+    mremap: (addr, oldSize, newSize, flags) => {
+      addr >>>= 0;
+      const from = pages.up(oldSize >>> 0), to = pages.up(newSize >>> 0);
+      if (to <= from) { pages.give(addr + to, from - to); return addr; }
+      if (pages.takeAt(addr + from, to - from)) { M.u8.fill(0, addr + from, addr + to); return addr; }
+      const p = (flags & 1) ? pages.take(0, to) : 0;
+      if (!p) { setErrno(12); return -1; }
+      M.u8.copyWithin(p, addr, addr + from);
+      M.u8.fill(0, p + from, p + to);
+      pages.give(addr, from);
+      return p;
+    },
     munmap: (addr, length) => { pages.give(addr >>> 0, length >>> 0); return 0; },
     mprotect: () => 0,
 
@@ -2010,13 +2020,15 @@ export const STREAMS = STD32;
 /*
  * The pages anonymous mmap gives and munmap takes back, any part of a mapping at a time: an allocator that wants
  * an aligned chunk maps more than it needs and unmaps what sticks out on both sides (PHP's zend_mm_chunk_alloc,
- * 2 MB on a 2 MB boundary). They are cut from blocks of the heap, the larger the memory the larger the block,
- * first fit; a block wholly free again goes back to the heap. `addr` is the place asked for, given when it is free.
+ * 2 MB on a 2 MB boundary). As on Linux they come down from the top of the heap's room while malloc comes up, so
+ * neighbours join again whatever the order they are unmapped in, and the lowest go back to the room. `addr` is the
+ * place asked for, given when it is free. With threads truly at once the room belongs to the shared heap: each
+ * growth is a block of it.
  */
 export function pageArenas(M) {
   const PAGE = 4096, up = (n) => Math.ceil(n / PAGE) * PAGE;
-  const blocks = [];                                   // { p, start, end } from malloc
-  let free = [];                                       // [start, end), sorted, never touching
+  const free = [];                                     // [start, end), sorted, never touching
+  let low = 0;                                         // the lowest page ever given
   const cut = (i, start, end) => {
     const [s, e] = free[i];
     free.splice(i, 1, ...[[s, start], [end, e]].filter(([a, b]) => a < b));
@@ -2030,39 +2042,41 @@ export function pageArenas(M) {
     if (i > 0 && free[i - 1][1] >= start) { free[i - 1][1] = Math.max(free[i - 1][1], free[i][1]); free.splice(i, 1); }
   };
   const grow = (len) => {
-    for (const size of [Math.max(len, up(M.u8.length / 16)), len]) {
-      const p = M.rt.malloc(size + PAGE);
-      if (!p) continue;
-      const start = up(p);
-      blocks.push({ p, start, end: start + size });
-      add(start, start + size);
-      return true;
+    if (M.sharedHeap) {
+      const p = M.rt.malloc(len + PAGE);
+      if (p) add(up(p), up(p) + len);
+      return p !== 0;
     }
-    return false;
+    const top = low || Math.floor(M.heapTop / PAGE) * PAGE, start = top - len + (free[0]?.[0] === top ? free[0][1] - top : 0);
+    if (start < M.heapEnd) return false;
+    add(start, top);
+    M.heapTop = low = start;
+    return true;
+  };
+  const takeAt = (addr, len) => {
+    const i = free.findIndex(([s, e]) => s <= addr && addr + len <= e);
+    return i >= 0 ? cut(i, addr, addr + len) : 0;
   };
   return {
+    up,
+    takeAt,
     take(addr, length) {
       const len = up(length);
       if (!len) return 0;
-      if (addr && addr % PAGE === 0) {
-        const i = free.findIndex(([s, e]) => s <= addr && addr + len <= e);
-        if (i >= 0) return cut(i, addr, addr + len);
-      }
+      const there = addr && addr % PAGE === 0 ? takeAt(addr, len) : 0;
+      if (there) return there;
       for (;;) {
         const i = free.findIndex(([s, e]) => e - s >= len);
-        if (i >= 0) return cut(i, free[i][0], free[i][0] + len);
+        if (i >= 0) return cut(i, free[i][1] - len, free[i][1]);
         if (!grow(len)) return 0;
       }
     },
     give(addr, length) {
       if (!addr || !length) return;
       add(addr, addr + up(length));
-      const b = blocks.findIndex((k) => free.some(([s, e]) => s <= k.start && k.end <= e));
-      if (b < 0) return;
-      const { p, start, end } = blocks[b];
-      blocks.splice(b, 1);
-      cut(free.findIndex(([s, e]) => s <= start && end <= e), start, end);
-      M.rt.free(p);
+      if (M.sharedHeap || free[0][0] !== low) return;
+      M.heapTop = low = free[0][1];
+      free.shift();
     },
   };
 }

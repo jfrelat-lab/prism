@@ -1634,3 +1634,22 @@ Two results in that table are worth having found before anyone tried to play the
   with the data.
 
 All of it lives outside this repository and is never fetched by it.
+
+## PHP 8.6.0: a web server as a PRISM process
+
+`tools/php-configure.mjs` runs PHP's configure in the i386 container, reads `make -n`, and writes
+`targets/php.json` (551 units of PHP and SQLite's amalgamation). `tools/hle.mjs build targets/php.json`
+makes the executable: 106 MB, 9 MB gzipped.
+
+What runs, equal to the native i386 build by `gate-php`: the language, PCRE, JSON, hash, date, SPL, random,
+files, PDO on SQLite in memory and on disk, and `php -S`, which serves PHP pages and static files over the
+kernel interface's sockets.
+
+What does not:
+
+- **Fibers.** Starting one fails: it needs a second C stack, and an emitted function's frames are JavaScript's.
+- **zlib, DOM, SimpleXML, mbstring** are not configured in.
+
+Two defects PHP showed, both about memory: `mremap` answered every growth with the same address, so PHP's
+allocator wrote over its neighbour; and partly unmapped pages were never given back. Pages now come from the
+top of the heap's room and malloc from the bottom.

@@ -161,7 +161,9 @@ export function nodeFsKernel({
     buf.fill(0, o, o + 96);
     const sec = (ns) => Number(ns / 1000000000n), nsec = (ns) => Number(ns % 1000000000n);
     view.setBigUint64(o + 0, st.dev, true);
-    view.setUint32(o + 12, Number(st.ino & 0xffffffffn), true);
+    // A 64-bit inode folded into 32: an i386 program's stat fails with EOVERFLOW past them, and macOS has such (/tmp).
+    const ino = st.ino > 0xffffffffn ? (st.ino ^ (st.ino >> 32n)) & 0xffffffffn : st.ino;
+    view.setUint32(o + 12, Number(ino), true);
     view.setUint32(o + 16, Number(st.mode), true);
     view.setUint32(o + 20, Number(st.nlink), true);
     view.setUint32(o + 24, Number(st.uid), true);
@@ -171,7 +173,7 @@ export function nodeFsKernel({
     view.setUint32(o + 52, Number(st.blksize), true);
     view.setBigUint64(o + 56, st.blocks, true);
     for (const [k, ns] of [[64, st.atimeNs], [72, st.mtimeNs], [80, st.ctimeNs]]) { view.setUint32(o + k, sec(ns), true); view.setUint32(o + k + 4, nsec(ns), true); }
-    view.setBigUint64(o + 88, st.ino, true);
+    view.setBigUint64(o + 88, ino, true);
     return 0;
   };
   // A pipe or a captured stream has no inode on the host: a FIFO, as Linux's pipefs reports one.

@@ -2681,6 +2681,7 @@ int main(void) {
 // Anonymous mappings unmapped in parts, as PHP's allocator does for a 2 MB chunk on a 2 MB boundary: 100 rounds
 // in the 64 MB a program has here, every page zeroed and the kept ones intact.
 C('mmap-partial', `
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>

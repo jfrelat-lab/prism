@@ -1,0 +1,2530 @@
+{
+ "name": "php",
+ "title": "PHP 8.6.0: the command-line interpreter and its web server, with PCRE, SQLite and PDO",
+ "dir": "corpus",
+ "fetch": "curl -sL -o corpus/php/php-8.6.0.tar.xz https://www.php.net/distributions/php-8.6.0.tar.xz (sha256 5f84beaa...a087), untarred into corpus/php; corpus/sqlite as tools/sqlite.mjs says; then node tools/php-configure.mjs",
+ "_build": "Written by tools/php-configure.mjs from the commands of `make -n` after configure --disable-all and the extensions it names. Meant to run as a process: tools/hle.mjs build targets/php.json.",
+ "units": {
+  "list": [
+   "php/php-8.6.0/ext/date/php_date.c",
+   "php/php-8.6.0/ext/date/php_time.c",
+   "php/php-8.6.0/ext/date/time_duration.c",
+   "php/php-8.6.0/ext/date/lib/astro.c",
+   "php/php-8.6.0/ext/date/lib/dow.c",
+   "php/php-8.6.0/ext/date/lib/duration.c",
+   "php/php-8.6.0/ext/date/lib/parse_date.c",
+   "php/php-8.6.0/ext/date/lib/parse_tz.c",
+   "php/php-8.6.0/ext/date/lib/parse_posix.c",
+   "php/php-8.6.0/ext/date/lib/timelib.c",
+   "php/php-8.6.0/ext/date/lib/tm2unixtime.c",
+   "php/php-8.6.0/ext/date/lib/unixtime2tm.c",
+   "php/php-8.6.0/ext/date/lib/parse_iso_intervals.c",
+   "php/php-8.6.0/ext/date/lib/interval.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_auto_possess.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_chartables.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_chkdint.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_compile.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_config.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_context.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_convert.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_dfa_match.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_error.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_extuni.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_find_bracket.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_jit_compile.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_maketables.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_match_data.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_match.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_newline.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_ord2utf.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_pattern_info.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_script_run.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_serialize.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_string_utils.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_study.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_substitute.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_substring.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_tables.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_ucd.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_valid_utf.c",
+   "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_xclass.c",
+   "php/php-8.6.0/ext/pcre/php_pcre.c",
+   "php/php-8.6.0/ext/sqlite3/sqlite3.c",
+   "php/php-8.6.0/ext/ctype/ctype.c",
+   "php/php-8.6.0/ext/filter/filter.c",
+   "php/php-8.6.0/ext/filter/sanitizing_filters.c",
+   "php/php-8.6.0/ext/filter/logical_filters.c",
+   "php/php-8.6.0/ext/filter/callback_filter.c",
+   "php/php-8.6.0/ext/hash/sha3/generic32lc/KeccakP-1600-inplace32BI.c",
+   "php/php-8.6.0/ext/hash/sha3/generic32lc/KeccakHash.c",
+   "php/php-8.6.0/ext/hash/sha3/generic32lc/KeccakSponge.c",
+   "php/php-8.6.0/ext/hash/hash_adler32.c",
+   "php/php-8.6.0/ext/hash/hash_crc32.c",
+   "php/php-8.6.0/ext/hash/hash_fnv.c",
+   "php/php-8.6.0/ext/hash/hash_gost.c",
+   "php/php-8.6.0/ext/hash/hash_haval.c",
+   "php/php-8.6.0/ext/hash/hash_joaat.c",
+   "php/php-8.6.0/ext/hash/hash_md.c",
+   "php/php-8.6.0/ext/hash/hash_murmur.c",
+   "php/php-8.6.0/ext/hash/hash_ripemd.c",
+   "php/php-8.6.0/ext/hash/hash_sha_ni.c",
+   "php/php-8.6.0/ext/hash/hash_sha_sse2.c",
+   "php/php-8.6.0/ext/hash/hash_sha.c",
+   "php/php-8.6.0/ext/hash/hash_sha3.c",
+   "php/php-8.6.0/ext/hash/hash_snefru.c",
+   "php/php-8.6.0/ext/hash/hash_tiger.c",
+   "php/php-8.6.0/ext/hash/hash_whirlpool.c",
+   "php/php-8.6.0/ext/hash/hash_xxhash.c",
+   "php/php-8.6.0/ext/hash/hash.c",
+   "php/php-8.6.0/ext/hash/murmur/PMurHash.c",
+   "php/php-8.6.0/ext/hash/murmur/PMurHash128.c",
+   "php/php-8.6.0/ext/json/json_encoder.c",
+   "php/php-8.6.0/ext/json/json_parser.tab.c",
+   "php/php-8.6.0/ext/json/json_scanner.c",
+   "php/php-8.6.0/ext/json/json.c",
+   "php/php-8.6.0/ext/lexbor/php_lexbor.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/array_obj.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/array.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/avl.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/bst.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/conv.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/diyfp.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/dobject.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/dtoa.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/hash.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/mem.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/mraw.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/plog.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/print.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/serialize.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/shs.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/str.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/core/strtod.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/at_rule.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/at_rule/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/blank.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/css.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/declaration.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/log.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/parser.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/property.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/property/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/rule.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/pseudo_state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/pseudo.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/selector.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/selectors.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/stylesheet.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/anb.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/parser.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/syntax.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/token.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/tokenizer.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/tokenizer/error.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/unit.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/css/value.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interface.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/attr.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/cdata_section.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/character_data.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/comment.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document_fragment.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document_type.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/node.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/processing_instruction.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/shadow_root.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/text.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/decode.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/encode.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/encoding.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/multi.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/range.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/res.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/encoding/single.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/encoding.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interface.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/anchor_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/area_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/audio_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/base_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/body_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/br_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/button_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/canvas_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/d_list_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/data_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/data_list_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/details_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/dialog_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/directory_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/div_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/document.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/embed_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/field_set_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/font_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/form_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/frame_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/frame_set_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/head_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/heading_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/hr_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/html_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/iframe_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/image_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/input_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/label_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/legend_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/li_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/link_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/map_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/marquee_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/media_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/menu_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/meta_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/meter_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/mod_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/o_list_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/object_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/opt_group_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/option_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/output_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/paragraph_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/param_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/picture_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/pre_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/progress_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/quote_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/script_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/search_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/select_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/selectedcontent_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/slot_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/source_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/span_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/style_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_caption_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_cell_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_col_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_row_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_section_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/template_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/text_area_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/time_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/title_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/track_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/u_list_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/unknown_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/video_element.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/window.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/parser.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tag.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/token_attr.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/token.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/error.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_comment.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_doctype.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_rawtext.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_rcdata.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_script.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/active_formatting.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/error.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_after_body.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_after_frameset.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_body.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_frameset.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_head.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/before_head.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/before_html.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/foreign_content.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_body.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_caption.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_cell.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_column_group.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_frameset.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_head_noscript.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_head.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_row.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table_body.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table_text.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_template.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/initial.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/text.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/html/tree/open_elements.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/ns/ns.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/ports/posix/lexbor/core/memory.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/punycode/punycode.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/tag/tag.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/unicode/idna.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/unicode/unicode.c",
+   "php/php-8.6.0/ext/lexbor/lexbor/url/url.c",
+   "php/php-8.6.0/ext/opcache/shared_alloc_mmap.c",
+   "php/php-8.6.0/ext/opcache/shared_alloc_posix.c",
+   "php/php-8.6.0/ext/opcache/shared_alloc_shm.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_api.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_blacklist.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_debug.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_hash.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_module.c",
+   "php/php-8.6.0/ext/opcache/zend_accelerator_util_funcs.c",
+   "php/php-8.6.0/ext/opcache/zend_file_cache.c",
+   "php/php-8.6.0/ext/opcache/zend_persist_calc.c",
+   "php/php-8.6.0/ext/opcache/zend_persist.c",
+   "php/php-8.6.0/ext/opcache/zend_shared_alloc.c",
+   "php/php-8.6.0/ext/opcache/ZendAccelerator.c",
+   "php/php-8.6.0/ext/pdo/pdo.c",
+   "php/php-8.6.0/ext/pdo/pdo_dbh.c",
+   "php/php-8.6.0/ext/pdo/pdo_stmt.c",
+   "php/php-8.6.0/ext/pdo/pdo_sql_parser.c",
+   "php/php-8.6.0/ext/pdo/pdo_sqlstate.c",
+   "php/php-8.6.0/ext/pdo_sqlite/pdo_sqlite.c",
+   "php/php-8.6.0/ext/pdo_sqlite/sqlite_driver.c",
+   "php/php-8.6.0/ext/pdo_sqlite/sqlite_statement.c",
+   "php/php-8.6.0/ext/pdo_sqlite/sqlite_sql_parser.c",
+   "php/php-8.6.0/ext/random/csprng.c",
+   "php/php-8.6.0/ext/random/engine_mt19937.c",
+   "php/php-8.6.0/ext/random/engine_pcgoneseq128xslrr64.c",
+   "php/php-8.6.0/ext/random/engine_secure.c",
+   "php/php-8.6.0/ext/random/engine_user.c",
+   "php/php-8.6.0/ext/random/engine_xoshiro256starstar.c",
+   "php/php-8.6.0/ext/random/gammasection.c",
+   "php/php-8.6.0/ext/random/random.c",
+   "php/php-8.6.0/ext/random/randomizer.c",
+   "php/php-8.6.0/ext/random/zend_utils.c",
+   "php/php-8.6.0/ext/reflection/php_reflection.c",
+   "php/php-8.6.0/ext/spl/php_spl.c",
+   "php/php-8.6.0/ext/spl/spl_array.c",
+   "php/php-8.6.0/ext/spl/spl_directory.c",
+   "php/php-8.6.0/ext/spl/spl_dllist.c",
+   "php/php-8.6.0/ext/spl/spl_exceptions.c",
+   "php/php-8.6.0/ext/spl/spl_fixedarray.c",
+   "php/php-8.6.0/ext/spl/spl_functions.c",
+   "php/php-8.6.0/ext/spl/spl_heap.c",
+   "php/php-8.6.0/ext/spl/spl_iterators.c",
+   "php/php-8.6.0/ext/spl/spl_observer.c",
+   "php/php-8.6.0/ext/standard/array.c",
+   "php/php-8.6.0/ext/standard/assert.c",
+   "php/php-8.6.0/ext/standard/base64.c",
+   "php/php-8.6.0/ext/standard/basic_functions.c",
+   "php/php-8.6.0/ext/standard/browscap.c",
+   "php/php-8.6.0/ext/standard/crc32_x86.c",
+   "php/php-8.6.0/ext/standard/crc32.c",
+   "php/php-8.6.0/ext/standard/credits.c",
+   "php/php-8.6.0/ext/standard/crypt.c",
+   "php/php-8.6.0/ext/standard/css.c",
+   "php/php-8.6.0/ext/standard/datetime.c",
+   "php/php-8.6.0/ext/standard/dir.c",
+   "php/php-8.6.0/ext/standard/dl.c",
+   "php/php-8.6.0/ext/standard/dns.c",
+   "php/php-8.6.0/ext/standard/exec.c",
+   "php/php-8.6.0/ext/standard/file.c",
+   "php/php-8.6.0/ext/standard/filestat.c",
+   "php/php-8.6.0/ext/standard/filters.c",
+   "php/php-8.6.0/ext/standard/flock_compat.c",
+   "php/php-8.6.0/ext/standard/formatted_print.c",
+   "php/php-8.6.0/ext/standard/fsock.c",
+   "php/php-8.6.0/ext/standard/ftok.c",
+   "php/php-8.6.0/ext/standard/ftp_fopen_wrapper.c",
+   "php/php-8.6.0/ext/standard/head.c",
+   "php/php-8.6.0/ext/standard/hrtime.c",
+   "php/php-8.6.0/ext/standard/html.c",
+   "php/php-8.6.0/ext/standard/http_fopen_wrapper.c",
+   "php/php-8.6.0/ext/standard/http.c",
+   "php/php-8.6.0/ext/standard/image.c",
+   "php/php-8.6.0/ext/standard/incomplete_class.c",
+   "php/php-8.6.0/ext/standard/info.c",
+   "php/php-8.6.0/ext/standard/io_poll.c",
+   "php/php-8.6.0/ext/standard/iptc.c",
+   "php/php-8.6.0/ext/standard/levenshtein.c",
+   "php/php-8.6.0/ext/standard/libavifinfo/avifinfo.c",
+   "php/php-8.6.0/ext/standard/link.c",
+   "php/php-8.6.0/ext/standard/mail.c",
+   "php/php-8.6.0/ext/standard/math.c",
+   "php/php-8.6.0/ext/standard/md5.c",
+   "php/php-8.6.0/ext/standard/metaphone.c",
+   "php/php-8.6.0/ext/standard/microtime.c",
+   "php/php-8.6.0/ext/standard/net.c",
+   "php/php-8.6.0/ext/standard/pack.c",
+   "php/php-8.6.0/ext/standard/pageinfo.c",
+   "php/php-8.6.0/ext/standard/password.c",
+   "php/php-8.6.0/ext/standard/php_fopen_wrapper.c",
+   "php/php-8.6.0/ext/standard/proc_open.c",
+   "php/php-8.6.0/ext/standard/quot_print.c",
+   "php/php-8.6.0/ext/standard/scanf.c",
+   "php/php-8.6.0/ext/standard/sha1.c",
+   "php/php-8.6.0/ext/standard/soundex.c",
+   "php/php-8.6.0/ext/standard/streamsfuncs.c",
+   "php/php-8.6.0/ext/standard/string.c",
+   "php/php-8.6.0/ext/standard/strnatcmp.c",
+   "php/php-8.6.0/ext/standard/syslog.c",
+   "php/php-8.6.0/ext/standard/type.c",
+   "php/php-8.6.0/ext/standard/uniqid.c",
+   "php/php-8.6.0/ext/standard/url_scanner_ex.c",
+   "php/php-8.6.0/ext/standard/url.c",
+   "php/php-8.6.0/ext/standard/user_filters.c",
+   "php/php-8.6.0/ext/standard/uuencode.c",
+   "php/php-8.6.0/ext/standard/var_unserializer.c",
+   "php/php-8.6.0/ext/standard/var.c",
+   "php/php-8.6.0/ext/standard/versioning.c",
+   "php/php-8.6.0/ext/standard/crypt_blowfish.c",
+   "php/php-8.6.0/ext/standard/crypt_freesec.c",
+   "php/php-8.6.0/ext/standard/crypt_sha256.c",
+   "php/php-8.6.0/ext/standard/crypt_sha512.c",
+   "php/php-8.6.0/ext/standard/php_crypt_r.c",
+   "php/php-8.6.0/ext/tokenizer/tokenizer.c",
+   "php/php-8.6.0/ext/tokenizer/tokenizer_data.c",
+   "php/php-8.6.0/ext/uri/php_uri.c",
+   "php/php-8.6.0/ext/uri/php_uri_common.c",
+   "php/php-8.6.0/ext/uri/uri_parser_rfc3986.c",
+   "php/php-8.6.0/ext/uri/uri_parser_whatwg.c",
+   "php/php-8.6.0/ext/uri/uri_parser_php_parse_url.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriCommon.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriCompare.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriCopy.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriEscape.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriFile.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriIp4.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriIp4Base.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriMemory.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriNormalize.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriNormalizeBase.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriParse.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriParseBase.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriQuery.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriRecompose.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriResolve.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetFragment.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostAuto.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostCommon.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostIp4.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostIp6.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostIpFuture.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetHostRegName.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetPath.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetPort.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetQuery.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetScheme.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriSetUserInfo.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriShorten.c",
+   "php/php-8.6.0/ext/uri/uriparser/src/UriVersion.c",
+   "php/php-8.6.0/TSRM/TSRM.c",
+   "php/php-8.6.0/main/explicit_bzero.c",
+   "php/php-8.6.0/main/fopen_wrappers.c",
+   "php/php-8.6.0/main/getopt.c",
+   "php/php-8.6.0/main/main.c",
+   "php/php-8.6.0/main/network.c",
+   "php/php-8.6.0/main/output.c",
+   "php/php-8.6.0/main/php_content_types.c",
+   "php/php-8.6.0/main/php_ini_builder.c",
+   "php/php-8.6.0/main/php_ini.c",
+   "php/php-8.6.0/main/php_glob.c",
+   "php/php-8.6.0/main/php_odbc_utils.c",
+   "php/php-8.6.0/main/php_open_temporary_file.c",
+   "php/php-8.6.0/main/php_scandir.c",
+   "php/php-8.6.0/main/php_syslog.c",
+   "php/php-8.6.0/main/php_ticks.c",
+   "php/php-8.6.0/main/php_variables.c",
+   "php/php-8.6.0/main/reentrancy.c",
+   "php/php-8.6.0/main/rfc1867.c",
+   "php/php-8.6.0/main/safe_bcmp.c",
+   "php/php-8.6.0/main/SAPI.c",
+   "php/php-8.6.0/main/snprintf.c",
+   "php/php-8.6.0/main/spprintf.c",
+   "php/php-8.6.0/main/strlcat.c",
+   "php/php-8.6.0/main/strlcpy.c",
+   "php/php-8.6.0/main/debug_gdb_scripts.c",
+   "php/php-8.6.0/main/io/php_io.c",
+   "php/php-8.6.0/main/io/php_io_copy_linux.c",
+   "php/php-8.6.0/main/io/php_io_copy_freebsd.c",
+   "php/php-8.6.0/main/io/php_io_copy_solaris.c",
+   "php/php-8.6.0/main/io/php_io_copy_macos.c",
+   "php/php-8.6.0/main/poll/poll_backend_epoll.c",
+   "php/php-8.6.0/main/poll/poll_backend_eventport.c",
+   "php/php-8.6.0/main/poll/poll_backend_kqueue.c",
+   "php/php-8.6.0/main/poll/poll_backend_poll.c",
+   "php/php-8.6.0/main/poll/poll_core.c",
+   "php/php-8.6.0/main/poll/poll_fd_table.c",
+   "php/php-8.6.0/main/poll/poll_handle.c",
+   "php/php-8.6.0/main/streams/cast.c",
+   "php/php-8.6.0/main/streams/filter.c",
+   "php/php-8.6.0/main/streams/glob_wrapper.c",
+   "php/php-8.6.0/main/streams/memory.c",
+   "php/php-8.6.0/main/streams/mmap.c",
+   "php/php-8.6.0/main/streams/plain_wrapper.c",
+   "php/php-8.6.0/main/streams/stream_errors.c",
+   "php/php-8.6.0/main/streams/streams.c",
+   "php/php-8.6.0/main/streams/transports.c",
+   "php/php-8.6.0/main/streams/userspace.c",
+   "php/php-8.6.0/main/streams/xp_socket.c",
+   "php/php-8.6.0/Zend/Optimizer/block_pass.c",
+   "php/php-8.6.0/Zend/Optimizer/compact_literals.c",
+   "php/php-8.6.0/Zend/Optimizer/compact_vars.c",
+   "php/php-8.6.0/Zend/Optimizer/dce.c",
+   "php/php-8.6.0/Zend/Optimizer/dfa_pass.c",
+   "php/php-8.6.0/Zend/Optimizer/escape_analysis.c",
+   "php/php-8.6.0/Zend/Optimizer/nop_removal.c",
+   "php/php-8.6.0/Zend/Optimizer/optimize_func_calls.c",
+   "php/php-8.6.0/Zend/Optimizer/optimize_temp_vars_5.c",
+   "php/php-8.6.0/Zend/Optimizer/pass1.c",
+   "php/php-8.6.0/Zend/Optimizer/pass3.c",
+   "php/php-8.6.0/Zend/Optimizer/sccp.c",
+   "php/php-8.6.0/Zend/Optimizer/scdf.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_call_graph.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_cfg.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_dfg.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_dump.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_func_info.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_inference.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_optimizer.c",
+   "php/php-8.6.0/Zend/Optimizer/zend_ssa.c",
+   "php/php-8.6.0/Zend/zend_alloc.c",
+   "php/php-8.6.0/Zend/zend_API.c",
+   "php/php-8.6.0/Zend/zend_ast.c",
+   "php/php-8.6.0/Zend/zend_atomic.c",
+   "php/php-8.6.0/Zend/zend_attributes.c",
+   "php/php-8.6.0/Zend/zend_autoload.c",
+   "php/php-8.6.0/Zend/zend_builtin_functions.c",
+   "php/php-8.6.0/Zend/zend_call_stack.c",
+   "php/php-8.6.0/Zend/zend_closures.c",
+   "php/php-8.6.0/Zend/zend_compile.c",
+   "php/php-8.6.0/Zend/zend_constants.c",
+   "php/php-8.6.0/Zend/zend_cpuinfo.c",
+   "php/php-8.6.0/Zend/zend_default_classes.c",
+   "php/php-8.6.0/Zend/zend_dtrace.c",
+   "php/php-8.6.0/Zend/zend_enum.c",
+   "php/php-8.6.0/Zend/zend_exceptions.c",
+   "php/php-8.6.0/Zend/zend_execute_API.c",
+   "php/php-8.6.0/Zend/zend_execute.c",
+   "php/php-8.6.0/Zend/zend_extensions.c",
+   "php/php-8.6.0/Zend/zend_fibers.c",
+   "php/php-8.6.0/Zend/zend_float.c",
+   "php/php-8.6.0/Zend/zend_frameless_function.c",
+   "php/php-8.6.0/Zend/zend_gc.c",
+   "php/php-8.6.0/Zend/zend_gdb.c",
+   "php/php-8.6.0/Zend/zend_generators.c",
+   "php/php-8.6.0/Zend/zend_hash.c",
+   "php/php-8.6.0/Zend/zend_highlight.c",
+   "php/php-8.6.0/Zend/zend_hrtime.c",
+   "php/php-8.6.0/Zend/zend_inheritance.c",
+   "php/php-8.6.0/Zend/zend_ini_parser.c",
+   "php/php-8.6.0/Zend/zend_ini_scanner.c",
+   "php/php-8.6.0/Zend/zend_ini.c",
+   "php/php-8.6.0/Zend/zend_interfaces.c",
+   "php/php-8.6.0/Zend/zend_iterators.c",
+   "php/php-8.6.0/Zend/zend_language_parser.c",
+   "php/php-8.6.0/Zend/zend_language_scanner.c",
+   "php/php-8.6.0/Zend/zend_lazy_objects.c",
+   "php/php-8.6.0/Zend/zend_list.c",
+   "php/php-8.6.0/Zend/zend_llist.c",
+   "php/php-8.6.0/Zend/zend_max_execution_timer.c",
+   "php/php-8.6.0/Zend/zend_multibyte.c",
+   "php/php-8.6.0/Zend/zend_object_handlers.c",
+   "php/php-8.6.0/Zend/zend_objects_API.c",
+   "php/php-8.6.0/Zend/zend_objects.c",
+   "php/php-8.6.0/Zend/zend_observer.c",
+   "php/php-8.6.0/Zend/zend_opcode.c",
+   "php/php-8.6.0/Zend/zend_operators.c",
+   "php/php-8.6.0/Zend/zend_partial.c",
+   "php/php-8.6.0/Zend/zend_property_hooks.c",
+   "php/php-8.6.0/Zend/zend_ptr_stack.c",
+   "php/php-8.6.0/Zend/zend_signal.c",
+   "php/php-8.6.0/Zend/zend_smart_str.c",
+   "php/php-8.6.0/Zend/zend_sort.c",
+   "php/php-8.6.0/Zend/zend_stack.c",
+   "php/php-8.6.0/Zend/zend_stream.c",
+   "php/php-8.6.0/Zend/zend_string.c",
+   "php/php-8.6.0/Zend/zend_strtod.c",
+   "php/php-8.6.0/Zend/zend_system_id.c",
+   "php/php-8.6.0/Zend/zend_variables.c",
+   "php/php-8.6.0/Zend/zend_virtual_cwd.c",
+   "php/php-8.6.0/Zend/zend_vm_opcodes.c",
+   "php/php-8.6.0/Zend/zend_weakrefs.c",
+   "php/php-8.6.0/Zend/zend.c",
+   "php-generated/main/internal_functions_cli.c",
+   "php/php-8.6.0/sapi/cli/php_cli_main.c",
+   "php/php-8.6.0/sapi/cli/php_cli.c",
+   "php/php-8.6.0/sapi/cli/php_http_parser.c",
+   "php/php-8.6.0/sapi/cli/php_cli_server.c",
+   "php/php-8.6.0/sapi/cli/ps_title.c",
+   "php/php-8.6.0/sapi/cli/php_cli_process_title.c",
+   "sqlite/sqlite3.c"
+  ]
+ },
+ "include": [
+  "php-generated",
+  "php/php-8.6.0/ext/date",
+  "php-generated/ext/date",
+  "php/php-8.6.0/main",
+  "php-generated/main",
+  "php/php-8.6.0",
+  "php/php-8.6.0/ext/date/lib",
+  "php-generated/ext/date/lib",
+  "sqlite",
+  "php/php-8.6.0/ext/lexbor",
+  "php/php-8.6.0/ext/uri/uriparser/include",
+  "php/php-8.6.0/TSRM",
+  "php/php-8.6.0/Zend",
+  "php-generated/Zend",
+  "php/php-8.6.0/ext/pcre",
+  "php/php-8.6.0/ext/pcre/pcre2lib",
+  "php/php-8.6.0/ext/sqlite3",
+  "php/php-8.6.0/ext/ctype",
+  "php/php-8.6.0/ext/filter",
+  "php/php-8.6.0/ext/hash",
+  "php/php-8.6.0/ext/hash/sha3/generic32lc",
+  "php/php-8.6.0/ext/json",
+  "php/php-8.6.0/ext/opcache",
+  "php/php-8.6.0/ext/pdo",
+  "php/php-8.6.0/ext/pdo_sqlite",
+  "php/php-8.6.0/ext/random",
+  "php/php-8.6.0/ext/reflection",
+  "php/php-8.6.0/ext/spl",
+  "php/php-8.6.0/ext/standard",
+  "php/php-8.6.0/ext/tokenizer",
+  "php/php-8.6.0/ext/uri",
+  "php/php-8.6.0/main/io",
+  "php/php-8.6.0/main/poll",
+  "php/php-8.6.0/main/streams",
+  "php/php-8.6.0/sapi/cli"
+ ],
+ "defines": {
+  "_GNU_SOURCE": "1",
+  "NDEBUG": "1",
+  "ZEND_SIGNALS": "1",
+  "__linux__": "1"
+ },
+ "unitDefines": {
+  "php/php-8.6.0/ext/date/php_date.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/date/php_time.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/date/time_duration.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/astro.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/dow.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/duration.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/parse_date.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/parse_tz.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/parse_posix.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/timelib.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/tm2unixtime.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/unixtime2tm.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/parse_iso_intervals.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/date/lib/interval.c": {
+   "HAVE_TIMELIB_CONFIG_H": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_auto_possess.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_chartables.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_chkdint.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_compile.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_config.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_context.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_convert.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_dfa_match.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_error.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_extuni.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_find_bracket.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_jit_compile.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_maketables.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_match_data.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_match.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_newline.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_ord2utf.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_pattern_info.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_script_run.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_serialize.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_string_utils.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_study.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_substitute.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_substring.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_tables.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_ucd.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_valid_utf.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/pcre2lib/pcre2_xclass.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pcre/php_pcre.c": {
+   "HAVE_CONFIG_H": "1",
+   "HAVE_MEMMOVE": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/sqlite3/sqlite3.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/ctype/ctype.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/filter/filter.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/filter/sanitizing_filters.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/filter/logical_filters.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/filter/callback_filter.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/sha3/generic32lc/keccakp-1600-inplace32bi.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/sha3/generic32lc/keccakhash.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/sha3/generic32lc/keccaksponge.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_adler32.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_crc32.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_fnv.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_gost.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_haval.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_joaat.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_md.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_murmur.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_ripemd.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_sha_ni.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_sha_sse2.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_sha.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_sha3.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_snefru.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_tiger.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_whirlpool.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash_xxhash.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/hash.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/murmur/pmurhash.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/hash/murmur/pmurhash128.c": {
+   "KeccakP200_excluded": "1",
+   "KeccakP400_excluded": "1",
+   "KeccakP800_excluded": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/json/json_encoder.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/json/json_parser.tab.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/json/json_scanner.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/json/json.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/php_lexbor.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/array_obj.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/array.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/avl.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/bst.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/conv.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/diyfp.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/dobject.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/dtoa.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/hash.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/mem.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/mraw.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/plog.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/print.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/serialize.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/shs.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/str.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/core/strtod.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/at_rule.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/at_rule/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/blank.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/css.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/declaration.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/log.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/property.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/property/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/rule.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/pseudo_state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/pseudo.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/selector.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/selectors.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/selectors/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/stylesheet.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/anb.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/syntax.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/token.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/tokenizer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/syntax/tokenizer/error.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/unit.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/css/value.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interface.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/attr.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/cdata_section.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/character_data.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/comment.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document_fragment.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document_type.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/document.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/node.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/processing_instruction.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/shadow_root.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/dom/interfaces/text.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/decode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/encode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/encoding.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/multi.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/range.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/res.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/encoding/single.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/encoding.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interface.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/anchor_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/area_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/audio_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/base_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/body_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/br_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/button_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/canvas_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/d_list_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/data_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/data_list_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/details_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/dialog_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/directory_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/div_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/document.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/embed_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/field_set_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/font_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/form_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/frame_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/frame_set_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/head_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/heading_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/hr_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/html_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/iframe_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/image_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/input_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/label_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/legend_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/li_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/link_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/map_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/marquee_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/media_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/menu_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/meta_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/meter_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/mod_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/o_list_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/object_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/opt_group_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/option_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/output_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/paragraph_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/param_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/picture_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/pre_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/progress_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/quote_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/script_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/search_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/select_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/selectedcontent_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/slot_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/source_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/span_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/style_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_caption_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_cell_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_col_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_row_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/table_section_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/template_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/text_area_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/time_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/title_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/track_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/u_list_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/unknown_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/video_element.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/interfaces/window.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tag.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/token_attr.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/token.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/error.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_comment.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_doctype.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_rawtext.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_rcdata.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state_script.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tokenizer/state.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/active_formatting.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/error.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_after_body.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_after_frameset.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_body.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_frameset.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/after_head.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/before_head.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/before_html.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/foreign_content.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_body.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_caption.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_cell.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_column_group.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_frameset.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_head_noscript.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_head.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_row.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table_body.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table_text.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_table.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/in_template.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/initial.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/insertion_mode/text.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/html/tree/open_elements.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/ns/ns.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/ports/posix/lexbor/core/memory.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/punycode/punycode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/tag/tag.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/unicode/idna.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/unicode/unicode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/lexbor/lexbor/url/url.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/shared_alloc_mmap.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/shared_alloc_posix.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/shared_alloc_shm.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_api.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_blacklist.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_debug.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_hash.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_module.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_accelerator_util_funcs.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_file_cache.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_persist_calc.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_persist.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zend_shared_alloc.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/opcache/zendaccelerator.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo/pdo.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo/pdo_dbh.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo/pdo_stmt.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo/pdo_sql_parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo/pdo_sqlstate.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo_sqlite/pdo_sqlite.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo_sqlite/sqlite_driver.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo_sqlite/sqlite_statement.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/pdo_sqlite/sqlite_sql_parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/csprng.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/engine_mt19937.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/engine_pcgoneseq128xslrr64.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/engine_secure.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/engine_user.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/engine_xoshiro256starstar.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/gammasection.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/random.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/randomizer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/random/zend_utils.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/reflection/php_reflection.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/php_spl.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_array.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_directory.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_dllist.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_exceptions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_fixedarray.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_functions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_heap.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_iterators.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/spl/spl_observer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/array.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/assert.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/base64.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/basic_functions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/browscap.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crc32_x86.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crc32.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/credits.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crypt.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/css.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/datetime.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/dir.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/dl.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/dns.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/exec.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/file.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/filestat.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/filters.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/flock_compat.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/formatted_print.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/fsock.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/ftok.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/ftp_fopen_wrapper.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/head.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/hrtime.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/html.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/http_fopen_wrapper.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/http.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/image.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/incomplete_class.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/info.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/io_poll.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/iptc.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/levenshtein.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/libavifinfo/avifinfo.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/link.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/mail.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/math.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/md5.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/metaphone.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/microtime.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/net.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/pack.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/pageinfo.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/password.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/php_fopen_wrapper.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/proc_open.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/quot_print.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/scanf.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/sha1.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/soundex.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/streamsfuncs.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/string.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/strnatcmp.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/syslog.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/type.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/uniqid.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/url_scanner_ex.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/url.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/user_filters.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/uuencode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/var_unserializer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/var.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/versioning.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crypt_blowfish.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crypt_freesec.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crypt_sha256.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/crypt_sha512.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/standard/php_crypt_r.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/tokenizer/tokenizer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/tokenizer/tokenizer_data.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/php_uri.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/php_uri_common.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uri_parser_rfc3986.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uri_parser_whatwg.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uri_parser_php_parse_url.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uricommon.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uricompare.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uricopy.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriescape.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urifile.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriip4.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriip4base.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urimemory.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urinormalize.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urinormalizebase.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriparse.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriparsebase.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriquery.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urirecompose.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriresolve.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetfragment.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostauto.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostcommon.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostip4.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostip6.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostipfuture.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisethostregname.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetpath.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetport.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetquery.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetscheme.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urisetuserinfo.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/urishorten.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/ext/uri/uriparser/src/uriversion.c": {
+   "URI_STATIC_BUILD": "1",
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/tsrm/tsrm.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/explicit_bzero.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/fopen_wrappers.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/getopt.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/main.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/network.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/output.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_content_types.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_ini_builder.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_ini.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_glob.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_odbc_utils.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_open_temporary_file.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_scandir.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_syslog.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_ticks.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/php_variables.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/reentrancy.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/rfc1867.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/safe_bcmp.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/sapi.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/snprintf.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/spprintf.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/strlcat.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/strlcpy.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/io/php_io.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/io/php_io_copy_linux.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/io/php_io_copy_freebsd.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/io/php_io_copy_solaris.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/io/php_io_copy_macos.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_backend_epoll.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_backend_eventport.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_backend_kqueue.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_backend_poll.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_core.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_fd_table.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/poll/poll_handle.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/cast.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/filter.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/glob_wrapper.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/memory.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/mmap.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/plain_wrapper.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/stream_errors.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/streams.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/transports.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/userspace.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/main/streams/xp_socket.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/zend/optimizer/block_pass.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/compact_literals.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/compact_vars.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/dce.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/dfa_pass.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/escape_analysis.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/nop_removal.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/optimize_func_calls.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/optimize_temp_vars_5.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/pass1.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/pass3.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/sccp.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/scdf.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_call_graph.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_cfg.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_dfg.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_dump.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_func_info.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_inference.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_optimizer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/optimizer/zend_ssa.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_alloc.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_api.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_ast.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_atomic.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_attributes.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_autoload.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_builtin_functions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_call_stack.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_closures.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_compile.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_constants.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_cpuinfo.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_default_classes.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_dtrace.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_enum.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_exceptions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_execute_api.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_execute.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_extensions.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_fibers.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_float.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_frameless_function.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_gc.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_gdb.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_generators.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_hash.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_highlight.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_hrtime.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_inheritance.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_ini_parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_ini_scanner.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_ini.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_interfaces.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_iterators.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_language_parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_language_scanner.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_lazy_objects.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_list.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_llist.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_max_execution_timer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_multibyte.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_object_handlers.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_objects_api.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_objects.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_observer.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_opcode.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_operators.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_partial.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_property_hooks.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_ptr_stack.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_signal.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_smart_str.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_sort.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_stack.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_stream.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_string.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_strtod.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_system_id.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_variables.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_virtual_cwd.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_vm_opcodes.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend_weakrefs.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php/php-8.6.0/zend/zend.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1",
+   "SHADOW_STACK_SYSCALL": "0"
+  },
+  "php-generated/main/internal_functions_cli.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/php_cli_main.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/php_cli.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/php_http_parser.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/php_cli_server.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/ps_title.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "php/php-8.6.0/sapi/cli/php_cli_process_title.c": {
+   "ZEND_ENABLE_STATIC_TSRMLS_CACHE": "1"
+  },
+  "sqlite/sqlite3.c": {
+   "SQLITE_THREADSAFE": "0",
+   "SQLITE_OMIT_LOAD_EXTENSION": "1",
+   "SQLITE_ENABLE_COLUMN_METADATA": "1",
+   "SQLITE_ENABLE_MATH_FUNCTIONS": "1",
+   "SQLITE_SOUNDEX": "1",
+   "SQLITE_ENABLE_FTS3": "1",
+   "SQLITE_ENABLE_FTS3_PARENTHESIS": "1",
+   "SQLITE_ENABLE_FTS4": "1",
+   "SQLITE_ENABLE_FTS5": "1",
+   "SQLITE_ENABLE_RTREE": "1"
+  }
+ },
+ "env": [
+  "stdio",
+  "getopt",
+  "tz",
+  "environ",
+  "fnmatch"
+ ],
+ "host": "console",
+ "compile": {
+  "memory": 256,
+  "longDouble": 64
+ }
+}
