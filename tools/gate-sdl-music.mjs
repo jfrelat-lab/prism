@@ -6,9 +6,9 @@
 // libmikmod 3.1.8 and src/env/sdlmixer-mikmod.c. One checksum a buffer, all of them equal to:
 //   1. the same library and glue built by i386 gcc (tests/sdl/music-native.c), on a ProTracker module made here:
 //      two samples, one looping, with a slide, a vibrato, an arpeggio and a volume, played round more than twice.
-//   2. Tux Racer's title music as Debian woody's own tuxracer, SDL_mixer 1.2.1 and all, played it: a recording of
-//      its device under MIRAGE, .oracle/tuxracer/title-x86.wav, and $PRISM_TUX_MUSIC (default: the game's data in
-//      OASIS's cache) for start1-jt.it. Said when missing.
+//   2. Tux Racer's four tracks as Debian woody's own tuxracer, SDL_mixer 1.2.1 and all, played them: recordings of
+//      its device under MIRAGE, .oracle/tuxracer/*-x86.wav, and $PRISM_TUX_MUSIC (default: the game's data in
+//      OASIS's cache) for the modules. Said when missing.
 // RED CONTROLS, on the glue: the volume not kept as the module's initial one (the second round is twice as loud),
 // another md_volume, no panning separation.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, cpSync, rmSync, readdirSync } from 'node:fs';
@@ -71,19 +71,21 @@ if (cc.code !== 0) { console.log(` BAD  the reference did not build or run:\n${c
 const want = cc.stdout.trim().split('\n');
 { const got = prism(module, N), d = firstOff(want, got); check(want.length === N + 1 && d < 0, `a ProTracker module, ${N} buffers: gcc's ${d < 0 ? 'to the byte' : `differ at ${d}: ${want[d]} ${got[d]}`}`); }
 
-// --- 2: the recording
-const WAV = join(ROOT, '.oracle/tuxracer/title-x86.wav'), music = process.env.PRISM_TUX_MUSIC ?? join(homedir(), '.cache/oasis/layers/fe1ff0e5874745dd/usr/share/games/tuxracer/music');
-if (existsSync(WAV) && existsSync(join(music, 'start1-jt.it'))) {
-  const w = readFileSync(WAV).subarray(44), rec = [];
+// --- 2: the recordings, each from its first buffer that is not silent
+const HERE = join(ROOT, '.oracle/tuxracer'), music = process.env.PRISM_TUX_MUSIC ?? join(homedir(), '.cache/oasis/layers/fe1ff0e5874745dd/usr/share/games/tuxracer/music');
+for (const [wav, it] of [['title', 'start1-jt'], ['options1-jt', 'options1-jt'], ['race1-jt', 'race1-jt'], ['wonrace1-jt', 'wonrace1-jt']]) {
+  const file = join(HERE, `${wav}-x86.wav`), track = join(music, `${it}.it`), rec = [];
+  if (!existsSync(file) || !existsSync(track)) { console.log(`      not checked: ${it}.it (the recording or the game's data is not here)`); continue; }
+  const w = readFileSync(file).subarray(44);
   for (let i = 0; i + 8192 <= w.length; i += 8192) {
     const b = w.subarray(i, i + 8192);
     if (!rec.length && !b.some((x) => x)) continue;
     let h = 2166136261; for (const x of b) h = Math.imul(h ^ x, 16777619) >>> 0;
     rec.push(h.toString(16).padStart(8, '0'));
   }
-  const d = firstOff(rec, prism(new Uint8Array(readFileSync(join(music, 'start1-jt.it'))), rec.length));
-  check(rec.length > 200 && d < 0, `Tux Racer's title music, ${rec.length} buffers: the game's own recording ${d < 0 ? 'to the byte' : `differs at ${d}`}`);
-} else console.log("      not checked: Tux Racer's title music (the recording or the game's data is not here)");
+  const d = firstOff(rec, prism(new Uint8Array(readFileSync(track)), rec.length));
+  check(rec.length > 200 && d < 0, `${it}.it, ${rec.length} buffers: the game's own recording ${d < 0 ? 'to the byte' : `differs at ${d}`}`);
+}
 
 // --- controls
 const dir = mkdtempSync(join(tmpdir(), 'prism-music-')), source = readFileSync(join(ROOT, GLUE), 'utf8');
