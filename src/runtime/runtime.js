@@ -738,6 +738,28 @@ function makeLibc(M) {
 
   // strtok's static saved pointer. See strtok below for why it cannot live in a stack frame.
   let strtokSaved = 0;
+  const passwdCopy = (p, pw, result) => {                  // the strings stay the runtime's own
+    if (p) M.u8.copyWithin(pw, p, p + 28);
+    M.mod.dv.setUint32(result, p ? pw : 0, true);
+    return 0;
+  };
+  const allocatedText = (out, s) => {
+    const bytes = bytesOf(s), p = M.rt.malloc(bytes.length + 1);
+    M.u8.set(bytes, p);
+    M.u8[p + bytes.length] = 0;
+    M.mod.dv.setUint32(out, p, true);
+    return bytes.length;
+  };
+  const eachIovec = (iov, n, io) => {
+    let done = 0;
+    for (let i = 0; i < (n | 0); i++) {
+      const len = M.mod.dv.getUint32(iov + 8 * i + 4, true), r = len ? io(M.mod.dv.getUint32(iov + 8 * i, true), len) | 0 : 0;
+      if (r < 0) return done || -1;
+      done += r;
+      if (r < len) break;
+    }
+    return done;
+  };
 
   /*
    * rand() -- GLIBC'S generator, because for this project "deterministic" is not the same
@@ -1566,6 +1588,77 @@ function makeLibc(M) {
      * and its config parsing both walk a buffer that way, so the state has to persist across calls
      * and cannot live on a JS stack frame.
      */
+    strtok_r: (s, delim, save) => {
+      const sv = strtokSaved;
+      strtokSaved = dv().getUint32(save, true);
+      const r = M.rt.strtok(s, delim);
+      dv().setUint32(save, strtokSaved, true);
+      strtokSaved = sv;
+      return r;
+    },
+    llabs: (v) => BigInt.asIntN(64, v < 0n ? -v : v),
+    nextafter: (x, y) => {
+      if (x !== x || y !== y) return NaN;
+      if (x === y) return y;
+      if (x === 0) return y > 0 ? 5e-324 : -5e-324;
+      nextBits.setFloat64(0, x);
+      nextBits.setBigInt64(0, nextBits.getBigInt64(0) + (y > x === x > 0 ? 1n : -1n));
+      return nextBits.getFloat64(0);
+    },
+    getdtablesize: () => 1024,
+    gettid: () => M.rt.getpid(),                           // a process's first thread has its process's number
+    reallocarray: (p, n, size) => {
+      if ((n >>> 0) * (size >>> 0) > 0xffffffff) { M.rt.__setErrno(12); return 0; }
+      return M.rt.realloc(p, (n >>> 0) * (size >>> 0));
+    },
+    getpwuid_r: (uid, pw, _buf, _size, result) => passwdCopy(M.rt.getpwuid(uid), pw, result),
+    getpwnam_r: (name, pw, _buf, _size, result) => passwdCopy(M.rt.getpwnam(name), pw, result),
+    initgroups: () => 0,
+    isascii: (c) => ((c & ~127) === 0 ? 1 : 0),
+    asctime_r: (tm, buf) => M.rt.strcpy(buf, M.rt.asctime(tm)),
+    strerror_r: (e) => M.rt.strerror(e),
+    vasprintf: (out, fmt, ap) => allocatedText(out, format(M, fmt, vaReader(M, ap))),
+    asprintf: (out, fmt, args) => allocatedText(out, format(M, fmt, args ?? [])),
+    creat: (name, mode) => M.rt.open(name, 0o1101, [mode]),  // O_WRONLY | O_CREAT | O_TRUNC
+    // One transfer a piece: a pipe or a file takes them all, and a short one ends it, as the kernel's does.
+    writev: (fd, iov, n) => eachIovec(iov, n, (p, len) => M.rt.write(fd, p, len)),
+    readv: (fd, iov, n) => eachIovec(iov, n, (p, len) => M.rt.read(fd, p, len)),
+    scandir: (path, list, filter, compar) => {
+      const d = M.rt.opendir(path);
+      if (!d) return -1;
+      const size = DIRENT_BYTES, out = [];
+      for (let e; (e = M.rt.readdir(d));) {
+        if (filter && !M.icall(filter, [e])) continue;
+        const p = M.rt.malloc(size);
+        M.u8.copyWithin(p, e, e + size);
+        out.push(p);
+      }
+      M.rt.closedir(d);
+      const arr = M.rt.malloc(Math.max(4, 4 * out.length));
+      out.forEach((p, i) => M.mod.dv.setUint32(arr + 4 * i, p, true));
+      if (compar) M.rt.qsort(arr, out.length, 4, compar);
+      M.mod.dv.setUint32(list, arr, true);
+      return out.length;
+    },
+    alphasort: (a, b) => M.rt.strcmp(M.mod.dv.getUint32(a, true), M.mod.dv.getUint32(b, true)),   // d_name is first
+    explicit_bzero: (p, n) => { M.rt.memset(p, 0, n); },
+    mblen: (s, n) => (!s ? 0 : !n ? -1 : u8()[s] ? 1 : 0),                  // the C locale: a byte a character
+    openlog: () => {}, closelog: () => {}, syslog: () => {}, setlogmask: () => 0xff,
+    inet_ntop: (family, addr, buf, size) => {
+      const b = M.u8.slice(addr, addr + (family === 10 ? 16 : 4));
+      const s = family === 2 ? b.join('.') : family === 10 ? in6Text(b) : null;
+      if (s === null || s.length >= size >>> 0) return 0;
+      for (let i = 0; i < s.length; i++) M.u8[buf + i] = s.charCodeAt(i);
+      M.u8[buf + s.length] = 0;
+      return buf;
+    },
+    inet_pton: (family, s, addr) => {
+      if (family !== 2 && family !== 10) return -1;
+      const b = (family === 2 ? in4Bytes : in6Bytes)(M.mod.cstr(s));
+      if (!b) return 0;
+      M.u8.set(b, addr);
+      return 1;
+    },
     strtok: (s, delim) => {
       const isDelim = (ch) => {
         for (let i = 0; u8()[delim + i]; i++) if (u8()[delim + i] === ch) return true;
@@ -1652,6 +1745,7 @@ function makeLibc(M) {
     isalpha: (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : 0,
     iscntrl: (c) => (c >= 0 && c < 32) || c === 127 ? 1 : 0,
     isdigit: (c) => (c >= 48 && c <= 57) ? 1 : 0,
+    isblank: (c) => (c === 32 || c === 9 ? 1 : 0),
     isgraph: (c) => (c > 32 && c < 127) ? 1 : 0,
     islower: (c) => (c >= 97 && c <= 122) ? 1 : 0,
     isprint: (c) => (c >= 32 && c < 127) ? 1 : 0,
@@ -2764,4 +2858,42 @@ export function installSpinDamping(M, {
   }
 
   M.spinDamping = stats;
+}
+
+const nextBits = new DataView(new ArrayBuffer(8));
+const DIRENT_BYTES = 257;                                // struct dirent (headers.js): d_name[256], d_type
+
+/** inet_pton's and inet_ntop's texts, as glibc reads and writes them: a dotted quad is decimal, without leading zeros. */
+function in4Bytes(s) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  return m && m.slice(1).every((p) => +p < 256 && (p === '0' || p[0] !== '0')) ? m.slice(1).map(Number) : null;
+}
+function in6Bytes(s) {
+  const half = (t) => {
+    if (t === '') return [];
+    const out = [], parts = t.split(':');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].includes('.') && i === parts.length - 1) { const v4 = in4Bytes(parts[i]); if (!v4) return null; out.push(...v4); continue; }
+      if (!/^[0-9a-fA-F]{1,4}$/.test(parts[i])) return null;
+      const v = parseInt(parts[i], 16);
+      out.push(v >> 8, v & 255);
+    }
+    return out;
+  };
+  const sides = s.split('::');
+  if (sides.length > 2 || (sides.length === 2 && sides[0].includes('.'))) return null;
+  const a = half(sides[0]), b = sides.length === 2 ? half(sides[1]) : [];
+  if (!a || !b) return null;
+  const n = a.length + b.length;
+  return sides.length === 1 ? (n === 16 ? a : null) : n <= 14 ? [...a, ...new Array(16 - n).fill(0), ...b] : null;
+}
+function in6Text(b) {
+  const w = Array.from({ length: 8 }, (_v, i) => (b[2 * i] << 8) | b[2 * i + 1]);
+  let at = -1, len = 1;                                    // the first longest run of two zeros or more
+  for (let i = 0; i < 8; i++) { let n = 0; while (i + n < 8 && !w[i + n]) n++; if (n > len) { at = i; len = n; } }
+  const v4 = at === 0 && (len === 6 || (len === 7 && w[7] !== 1) || (len === 5 && w[5] === 0xffff));
+  const words = v4 ? [...w.slice(0, 6).map((v) => v.toString(16)), `${b[12]}.${b[13]}.${b[14]}.${b[15]}`] : w.map((v) => v.toString(16));
+  if (at < 0) return words.join(':');
+  const end = Math.min(at + len, v4 ? 6 : 8);
+  return `${words.slice(0, at).join(':')}::${words.slice(end).join(':')}`;
 }

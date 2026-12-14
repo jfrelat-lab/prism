@@ -182,7 +182,14 @@ export class Preprocessor {
       // but a hang is the worst way to learn otherwise, as a mis-aimed perturbation of this very
       // line demonstrated by spinning silently instead of reporting anything.
       if (j === start) throw new CppError('internal: preprocessor made no progress', t.loc);
-      for (const e of this.#expand(tokens.slice(start, j))) ctx.emit.push(e);
+      const run = this.#expand(tokens.slice(start, j));
+      for (let k = 0; k < run.length; k++) {
+        if (run[k].k === ID && run[k].v === '_Pragma' && run[k + 1]?.v === '(' && run[k + 2]?.k === STR && run[k + 3]?.v === ')') {
+          k = this.#pragmaOperator(run, k, ctx);
+          continue;
+        }
+        ctx.emit.push(run[k]);
+      }
       i = j;
     }
 
@@ -213,6 +220,17 @@ export class Preprocessor {
       case 'pragma': return this.#pragma(rest, loc, ctx);
       case 'ident': case 'sccs': case 'assert': case 'unassert': return;
     }
+  }
+
+  /**
+   * C99's `_Pragma("text")` (6.10.9), which a macro can produce: the pragma it spells, in its place. Bison writes
+   * `GCC diagnostic` ones around its switches, inside them too; a compiler's own switches change nothing here.
+   */
+  #pragmaOperator(run, k, ctx) {
+    const text = String(run[k + 2].v).replace(/^L?"|"$/g, '').replace(/\\(["\\])/g, '$1');
+    if (!/^\s*(GCC|clang|STDC)\b/.test(text)) this.#pragma(tokenize(text).tokens.filter((t) => t.k !== EOF), run[k].loc, ctx);
+    if (run[k + 4] && !run[k + 4].bol) run[k + 4] = clone(run[k + 4], { bol: true });   // a pragma ends with its line
+    return k + 3;
   }
 
   #pragma(rest, loc, ctx) {

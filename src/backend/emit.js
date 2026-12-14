@@ -2182,6 +2182,7 @@ export class FunctionEmitter {
           }
           return;
         }
+        if (this.#gccAsmEqual(text, outputs, inputs)) return;
         if (this.#gccAsmMoves(text, [...outputs, ...inputs])) return;
         return unsup('inline assembly');
       }
@@ -2223,6 +2224,18 @@ export class FunctionEmitter {
    *  - idlib/Lib.cpp's AssertFailed: `int $0x03`, the breakpoint. With no debugger attached, SIGTRAP's
    *    default action ends the process: abort. (Dear ImGui's IM_DEBUG_BREAK: `int3;nop`.)
    */
+  #gccAsmEqual(text, outputs, inputs) {
+    if (text.replace(/\\[nt]/g, ' ').replace(/\s+/g, ' ').trim() !== GCC_ASM_EQUAL || outputs.length !== 3 || inputs.length !== 1) return false;
+    const [ret, len, ptr] = outputs.map((o) => this.#lvalPlace(o.expr));
+    const n = this.#rval(outputs[1].expr).js, p = this.#rval(outputs[2].expr).js, delta = this.#rval(inputs[0].expr).js;
+    void len; void ptr;                                    // clobbered: their values after it are not specified
+    const t = this.newTmp();
+    this.#declareTmp(t);
+    this.out.push(`${t}=1;for(let _a=${p},_b=_a+${delta}>>>0,_e=_a+${n};_a<_e;_a++,_b++)if(M.u8[_a]!==M.u8[_b]){${t}=0;break;}`);
+    this.#storeAt(ret, t, this.ty.INT);
+    return true;
+  }
+
   #gccAsmMoves(text, operands) {
     const bare = (c) => String(c ?? '').replace(/^L?"|"$/g, '');
     const pinned = (n) => {
@@ -2266,6 +2279,21 @@ export class FunctionEmitter {
         plan.push({ op: 'imul', by });
         continue;
       }
+      // zend_safe_address (PHP): `mull %3 ; addl %4,%0 ; adcl $0,%1`, the product's high half taking the sum's carry.
+      m = /^mull\s+(\S+)$/.exec(l);
+      if (m) {
+        const by = operand(m[1]);
+        if (!by || by.sym) return false;
+        plan.push({ op: 'mul', by });
+        continue;
+      }
+      m = /^(add|adc)l?\s+(\$\d+|\S+?)\s*,\s*(\S+)$/.exec(l);
+      if (m) {
+        const imm = /^\$(\d+)$/.exec(m[2]), by = imm ? { imm: +imm[1] } : operand(m[2]), dst = operand(m[3]);
+        if (!by || by.sym || !dst?.reg) return false;
+        plan.push({ op: m[1], by, dst: dst.reg });
+        continue;
+      }
       m = /^movl?\s+(\S+?)\s*,\s*(\S+)$/.exec(l);
       const src = m && operand(m[1]), dst = m && operand(m[2]);
       if (!src || !dst) return false;
@@ -2284,6 +2312,7 @@ export class FunctionEmitter {
     // Operands read as values are evaluated once, up front, as gcc loads them before the template.
     const value = new Map();
     const read = (o) => {
+      if (o.imm !== undefined) return String(o.imm);
       if (o.reg) return reg[o.reg];
       if (o.sym) return this.#rval({ n: 'ident', name: o.sym }).js;
       if (!value.has(o.n)) {
@@ -2296,6 +2325,13 @@ export class FunctionEmitter {
       return value.get(o.n);
     };
     for (const p of plan) for (const o of [p.src, p.by]) if (o && o.n !== undefined) read(o);
+    // An input that names an output's register by its number ("0", or "%0": the pair commutes) starts in it.
+    operands.forEach((op, n) => {
+      const tie = /^%?(\d+)$/.exec(bare(op.constraint));
+      if (tie && pinned(+tie[1])) this.out.push(`${reg[pinned(+tie[1])]}=${read({ n })}>>>0;`);
+    });
+    const carry = plan.some((p) => p.op === 'adc') ? this.newTmp() : null;
+    if (carry) { this.#declareTmp(carry); this.out.push(`${carry}=0;`); }
     plan.forEach((p, i) => {
       for (const s of saves) if (s.at === i) this.out.push(`${s.t}=${reg[s.reg]};`);
       if (p.op === 'cpuid') {
@@ -2311,6 +2347,13 @@ export class FunctionEmitter {
         this.out.push(`${reg[p.reg]}=${p.from.t};`);
       } else if (p.op === 'imul') {
         this.out.push(`{const _p=BigInt(${reg.eax}|0)*BigInt(${read(p.by)}|0);${reg.eax}=Number(BigInt.asUintN(32,_p));${reg.edx}=Number(BigInt.asUintN(32,_p>>32n));}`);
+      } else if (p.op === 'mul') {
+        const by = `(${read(p.by)}>>>0)`;
+        // exact in a double below 2^53
+        this.out.push(`{const _p=${reg.eax}*${by};if(_p<9007199254740992){${reg.edx}=Math.floor(_p/4294967296);${reg.eax}=_p>>>0;}else{const _q=BigInt(${reg.eax})*BigInt(${by});${reg.edx}=Number(_q>>32n);${reg.eax}=Number(_q&0xffffffffn);}${carry ? `${carry}=${reg.edx}?1:0;` : ''}}`);
+      } else if (p.op === 'add' || p.op === 'adc') {
+        const d = reg[p.dst];
+        this.out.push(`{const _s=${d}+(${read(p.by)}>>>0)${p.op === 'adc' ? `+${carry}` : ''};${d}=_s>>>0;${carry ? `${carry}=_s>4294967295?1:0;` : ''}}`);
       } else if (p.dst.reg) {
         this.out.push(`${reg[p.dst.reg]}=${read(p.src)}>>>0;`);
       } else {
@@ -4684,3 +4727,10 @@ function writeConst(mod, addr, type, v) {
 // array), the #if evaluator (for a character constant) and this emitter all need it, and three
 // copies disagreed about wide literals.
 export { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
+
+/*
+ * PHP's zend_string_equal_val for gcc on the i386, whole: whether two zend_strings of one length hold the same
+ * bytes, compared by words from the length field's successor on (%2 the first's bytes, %3 the distance to the second's).
+ */
+const GCC_ASM_EQUAL = '0: movl (%2,%3), %0 xorl (%2), %0 jne 1f addl $0x4, %2 subl $0x4, %1 ja 0b movl $0x1, %0 jmp 3f 1: cmpl $0x4,%1 jb 2f '
+  + 'xorl %0, %0 jmp 3f 2: negl %1 lea 0x20(,%1,8), %1 shll %b1, %0 sete %b0 movzbl %b0, %0 3:';

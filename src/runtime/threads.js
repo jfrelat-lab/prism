@@ -784,7 +784,7 @@ const LOCAL = new Set([
   'memcpy', 'memmove', 'memset', 'memcmp', 'memchr', 'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat',
   'strncat', 'strchr', 'strrchr', 'strstr', 'strcasecmp', 'strncasecmp', 'stricmp', 'strnicmp', 'strspn', 'strcspn',
   'strpbrk', 'abs', 'labs', 'toupper', 'tolower', 'isalpha', 'isdigit', 'isalnum', 'isspace', 'isupper', 'islower',
-  'isprint', 'ispunct', 'isxdigit', 'iscntrl', 'isgraph',
+  'isprint', 'ispunct', 'isxdigit', 'iscntrl', 'isgraph', 'isblank',
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sqrt', 'pow', 'exp', 'log', 'log10', 'floor', 'ceil', 'fabs',
   'fmod', 'ldexp', 'frexp', 'modf', 'hypot', 'sinf', 'cosf', 'tanf', 'asinf', 'acosf', 'atanf', 'atan2f', 'sqrtf',
   'powf', 'expf', 'logf', 'log10f', 'floorf', 'ceilf', 'fabsf', 'fmodf',

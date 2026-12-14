@@ -327,6 +327,34 @@ int main(void)
 }
 `);
 
+// Where an attribute may stand -- inside a pointer declarator's parentheses, as PHP's ZEND_FASTCALL does, and before a
+// local declaration -- sigsetjmp, and _Generic telling `const struct s *` from `struct s *` (ZEND_CONTAINER_OF).
+C('attributes-sigsetjmp', `
+#include <stdio.h>
+#include <setjmp.h>
+#define FAST __attribute__((fastcall))
+struct s { int a; }; struct outer { int pad; struct s in; };
+typedef int (FAST *op)(int);
+typedef struct s *(FAST *get)(struct s *);
+static int FAST twice(int x) { return 2 * x; }
+static struct s *FAST same(struct s *p) { return p; }
+static int apply(__attribute__((unused)) int n, int (FAST *f)(int), int v) { return f(v); }
+#define OUTER(p) _Generic((p), const __typeof__(((struct outer *)0)->in) *: "const", __typeof__(((struct outer *)0)->in) *: "plain")
+static sigjmp_buf env;
+static void bail(int v) { siglongjmp(env, v); }
+int main(void)
+{
+    __attribute__((aligned(32))) unsigned char state[40];
+    op f = twice; get g = same; struct outer o = { 1, { 7 } }; struct s *p = &o.in; const struct s *q = p;
+    sigjmp_buf *bailout = &env;
+    int r = sigsetjmp(*bailout, 0);
+    if (r == 0) bail(5);
+    printf("%d %d %d %d %d\\n", r, f(4), g(p)->a, apply(0, twice, 9), (int)(sizeof state));
+    printf("%s %s\\n", OUTER(p), OUTER(q));
+    return 0;
+}
+`);
+
 // C99's hexadecimal floats through strtod, as Lua's POSIX build reads back every "%a" that
 // string.format("%q") writes. PRISM's parsed "0x1.921fb54442d18p+1" as 1: parseInt stopped at the point.
 C('strtod-hex-float', `
@@ -2579,6 +2607,103 @@ int main(void) {
 	gettimeofday(&tv, 0); b = ticks();
 	trap(0);
 	printf("counted %d, advanced %d\\n", a > 0, b > a);
+	return 0;
+}
+`);
+
+// ...and as PHP does: a size computed with its overflow (zend_multiply.h), the atomics of any width, and the libc
+// calls it found missing.
+C('gcc-asm-safe-address', `
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <string.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <ctype.h>
+static size_t safe(size_t nmemb, size_t size, size_t offset, int *overflow) {
+	size_t res = nmemb, m_overflow = 0;
+	if (offset == 0) __asm__ ("mull %3\\n\\tadcl $0,%1" : "=&a"(res), "=&d" (m_overflow) : "%0"(res), "rm"(size) : "cc");
+	else __asm__ ("mull %3\\n\\taddl %4,%0\\n\\tadcl $0,%1" : "=&a"(res), "=&d" (m_overflow) : "%0"(res), "rm"(size), "rm"(offset) : "cc");
+	*overflow = m_overflow != 0;
+	return m_overflow ? 0 : res;
+}
+int main(void) {
+	static const size_t v[][3] = { {3, 5, 0}, {3, 5, 7}, {0x10000, 0x10000, 0}, {0xffffffff, 1, 0}, {0xffffffff, 1, 1}, {0x7fffffff, 2, 1},
+		{0x7fffffff, 2, 2}, {0xffffffff, 0xffffffff, 5}, {65535, 65537, 0}, {65535, 65537, 1}, {0, 9, 0} };
+	static const char *a[] = { "1.2.3.4", "1.2.3", "01.2.3.4", "256.1.1.1", "::", "::1", "1::", "fe80::1:0:0:2", "1:2:3:4:5:6:7:8", "1:0:0:2:0:0:0:3",
+		"::ffff:10.0.0.1", "::10.0.0.1", "1:2:3:4:5:6:7::", "1::2::3", "12345::", "1:2:3:4:5:6:7", "::1.2.3", "0:0:1::", ":1", "1:" };
+	unsigned i; int o; char s[] = "a,b;;c", *save, *t, buf[64]; unsigned char b[16];
+	unsigned char flag = 0, on = 1, was = 9, want = 1; int n = 5, m = 7, k;
+	struct timeval x = { 3, 900000 }, y = { 1, 950000 }, z;
+	for (i = 0; i < sizeof v / sizeof *v; i++) { size_t r = safe(v[i][0], v[i][1], v[i][2], &o); printf("%lu %d\\n", (unsigned long)r, o); }
+	__atomic_exchange(&flag, &on, &was, __ATOMIC_SEQ_CST); __atomic_load(&n, &k, __ATOMIC_SEQ_CST); __atomic_store(&n, &m, __ATOMIC_SEQ_CST);
+	printf("%d %d %d %d ", flag, was, k, n);
+	on = 4; k = __atomic_compare_exchange(&flag, &want, &on, 0, 5, 5); printf("%d %d ", k, flag);
+	k = __atomic_compare_exchange(&flag, &want, &on, 0, 5, 5); printf("%d %d %d\\n", k, flag, want);
+	for (t = strtok_r(s, ",;", &save); t; t = strtok_r(NULL, ",;", &save)) printf("[%s]", t);
+	explicit_bzero(s, sizeof s); printf(" %d %d%d%d\\n", s[0], !!isblank(' '), !!isblank('\\t'), !!isblank('a'));
+	for (i = 0; i < sizeof a / sizeof *a; i++) {
+		int f = strchr(a[i], ':') ? AF_INET6 : AF_INET, r = inet_pton(f, a[i], b);
+		printf("%s %d %s\\n", a[i], r, r == 1 ? inet_ntop(f, b, buf, sizeof buf) : "-");
+	}
+	printf("%d\\n", inet_ntop(AF_INET, b, buf, 4) == NULL);
+	timersub(&x, &y, &z); printf("%ld.%06ld ", (long)z.tv_sec, (long)z.tv_usec); timeradd(&x, &y, &z); printf("%ld.%06ld %d %d\\n", (long)z.tv_sec, (long)z.tv_usec, timercmp(&x, &y, <), timercmp(&x, &y, >));
+	return 0;
+}
+`);
+
+// Constant expressions are evaluated in their types: converted operands, unsigned wrap (PHP's zend_hash.c sizes an
+// array by -HT_MIN_MASK). And `case` labels stacked or computed, in a function with and without a goto.
+C('const-expr-unsigned', `
+#include <stdio.h>
+#define M ((unsigned)-2)
+static const unsigned ub[-M] = { (unsigned)-1, (unsigned)-1 }, after[2] = { 7, 8 };
+enum { A = -M, B = ~0u > 5, C1 = -1u / 2, D = -1 < 0u, E = (-1 / 2u) >> 4, F = (1 ? -1 : 0u) > 0, G = (unsigned char)300, H = -7 / 2, I = -7 % 3u,
+       J = ~(unsigned char)0, K = -1 >> 1, L = (-1LL < 0u), N = (unsigned short)-1 > -1, O = (2u - 3 > 0) ? 4 : 5 };
+static int f(int v) {
+	int r = 0;
+	switch (v) { case 1: case 2: case 3: r += 5; case 4: r++; break; default: case 9: r = 7; }
+	for (;;) { if (v == 9) goto out; switch (v) { case 1: case 2: r += 50; break; case M + 6: r += 60; } v = 9; }
+out:	return r;
+}
+int main(void) {
+	int i;
+	printf("%d %u %u %u %u\\n", (int)sizeof ub, ub[0], ub[1], after[0], after[1]);
+	printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d\\n", A, B, C1, D, E, F, G, H, I, J, K, L, N, O);
+	printf("%d %d\\n", (int)sizeof(1 ? (char)1 : (char)2), (1 ? -1 : 0u) > 0);
+	for (i = 0; i < 11; i++) printf("%d ", f(i));
+	printf("\\n");
+	return 0;
+}
+`);
+
+// Anonymous mappings unmapped in parts, as PHP's allocator does for a 2 MB chunk on a 2 MB boundary: 100 rounds
+// in the 64 MB a program has here, every page zeroed and the kept ones intact.
+C('mmap-partial', `
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#define MB (1024 * 1024)
+static char *chunk(void) {
+	size_t size = 2 * MB, align = 2 * MB, off; char *p = mmap(NULL, size + align - 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (p == MAP_FAILED) return NULL;
+	off = (size_t)p & (align - 1);
+	if (off) { off = align - off; munmap(p, off); p += off; align -= off; }
+	if (align > 4096) munmap(p + size, align - 4096);
+	return p;
+}
+int main(void) {
+	char *keep[4], *p; int i, j, bad = 0;
+	for (i = 0; i < 4; i++) { if (!(keep[i] = chunk())) return 1; memset(keep[i], i + 1, 2 * MB); }
+	for (i = 0; i < 100; i++) {
+		if (!(p = chunk())) { printf("exhausted at %d\\n", i); return 1; }
+		bad += ((size_t)p & (2 * MB - 1)) != 0;
+		for (j = 0; j < 2 * MB; j += 4096) bad += p[j] != 0;
+		memset(p, 0x55, 2 * MB); munmap(p, 2 * MB);
+	}
+	for (i = 0; i < 4; i++) for (j = 0; j < 2 * MB; j++) bad += keep[i][j] != i + 1;
+	printf("bad %d\\n", bad);
 	return 0;
 }
 `);

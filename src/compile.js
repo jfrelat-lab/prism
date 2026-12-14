@@ -108,6 +108,12 @@ export const TARGET_DEFINES = {
   // gcc predefines the memory-order constants alongside the __atomic builtins.
   __ATOMIC_RELAXED: '0', __ATOMIC_CONSUME: '1', __ATOMIC_ACQUIRE: '2',
   __ATOMIC_RELEASE: '3', __ATOMIC_ACQ_REL: '4', __ATOMIC_SEQ_CST: '5',
+  // Its generic ones take their width from the pointer's type: the plain accesses the _n forms are here (runtime.js).
+  '__atomic_load(p,r,o)': '({ *(r) = *(p); (void)0; })',
+  '__atomic_store(p,v,o)': '({ *(p) = *(v); (void)0; })',
+  '__atomic_exchange(p,v,r,o)': '({ __typeof__(*(p)) *__ap = (p), __av = *(v); *(r) = *__ap; *__ap = __av; (void)0; })',
+  '__atomic_compare_exchange(p,e,d,w,s,f)': '({ __typeof__(*(p)) *__ap = (p), *__ae = (e); int __ok = *__ap == *__ae; if (__ok) *__ap = *(d); else *__ae = *__ap; __ok; })',
+  '__atomic_thread_fence(o)': '((void)0)', '__atomic_signal_fence(o)': '((void)0)',
 
   __PRISM__: '1',
 };
@@ -437,6 +443,7 @@ export const BUILTINS = new Map(Object.entries({
   isspace: { ret: I, params: [I] },
   isupper: { ret: I, params: [I] },
   isxdigit: { ret: I, params: [I] },
+  isblank: { ret: I, params: [I] },
   tolower: { ret: I, params: [I] },
   toupper: { ret: I, params: [I] },
   // POSIX, taken from SQLite's own syscall table (its unix VFS lists every call it makes) and from
@@ -655,6 +662,18 @@ export const BUILTINS = new Map(Object.entries({
   dirname: { ret: P, params: [P] },
   strpbrk: { ret: P, params: [P, P] },
   strtok: { ret: P, params: [P, P] },
+  strtok_r: { ret: P, params: [P, P, P] },
+  explicit_bzero: { ret: V, params: [P, U] }, gettid: { ret: I, params: [] }, reallocarray: { ret: P, params: [P, U, U] },
+  getpwuid_r: { ret: I, params: [U, P, P, U, P] }, getpwnam_r: { ret: I, params: [P, P, P, U, P] }, initgroups: { ret: I, params: [P, U] },
+  llabs: { ret: T.LLONG, params: [T.LLONG] }, nextafter: { ret: D, params: [D, D] }, getdtablesize: { ret: I, params: [] },
+  asctime_r: { ret: P, params: [P, P] }, strerror_r: { ret: P, params: [I, P, U] }, isascii: { ret: I, params: [I] },
+  vasprintf: { ret: I, params: [P, P, P] }, asprintf: { ret: I, params: [P, P], variadic: true }, creat: { ret: I, params: [P, U] },
+  scandir: { ret: I, params: [P, P, P, P] }, alphasort: { ret: I, params: [P, P] },
+  writev: { ret: I, params: [I, P, I] }, readv: { ret: I, params: [I, P, I] }, execle: { ret: I, params: [P, P], variadic: true },
+  mblen: { ret: I, params: [P, U] },
+  openlog: { ret: V, params: [P, I, I] }, closelog: { ret: V, params: [] }, setlogmask: { ret: I, params: [I] },
+  syslog: { ret: V, params: [I, P], variadic: true },
+  inet_ntop: { ret: P, params: [I, P, P, U] }, inet_pton: { ret: I, params: [I, P, P] },
   qsort: { ret: T.VOID, params: [P, U, U, P] },
   bsearch: { ret: P, params: [P, P, U, U, P] },
   memcpy: { ret: P, params: [P, P, U] },

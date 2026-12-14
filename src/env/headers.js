@@ -94,6 +94,9 @@ const INTTYPES = `
 #define SCNd64   "lld"
 #define SCNu64   "llu"
 #define SCNx64   "llx"
+#define SCNdPTR  "d"
+#define SCNuPTR  "u"
+#define SCNxPTR  "x"
 intmax_t strtoimax(const char *nptr, char **endptr, int base);
 uintmax_t strtoumax(const char *nptr, char **endptr, int base);
 #endif
@@ -212,6 +215,8 @@ int vprintf(const char *fmt, char *ap);
 int vfprintf(FILE *stream, const char *fmt, char *ap);
 int vsprintf(char *dst, const char *fmt, char *ap);
 int vsnprintf(char *dst, size_t n, const char *fmt, char *ap);
+int vasprintf(char **out, const char *fmt, char *ap);
+int asprintf(char **out, const char *fmt, ...);
 /* MSVC's names for them (Doom 3's idStr::vsnPrintf) */
 int _snprintf(char *dst, size_t n, const char *fmt, ...);
 int _vsnprintf(char *dst, size_t n, const char *fmt, char *ap);
@@ -311,6 +316,7 @@ long atol(const char *s);
 void *malloc(size_t n);
 void *calloc(size_t n, size_t sz);
 void *realloc(void *p, size_t n);
+void *reallocarray(void *p, size_t n, size_t size);
 void free(void *p);
 void exit(int code);
 void abort(void);
@@ -397,6 +403,7 @@ long strtol(const char *s, char **end, int base);
 unsigned long strtoul(const char *s, char **end, int base);
 /* 64-bit conversions, where there is a 64-bit integer: a real-mode compiler has no long long. */
 #ifndef __PRISM_REALMODE__
+long long llabs(long long v);
 long long strtoll(const char *s, char **end, int base);
 char *realpath(const char *path, char *resolved);
 unsigned long long strtoull(const char *s, char **end, int base);
@@ -426,6 +433,9 @@ char *strdup(const char *s);
 /* POSIX.1-2008: at most n bytes, always terminated. */
 char *strndup(const char *s, size_t n);
 char *strtok(char *s, const char *delim);
+char *strtok_r(char *s, const char *delim, char **save);
+void explicit_bzero(void *s, size_t n);
+char *strerror_r(int errnum, char *buf, size_t n);   /* the GNU one, which returns the text */
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstring> names them) */
 void *memchr(const void *s, int c, size_t n);
 size_t strcspn(const char *s, const char *reject);
@@ -548,6 +558,7 @@ float ceilf(float x);
 float fabsf(float x);
 float fmodf(float x, float y);
 double ldexp(double x, int e);
+double nextafter(double x, double y);
 float ldexpf(float x, int e);
 double frexp(double x, int *e);
 /* C99. No long double forms (powl, sqrtl...): PRISM has no long double type yet. */
@@ -596,6 +607,7 @@ ${'atan2 pow fmod fmin fmax'.split(' ').map((f) => `#undef ${f}\n#define ${f}(x,
 // The i386 values, which is the whole reason this file cannot borrow the host's limits.h.
 const LIMITS = `
 #define PATH_MAX 4096
+#define SSIZE_MAX LONG_MAX
 #define NAME_MAX 255
 
 #ifndef _PRISM_LIMITS_H
@@ -937,6 +949,7 @@ void tzset(void);
 extern long timezone;
 extern char *tzname[2];
 char *asctime(const struct tm *tm);
+char *asctime_r(const struct tm *tm, char *buf);
 char *ctime(const long *t);
 long mktime(struct tm *tm);
 double difftime(long a, long b);
@@ -991,6 +1004,10 @@ void longjmp(jmp_buf env, int val);
  */
 #define _setjmp(env) setjmp(env)
 #define _longjmp(env, val) longjmp(env, val)
+/* The pair that saves the mask when asked: the same, for the same reason (PHP's bailout). */
+typedef jmp_buf sigjmp_buf;
+#define sigsetjmp(env, savemask) setjmp(env)
+#define siglongjmp(env, val) longjmp(env, val)
 #endif
 `;
 
@@ -1052,6 +1069,11 @@ int errno;
  * decide whether a failed recvfrom is fatal, which is the ordinary way a UDP program of this era
  * tells "no packet" from "the network is broken".
  */
+#define ENOTSOCK        88
+#define EMSGSIZE        90
+#define EPROTONOSUPPORT 93
+#define EOPNOTSUPP      95
+#define EAFNOSUPPORT    97
 #define EADDRINUSE      98
 #define EADDRNOTAVAIL   99
 #define ENETDOWN        100
@@ -1093,6 +1115,7 @@ const FCNTL = `
 #define O_NOCTTY 0400
 #define O_ACCMODE 3
 int open(const char *name, int flags, ...);
+int creat(const char *name, unsigned int mode);
 int fcntl(int fd, int cmd, ...);
 #define F_GETFD 1
 #define F_SETFD 2
@@ -1139,6 +1162,8 @@ DIR *opendir(const char *path);
 struct dirent *readdir(DIR *d);
 int closedir(DIR *d);
 void rewinddir(DIR *d);
+int scandir(const char *path, struct dirent ***list, int (*filter)(const struct dirent *), int (*compar)(const struct dirent **, const struct dirent **));
+int alphasort(const struct dirent **a, const struct dirent **b);
 #endif
 `;
 
@@ -1272,6 +1297,9 @@ int execve(const char *path, char *const argv[], char *const envp[]);
 extern char **environ;
 #endif
 int execl(const char *path, const char *arg, ...);
+int execle(const char *path, const char *arg, ...);
+int getdtablesize(void);
+int gettid(void);
 int execlp(const char *file, const char *arg, ...);
 int getuid(void);
 int getgid(void);
@@ -1299,6 +1327,7 @@ int getsid(int pid);
 int setsid(void);
 int getgroups(int size, unsigned int list[]);
 int setgroups(size_t size, const unsigned int *list);
+int initgroups(const char *user, unsigned int group);
 char *ttyname(int fd);
 int tcgetpgrp(int fd);
 int tcsetpgrp(int fd, int pgrp);
@@ -1412,6 +1441,8 @@ int ispunct(int c);
 int isspace(int c);
 int isupper(int c);
 int isxdigit(int c);
+int isascii(int c);
+int isblank(int c);
 int tolower(int c);
 int toupper(int c);
 #endif
@@ -1511,6 +1542,10 @@ typedef long blksize_t;
 typedef long blkcnt_t;
 typedef long time_t;
 typedef unsigned int useconds_t;
+typedef long suseconds_t;
+#ifndef __PRISM_REALMODE__
+typedef long long off64_t;
+#endif
 #endif
 `;
 
@@ -3455,6 +3490,11 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags);
 #define MSG_TRUNC 0x20
 #define MSG_NOSIGNAL 0x4000
+#define MSG_OOB 1
+#define MSG_PEEK 2
+#define MSG_WAITALL 0x100
+typedef unsigned short sa_family_t;
+struct linger { int l_onoff; int l_linger; };
 #define SOMAXCONN 4096
 #ifndef _PRISM_SOCKET_MORE
 #define _PRISM_SOCKET_MORE
@@ -3470,6 +3510,11 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #define AF_UNIX 1
 #endif
 #define PF_INET 2
+#define PF_UNIX 1
+#define PF_LOCAL 1
+#define AF_LOCAL 1
+/* room for any address, glibc's 128 bytes */
+struct sockaddr_storage { unsigned short ss_family; char __ss_padding[122]; unsigned long __ss_align; };
 #define FIONBIO 0x5421
 #define MSG_DONTWAIT 0x40
 #define SOCK_DGRAM 2
@@ -3487,7 +3532,10 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
 #endif
+#define IPPROTO_ICMP 1
+#define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
+#define IPPROTO_IPV6 41
 #define IPPROTO_IP 0
 #define SOL_IP 0
 #define SO_BROADCAST 6
@@ -3505,6 +3553,15 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #include <stddef.h>
 struct in_addr { unsigned int s_addr; };
 struct sockaddr_in { unsigned short sin_family; unsigned short sin_port; struct in_addr sin_addr; char sin_zero[8]; };
+/* glibc's i386 layout (28 bytes). Nothing here opens an IPv6 socket; programs name the type. */
+struct in6_addr { union { unsigned char __u6_addr8[16]; unsigned short __u6_addr16[8]; unsigned int __u6_addr32[4]; } __in6_u; };
+#define s6_addr __in6_u.__u6_addr8
+#define s6_addr16 __in6_u.__u6_addr16
+#define s6_addr32 __in6_u.__u6_addr32
+struct sockaddr_in6 { unsigned short sin6_family; unsigned short sin6_port; unsigned int sin6_flowinfo; struct in6_addr sin6_addr; unsigned int sin6_scope_id; };
+#define IN6ADDR_ANY_INIT { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 } } }
+#define IN6ADDR_LOOPBACK_INIT { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 } } }
+static const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT, in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 int gethostname(char *name, size_t len);
 unsigned short htons(unsigned short v);
 unsigned short ntohs(unsigned short v);
@@ -3512,6 +3569,8 @@ unsigned int htonl(unsigned int v);
 unsigned int ntohl(unsigned int v);
 /* glibc's <bits/in.h>: the IPPROTO_IP option asking for extended error reports. */
 #define IP_RECVERR 11
+#define INET_ADDRSTRLEN 16
+#define INET6_ADDRSTRLEN 46
 #define INADDR_ANY 0
 #define INADDR_BROADCAST 0xffffffff
 #define INADDR_NONE 0xffffffff
@@ -3534,6 +3593,53 @@ struct ip_mreqn { struct in_addr imr_multiaddr; struct in_addr imr_address; int 
 unsigned int inet_addr(const char *s);
 char *inet_ntoa(struct in_addr in);
 int inet_aton(const char *s, struct in_addr *addr);
+const char *inet_ntop(int family, const void *addr, char *buf, unsigned int size);
+int inet_pton(int family, const char *s, void *addr);
+#endif
+`,
+  /* glibc's numbers. Nothing reads a log here: the functions do nothing. */
+  'syslog.h': `
+#ifndef _PRISM_SYSLOG_H
+#define _PRISM_SYSLOG_H
+#define LOG_EMERG 0
+#define LOG_ALERT 1
+#define LOG_CRIT 2
+#define LOG_ERR 3
+#define LOG_WARNING 4
+#define LOG_NOTICE 5
+#define LOG_INFO 6
+#define LOG_DEBUG 7
+#define LOG_KERN (0<<3)
+#define LOG_USER (1<<3)
+#define LOG_MAIL (2<<3)
+#define LOG_DAEMON (3<<3)
+#define LOG_AUTH (4<<3)
+#define LOG_SYSLOG (5<<3)
+#define LOG_LPR (6<<3)
+#define LOG_NEWS (7<<3)
+#define LOG_UUCP (8<<3)
+#define LOG_CRON (9<<3)
+#define LOG_AUTHPRIV (10<<3)
+#define LOG_LOCAL0 (16<<3)
+#define LOG_LOCAL1 (17<<3)
+#define LOG_LOCAL2 (18<<3)
+#define LOG_LOCAL3 (19<<3)
+#define LOG_LOCAL4 (20<<3)
+#define LOG_LOCAL5 (21<<3)
+#define LOG_LOCAL6 (22<<3)
+#define LOG_LOCAL7 (23<<3)
+#define LOG_PID 0x01
+#define LOG_CONS 0x02
+#define LOG_ODELAY 0x04
+#define LOG_NDELAY 0x08
+#define LOG_NOWAIT 0x10
+#define LOG_PERROR 0x20
+#define LOG_MASK(p) (1 << (p))
+#define LOG_UPTO(p) ((1 << ((p) + 1)) - 1)
+void openlog(const char *ident, int option, int facility);
+void syslog(int priority, const char *format, ...);
+void closelog(void);
+int setlogmask(int mask);
 #endif
 `,
   'netdb.h': `
@@ -3575,6 +3681,14 @@ struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol;
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
 void freeaddrinfo(struct addrinfo *res);
 const char *gai_strerror(int code);
+#define NI_MAXHOST 1025
+#define NI_MAXSERV 32
+#define NI_NUMERICHOST 1
+#define NI_NUMERICSERV 2
+#define NI_NOFQDN 4
+#define NI_NAMEREQD 8
+#define NI_DGRAM 16
+int getnameinfo(const struct sockaddr *sa, unsigned int salen, char *host, unsigned int hostlen, char *serv, unsigned int servlen, int flags);
 #endif
 `,
   /* poll(2), glibc's i386 layout. Like the sockets it watches, it answers that nothing can be. */
@@ -3734,6 +3848,14 @@ struct timezone { int tz_minuteswest; int tz_dsttime; };
 struct itimerval { struct timeval it_interval; struct timeval it_value; };
 int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *timeout);
 int gettimeofday(struct timeval *tv, struct timezone *tz);
+/* glibc's (__USE_MISC); the comparison is an operator: timercmp(&a, &b, <). */
+#define timerisset(t) ((t)->tv_sec || (t)->tv_usec)
+#define timerclear(t) ((t)->tv_sec = (t)->tv_usec = 0)
+#define timercmp(a, b, CMP) (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec CMP (b)->tv_usec) : ((a)->tv_sec CMP (b)->tv_sec))
+#define timeradd(a, b, r) do { (r)->tv_sec = (a)->tv_sec + (b)->tv_sec; (r)->tv_usec = (a)->tv_usec + (b)->tv_usec; \
+    if ((r)->tv_usec >= 1000000) { ++(r)->tv_sec; (r)->tv_usec -= 1000000; } } while (0)
+#define timersub(a, b, r) do { (r)->tv_sec = (a)->tv_sec - (b)->tv_sec; (r)->tv_usec = (a)->tv_usec - (b)->tv_usec; \
+    if ((r)->tv_usec < 0) { --(r)->tv_sec; (r)->tv_usec += 1000000; } } while (0)
 int setitimer(int which, const struct itimerval *val, struct itimerval *old);
 int getitimer(int which, struct itimerval *val);
 #define ITIMER_REAL 0
@@ -4129,7 +4251,7 @@ char *if_indextoname(unsigned int index, char *name);
   'fcntl.h': FCNTL,
   'unistd.h': UNISTD,
   'termios.h': "#ifndef _PRISM_TERMIOS_H\n#define _PRISM_TERMIOS_H\n/* glibc's i386 layout (60 bytes). There is no terminal here: isatty() says so, and tcgetattr and\n   tcsetattr fail with ENOTTY, which is what they do on a descriptor that is not one. */\ntypedef unsigned char cc_t;\ntypedef unsigned int speed_t;\ntypedef unsigned int tcflag_t;\n#define NCCS 32\nstruct termios {\n    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;\n    cc_t c_line;\n    cc_t c_cc[NCCS];\n    speed_t c_ispeed, c_ospeed;\n};\n#define VINTR 0\n#define VQUIT 1\n#define VERASE 2\n#define VKILL 3\n#define VEOF 4\n#define VTIME 5\n#define VMIN 6\n#define ISIG 0000001\n#define ICANON 0000002\n#define ECHO 0000010\n#define INPCK 0000020\n#define ISTRIP 0000040\n#define TCSANOW 0\n#define TCSADRAIN 1\n#define TCSAFLUSH 2\n#define B0 0000000\n#define B50 0000001\n#define B75 0000002\n#define B110 0000003\n#define B134 0000004\n#define B150 0000005\n#define B200 0000006\n#define B300 0000007\n#define B600 0000010\n#define B1200 0000011\n#define B1800 0000012\n#define B2400 0000013\n#define B4800 0000014\n#define B9600 0000015\n#define B19200 0000016\n#define B38400 0000017\n#define B57600 0010001\n#define B115200 0010002\n#define B230400 0010003\n#define B460800 0010004\n#define CSIZE 0000060\n#define CS5 0000000\n#define CS6 0000020\n#define CS7 0000040\n#define CS8 0000060\n#define CSTOPB 0000100\n#define CREAD 0000200\n#define PARENB 0000400\n#define PARODD 0001000\n#define HUPCL 0002000\n#define CLOCAL 0004000\n#define CRTSCTS 020000000000\n#define CMSPAR 010000000000\n#define IGNBRK 0000001\n#define BRKINT 0000002\n#define IGNPAR 0000004\n#define PARMRK 0000010\n#define INLCR 0000100\n#define IGNCR 0000200\n#define ICRNL 0000400\n#define IXON 0002000\n#define IXANY 0004000\n#define IXOFF 0010000\n#define OPOST 0000001\n#define ONLCR 0000004\n#define ECHOE 0000020\n#define ECHOK 0000040\n#define ECHONL 0000100\n#define NOFLSH 0000200\n#define TOSTOP 0000400\n#define IEXTEN 0100000\n#define VSTART 8\n#define VSTOP 9\n#define VSUSP 10\n#define VEOL 11\n#define TCIFLUSH 0\n#define TCOFLUSH 1\n#define TCIOFLUSH 2\nspeed_t cfgetispeed(const struct termios *t);\nspeed_t cfgetospeed(const struct termios *t);\nint cfsetispeed(struct termios *t, speed_t s);\nint cfsetospeed(struct termios *t, speed_t s);\nint tcflush(int fd, int queue);\nint tcdrain(int fd);\nint tcgetattr(int fd, struct termios *t);\nint tcsetattr(int fd, int when, const struct termios *t);\n#endif\n",
-  'pwd.h': "#ifndef _PRISM_PWD_H\n#define _PRISM_PWD_H\n#include <sys/types.h>\n/* glibc's i386 layout (28 bytes). One user: $USER, home $HOME, uid 0 (src/env/stdio.js). */\nstruct passwd {\n    char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid;\n    char *pw_gecos; char *pw_dir; char *pw_shell;\n};\nstruct passwd *getpwuid(uid_t uid);\nstruct passwd *getpwnam(const char *name);\nstruct passwd *getpwent(void);\nvoid setpwent(void);\nvoid endpwent(void);\n#endif\n",
+  'pwd.h': "#ifndef _PRISM_PWD_H\n#define _PRISM_PWD_H\n#include <sys/types.h>\n/* glibc's i386 layout (28 bytes). One user: $USER, home $HOME, uid 0 (src/env/stdio.js). */\nstruct passwd {\n    char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid;\n    char *pw_gecos; char *pw_dir; char *pw_shell;\n};\nstruct passwd *getpwuid(uid_t uid);\nint getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nint getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nstruct passwd *getpwnam(const char *name);\nstruct passwd *getpwent(void);\nvoid setpwent(void);\nvoid endpwent(void);\n#endif\n",
   // The kernel's CD-ROM ioctl ABI, i386 (struct cdrom_mcn 14 bytes, cdrom_read 12), as much as
   // DOSBox's cdrom_ioctl_linux.cpp uses. No /dev/cdrom exists here: its open fails first.
   // glibc i386's values. One process runs here: a priority asked for is granted and changes nothing,

@@ -764,6 +764,13 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     execv: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false),
     execve: (f, argv, envp) => exec(utf8At(f), ptrList(argv), ptrList(envp), false),
     execl: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), false),
+    execle: (f, a0, rest) => {                              // the environment follows the list's NULL
+      const args = [a0];
+      let envp = 0;
+      if (Array.isArray(rest)) { const z = rest.findIndex((p) => !p); args.push(...rest.slice(0, z)); envp = rest[z + 1] >>> 0; }
+      else { for (let p; (p = rest.i32() >>> 0);) args.push(p); envp = rest.i32() >>> 0; }
+      return exec(utf8At(f), args.map(utf8At), ptrList(envp), false);
+    },
     execlp: (f, a0, rest) => exec(utf8At(f), varList(a0, rest), envList(), true),
     /*
      * system and popen: /bin/sh -c, spawned with the descriptors it needs and waited for -- what

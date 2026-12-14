@@ -610,6 +610,7 @@ export function installStdio(M, {
     return kept.get(s);
   };
 
+  const pages = pageArenas(M);
   const strerrorText = new Map();
   let ntoaBuf = null;            // inet_ntoa's static buffer, made at its first call
   const api = {
@@ -1892,10 +1893,10 @@ export function installStdio(M, {
      * a file's contents to live at, and a caller that gets -1 for one has a read() path to fall back
      * on. SQLite takes exactly that path.
      */
-    mmap: (_addr, length, _prot, _flags, fd, _off) => {
+    mmap: (addr, length, _prot, _flags, fd, _off) => {
       if ((fd | 0) !== -1) return -1;                 // a file mapping, which this cannot serve
-      const p = M.rt.malloc(length >>> 0);
-      if (!p) return -1;
+      const p = pages.take(addr >>> 0, length >>> 0);
+      if (!p) { setErrno(12); return -1; }
       M.u8.fill(0, p, p + (length >>> 0));            // an anonymous mapping reads as zeroes
       return p;
     },
@@ -1906,7 +1907,7 @@ export function installStdio(M, {
      * allocated, which costs address space this host has and a real one did not.
      */
     mremap: (addr, _oldSize, _newSize, _flags) => addr,
-    munmap: (addr) => { if (addr) M.rt.free(addr); return 0; },
+    munmap: (addr, length) => { pages.give(addr >>> 0, length >>> 0); return 0; },
     mprotect: () => 0,
 
     /*
@@ -2005,3 +2006,63 @@ export function installStdio(M, {
 }
 
 export const STREAMS = STD32;
+
+/*
+ * The pages anonymous mmap gives and munmap takes back, any part of a mapping at a time: an allocator that wants
+ * an aligned chunk maps more than it needs and unmaps what sticks out on both sides (PHP's zend_mm_chunk_alloc,
+ * 2 MB on a 2 MB boundary). They are cut from blocks of the heap, the larger the memory the larger the block,
+ * first fit; a block wholly free again goes back to the heap. `addr` is the place asked for, given when it is free.
+ */
+export function pageArenas(M) {
+  const PAGE = 4096, up = (n) => Math.ceil(n / PAGE) * PAGE;
+  const blocks = [];                                   // { p, start, end } from malloc
+  let free = [];                                       // [start, end), sorted, never touching
+  const cut = (i, start, end) => {
+    const [s, e] = free[i];
+    free.splice(i, 1, ...[[s, start], [end, e]].filter(([a, b]) => a < b));
+    return start;
+  };
+  const add = (start, end) => {
+    let i = free.findIndex(([s]) => s > start);
+    if (i < 0) i = free.length;
+    free.splice(i, 0, [start, end]);
+    if (i + 1 < free.length && free[i + 1][0] <= end) { free[i][1] = Math.max(end, free[i + 1][1]); free.splice(i + 1, 1); }
+    if (i > 0 && free[i - 1][1] >= start) { free[i - 1][1] = Math.max(free[i - 1][1], free[i][1]); free.splice(i, 1); }
+  };
+  const grow = (len) => {
+    for (const size of [Math.max(len, up(M.u8.length / 16)), len]) {
+      const p = M.rt.malloc(size + PAGE);
+      if (!p) continue;
+      const start = up(p);
+      blocks.push({ p, start, end: start + size });
+      add(start, start + size);
+      return true;
+    }
+    return false;
+  };
+  return {
+    take(addr, length) {
+      const len = up(length);
+      if (!len) return 0;
+      if (addr && addr % PAGE === 0) {
+        const i = free.findIndex(([s, e]) => s <= addr && addr + len <= e);
+        if (i >= 0) return cut(i, addr, addr + len);
+      }
+      for (;;) {
+        const i = free.findIndex(([s, e]) => e - s >= len);
+        if (i >= 0) return cut(i, free[i][0], free[i][0] + len);
+        if (!grow(len)) return 0;
+      }
+    },
+    give(addr, length) {
+      if (!addr || !length) return;
+      add(addr, addr + up(length));
+      const b = blocks.findIndex((k) => free.some(([s, e]) => s <= k.start && k.end <= e));
+      if (b < 0) return;
+      const { p, start, end } = blocks[b];
+      blocks.splice(b, 1);
+      cut(free.findIndex(([s, e]) => s <= start && end <= e), start, end);
+      M.rt.free(p);
+    },
+  };
+}

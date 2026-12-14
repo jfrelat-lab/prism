@@ -727,6 +727,7 @@ export class Parser {
       type = T.complex(type);
     }
     if (alignAttr) type = T.withAlign(type, alignAttr);
+    this.recordCv = T.isRecord(type) && (cv.const || cv.volatile) ? { type, cv } : null;
     return { storage, type: T.qualify(type, Object.keys(cv).length ? cv : null), inline: inlineFn, sawTypeSpec };
   }
 
@@ -1012,7 +1013,10 @@ export class Parser {
         cv[this.next().v.replace(/^__|__$/g, '')] = true;
       }
       this.#skipAttributeLike();
-      const p = segModel ? this.ty.segPtr(base, segModel) : this.ty.ptr(base, ptrQual ?? undefined);
+      let p = segModel ? this.ty.segPtr(base, segModel) : this.ty.ptr(base, ptrQual ?? undefined);
+      // `const struct s *`: a record does not carry its qualifiers (types.js qualify), so its pointer does, for _Generic.
+      if (this.recordCv?.type === base) p = { ...p, toCv: this.recordCv.cv };
+      this.recordCv = null;
       segModel = null;                 // the keyword qualified the star it stood before, no other
       ptrQual = null;
       base = T.qualify(p, Object.keys(cv).length ? cv : null);
@@ -1022,6 +1026,7 @@ export class Parser {
     // base is threaded in afterwards, which is what makes inside-out reading work.
     if (this.isP('(') && !this.#parenIsParamList()) {
       this.i++;
+      this.#skipAttributeLike();                          // `(__attribute__((fastcall)) *fp)(int)`
       const hole = { k: 'hole' };
       const innerD = this.#declarator(hole, { abstract });
       this.expectP(')');
@@ -1184,10 +1189,22 @@ export class Parser {
     return this.isP('*', at + 1) || (this.peek(at + 1).k === ID && FAR_NEAR.has(this.peek(at + 1).v) && this.isP('*', at + 2));
   }
 
+  /** Where the tokens go on after any `__attribute__((...))` at `at`, counted from the current one. */
+  #pastAttributes(at) {
+    while (this.peek(at).k === ID && /^__attribute(__)?$/.test(this.peek(at).v) && this.isP('(', at + 1)) {
+      let depth = 0;
+      at++;
+      do { if (this.isP('(', at)) depth++; else if (this.isP(')', at)) depth--; at++; } while (depth > 0 && this.peek(at).k !== EOF);
+    }
+    return at;
+  }
+
   #parenIsParamList() {
     if (this.isP(')', 1)) return true;                       // `f()`
     if (this.isP('...', 1)) return true;
-    const t = this.peek(1);
+    // Attributes decide nothing themselves: `(__attribute__((fastcall)) *fp)` is a declarator (PHP's
+    // ZEND_FASTCALL), `(__attribute__((unused)) int n)` a parameter list.
+    const at = this.#pastAttributes(1), t = this.peek(at);
     if (t.k !== ID) return false;
     /*
      * A Watcom convention keyword after '(' does NOT start a parameter list -- it decorates the
@@ -1196,8 +1213,8 @@ export class Parser {
      * '(' rather than at anything meaningful.
      */
     if (WATCOM_QUALS.has(t.v)) return false;
-    if (BARE_MODEL.has(t.v) && this.isP('*', 2)) return false;   // `(far *fp)()`
-    if (this.#bareInterruptPtr(1)) return false;                   // `( interrupt far *PAS_OldInt )( void )`
+    if (BARE_MODEL.has(t.v) && this.isP('*', at + 1)) return false;   // `(far *fp)()`
+    if (this.#bareInterruptPtr(at)) return false;                   // `( interrupt far *PAS_OldInt )( void )`
     if (this.#kw(t.v)) return true;                      // a type specifier starts a param list
     return this.scope.isTypedef(t.v);
   }
@@ -1291,15 +1308,16 @@ export class Parser {
 
   /** A statement starting with an identifier is a declaration only if that identifier is a type. */
   #startsDeclaration() {
-    const t = this.peek();
+    // `__attribute__((aligned(32))) unsigned char state[200];`: what follows the attribute decides.
+    const at = this.#pastAttributes(0), t = this.peek(at);
     if (t.k !== ID) return false;
     // `__extension__ ({ ... });` is an expression statement -- glibc's macros write it -- and a
     // declaration cannot continue with a parenthesis.
-    if (t.v === '__extension__') return !this.isP('(', 1);
+    if (t.v === '__extension__') return !this.isP('(', at + 1);
     if (STORAGE.has(t.v) || QUALS.has(t.v) || this.#funcspec(t.v)) return true;
     if (TYPE_STARTERS.includes(t.v) || isComplexSpelling(t.v)) return true;
     // `T x;` is a declaration; `T;` and `T:` are not, and neither is `T = 1` (T as a variable).
-    return this.scope.isTypedef(t.v) && !this.isP(':', 1);
+    return this.scope.isTypedef(t.v) && !this.isP(':', at + 1);
   }
 
   statement() {
@@ -1386,6 +1404,7 @@ export class Parser {
       // A label: an identifier followed by ':'.
       if (!this.#kw(t.v) && this.isP(':', 1)) {
         this.i += 2;
+        this.i += this.#pastAttributes(0);                // `success: __attribute__((unused));`
         return { n: 'label', name: t.v, body: this.statement() };
       }
     }
@@ -1429,7 +1448,8 @@ export class Parser {
     const then = this.isP(':') ? null : this.expression();
     this.expectP(':');
     const els = this.conditional();
-    return { n: 'cond', cond: c, then, els, type: (then ?? c).type ?? els.type };
+    const a = (then ?? c).type, b = els.type, arith = (t) => t && (T.isInteger(t) || T.isFloat(t)) && !T.isComplex(t);
+    return { n: 'cond', cond: c, then, els, type: arith(a) && arith(b) ? this.ty.usualArith(a, b) : a ?? b };
   }
 
   #binary(minPrec) {
@@ -1442,6 +1462,8 @@ export class Parser {
       this.i++;
       const rhs = this.#binary(prec + 1);
       lhs = { n: 'bin', op: t.v, a: lhs, b: rhs, type: binType(this.ty, t.v, lhs, rhs) };
+      // A comparison's own type is int; the one its operands are brought to is what decides it (constEval).
+      if (CMP.has(t.v) && lhs.a.type && rhs.type && T.isInteger(lhs.a.type) && T.isInteger(rhs.type)) lhs.common = this.ty.usualArith(lhs.a.type, rhs.type);
     }
     return lhs;
   }
@@ -1986,15 +2008,15 @@ function applyMode(ty, type, mode, at) {
 
 /** The keywords a type name may START with -- shared by the three lookaheads, which disagreed. */
 /**
- * Are two types compatible (C11 6.2.7), their qualifiers included? A struct, union or enum is itself only, and a
- * struct's qualifiers are not seen: types.js's qualify() does not keep them.
+ * Are two types compatible (C11 6.2.7), their qualifiers included? A struct, union or enum is itself only. A
+ * struct's qualifiers are seen only where a pointer was written to one, `const struct s *` (toCv).
  */
 const cvOf = (t) => `${t.cv?.const ? 'c' : ''}${t.cv?.volatile ? 'v' : ''}`;
 function compatible(a, b) {
   if (a === b) return true;
   if (a.k !== b.k || cvOf(a) !== cvOf(b)) return false;
   if (a.k === 'scalar') return a.name === b.name && a.complexOf === b.complexOf;
-  if (a.k === 'ptr') return a.size === b.size && compatible(a.to, b.to);
+  if (a.k === 'ptr') return a.size === b.size && cvOf({ cv: a.toCv }) === cvOf({ cv: b.toCv }) && compatible(a.to, b.to);
   if (a.k === 'array') return (a.n == null || b.n == null || a.n === b.n) && compatible(a.of, b.of);
   if (a.k === 'func') {
     if (!compatible(a.ret, b.ret)) return false;
@@ -2099,14 +2121,17 @@ function ce(e) {
     case 'char': return e.value;
     case 'float': return e.value;                              // callers that need an integer cast
     case 'bin': {
-      const a = ce(e.a), b = ce(e.b);
+      let a = ce(e.a), b = ce(e.b);
+      // Operands are converted before the operation: -1 / 2u and ~0u > 5 are unsigned. A shift's count is its own.
+      const ct = e.common ?? (e.type && T.isInteger(e.type) && e.op !== '&&' && e.op !== '||' && !CMP.has(e.op) ? e.type : null);
+      if (ct) { a = narrow(a, ct); if (e.op !== '<<' && e.op !== '>>') b = narrow(b, ct); }
       return narrow(binConst(e.op, a, b), e.type);
     }
     case 'unary':
       switch (e.op) {
-        case '-': return -ce(e.expr);
-        case '+': return ce(e.expr);
-        case '~': return ~ce(e.expr);
+        case '-': return narrow(-ce(e.expr), e.type);         // PHP: an array of -(unsigned)-2 elements has 2
+        case '+': return narrow(ce(e.expr), e.type);
+        case '~': return narrow(~ce(e.expr), e.type);
         case '!': return ce(e.expr) === 0n ? 1n : 0n;
         /*
          * `&lvalue`, when the lvalue's address is arithmetic on a constant pointer. That is how C
@@ -2125,7 +2150,7 @@ function ce(e) {
       throw new ConstError(`unary '${e.op}' is not constant`);
     case 'cond': {
       const c = ce(e.cond);
-      return c !== 0n ? (e.then ? ce(e.then) : c) : ce(e.els);
+      return narrow(c !== 0n ? (e.then ? ce(e.then) : c) : ce(e.els), e.type);
     }
     case 'cast': {
       const v = ce(e.expr);

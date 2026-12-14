@@ -29,7 +29,7 @@ function collectRefs(node, out, seen = new Set()) {
   if (Array.isArray(node)) { for (const x of node) collectRefs(x, out, seen); return; }
   if (node.n === 'ident' && typeof node.name === 'string') out.add(node.name);
   if (node.n === 'asm' || node.n === 'asmmsvc' || node.n === 'asmborland') {
-    for (const s of JSON.stringify([node.template, node.lines, node.text, node.inputs, node.outputs]).match(WORD) ?? []) out.add(s);
+    for (const s of JSON.stringify([node.template, node.lines, node.text, node.inputs, node.outputs], (_k, v) => (typeof v === 'bigint' ? Number(v) : v)).match(WORD) ?? []) out.add(s);
   }
   for (const k in node) if (!SKIP.has(k)) collectRefs(node[k], out, seen);
 }

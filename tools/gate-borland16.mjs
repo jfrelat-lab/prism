@@ -53,6 +53,7 @@ int uses_var(void)           { return interrupt; }        /* the variable is sti
 static void interrupt (*OldKeyVect)(void);                /* a POINTER to one: id_in.c:145 */
 static void interrupt (far *OldFar)(void);
 int uses_vect(void)          { return OldKeyVect == 0 && OldFar == 0; }
+int by_untyped(void)         { return 3 < nowhere_declared; }   /* a name with no type: the parser must get past it */
 `;
 
 // A refusal must be the NAMED one, not merely a refusal: with the emitter's asm check disabled,
@@ -62,6 +63,7 @@ int uses_vect(void)          { return OldKeyVect == 0 && OldFar == 0; }
 const SEG = '16-bit', ASM = 'Borland inline assembly';
 const want = {
   by_sizeof: SEG, by_param: SEG, by_member: SEG, by_local: SEG, by_call: SEG,
+  by_untyped: 'nowhere_declared',
   by_asmline: ASM, by_asmblock: ASM,
   gnu_asm: 'emits', gnu_volatile: 'emits', plain: 'emits',
   isr: 'emits', wisr: 'emits', uses_var: 'emits', uses_vect: 'emits',
