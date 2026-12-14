@@ -666,7 +666,7 @@ export const BUILTINS = new Map(Object.entries({
   explicit_bzero: { ret: V, params: [P, U] }, gettid: { ret: I, params: [] }, reallocarray: { ret: P, params: [P, U, U] },
   getpwuid_r: { ret: I, params: [U, P, P, U, P] }, getpwnam_r: { ret: I, params: [P, P, P, U, P] }, initgroups: { ret: I, params: [P, U] },
   llabs: { ret: T.LLONG, params: [T.LLONG] }, nextafter: { ret: D, params: [D, D] }, getdtablesize: { ret: I, params: [] },
-  asctime_r: { ret: P, params: [P, P] }, strerror_r: { ret: P, params: [I, P, U] }, isascii: { ret: I, params: [I] },
+  asctime_r: { ret: P, params: [P, P] }, ctime_r: { ret: P, params: [P, P] }, eaccess: { ret: I, params: [P, I] }, strerror_r: { ret: P, params: [I, P, U] }, isascii: { ret: I, params: [I] },
   vasprintf: { ret: I, params: [P, P, P] }, asprintf: { ret: I, params: [P, P], variadic: true }, creat: { ret: I, params: [P, U] },
   scandir: { ret: I, params: [P, P, P, P] }, alphasort: { ret: I, params: [P, P] },
   writev: { ret: I, params: [I, P, I] }, readv: { ret: I, params: [I, P, I] }, execle: { ret: I, params: [P, P], variadic: true },

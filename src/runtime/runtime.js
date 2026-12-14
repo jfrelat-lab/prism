@@ -1616,6 +1616,9 @@ function makeLibc(M) {
     initgroups: () => 0,
     isascii: (c) => ((c & ~127) === 0 ? 1 : 0),
     asctime_r: (tm, buf) => M.rt.strcpy(buf, M.rt.asctime(tm)),
+    ctime_r: (tp, buf) => M.rt.strcpy(buf, M.rt.ctime(tp)),
+    // The effective user is the real one here.
+    eaccess: (path, mode) => M.rt.access(path, mode),
     strerror_r: (e) => M.rt.strerror(e),
     vasprintf: (out, fmt, ap) => allocatedText(out, format(M, fmt, vaReader(M, ap))),
     asprintf: (out, fmt, args) => allocatedText(out, format(M, fmt, args ?? [])),

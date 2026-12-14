@@ -525,6 +525,13 @@ float modff(float x, float *ip);
 /* The classification functions, as glibc's <math.h> declares them (BSD's finite, and isnan/isinf). */
 int finite(double x);
 int isnan(double x);
+/* C99's comparisons that raise nothing on a NaN: no exception is raised here by the plain ones either. */
+#define isunordered(x, y) __extension__ ({ __typeof__(x) _prism_x = (x); __typeof__(y) _prism_y = (y); _prism_x != _prism_x || _prism_y != _prism_y; })
+#define isgreater(x, y) ((x) > (y))
+#define isgreaterequal(x, y) ((x) >= (y))
+#define isless(x, y) ((x) < (y))
+#define islessequal(x, y) ((x) <= (y))
+#define islessgreater(x, y) __extension__ ({ __typeof__(x) _prism_x = (x); __typeof__(y) _prism_y = (y); _prism_x < _prism_y || _prism_x > _prism_y; })
 int isinf(double x);
 /* C99's isfinite is a macro over any floating type; a float widens to double exactly. */
 #define isfinite(x) finite(x)
@@ -955,6 +962,7 @@ extern char *tzname[2];
 char *asctime(const struct tm *tm);
 char *asctime_r(const struct tm *tm, char *buf);
 char *ctime(const long *t);
+char *ctime_r(const long *t, char *buf);
 long mktime(struct tm *tm);
 double difftime(long a, long b);
 size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm);
@@ -1276,6 +1284,7 @@ ssize_t pwrite(int fd, const void *src, size_t n, off_t off);
 int unlink(const char *name);
 void _exit(int code);
 int access(const char *path, int mode);
+int eaccess(const char *path, int mode);
 int getuid(void); int geteuid(void); int getgid(void); int getegid(void);
 int setuid(int uid); int seteuid(int uid); int setgid(int gid); int setegid(int gid);
 int setreuid(int r, int e); int setregid(int r, int e);

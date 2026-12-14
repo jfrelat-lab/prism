@@ -1638,17 +1638,19 @@ All of it lives outside this repository and is never fetched by it.
 ## PHP 8.6.0: a web server as a PRISM process
 
 `tools/php-configure.mjs` runs PHP's configure in the i386 container, reads `make -n`, and writes
-`targets/php.json` (551 units of PHP and SQLite's amalgamation). `tools/hle.mjs build targets/php.json`
+`targets/php.json` (690 units: PHP, SQLite's amalgamation, zlib 1.4 and libxml2 2.13.9). `tools/hle.mjs build targets/php.json`
 makes the executable: 106 MB, 9 MB gzipped.
 
 What runs, equal to the native i386 build by `gate-php`: the language, PCRE, JSON, hash, date, SPL, random,
-files, PDO on SQLite in memory and on disk, and `php -S`, which serves PHP pages and static files over the
+files, PDO on SQLite in memory and on disk, zlib, SimpleXML, DOM (libxml2's and the HTML5 one), XMLReader and
+XMLWriter, sessions, Phar, fileinfo, and `php -S`, which serves PHP pages and static files over the
 kernel interface's sockets.
 
 What does not:
 
 - **Fibers.** Starting one fails: it needs a second C stack, and an emitted function's frames are JavaScript's.
-- **zlib, DOM, SimpleXML, mbstring** are not configured in.
+- **openssl, curl, sodium, mbstring, iconv, readline, mysqlnd** are not configured in; libxml2 is without iconv,
+  so it reads UTF-8, UTF-16 and Latin-1 only.
 
 Two defects PHP showed, both about memory: `mremap` answered every growth with the same address, so PHP's
 allocator wrote over its neighbour; and partly unmapped pages were never given back. Pages now come from the

@@ -260,6 +260,8 @@ export function nodeFsKernel({
       if (!(p >= 0)) return -E.EINVAL;
       return (f.pos = p);
     },
+    199() { return process.getuid?.() ?? 1000; },                        // getuid32
+    200() { return process.getgid?.() ?? 1000; },                        // getgid32
     20() { return pid; },                                                // getpid
     33(pva, how) { fs.accessSync(hostPath(resolve(rdStr(pva))), how & 7); return 0; },   // access
     38(ava, bva) { fs.renameSync(hostPath(resolve(rdStr(ava))), hostPath(resolve(rdStr(bva)))); return 0; },   // rename

@@ -2839,6 +2839,27 @@ int main(void) {
 // nested ifs from a sibling statement (conditions forced, the statements before skipped); a jump from
 // before a loop into its body; a forward jump over a label that backward gotos make a loop head (it
 // hops from label to label). Each driven over enough inputs that every way in and out is taken.
+C('complex-is-a-name', `#define _GNU_SOURCE
+#include <stdio.h>
+#include <math.h>
+#include <time.h>
+#include <unistd.h>
+/* libxml2's xmlParseNCName: the word is <complex.h>'s, not the language's */
+static int f(int x) {
+  double complex = x;
+  if (x) goto complex;
+  return 1;
+complex:
+  return (int) complex * 2;
+}
+int main(void) {
+  double n = NAN; time_t t = 951782400; char buf[32];
+  printf("%d %d %d%d%d ", f(0), f(4), isunordered(n, 1.0) != 0, isunordered(1.0f, 2.0) != 0, isunordered(1.0, n) != 0);
+  printf("%d%d%d%d ", isgreater(2.0, 1.0) != 0, isless(n, 1.0) != 0, islessgreater(n, 1.0) != 0, islessgreater(2.0, 1.0) != 0);
+  printf("%d %.10s\\n", eaccess("/no/such", R_OK), ctime_r(&t, buf));
+  return 0;
+}`);
+
 C('gotos-entered', `#include <stdio.h>
 
 /* BINARY_ADD's shape: the last else's label reached from the first branch */

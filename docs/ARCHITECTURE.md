@@ -807,6 +807,7 @@ at most `size - 4096` bytes, each a complete system call.
 | 13 | time | 0 (the result is the time) | |
 | 19 | lseek | fd, offset (signed), whence | |
 | 20, 64 | getpid, getppid | | |
+| 199, 200 | getuid32, getgid32 | | (optional: without them the ids are 1000) |
 | 41, 63 | dup, dup2 | fd (, newfd) | |
 | 42 | pipe | W int[2] out | 8 |
 | 54 | ioctl | fd, request, W | TCGETS/TCSETS* 36 (kernel termios), TIOCGWINSZ/TIOCSWINSZ 8, FIONREAD/FIONBIO 4 |

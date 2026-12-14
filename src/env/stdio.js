@@ -438,7 +438,7 @@ export function installStdio(M, {
    * The one user's ids. Not 0: an ordinary user, as $USER names one -- FreeCiv's client and server
    * both refuse to run as root ("you're trying to run me as superuser!") and say so before anything.
    */
-  const UID = 1000, GID = 1000;
+  const ids = () => M.ids ?? { uid: 1000, gid: 1000 };   // the 'kernel' environment has its kernel's
   let passwdEntry = 0;
   const passwd = () => {
     if (passwdEntry) return passwdEntry;
@@ -447,8 +447,8 @@ export function installStdio(M, {
     const dv = M.mod.dv;
     dv.setUint32(p, str(environment.USER), true);        // pw_name
     dv.setUint32(p + 4, str('x'), true);                  // pw_passwd
-    dv.setUint32(p + 8, UID, true);                       // pw_uid
-    dv.setUint32(p + 12, GID, true);                      // pw_gid
+    dv.setUint32(p + 8, ids().uid, true);                       // pw_uid
+    dv.setUint32(p + 12, ids().gid, true);                      // pw_gid
     dv.setUint32(p + 16, str(environment.USER), true);   // pw_gecos
     dv.setUint32(p + 20, str(environment.HOME), true);   // pw_dir
     dv.setUint32(p + 24, str('/bin/sh'), true);           // pw_shell
@@ -1653,7 +1653,7 @@ export function installStdio(M, {
      * "getpwuid: No such file or directory" and went without its configuration.
      * struct passwd is glibc's i386 layout, 7 fields of 4 bytes (see pwd.h in headers.js).
      */
-    getpwuid: (uid) => ((uid | 0) === UID ? passwd() : 0),
+    getpwuid: (uid) => ((uid | 0) === (ids().uid | 0) ? passwd() : 0),
     // The one user's name, the passwd entry's pw_name ($USER): Abuse's username.c keys its saves on it.
     getlogin: () => M.mod.dv.getUint32(passwd(), true),
     getpwnam: (namePtr) => (namePtr && M.mod.cstr(namePtr) === environment.USER ? passwd() : 0),
@@ -1879,7 +1879,7 @@ export function installStdio(M, {
       return t;
     },
 
-    getuid: () => UID, geteuid: () => UID, getgid: () => GID, getegid: () => GID,
+    getuid: () => ids().uid, geteuid: () => ids().uid, getgid: () => ids().gid, getegid: () => ids().gid,
     setuid: () => 0, seteuid: () => 0, setgid: () => 0, setegid: () => 0,
     setreuid: () => 0, setregid: () => 0,
 

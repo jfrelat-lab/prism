@@ -4,6 +4,7 @@
 //
 // THE CLAIMS, each a script's output equal to the byte to what Docker's i386/php image prints
 //   1. tests/php/lang.php: the language, PCRE, JSON, hashes, dates, SPL, random numbers, files.
+//      tests/php/libs.php: zlib, XML and HTML, sessions, tar archives, file types.
 //   2. tests/php/pdo.php: SQLite through PDO, in memory and in a file.
 //   3. tests/php/memory.php: big strings and arrays, which grow and free mapped memory.
 //   4. tests/php/client.php asking `php -S` for tests/php/www: two PRISM processes on the loopback here, two
@@ -54,6 +55,7 @@ const firstDiff = (a, b) => { const x = a.split('\n'), y = b.split('\n'), i = x.
 
 const RUNS = {
   lang: [native('php -n /t/lang.php'), () => script('lang')],
+  libs: [native('php -n /t/libs.php'), () => script('libs')],
   pdo: [native('php -n /t/pdo.php'), () => script('pdo')],
   memory: [native('php -n /t/memory.php'), () => script('memory')],
   web: [native(`php -n -S 0.0.0.0:${PORT} -t /t/www 2>/dev/null & php -n /t/client.php ${URL}`), web],

@@ -34,7 +34,7 @@ export const SYS = Object.freeze({
   access: 33, rename: 38, mkdir: 39, rmdir: 40, dup: 41, pipe: 42, ioctl: 54, dup2: 63, getppid: 64,
   gettimeofday: 78, readlink: 85, fsync: 118, nanosleep: 162, pread64: 180, pwrite64: 181,
   getcwd: 183, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
-  kill: 37, socketcall: 102, wait4: 114, _newselect: 142, poll: 168,
+  getuid32: 199, getgid32: 200, kill: 37, socketcall: 102, wait4: 114, _newselect: 142, poll: 168,
 });
 /**
  * MIRAGE's SPAWN (src/node/host.js; not a Linux call): posix_spawn in one call -- path, argv and envp
@@ -95,6 +95,9 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   let top = 0;
   const alloc = (n) => { const at = top; top = (top + n + 7) & ~7; if (top > SIZE) throw new RangeError('kernel: the system call window is full'); return BASE + at; };
   const scope = (f) => { const mark = top; try { return f(); } finally { top = mark; } };
+  // Whose process this is: a file it makes must be its own (PHP's sessions check). A host without the calls: 1000.
+  const id = (call) => { const r = sys(call); return r < 0 && r > -4096 ? 1000 : r; };
+  M.ids = { get uid() { return id(SYS.getuid32); }, get gid() { return id(SYS.getgid32); } };
   const sys = (n, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0) => K.sys(top, n, a, b, c, d, e, f) | 0;
   const kview = (va, n) => new DataView(kb.buffer, kb.byteOffset + (va - BASE), n);
   /** The C string at `p` in the program's memory, copied into the window with its NUL. */

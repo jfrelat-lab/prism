@@ -2030,7 +2030,7 @@ function compatible(a, b) {
 const TYPE_STARTERS = ['void', 'char', 'short', 'int', 'long', 'float', 'double', 'signed',
   'unsigned', '_Bool', 'struct', 'union', 'enum', 'typeof', '__typeof__'];
 /** `_Complex`, `__complex__`, `__complex`, `_Complex_` -- gcc accepts them all. */
-const isComplexSpelling = (v) => /^_*(complex|Complex)_*$/.test(v);
+const isComplexSpelling = (v) => v === '_Complex' || v === '__complex' || v === '__complex__';
 
 export const stringLiteralLength = (text) => literalUnits(text).length;
 
