@@ -23,7 +23,8 @@ const IDS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 // `data`: where the program's files are, when the descriptor's root holds an archive the page unpacks.
 // `modulesIn`: where the program looks for its shared objects before it dlopens them (ET's access() check):
 // an empty file of each module's name there, the module itself being linked in.
-const PROGRAMS = { neverball: {}, tuxracer: {}, 'chromium-bsu': {}, cube: { data: 'cube/files/cube' }, quake3: {}, et: { modulesIn: 'etmain' }, hexen2: {} };
+// `args`: in place of the page's own, to be in a race and not in the menus.
+const PROGRAMS = { neverball: {}, tuxracer: {}, 'chromium-bsu': {}, cube: { data: 'cube/files/cube' }, quake3: {}, et: { modulesIn: 'etmain' }, hexen2: {}, supertuxkart: { args: '-N --track lighthouse --numkarts 4' } };
 
 const noop = new Proxy({}, {
   get(_t, p) {
@@ -85,7 +86,7 @@ function run(id, tnl) {
   if (program.F.Sys_Milliseconds) { let now = 0; const f = () => (now += 16); program.F.Sys_Milliseconds = f; program.mod.bindFunc('Sys_Milliseconds', f); }
   const stats = program.M.gl.state.stats, before = { tri: 0, gpu: 0 };
   // The target's own arguments (Quake III's interpreted VMs), then the program's, as the page joins them.
-  const args = `${target.args ?? ''} ${desc.args ?? ''}`.split(/\s+/).filter(Boolean);
+  const args = `${target.args ?? ''} ${PROGRAMS[id].args ?? desc.args ?? ''}`.split(/\s+/).filter(Boolean);
   try { program.run([desc.target, ...args]); } catch (e) { if (!/__bench_done/.test(e.message)) return { error: e.message.slice(0, 160), frames: n }; }
   if (!ms) return { error: `only ${n} frames; it said: ${said.trim().split('\n').slice(-3).join(' | ')}`, frames: n };
   return { fps: FRAMES * 1000 / ms, ms, tri: stats.triangles - before.tri, gpu: stats.gpuDraws };

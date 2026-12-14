@@ -869,39 +869,63 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     for (let i = 0; i < count; i++) el[i] = indexAt(i);
     return triangleIndices(mode, el, flat);
   }
-  // What the fixed-function vertex shader needs of the state, as typed arrays (makeWebGL's drawArrays).
+  /*
+   * What the fixed-function vertex shader needs of the state, as typed arrays (makeWebGL's drawArrays). A program
+   * changes one or two of them between draws (SuperTuxKart a matrix, a material): each is worked out in a scratch
+   * array, and the array handed out is the last one while its values are the same, so that tnlBind knows it by
+   * identity. One handed out is never written again: a batch still to be drawn may hold it.
+   */
+  const tnlWork = {
+    fl: new Int32Array(20), lPos: new Float32Array(32), lAmb: new Float32Array(32), lDif: new Float32Array(32), lSpe: new Float32Array(32), lAtt: new Float32Array(32), lSpot: new Float32Array(32),
+    clipP: new Float32Array(24), tm: new Float32Array(48), genS: new Float32Array(12), genT: new Float32Array(12), genR: new Float32Array(12), genQ: new Float32Array(12),
+    mv: new Float32Array(16), proj: new Float32Array(16), nmat: new Float32Array(9), sceneAmb: new Float32Array(4), mF: new Float32Array(16), mB: new Float32Array(16), sh: new Float32Array(2),
+  };
+  const tnlKept = {};
+  const putN = (a, o, v, n) => { for (let i = 0; i < n; i++) a[o + i] = v[i]; };
+  // NaN is unlike itself: such an array is a new one each time, and is sent.
+  const keptArray = (name) => {
+    const a = tnlWork[name], k = tnlKept[name];
+    if (k) { let i = 0; while (i < a.length && a[i] === k[i]) i++; if (i === a.length) return k; }
+    return tnlKept[name] = a.slice();
+  };
+  function putMaterial(a, m) { putN(a, 0, m.ambient, 4); putN(a, 4, m.diffuse, 4); putN(a, 8, m.specular, 4); putN(a, 12, m.emission, 4); }
+  const NO_ATTENUATION = [1, 0, 0];
   function tnlUniforms() {
-    const mv = s.stacks[MODELVIEW].at(-1), lit = s.caps.has(CAP.LIGHTING), fl = new Int32Array(20);
+    const w = tnlWork, mv = s.stacks[MODELVIEW].at(-1), lit = s.caps.has(CAP.LIGHTING), fl = w.fl;
+    fl.fill(0);
     fl[0] = lit ? 1 : 0; fl[1] = s.caps.has(CAP.NORMALIZE) ? 1 : 0; fl[2] = lit && s.twoSide ? 1 : 0; fl[13] = lit && s.localViewer ? 1 : 0;
     if (lit && s.caps.has(0x0b57)) {
       const { face, mode } = s.colourMaterial;
       fl[3] = CM_MODE[mode] ?? 0; fl[4] = face === FRONT ? 1 : face === BACK ? 2 : 3;
     }
-    const lPos = new Float32Array(32), lAmb = new Float32Array(32), lDif = new Float32Array(32), lSpe = new Float32Array(32), lAtt = new Float32Array(32), lSpot = new Float32Array(32);
+    // A light or a clip plane that is off keeps the values last sent: the shader reads none of them.
     for (let i = 0; i < 8; i++) {
       if (!s.caps.has(CAP.LIGHT0 + i)) continue;
-      const L = s.lights[i];
+      const L = s.lights[i], o = 4 * i;
       fl[5] |= 1 << i;
-      lPos.set(L.position, 4 * i); lAmb.set(L.ambient, 4 * i); lDif.set(L.diffuse, 4 * i); lSpe.set(L.specular, 4 * i); lAtt.set(L.attenuation ?? [1, 0, 0], 4 * i);
+      putN(w.lPos, o, L.position, 4); putN(w.lAmb, o, L.ambient, 4); putN(w.lDif, o, L.diffuse, 4); putN(w.lSpe, o, L.specular, 4);
+      putN(w.lAtt, o, L.attenuation ?? NO_ATTENUATION, 3); w.lAtt[o + 3] = L.spotExponent;
       // A cone of 180 degrees is no spotlight: a cosine below any the shader computes.
-      lSpot.set([...norm3(L.spotDirection), L.spotCutoff === 180 ? -2 : Math.cos(L.spotCutoff * Math.PI / 180)], 4 * i); lAtt[4 * i + 3] = L.spotExponent;
+      putN(w.lSpot, o, norm3(L.spotDirection), 3); w.lSpot[o + 3] = L.spotCutoff === 180 ? -2 : Math.cos(L.spotCutoff * Math.PI / 180);
     }
-    const clipP = new Float32Array(24);
-    for (let i = 0; i < 6; i++) if (s.clipPlanes[i] && s.caps.has(CAP.CLIP_PLANE0 + i)) { fl[6] |= 1 << i; clipP.set(s.clipPlanes[i], 4 * i); }
-    const tm = new Float32Array(48), genS = new Float32Array(12), genT = new Float32Array(12), genR = new Float32Array(12), genQ = new Float32Array(12);
+    for (let i = 0; i < 6; i++) if (s.clipPlanes[i] && s.caps.has(CAP.CLIP_PLANE0 + i)) { fl[6] |= 1 << i; putN(w.clipP, 4 * i, s.clipPlanes[i], 4); }
     for (let k = 0; k < UNITS; k++) {
-      const caps = k ? s.units[k].caps : s.caps, g = k ? s.units[k].texGen : s.texGen;
+      const u = k ? s.units[k] : s, caps = u.caps, g = u.texGen;
       fl[7 + 2 * k] = genMode(caps, g, 0); fl[8 + 2 * k] = genMode(caps, g, 1);
       fl[14 + 2 * k] = genMode(caps, g, 2); fl[15 + 2 * k] = genMode(caps, g, 3);
-      genS.set(g[0].mode === 0x2400 ? g[0].eye : g[0].object, 4 * k); genT.set(g[1].mode === 0x2400 ? g[1].eye : g[1].object, 4 * k);
-      genR.set(g[2].mode === 0x2400 ? g[2].eye : g[2].object, 4 * k); genQ.set(g[3].mode === 0x2400 ? g[3].eye : g[3].object, 4 * k);
-      tm.set(k ? s.units[k].matrix.at(-1) : s.stacks[TEXTURE_MATRIX].at(-1), 16 * k);
+      putN(w.genS, 4 * k, g[0].mode === 0x2400 ? g[0].eye : g[0].object, 4);
+      putN(w.genT, 4 * k, g[1].mode === 0x2400 ? g[1].eye : g[1].object, 4);
+      putN(w.genR, 4 * k, g[2].mode === 0x2400 ? g[2].eye : g[2].object, 4);
+      putN(w.genQ, 4 * k, g[3].mode === 0x2400 ? g[3].eye : g[3].object, 4);
+      putN(w.tm, 16 * k, k ? u.matrix.at(-1) : s.stacks[TEXTURE_MATRIX].at(-1), 16);
     }
-    const mat = (m) => [...m.ambient, ...m.diffuse, ...m.specular, ...m.emission];
+    putN(w.mv, 0, mv, 16); putN(w.proj, 0, s.stacks[PROJECTION].at(-1), 16); putN(w.nmat, 0, normalMatrixOf(mv), 9);
+    putN(w.sceneAmb, 0, s.sceneAmbient, 4); putMaterial(w.mF, s.material); putMaterial(w.mB, s.backMaterial);
+    w.sh[0] = s.material.shininess; w.sh[1] = s.backMaterial.shininess;
     return {
-      mv: Float32Array.from(mv), proj: Float32Array.from(s.stacks[PROJECTION].at(-1)), nmat: Float32Array.from(normalMatrixOf(mv)), fl,
-      sceneAmb: Float32Array.from(s.sceneAmbient), mF: Float32Array.from(mat(s.material)), mB: Float32Array.from(mat(s.backMaterial)),
-      sh: Float32Array.of(s.material.shininess, s.backMaterial.shininess), lPos, lAmb, lDif, lSpe, lAtt, lSpot, tm, genS, genT, genR, genQ, clipP,
+      mv: keptArray('mv'), proj: keptArray('proj'), nmat: keptArray('nmat'), fl: keptArray('fl'), sceneAmb: keptArray('sceneAmb'), mF: keptArray('mF'), mB: keptArray('mB'), sh: keptArray('sh'),
+      lPos: keptArray('lPos'), lAmb: keptArray('lAmb'), lDif: keptArray('lDif'), lSpe: keptArray('lSpe'), lAtt: keptArray('lAtt'), lSpot: keptArray('lSpot'), tm: keptArray('tm'),
+      genS: keptArray('genS'), genT: keptArray('genT'), genR: keptArray('genR'), genQ: keptArray('genQ'), clipP: keptArray('clipP'),
     };
   }
   /*
@@ -2006,6 +2030,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let k = 0; k < 4; k++) s.win.accum[(y * W + x) * 4 + k] = c[k];
       }
       const sc = s.caps.has(CAP.SCISSOR_TEST) ? s.scissor : null;
+      // Nothing left to clear: SuperTuxKart's widgets clear a stencil it was given no bits of.
+      if (!(mask & (s.stencil ? 0x4500 : 0x4100))) return;
       if (webgl) { webgl.clear(mask, s.clear, s.clearDepth, sc, s.colorMask, s.depthMask, s.stencil ? [s.clearStencil, s.stencilWriteMask] : null); return; }
       const x0 = sc ? Math.max(0, sc[0]) : 0, y0 = sc ? Math.max(0, sc[1]) : 0;
       const x1 = sc ? Math.min(s.width, sc[0] + sc[2]) : s.width, y1 = sc ? Math.min(s.height, sc[1] + sc[3]) : s.height;
@@ -3872,7 +3898,7 @@ void main() {
       rec.lastVu = vu;
       for (const nm of TNL_UNIFORMS) {
         const v = vu[nm], was = last[nm];
-        if (was && sameValues(was, v)) continue;
+        if (was === v || was && sameValues(was, v)) continue;
         last[nm] = v;
         const l = rec.vs[nm];
         if (nm === 'mv' || nm === 'proj' || nm === 'tm') g.uniformMatrix4fv(l, false, v);
