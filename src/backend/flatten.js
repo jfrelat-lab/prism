@@ -54,7 +54,10 @@ const fresh = (hint) => `_L${seq++}_${hint}`;
  * dispatch over labels and gotos, where the nesting stops mattering -- so a nested case is simply
  * another reason to run it.
  */
-/** A `case`/`default` that is not a direct child of a switch body. A nested switch owns its own. */
+/**
+ * A `case`/`default` that is not a direct child of a switch body. A nested switch owns its own. One stacked on
+ * another (`case 1: case 2: stmt`, where the second is the first's statement) is direct: JavaScript writes it so too.
+ */
 function nestedCase(body) {
   const direct = body?.n === 'block' ? (body.items ?? []) : [body];
   const find = (node) => {
@@ -68,7 +71,8 @@ function nestedCase(body) {
     }
     return false;
   };
-  return direct.some(st => ((st?.n === 'case' || st?.n === 'default') ? find(st.body) : find(st)));
+  const own = (st) => { while (st?.n === 'case' || st?.n === 'default') st = st.body; return st; };
+  return direct.some((st) => find(own(st)));
 }
 
 /**
@@ -97,7 +101,7 @@ export function needsFlattening(body) {
         if (!top) { nested = true; return; }
         scan(s.body, top);
         return;
-      case 'block':
+      case 'block': case 'lwrap':                          // lwrap: structure.js's, which holds statements like a block
         for (const it of s.items) scan(it, false);
         return;
       case 'if': scan(s.then, false); scan(s.els, false); return;

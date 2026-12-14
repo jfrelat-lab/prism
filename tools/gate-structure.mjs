@@ -11,6 +11,9 @@
 // Since 2026-12-05 also the jumps INTO a statement structure.js rewrites first (elsechain, nested,
 // intoloop, hop: the shapes CPython's ceval.c has), with gate-run's gotos-entered holding the answers.
 //
+// Since 2026-12-14 also `case 1: case 2:` (stacked): the second label was taken for a nested one, and every
+// function with two stacked cases, goto or not, became a state machine.
+//
 // THE CLAIM: each function below is emitted without `switch(_pc)`. THE CONTROL, which must be red: a
 // goto INTO a loop past its condition, which no labelled statement can express, still gets the state machine -- were it
 // structured, this gate would be checking nothing the fallback could fail.
@@ -78,6 +81,8 @@ on_error:
 int intoblock(int n) { if (n) goto in; while (n < 10) { n++;
 in:
   n *= 2; } return n; }
+int stacked(int v) { int r = 0; switch (v) { case 1: case 2: r = 5; break; case 3: default: r = 6; } return r; }
+int duff(int v) { int r = 0; switch (v) { case 1: if (r) { case 2: r = 5; } } return r; }
 int main(void) { return 0; }
 `;
 
@@ -90,11 +95,13 @@ const body = (fn) => {
 };
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop']) {
+for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop', 'stacked']) {
   const b = body(fn);
   check(b !== null && !b.includes('switch(_pc)'), `${fn}: labelled statements, no state machine`);
 }
 const ctl = body('intoblock');
 check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a loop past its condition keeps the state machine');
+const inner = body('duff');
+check(inner !== null && inner.includes('switch(_pc)'), 'control: a case inside an if of the switch keeps the state machine');
 console.log(bad ? `\n${bad} WRONG` : '\nevery structured goto shape is emitted as labelled JavaScript.');
 process.exit(bad ? 1 : 0);
