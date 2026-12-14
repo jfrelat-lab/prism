@@ -174,6 +174,10 @@ function describeExpr(e) {
   }
 }
 
+/** An operator whose value is 0 or 1. */
+const CONDITIONS = new Set(['&&', '||', '==', '!=', '<', '>', '<=', '>=']);
+const isCondition = (e) => (e?.n === 'bin' && CONDITIONS.has(e.op)) || (e?.n === 'unary' && e.op === '!');
+
 /** Whether evaluating an expression can change state or observe a change: a call, an assignment, ++/--. */
 function sideEffects(node) {
   if (!node || typeof node !== 'object') return false;
@@ -2395,14 +2399,27 @@ export class FunctionEmitter {
   }
 
   #truth(e) {
+    // A condition made of conditions stays one: `a < b && !c`, not `((a<b?1:0)!==0&&...`. Half the size, and
+    // V8 reaches the branch at once in the code it has not optimised yet.
+    const hint = this.#expected(e);
+    if (hint) return this.#truth(hint);
+    if (e.n === 'unary' && e.op === '!') return `(!${this.#truth(e.expr)})`;
+    if (e.n === 'cast' && T.isInteger(e.type) && isCondition(e.expr)) return this.#truth(e.expr);
     const v = this.#rval(e);
+    if (isCondition(e) && v.js.startsWith('(') && v.js.endsWith('?1:0)')) return `(${v.js.slice(1, -5)})`;
     // A complex value is true when EITHER half is non-zero.
     if (T.isComplex(this.ty.decay(v.type ?? this.ty.INT))) {
       const p = this.#cxParts(v, v.type.complexOf);
       return `(${p.pin},((${p.re})!==0||(${p.im})!==0))`;
     }
     // A BigInt is never `!== 0` in the Number sense — the comparison has to use 0n.
-    return is64(this.ty.decay(v.type ?? this.ty.INT)) ? `(${v.js})!==0n` : `(${v.js})!==0`;
+    return is64(this.ty.decay(v.type ?? this.ty.INT)) ? `((${v.js})!==0n)` : `((${v.js})!==0)`;
+  }
+
+  /** The value in __builtin_expect(value, constant): the rest is advice. As the long it is declared to take. */
+  #expected(e) {
+    if (e.n !== 'call' || e.fn?.n !== 'ident' || e.fn.name !== '__builtin_expect' || e.args?.length !== 2) return null;
+    return sideEffects(e.args[1]) ? null : { n: 'cast', type: this.ty.LONG, expr: e.args[0] };
   }
 
   // ------------------------------------------------------------- expressions
@@ -3339,6 +3356,8 @@ export class FunctionEmitter {
   }
 
   #call(e) {
+    const hint = this.#expected(e);
+    if (hint) return this.#rval(hint);
     /*
      * Borland's geninterrupt(n): `int n` with the registers the program loaded through _AX and
      * friends, answered by whatever the environment installed for that vector (interruptJs).
