@@ -4,7 +4,7 @@
 //
 //   1. tests/kernel/kdosdisk.c, real mode: files found whatever their case, in a directory too; one changed in place,
 //      one made, one renamed, one deleted, one left open, all so on the host's disk; what it prints on descriptor 1.
-//   2. Jump 'n Bump (unchained VGA) with a display: every page it shows in 300 is one jumpbump.exe showed
+//   2. Jump 'n Bump (unchained VGA), run from the DOS .EXE that wraps it (an MZ stub, then the executable), with a display: every page it shows in 300 is one jumpbump.exe showed
 //      (goldens/jnb-pixels.json), read as a page reads it: the control block, a byte a pixel, its palette. Its own
 //      assembly came with the executable. The right arrow, queued in the block, changes the pages from there on. 4:3 is said. Needs PRISM_JNB_DATA, as gate-jnb-pixels does.
 //   3. Keen Dreams (EGA, 16-bit): its text screen arrives as 640x400 pixels, keys queued in the block take it to the
@@ -85,7 +85,10 @@ if (process.argv[2] === '--child') {
     } else {
       const jnb = which !== 'keen', data = jnb ? JNB : KEEN, t = loadTarget(join(ROOT, 'targets', `${jnb ? 'jumpnbump' : 'keendreams'}.json`));
       for (const f of readdirSync(data).filter((x) => (jnb ? /^jumpbump\.dat$/i : /^KDREAMS\.(AUD|CFG|CMP|EGA|MAP)$/i).test(x))) copyFileSync(join(data, f), join(work, f));
-      const exe = await buildHleTarget(jnb ? t : { ...t, dataObjects: dataObjectsFrom(t, join(data, 'static')) });
+      const built = await buildHleTarget(jnb ? t : { ...t, dataObjects: dataObjectsFrom(t, join(data, 'static')) });
+      // Jump 'n Bump runs from the DOS .EXE MIRAGE's DOS is given (src/hle.js dosExe), Keen from the file itself.
+      const { dosExe, fromDosExe } = await import('../src/hle.js'), exe = jnb ? dosExe(built) : built;
+      if (jnb) out.dosExe = fromDosExe(exe)?.length === built.length && exe[0] === 0x4d && exe[1] === 0x5a;
       const { header } = readHle(exe), control = makeControl(), v = controlViews(control), kb = makeKeyboard(v), font = new Uint8Array(readFileSync(join(ROOT, 'assets/vga-rom-8x16.bin')));
       out.display = header.display;
       const g = (s) => Atomics.load(v.ctrl, SLOT[s]), shots = [], t0 = performance.now(), SPEED = jnb ? 0 : 400, at = (ms) => (performance.now() - t0) * 4 >= ms;
@@ -133,7 +136,7 @@ const verdict = {
     [JSON.stringify(m.files) === JSON.stringify(FILES), `and left these: ${JSON.stringify(m.files)}`]],
   jnb: (m) => {
     const s = m.shots ?? [], own = s.filter((x) => x.size === '400x256'), ref = golden('jnb-pixels.json'), miss = own.filter((x) => !ref.has(x.hash)), kinds = new Set(own.map((x) => x.hash)).size;
-    return [[m.display === true && own.length >= 250 && kinds >= 50 && !miss.length && own.every((x) => x.aspect === '4:3'), `Jump 'n Bump: ${own.length} pages at 400x256 (${own[0]?.aspect}), ${kinds} different, ${miss.length} of them not jumpbump.exe's`]];
+    return [[m.dosExe === true, `Jump 'n Bump: built as a DOS .EXE, an MZ stub and the executable after it (${m.dosExe})`], [m.display === true && own.length >= 250 && kinds >= 50 && !miss.length && own.every((x) => x.aspect === '4:3'), `Jump 'n Bump: ${own.length} pages at 400x256 (${own[0]?.aspect}), ${kinds} different, ${miss.length} of them not jumpbump.exe's`]];
   },
   jnbkey: (m) => {
     const a = seen.jnb?.shots ?? [], b = m.shots ?? [], first = b.findIndex((x, i) => x.hash !== a[i]?.hash);
@@ -171,6 +174,7 @@ for (const which of Object.keys(runs)) {
 const CONTROLS = [
   ['disk', 'the disk not written back', 'env/dosdisk.js', 'for (const key of written) {', 'for (const key of []) {'],
   ['disk', 'a file opened to write not noted', 'env/dosdisk.js', 'if (f && /[wa+]/.test(cstr(mode))) opened(p);', ''],
+  ['jnb', 'the DOS .EXE read as it is, its payload not looked for', 'hle.js', 'bytes = fromDosExe(bytes) ?? bytes;', ''],
   ['jnb', 'the four planes read as one', 'env/dos-display.js', '((x & 3) << 16) + src', 'src'],
   ['jnb', "the assembly left out of the executable's start", 'hle.js', 'if (asm?.gas?.length)', 'if (false)'],
   ['jnbkey', 'the arrow without its E0 byte', 'env/dos-display.js', 'prog.M.kbd.push(0xe0);', ''],

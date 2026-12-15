@@ -60,8 +60,58 @@ export function writeHle({ meta, image, src }, { name = 'prog', env = ['kernel']
   return out;
 }
 
+/*
+ * A PRISM EXECUTABLE AS A DOS .EXE, for a DOS that runs PRISM programs (MIRAGE's): an MZ program whose own
+ * image only prints that it needs one and ends with status 1, and after that image, as a DOS extender's
+ * payload follows its stub, DOS_EXE_MARK, the format version (16 bits), the length (32 bits) and the
+ * executable file itself, unchanged. The MZ header's size covers the stub alone, so a real DOS loads that
+ * and nothing more; the payload is found where the stub's image ends.
+ */
+export const DOS_EXE_MARK = 'PRISM-DOS\0';
+export const DOS_EXE_VERSION = 1;
+const STUB_TEXT = 'This program needs MIRAGE (PRISM build).\r\n$';
+function dosStub() {
+  // push cs / pop ds / mov dx, text / mov ah, 9 / int 21h / mov ax, 4C01h / int 21h
+  const CODE = 14, text = Array.from(STUB_TEXT, (c) => c.charCodeAt(0));
+  const code = [0x0e, 0x1f, 0xba, CODE, 0, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21, ...text];
+  const size = 32 + code.length, h = new Uint8Array(size), dv = new DataView(h.buffer);
+  const w = (o, v) => dv.setUint16(o, v, true);
+  h[0] = 0x4d; h[1] = 0x5a;
+  w(2, size % 512); w(4, Math.ceil(size / 512));       // bytes in the last page, pages
+  w(6, 0); w(8, 2);                                     // no relocations, a header of 2 paragraphs
+  w(10, 0x20); w(12, 0xffff);                           // 512 bytes beyond the image, for the stack
+  w(14, 0); w(16, 0x200 + code.length);                 // SS:SP above the code, in that space
+  w(18, 0); w(20, 0); w(22, 0); w(24, 0x1c); w(26, 0);  // checksum, CS:IP 0:0, relocation table, overlay
+  if (code.indexOf(0x54) !== CODE) throw new Error('dosStub: the text is not where mov dx points');
+  h.set(code, 32);
+  return h;
+}
+/** `hle` (an executable file) as a DOS .EXE. */
+export function dosExe(hle) {
+  if (!isHlePrism(hle)) throw new Error('dosExe: not a PRISM executable');
+  const stub = dosStub(), mark = Uint8Array.from(DOS_EXE_MARK, (c) => c.charCodeAt(0));
+  const out = new Uint8Array(stub.length + mark.length + 6 + hle.length), dv = new DataView(out.buffer);
+  out.set(stub, 0); out.set(mark, stub.length);
+  dv.setUint16(stub.length + mark.length, DOS_EXE_VERSION, true);
+  dv.setUint32(stub.length + mark.length + 2, hle.length, true);
+  out.set(hle, stub.length + mark.length + 6);
+  return out;
+}
+/** The executable file inside a DOS .EXE made by dosExe, or null when `b` is not one. */
+export function fromDosExe(b) {
+  if (!b || b.length < 32 || b[0] !== 0x4d || b[1] !== 0x5a) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.length), last = dv.getUint16(2, true), pages = dv.getUint16(4, true);
+  const at = pages * 512 - (last ? 512 - last : 0), m = DOS_EXE_MARK.length;
+  if (at + m + 6 > b.length || DOS_EXE_MARK.split('').some((c, i) => b[at + i] !== c.charCodeAt(0))) return null;
+  if (dv.getUint16(at + m, true) !== DOS_EXE_VERSION) throw new Error(`PRISM DOS executable: version ${dv.getUint16(at + m, true)}, and this runtime reads ${DOS_EXE_VERSION}`);
+  const n = dv.getUint32(at + m + 2, true), hle = b.subarray(at + m + 6, at + m + 6 + n);
+  if (hle.length !== n || !isHlePrism(hle)) throw new Error('PRISM DOS executable: its payload is cut short or not a PRISM executable');
+  return hle;
+}
+
 /** The header and the snapshot of an executable file. Throws by name on anything that is not one. */
 export function readHle(bytes) {
+  bytes = fromDosExe(bytes) ?? bytes;
   if (!isHlePrism(bytes)) throw new Error('not a PRISM executable (no "\\0hle prism\\n" magic)');
   const nl = bytes.indexOf(10, MAGIC.length);
   if (nl < 0) throw new Error('PRISM executable: its header line is not terminated');

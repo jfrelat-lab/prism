@@ -898,6 +898,24 @@ One file, so it can be copied, renamed and re-executed through argv[0]. It runs 
 runtime of the revision that emitted it: the emitted code names that revision's runtime services. A
 host that knows its runtime's revision passes it and a mismatch is refused by name.
 
+**As a DOS .EXE** (`tools/hle.mjs build ... --dos`, src/hle.js `dosExe`): the same file after an MZ
+program of its own, for a DOS that runs PRISM programs (MIRAGE's). A real DOS loads the MZ image only,
+which prints `This program needs MIRAGE (PRISM build).` and ends with status 1; after that image, where
+a DOS extender's payload would be:
+
+```
+"PRISM-DOS\0"      10 bytes
+version           16 bits, 1
+length            32 bits: the executable file's
+<the executable file, as above>
+```
+
+The image ends at 512 x the header's page count, less 512 minus its last page's bytes when that is not
+0. `readHle` (and so `runBundle`) takes either form. Such a process asks its kernel for read, write,
+open, close, lseek, time, ioctl (TCGETS on descriptor 1, ENOTTY is the answer wanted) and getdents64,
+on names relative to its directory (Jump 'n Bump, Keen Dreams and Heretic, measured); its screen and
+keys are the display's control block, as any process's.
+
 **The runner** (src/hle.js, browser-safe): `runBundle(bytes, { kernel, argv?, envp?, expectPrism? })`
 reads the file, loads the snapshot, installs `header.env` with the kernel, runs `main` with
 `kernel.argv`, calls `kernel.exit(status)` and returns the status. An exception that is not the program

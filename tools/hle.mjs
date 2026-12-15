@@ -2,6 +2,7 @@
 //
 //   node tools/hle.mjs build <file.c>... -o <out> [--memory=MB]     C sources, env ['kernel']
 //   node tools/hle.mjs build targets/<name>.json[:variant] -o <out>  a target, its stdio/popen replaced by kernel
+//     --dos: the executable inside a DOS .EXE (src/hle.js dosExe), for MIRAGE's DOS to run
 //                                  [--static=DIR]  its data objects from the player's data (keen-static.mjs)
 //   node --stack-size=7000 tools/hle.mjs run <exe> [args...]       the executable against this machine's
 //                                                                   files (src/host/nodefs-kernel.js), with
@@ -84,6 +85,7 @@ if (process.argv[1] === SELF) {
       bytes = buildHle(inputs.map((f) => ({ file: basename(f), source: readFileSync(f, 'utf8') })),
         { name: basename(out), memory: mem ? Number(mem.slice(9)) << 20 : 16 << 20 });
     }
+    if (rest.includes('--dos')) { const { dosExe } = await import('../src/hle.js'); bytes = dosExe(bytes); }
     writeFileSync(out, bytes);
     chmodSync(out, 0o755);
     console.log(`${out}: ${bytes.length} bytes, PRISM ${prismHash().slice(0, 12)}`);
