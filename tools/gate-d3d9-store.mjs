@@ -1,0 +1,108 @@
+// gate-d3d9-store.mjs — where src/env/d3d9-com.js keeps a resource's bytes, and what it hands the device model.
+//
+//   node tools/gate-d3d9-store.mjs
+//
+// The three terms MIRAGE-WIN32 set for sharing the layer (its Atrium and .kkrieger lock textures every frame):
+//   - ONE COPY: a level's bytes are the program's memory that LockRect handed out, made once; a second lock
+//     returns the same memory, what was written still in it;
+//   - at UnlockRect only the locked rectangle goes to the model (textureWrite with that rect, its bytes from
+//     the rect's origin, the level's pitch apart), and at a buffer's Unlock only the locked range (bufferWrite);
+//   - a lock with D3DLOCK_READONLY sends nothing at its unlock.
+// The device model is recordD3D9() (headless), wrapped to keep every call; the guest the scattered one
+// (src/runtime/guest.js), pages of 16 bytes, so a copy that assumes flat memory shows.
+// RED CONTROLS, each a mutated copy of d3d9-com.js: the whole level pushed at an unlock, READONLY ignored, the
+// whole buffer pushed, the store made again at each lock.
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const MODULE = join(ROOT, 'src/env/d3d9-com.js');
+const { makeScatteredGuest } = await import(pathToFileURL(join(ROOT, 'src/runtime/guest.js')).href);
+
+function machine() {
+  const buf = new ArrayBuffer(1 << 20), u8 = new Uint8Array(buf);
+  let top = 0x1000;
+  const M = { u8, dv: new DataView(buf), mod: { u8, dv: new DataView(buf), intern: () => 0 }, rt: { malloc: (n) => { const p = top; top += (n + 15) & ~15; return p; }, calloc: (n, s) => M.rt.malloc(n * s), free() {} } };
+  M.mod.mem = M.mod; M.buffer = buf;
+  return M;
+}
+
+async function run(modUrl) {
+  const { d3d9Com, recordD3D9 } = await import(modUrl);
+  const M = machine(), G = makeScatteredGuest(M, { page: 16 });
+  const rec = recordD3D9(), log = [];
+  const model = { ...rec, createDevice(p) {
+    const d = rec.createDevice(p);
+    return new Proxy(d, { get: (t, k) => (typeof t[k] === 'function' ? (...a) => { log.push([k, a]); return t[k](...a); } : t[k]) });
+  } };
+  let allocs = 0;
+  const com = d3d9Com(G, { model: () => model, method: () => 0, alloc: (n) => { allocs++; return G.malloc(n); } });
+  const call = (p, name, ...a) => com.impl(com.object(p).iface, name)(p, ...a);
+  const out = G.malloc(64), r = G.malloc(16), pp = G.malloc(64);
+  const got = {};
+
+  const d3d = com.create9(32);
+  G.fill(pp, 64, 0); G.set32(pp, 640); G.set32(pp + 4, 480); G.set32(pp + 32, 1);      // 640x480, windowed
+  call(d3d, 'CreateDevice', 0, 1, 0, 0x40, pp, out);
+  const dev = G.get32(out);
+  call(dev, 'CreateTexture', 64, 64, 1, 0, 21, 1, out, 0);
+  const tex = G.get32(out);
+
+  // a rectangle of level 0, written and unlocked
+  const writes = () => log.filter(([k]) => k === 'textureWrite');
+  G.copyOut(r, new Uint8Array(Int32Array.of(8, 4, 24, 12).buffer));
+  const before = allocs;
+  call(tex, 'LockRect', 0, out, r, 0);
+  const pitch = G.get32(out), at = G.get32(out + 4);
+  for (let y = 0; y < 8; y++) G.copyOut(at + y * pitch, Uint8Array.from({ length: 64 }, (_, i) => (y * 64 + i) & 255));
+  call(tex, 'UnlockRect', 0);
+  const w = writes();
+  got.rect = w.length === 1 ? JSON.stringify(w[0][1][2]) : `${w.length} writes`;
+  got.rectBytes = w.length === 1 ? w[0][1][3].length === 7 * pitch + 64 && w[0][1][3][pitch + 1] === 65 && w[0][1][4] === pitch : false;
+
+  // the whole level, READONLY: the same memory, what was written in it, nothing sent
+  call(tex, 'LockRect', 0, out, 0, 0x10);
+  const base = G.get32(out + 4);
+  got.oneCopy = base === at - 4 * pitch - 32 && G.get8(base + 4 * pitch + 32 + pitch + 1) === 65 && allocs - before === 1;
+  call(tex, 'UnlockRect', 0);
+  got.readonlySilent = writes().length === 1;
+
+  // a buffer's range
+  call(dev, 'CreateVertexBuffer', 1024, 0, 0x102, 1, out, 0);
+  const vb = G.get32(out);
+  call(vb, 'Lock', 100, 40, out, 0);
+  G.copyOut(G.get32(out), new Uint8Array(40).fill(7));
+  call(vb, 'Unlock');
+  const bw = log.filter(([k]) => k === 'bufferWrite');
+  got.range = bw.length === 1 ? `${bw[0][1][1]}+${bw[0][1][2].length}` : `${bw.length} writes`;
+  return got;
+}
+
+const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40' };
+const wrong = (got) => Object.keys(WANT).filter((k) => got[k] !== WANT[k]).map((k) => `${k} ${got[k]}`);
+let bad = 0;
+const report = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; };
+
+const w0 = wrong(await run(pathToFileURL(MODULE).href));
+report(w0.length === 0, `one copy, the locked rect and range only, nothing after a READONLY lock${w0.length ? ' -- ' + w0.join(', ') : ''}`);
+
+const CONTROLS = [
+  ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
+  ['READONLY ignored', 'if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;\n    if (rec.onUnlock)', 'if (!lk) return S_OK;\n    if (rec.onUnlock)'],
+  ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
+  ['the store made again at each lock', 'if (!rec.mem) { rec.pitch', '{ rec.pitch'],
+];
+const dir = mkdtempSync(join(tmpdir(), 'd3d9store-'));
+const text = readFileSync(MODULE, 'utf8').replace("from './d3dx-math.js'", `from '${pathToFileURL(join(ROOT, 'src/env/d3dx-math.js')).href}'`);
+for (const [i, [what, from, to]] of CONTROLS.entries()) {
+  if (text.split(from).length !== 2) { report(false, `control "${what}": its text is not in the module once`); continue; }
+  const f = join(dir, `${i}.mjs`);
+  writeFileSync(f, text.replace(from, () => to));
+  const w = wrong(await run(pathToFileURL(f).href));
+  report(w.length > 0, `control: ${what} -- ${w.join(', ') || 'nothing seen'}`);
+}
+rmSync(dir, { recursive: true, force: true });
+console.log(bad ? `\n${bad} WRONG` : '\nThe bytes are kept once, and the model is handed what was locked for writing, no more; the controls turn red.');
+process.exit(bad ? 1 : 0);

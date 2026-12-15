@@ -287,7 +287,7 @@ export const ENV = {
   fxmesa: { needs: ['gl'], install: (M, _c, o) => installFxMesa(M, o), headers: { 'GL/fxmesa.h': FXMESA_H }, builtins: fxmesaBuiltins(T) },
   // The host half of src/env/opengl32.c (Win32 GL): framebuffer size and SwapBuffers. See src/env/wgl.js.
   wgl: { needs: ['gl'], install: (M, _c, o) => installWgl(M, o), headers: {}, builtins: wglBuiltins(T) },
-  // The host half of src/env/d3d9.c (Direct3D 9): its drawing calls onto src/env/d3d9.js. See src/env/d3d9host.js.
+  // Direct3D 9: its objects (src/env/d3d9-com.js) over src/env/d3d9.js; src/env/d3d9.c is Direct3DCreate9. See src/env/d3d9host.js.
   d3d9: { install: (M, _c, o) => installD3D9(M, o), headers: {}, builtins: d3d9Builtins(T) },
   // The host half of src/env/dsound.c (DirectSound): the mixer, and the page's sound. See src/env/dsound.js.
   dsound: { install: (M, _c, o) => installDsound(M, o), headers: {}, builtins: dsoundBuiltins(T) },

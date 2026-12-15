@@ -29,6 +29,12 @@ function flat(ifaces, name) {
 /** The method names of `name`, in table order. */
 export const methodNames = (ifaces, name) => flat(ifaces, name).map((m) => parse(m).fn);
 
+/** The parameter types of each method of `name`, in table order (`this` left out). */
+export const methodParamTypes = (ifaces, name) => flat(ifaces, name).map((m) => {
+  const { params } = parse(m);
+  return params ? params.split(',').map((p) => p.trim().replace(/\s*\w+$/, '').trim()) : [];
+});
+
 /** C declarations of every interface: the typedefs first, so one may name another before its body. */
 export function comDeclarations(ifaces) {
   const typedefs = Object.keys(ifaces).map((n) => `typedef struct ${n} ${n}, *LP${n.slice(1).toUpperCase()}, *P${n.slice(1).toUpperCase()};`);

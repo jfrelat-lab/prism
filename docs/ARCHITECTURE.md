@@ -1134,8 +1134,15 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
 5. **Windows: engines, not APIs** (2026-12-12, agreed with MIRAGE). Shared: the Direct3D 9 device model
    (`src/env/d3d9.js`) with its HLSL compiler, and DirectSound's mixer (`src/env/dsound-mix.js`), which takes and
    returns plain arrays: each host keeps its COM objects and its play cursor, gives a function that reads a
-   buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32,
-   the COM layers, wgl -- one side compiles a program's source, the other serves a binary.
+   buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32 and wgl --
+   one side compiles a program's source, the other serves a binary.
+   **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
+   MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
+   D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).
+   A host gives it `method(iface, name, impl)` -> the address of a vtable entry (PRISM: a function of the program,
+   `G.entry`; MIRAGE: its stub), the model, and hooks (present pacing, the window, captures). A resource's bytes are
+   the program's memory that its lock handed out, kept once; at an unlock the model gets only what was locked for
+   writing (`tools/gate-d3d9-store.mjs`). src/env/d3d9.c is left with Direct3DCreate9 and the DLL's lookup.
    **Windows on the screen are MIRAGE's** (2026-12-13): its user32, gdi32, comctl32 and comdlg32 answer a compiled
    program too, through `src/env/win32-host.js`, which gives each call the x86 frame they read and calls the window
    procedures they enter. MIRAGE's two functions are passed in, not imported. src/env/win32.c and win32-gui.c are

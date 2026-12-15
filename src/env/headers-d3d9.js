@@ -13,7 +13,7 @@
 // value was in doubt. A structure a program fills or reads (D3DPRESENT_PARAMETERS, D3DCAPS9,
 // D3DSURFACE_DESC, D3DVERTEXELEMENT9) has its real layout, so sizeof agrees with the SDK's.
 
-import { methods as P, comDeclarations, methodNames } from './com.js';
+import { methods as P, comDeclarations, methodNames, methodParamTypes } from './com.js';
 
 /** Each interface: its base, then `ret name(params)` for every method after the base's. */
 const IFACES = {
@@ -236,8 +236,10 @@ const IFACES = {
     HRESULT UnlockBox()`)],
 };
 
-/** The method lists, base first, for src/env/d3d9.c's tables and for checking them (tools/gate-d3d9-com.mjs). */
+/** The method lists, base first, for checking src/env/d3d9-com.js's tables (tools/gate-d3d9-com.mjs). */
 export const d3d9Methods = (name) => methodNames(IFACES, name);
+/** Each method's parameter types, `this` left out (tools/gate-d3d9-com.mjs holds src/env/d3d9-com.js's signatures to them). */
+export const d3d9ParamTypes = (name) => methodParamTypes(IFACES, name);
 export const D3D9_INTERFACES = Object.keys(IFACES);
 
 const TYPES = `

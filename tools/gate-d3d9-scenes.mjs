@@ -10,7 +10,7 @@
 // implementations may differ by a rounding.
 //
 // Each scene is played twice on PRISM: by tools/d3d9scene.js straight on d3d9.js, and by d3d9scene.c ITSELF compiled
-// by PRISM, whose COM calls go through src/env/d3d9.c and its host (src/env/d3d9host.js) to the same device -- the
+// by PRISM, whose COM calls go through src/env/d3d9-com.js (src/env/d3d9host.js installs it) to the same device -- the
 // path a Direct3D 9 program takes. There `code` lines carry the bytecode the reference assembled.
 //
 //   node tools/gate-d3d9-scenes.mjs              SKIP when no Chrome is found (PRISM_CHROME=<path> names one)

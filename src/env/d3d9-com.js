@@ -1,0 +1,1418 @@
+// d3d9-com.js — Direct3D 9 (and 8) and D3DX's objects, written once for every host: PRISM's `d3d9` environment
+// (src/env/d3d9host.js, for a program compiled from C or C++) and MIRAGE-WIN32's d3d9.dll, d3d8.dll, d3dx9_NN.dll
+// and dx8vb.dll (its src/win32/d3d9.js keeps the DLLs' stubs, ordinals and export tables and calls these).
+//
+// What a program holds is a pointer into its memory to a vtable (the host's: `host.method` makes an entry for
+// each method); what stands behind it is a JavaScript object here, and behind that a handle of the DEVICE MODEL:
+// src/env/d3d9.js on WebGL 2 in a page, or recordD3D9() below headless, which answers as a device would and
+// draws nothing. The model never reads the program's memory: what a method points to is read here, on the
+// guest interface (src/runtime/guest.js), and handed over as typed arrays.
+//
+// MEMORY. Every texture level, surface and buffer a program locks has its bytes in the program's memory (the
+// STORE, made at its first lock and kept, `host.alloc`'s): a lock hands out a pointer into it, so what a
+// program wrote is there when it reads it back, headless too. At an unlock only what was locked goes to the
+// model (a rectangle, a buffer's range; nothing for D3DLOCK_READONLY); a render target's pixels are the
+// model's, read back into its store when it is locked. A D3DPOOL_SYSTEMMEM or SCRATCH resource has no model
+// object: the program only copies to and from it.
+//
+// Layouts are d3d9.h's, d3d8.h's and d3dx9*.h's (Wine's include/ the oracle): the vtables' orders, the
+// structures, the HRESULTs. Pointers are host.ptr.size bytes (8 for MIRAGE's x64), where a structure holds one.
+//
+// Moved from MIRAGE's src/win32/d3d9.js at 03fcc5e, with what PRISM's src/env/d3d9.c did that it did not:
+// stores read back headless, volume textures, cube surfaces, UpdateSurface, ColorFill and StretchRect between
+// stores, the device's own record of its states for the Get methods.
+
+import { d3dxMath, d3dxVectorMath } from './d3dx-math.js';
+
+export const S_OK = 0;
+const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
+const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866;
+const LOCK_READONLY = 0x10;
+const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
+const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
+
+// ---- the vtables ------------------------------------------------------------------------------------
+// Each method's name and the signature of its arguments after `this` (a digit: that many 32-bit words;
+// otherwise letters, f a float by value): MIRAGE's stubs decode the stack by them.
+const UNK = 'QueryInterface:2 AddRef:0 Release:0';
+const RES = `${UNK} GetDevice:1 SetPrivateData:4 GetPrivateData:3 FreePrivateData:1 SetPriority:1 GetPriority:0 PreLoad:0 GetType:0`;
+const BASETEX = `${RES} SetLOD:1 GetLOD:0 GetLevelCount:0 SetAutoGenFilterType:1 GetAutoGenFilterType:0 GenerateMipSubLevels:0`;
+export const VTABLES = {
+  IDirect3D9: `${UNK} RegisterSoftwareDevice:1 GetAdapterCount:0 GetAdapterIdentifier:3 GetAdapterModeCount:2 EnumAdapterModes:4
+    GetAdapterDisplayMode:2 CheckDeviceType:5 CheckDeviceFormat:6 CheckDeviceMultiSampleType:6 CheckDepthStencilMatch:5
+    CheckDeviceFormatConversion:4 GetDeviceCaps:3 GetAdapterMonitor:1 CreateDevice:6`,
+  IDirect3DDevice9: `${UNK} TestCooperativeLevel:0 GetAvailableTextureMem:0 EvictManagedResources:0 GetDirect3D:1 GetDeviceCaps:1
+    GetDisplayMode:2 GetCreationParameters:1 SetCursorProperties:3 SetCursorPosition:3 ShowCursor:1 CreateAdditionalSwapChain:2
+    GetSwapChain:2 GetNumberOfSwapChains:0 Reset:1 Present:4 GetBackBuffer:4 GetRasterStatus:2 SetDialogBoxMode:1 SetGammaRamp:3
+    GetGammaRamp:2 CreateTexture:8 CreateVolumeTexture:9 CreateCubeTexture:7 CreateVertexBuffer:6 CreateIndexBuffer:6
+    CreateRenderTarget:8 CreateDepthStencilSurface:8 UpdateSurface:4 UpdateTexture:2 GetRenderTargetData:2 GetFrontBufferData:2
+    StretchRect:5 ColorFill:3 CreateOffscreenPlainSurface:6 SetRenderTarget:2 GetRenderTarget:2 SetDepthStencilSurface:1
+    GetDepthStencilSurface:1 BeginScene:0 EndScene:0 Clear:upuufu SetTransform:2 GetTransform:2 MultiplyTransform:2 SetViewport:1
+    GetViewport:1 SetMaterial:1 GetMaterial:1 SetLight:2 GetLight:2 LightEnable:2 GetLightEnable:2 SetClipPlane:2 GetClipPlane:2
+    SetRenderState:2 GetRenderState:2 CreateStateBlock:2 BeginStateBlock:0 EndStateBlock:1 SetClipStatus:1 GetClipStatus:1
+    GetTexture:2 SetTexture:2 GetTextureStageState:3 SetTextureStageState:3 GetSamplerState:3 SetSamplerState:3 ValidateDevice:1
+    SetPaletteEntries:2 GetPaletteEntries:2 SetCurrentTexturePalette:1 GetCurrentTexturePalette:1 SetScissorRect:1 GetScissorRect:1
+    SetSoftwareVertexProcessing:1 GetSoftwareVertexProcessing:0 SetNPatchMode:f GetNPatchMode:0 DrawPrimitive:3
+    DrawIndexedPrimitive:6 DrawPrimitiveUP:4 DrawIndexedPrimitiveUP:8 ProcessVertices:6 CreateVertexDeclaration:2
+    SetVertexDeclaration:1 GetVertexDeclaration:1 SetFVF:1 GetFVF:1 CreateVertexShader:2 SetVertexShader:1 GetVertexShader:1
+    SetVertexShaderConstantF:3 GetVertexShaderConstantF:3 SetVertexShaderConstantI:3 GetVertexShaderConstantI:3
+    SetVertexShaderConstantB:3 GetVertexShaderConstantB:3 SetStreamSource:4 GetStreamSource:4 SetStreamSourceFreq:2
+    GetStreamSourceFreq:2 SetIndices:1 GetIndices:1 CreatePixelShader:2 SetPixelShader:1 GetPixelShader:1 SetPixelShaderConstantF:3
+    GetPixelShaderConstantF:3 SetPixelShaderConstantI:3 GetPixelShaderConstantI:3 SetPixelShaderConstantB:3 GetPixelShaderConstantB:3
+    DrawRectPatch:3 DrawTriPatch:3 DeletePatch:1 CreateQuery:2`,
+  IDirect3DTexture9: `${BASETEX} GetLevelDesc:2 GetSurfaceLevel:2 LockRect:4 UnlockRect:1 AddDirtyRect:1`,
+  IDirect3DCubeTexture9: `${BASETEX} GetLevelDesc:2 GetCubeMapSurface:3 LockRect:5 UnlockRect:2 AddDirtyRect:2`,
+  IDirect3DVolumeTexture9: `${BASETEX} GetLevelDesc:2 GetVolumeLevel:2 LockBox:4 UnlockBox:1 AddDirtyBox:1`,
+  IDirect3DSurface9: `${RES} GetContainer:2 GetDesc:1 LockRect:3 UnlockRect:0 GetDC:1 ReleaseDC:1`,
+  IDirect3DSwapChain9: `${UNK} Present:5 GetFrontBufferData:1 GetBackBuffer:3 GetRasterStatus:1 GetDisplayMode:1 GetDevice:1 GetPresentParameters:1`,
+  IDirect3DVertexBuffer9: `${RES} Lock:4 Unlock:0 GetDesc:1`,
+  IDirect3DIndexBuffer9: `${RES} Lock:4 Unlock:0 GetDesc:1`,
+  IDirect3DVertexShader9: `${UNK} GetDevice:1 GetFunction:2`,
+  IDirect3DPixelShader9: `${UNK} GetDevice:1 GetFunction:2`,
+  IDirect3DVertexDeclaration9: `${UNK} GetDevice:1 GetDeclaration:2`,
+  IDirect3DQuery9: `${UNK} GetDevice:1 GetType:0 GetDataSize:0 Issue:1 GetData:3`,
+  ID3DXBuffer: `${UNK} GetBufferPointer:0 GetBufferSize:0`,
+  ID3DXConstantTable: `${UNK} GetBufferPointer:0 GetBufferSize:0 GetDesc:1 GetConstantDesc:3 GetSamplerIndex:1 GetConstant:2
+    GetConstantByName:2 GetConstantElement:2 SetDefaults:1 SetValue:4 SetBool:3 SetBoolArray:4 SetInt:3 SetIntArray:4 SetFloat:ppf
+    SetFloatArray:4 SetVector:3 SetVectorArray:4 SetMatrix:3 SetMatrixArray:4 SetMatrixPointerArray:4 SetMatrixTranspose:3
+    SetMatrixTransposeArray:4 SetMatrixTransposePointerArray:4`,
+  ID3DXMesh: `${UNK} DrawSubset:1 GetNumFaces:0 GetNumVertices:0 GetFVF:0 GetDeclaration:1 GetNumBytesPerVertex:0 GetOptions:0
+    GetDevice:1 CloneMeshFVF:4 CloneMesh:4 GetVertexBuffer:1 GetIndexBuffer:1 LockVertexBuffer:2 UnlockVertexBuffer:0
+    LockIndexBuffer:2 UnlockIndexBuffer:0 GetAttributeTable:2 ConvertPointRepsToAdjacency:2 ConvertAdjacencyToPointReps:2
+    GenerateAdjacency:fp UpdateSemantics:1 LockAttributeBuffer:2 UnlockAttributeBuffer:0 Optimize:6 OptimizeInplace:5
+    SetAttributeTable:2`,
+  ID3DXTextureShader: `${UNK} GetFunction:1 GetConstantBuffer:1 GetDesc:1 GetConstantDesc:3 GetConstant:2 GetConstantByName:2
+    GetConstantElement:2 SetDefaults:0 SetValue:3 SetBool:2 SetBoolArray:3 SetInt:2 SetIntArray:3 SetFloat:pf SetFloatArray:3
+    SetVector:2 SetVectorArray:3 SetMatrix:2 SetMatrixArray:3 SetMatrixPointerArray:3 SetMatrixTranspose:2
+    SetMatrixTransposeArray:3 SetMatrixTransposePointerArray:3`,
+  ID3DXSkinInfo: `${UNK} SetBoneInfluence:4 SetBoneVertexInfluence:uuf GetNumBoneInfluences:1 GetBoneInfluence:3
+    GetBoneVertexInfluence:4 GetMaxVertexInfluences:1 GetNumBones:0 FindBoneVertexInfluenceIndex:3 GetMaxFaceInfluences:3
+    SetMinBoneInfluence:f GetMinBoneInfluence:0 SetBoneName:2 GetBoneName:1 SetBoneOffsetMatrix:2 GetBoneOffsetMatrix:1
+    Clone:1 Remap:2 SetFVF:1 SetDeclaration:1 GetFVF:0 GetDeclaration:1 UpdateSkinnedMesh:4 ConvertToBlendedMesh:10
+    ConvertToIndexedBlendedMesh:11`,
+  ID3DXMatrixStack: `${UNK} Pop:0 Push:0 LoadIdentity:0 LoadMatrix:1 MultMatrix:1 MultMatrixLocal:1 RotateAxis:pf RotateAxisLocal:pf
+    RotateYawPitchRoll:fff RotateYawPitchRollLocal:fff Scale:fff ScaleLocal:fff Translate:fff TranslateLocal:fff GetTop:0`,
+};
+/*
+ * Direct3D 8's interfaces (d3d8.h, Wine's include/ the oracle): the same device model under other vtables.
+ * Their methods translate what differs -- D3DPRESENT_PARAMETERS without MultiSampleQuality, D3DCAPS8 and
+ * D3DADAPTER_IDENTIFIER8 shorter, the sampler states still texture stage states, a vertex shader handle
+ * that is an FVF, SetIndices' base vertex index -- and call Direct3D 9's (IMPL8 below). GameMaker 8's
+ * runner (2009; the Undertale demo) draws with them, fixed function and textures.
+ */
+const BASETEX8 = `${RES} SetLOD:1 GetLOD:0 GetLevelCount:0`;
+Object.assign(VTABLES, {
+  IDirect3D8: `${UNK} RegisterSoftwareDevice:1 GetAdapterCount:0 GetAdapterIdentifier:3 GetAdapterModeCount:1 EnumAdapterModes:3
+    GetAdapterDisplayMode:2 CheckDeviceType:5 CheckDeviceFormat:6 CheckDeviceMultiSampleType:5 CheckDepthStencilMatch:5
+    GetDeviceCaps:3 GetAdapterMonitor:1 CreateDevice:6`,
+  IDirect3DDevice8: `${UNK} TestCooperativeLevel:0 GetAvailableTextureMem:0 ResourceManagerDiscardBytes:1 GetDirect3D:1 GetDeviceCaps:1
+    GetDisplayMode:1 GetCreationParameters:1 SetCursorProperties:3 SetCursorPosition:3 ShowCursor:1 CreateAdditionalSwapChain:2
+    Reset:1 Present:4 GetBackBuffer:3 GetRasterStatus:1 SetGammaRamp:2 GetGammaRamp:1 CreateTexture:7 CreateVolumeTexture:8
+    CreateCubeTexture:6 CreateVertexBuffer:5 CreateIndexBuffer:5 CreateRenderTarget:6 CreateDepthStencilSurface:5
+    CreateImageSurface:4 CopyRects:5 UpdateTexture:2 GetFrontBuffer:1 SetRenderTarget:2 GetRenderTarget:1
+    GetDepthStencilSurface:1 BeginScene:0 EndScene:0 Clear:upuufu SetTransform:2 GetTransform:2 MultiplyTransform:2
+    SetViewport:1 GetViewport:1 SetMaterial:1 GetMaterial:1 SetLight:2 GetLight:2 LightEnable:2 GetLightEnable:2
+    SetClipPlane:2 GetClipPlane:2 SetRenderState:2 GetRenderState:2 BeginStateBlock:0 EndStateBlock:1 ApplyStateBlock:1
+    CaptureStateBlock:1 DeleteStateBlock:1 CreateStateBlock:2 SetClipStatus:1 GetClipStatus:1 GetTexture:2 SetTexture:2
+    GetTextureStageState:3 SetTextureStageState:3 ValidateDevice:1 GetInfo:3 SetPaletteEntries:2 GetPaletteEntries:2
+    SetCurrentTexturePalette:1 GetCurrentTexturePalette:1 DrawPrimitive:3 DrawIndexedPrimitive:5 DrawPrimitiveUP:4
+    DrawIndexedPrimitiveUP:8 ProcessVertices:5 CreateVertexShader:4 SetVertexShader:1 GetVertexShader:1 DeleteVertexShader:1
+    SetVertexShaderConstant:3 GetVertexShaderConstant:3 GetVertexShaderDeclaration:3 GetVertexShaderFunction:3
+    SetStreamSource:3 GetStreamSource:3 SetIndices:2 GetIndices:2 CreatePixelShader:2 SetPixelShader:1 GetPixelShader:1
+    DeletePixelShader:1 SetPixelShaderConstant:3 GetPixelShaderConstant:3 GetPixelShaderFunction:3 DrawRectPatch:3
+    DrawTriPatch:3 DeletePatch:1`,
+  IDirect3DTexture8: `${BASETEX8} GetLevelDesc:2 GetSurfaceLevel:2 LockRect:4 UnlockRect:1 AddDirtyRect:1`,
+  IDirect3DCubeTexture8: `${BASETEX8} GetLevelDesc:2 GetCubeMapSurface:3 LockRect:5 UnlockRect:2 AddDirtyRect:2`,
+  IDirect3DSurface8: `${UNK} GetDevice:1 SetPrivateData:4 GetPrivateData:3 FreePrivateData:1 GetContainer:2 GetDesc:1 LockRect:3 UnlockRect:0`,
+  IDirect3DSwapChain8: `${UNK} Present:4 GetBackBuffer:3`,
+  IDirect3DVertexBuffer8: `${RES} Lock:4 Unlock:0 GetDesc:1`,
+  IDirect3DIndexBuffer8: `${RES} Lock:4 Unlock:0 GetDesc:1`,
+});
+/** Each interface's methods, in table order: [name, signature]. */
+export const METHODS = Object.fromEntries(Object.entries(VTABLES).map(([i, s]) => [i, s.trim().split(/\s+/).map((t) => t.split(':'))]));
+/** A method's signature as MIRAGE's stubs read it, `this` first. */
+export const sigOf = (s) => 'p' + (/^\d+$/.test(s) ? 'u'.repeat(+s) : s);
+
+// ---- formats, vertices, texels ---------------------------------------------------------------------
+// Bytes a pixel of a D3DFORMAT takes (d3d9types.h's numbers); 4 for any other.
+const BPP = { 20: 3, 21: 4, 22: 4, 23: 2, 24: 2, 25: 2, 26: 2, 28: 1, 31: 4, 32: 4, 33: 4, 34: 4, 35: 4, 36: 8, 41: 1, 50: 1, 51: 2,
+  60: 2, 63: 4, 64: 4, 67: 4, 70: 2, 71: 4, 75: 4, 77: 4, 80: 2, 81: 2, 101: 2, 102: 4, 110: 8, 111: 2, 112: 4, 113: 8, 114: 4, 115: 8, 116: 16 };
+export const bpp = (format) => BPP[format] || 4;
+const IDENTITY = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+// Bytes a vertex of an FVF takes (D3DXGetFVFVertexSize): the position (XYZ, XYZRHW, XYZB1..5, XYZW), a
+// normal, a point size, two colours, then each texture coordinate set's 1 to 4 floats.
+export function fvfSize(fvf) {
+  return fvfParts(fvf).reduce((n, [, size]) => n + size, 0);
+}
+/** An FVF's vertex as [name, bytes, offset] parts, in the order they are laid out. */
+export function fvfParts(fvf) {
+  const out = [], add = (name, size) => out.push([name, size, out.reduce((n, [, s]) => n + s, 0)]);
+  const pos = { 2: 12, 4: 16, 6: 16, 8: 20, 0xa: 24, 0xc: 28, 0xe: 32, 0x4002: 16 }[fvf & 0x400e];
+  if (pos) add(`pos${fvf & 0x400e}`, pos);
+  if (fvf & 0x10) add('normal', 12);
+  if (fvf & 0x20) add('psize', 4);
+  if (fvf & 0x40) add('diffuse', 4);
+  if (fvf & 0x80) add('specular', 4);
+  for (let i = 0; i < ((fvf >> 8) & 0xf); i++) add(`tex${i}`, 4 * [2, 3, 4, 1][(fvf >>> (16 + 2 * i)) & 3]);
+  return out;
+}
+// A texel as a D3DFORMAT stores it, from four floats (r, g, b, a): unsigned normalized formats clamped
+// and rounded, D3DCOLOR's bytes B, G, R, A; float16 and float32 as they are.
+const half = (f) => {
+  const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f, true); const x = b.getUint32(0, true);
+  const s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 0xff) - 112, m = x & 0x7fffff;
+  if (((x >>> 23) & 0xff) === 0xff) return s | 0x7c00 | (m ? 0x200 : 0);
+  if (e >= 31) return s | 0x7c00;
+  if (e <= 0) return e < -10 ? s : s | Math.round((m | 0x800000) / 2 ** (14 - e));
+  const r = (e << 10) | (m >>> 13), rest = m & 0x1fff;
+  return s | (r + (rest > 0x1000 || (rest === 0x1000 && (r & 1)) ? 1 : 0));
+};
+const unorm = (f, max) => Math.round(Math.min(1, Math.max(0, f)) * max);
+export function texel(format, [r, g, b, a], dv, off) {
+  switch (format) {
+    case 21: case 22: dv.setUint32(off, ((format === 22 ? 255 : unorm(a, 255)) << 24 | unorm(r, 255) << 16 | unorm(g, 255) << 8 | unorm(b, 255)) >>> 0, true); return;
+    case 32: dv.setUint32(off, (unorm(a, 255) << 24 | unorm(b, 255) << 16 | unorm(g, 255) << 8 | unorm(r, 255)) >>> 0, true); return;
+    case 28: dv.setUint8(off, unorm(a, 255)); return;
+    case 50: dv.setUint8(off, unorm(r, 255)); return;
+    case 111: dv.setUint16(off, half(r), true); return;
+    case 112: dv.setUint16(off, half(r), true); dv.setUint16(off + 2, half(g), true); return;
+    case 113: [r, g, b, a].forEach((v, i) => dv.setUint16(off + 2 * i, half(v), true)); return;
+    case 114: dv.setFloat32(off, r, true); return;
+    case 115: dv.setFloat32(off, r, true); dv.setFloat32(off + 4, g, true); return;
+    case 116: [r, g, b, a].forEach((v, i) => dv.setFloat32(off + 4 * i, v, true)); return;
+    default: throw new Error(`d3d9: a texel of D3DFORMAT ${format} is not made`);
+  }
+}
+// Vertices a primitive count takes: D3DPRIMITIVETYPE 1 points .. 6 fan.
+const VERTS = [0, (n) => n, (n) => 2 * n, (n) => n + 1, (n) => 3 * n, (n) => n + 2, (n) => n + 2];
+
+/**
+ * recordD3D9(): the device model's interface (src/env/d3d9.js createD3D9's), answering as a device would —
+ * handles, a D3DCAPS9 of a shader model 3 card, the display mode — drawing nothing and counting every call.
+ * `headless` tells the objects above that no pixel is kept there: a render target's are its store's.
+ */
+export function recordD3D9() {
+  let next = 1;
+  const calls = new Map(), handle = () => next++;
+  const count = (name) => calls.set(name, (calls.get(name) || 0) + 1);
+  const dev = new Proxy({ calls, presents: 0, last: {}, headless: true }, {
+    get(t, k) {
+      if (k in t) return t[k];
+      if (typeof k !== 'string') return undefined;
+      return (...a) => {
+        count(k); t.last[k] = a;
+        if (k === 'present') t.presents++;
+        if (/^(create|get(SurfaceLevel|CubeMapSurface|BackBuffer|RenderTarget|DepthStencilSurface))/.test(k)) return handle();
+        if (k === 'surfaceRead') return { bytes: new Uint8Array(16), pitch: 4 };
+        return 0;
+      };
+    },
+  });
+  const caps = new Uint8Array(304), cv = new DataView(caps.buffer);
+  cv.setUint32(0, 1, true);                                               // D3DDEVTYPE_HAL
+  cv.setUint32(88, 8192, true); cv.setUint32(92, 8192, true);            // MaxTextureWidth, MaxTextureHeight
+  cv.setUint32(148, 8, true); cv.setUint32(152, 8, true);                // MaxTextureBlendStages, MaxSimultaneousTextures
+  cv.setUint32(188, 16, true); cv.setUint32(192, 255, true);             // MaxStreams, MaxStreamStride
+  cv.setUint32(196, 0xfffe0300, true); cv.setUint32(200, 256, true);     // VertexShaderVersion 3.0, MaxVertexShaderConst
+  cv.setUint32(204, 0xffff0300, true);                                   // PixelShaderVersion 3.0
+  return {
+    device: dev, calls, headless: true,
+    getAdapterDisplayMode: () => ({ width: 1280, height: 720, refresh: 60, format: 22 }),
+    checkDeviceFormat: () => S_OK, checkDeviceType: () => S_OK, getDeviceCaps: () => caps,
+    createDevice(p) { count('createDevice'); dev.last.createDevice = [p]; return dev; },
+    hlslConstants: () => [],
+  };
+}
+
+/**
+ * PRISM's HLSL blob, what D3DXCompileShader answers (it compiles nothing): the profile's version token, a
+ * comment holding 'PRSM', the entry point and the source, the end token; src/env/d3d9.js translates it from
+ * the source. A texture shader (tx_1_0, for D3DXFillTextureTX) has D3DX's 'TX' token, 0x5458 and its version.
+ */
+export function hlslBlob(profile, entry, source) {
+  const m = /^(ps|vs|tx)_(\d)_(\d)/.exec(profile);
+  if (!m) throw new Error(`d3d9: D3DXCompileShader: profile ${profile}`);
+  const ver = ({ ps: 0xffff0000, vs: 0xfffe0000, tx: 0x54580000 })[m[1]] | (+m[2] << 8) | +m[3];
+  const text = new TextEncoder().encode(`${entry}\0${source}\0`), n = 1 + Math.ceil(text.length / 4);
+  const u = new Uint32Array(n + 3);
+  u[0] = ver >>> 0; u[1] = (0xfffe | (n << 16)) >>> 0; u[2] = 0x4d535250;
+  new Uint8Array(u.buffer, 12, text.length).set(text);
+  u[n + 2] = 0xffff;
+  return u;
+}
+
+/**
+ * The objects, on guest `G`. `host`:
+ *   method(iface, name, impl) -> address   the vtable entry for a method; impl(self, ...args) (required)
+ *   model() -> device model                src/env/d3d9.js createD3D9({ gl }) or recordD3D9() (required)
+ *   alloc(n), free(p)                      memory the objects and stores live in (G.malloc, G.free)
+ *   ptr: { size, read(p), write(p, v) }   a pointer in a structure (4 bytes, G's get32/set32)
+ *   windowSize() -> { w, h }               a windowed device's size when the program asks for 0 (1280x720)
+ *   onDevice(params, hwnd)                 a device is being made (MIRAGE: the window the picture goes to)
+ *   made(dev)                              the model's device, once made
+ *   present() -> undefined | value         before a Present: a value is returned at once (MIRAGE's wait), else it presents
+ *   presented()                            after a Present
+ *   onUnlocked(info)                       a texture level unlocked: { seq, texture (its number), handle (the model's), iface, face, level,
+ *                                          width, height, format, bits, pitch, bytes() }
+ *   textMesh(hdc, text, deviation, extrusion) -> { nVerts, nFaces, verts, faces, metrics }   D3DXCreateText's mesh
+ *   fillTexture(tex, fn, data)             D3DXFillTexture: the program's function called for each texel (the host's to call)
+ *   strict                                 a method not written here throws (MIRAGE); otherwise it answers E_NOTIMPL
+ */
+export function d3d9Com(G, host) {
+  const alloc = host.alloc ?? ((n) => G.malloc(n)), free = host.free ?? ((p) => G.free(p));
+  const ptr = host.ptr ?? { size: 4, read: (p) => G.get32(p), write: (p, v) => G.set32(p, v) };
+  const PS = ptr.size;
+  const objs = new Map();                                 // guest address -> { iface, base, ref, ... }
+  const vtables = new Map();
+  let d3d = null;
+  const model = () => d3d || (d3d = host.model());
+  const headless = () => !!model().headless;
+  const NOT = (iface, n) => () => { if (host.strict) throw new Error(`d3d9: ${iface}::${n} is not implemented`); return E_NOTIMPL; };
+
+  // ---- memory -------------------------------------------------------------------------------------
+  const zeroed = (n) => { const p = alloc(Math.max(n, 1)); G.fill(p, Math.max(n, 1), 0); return p; };
+  const u32 = (p, vals) => { G.copyOut(p, new Uint8Array(Uint32Array.from(vals, (v) => v >>> 0).buffer)); return S_OK; };
+  const r32s = (p, n) => { const b = G.copyIn(p, 4 * n); return new Uint32Array(b.buffer, b.byteOffset, n); };
+  const floats = (p, n) => { const b = G.copyIn(p, 4 * n); return new Float32Array(b.buffer, b.byteOffset, n); };
+  const rect = (p) => (p ? Array.from(new Int32Array(G.copyIn(p, 16).buffer)) : null);
+  const outPtr = (pp, v) => { if (pp) ptr.write(pp, v); };
+
+  // An object: 16 bytes of the program's memory, its vtable first. An object of a Direct3D 8 device (props.v8,
+  // or its device's) is made with the interface's 8 vtable; `base` keeps the 9 name the methods test.
+  const make = (iface, props = {}) => {
+    const base = iface, v8 = props.v8 ?? (props.devPtr && objs.get(props.devPtr >>> 0) ? !!objs.get(props.devPtr >>> 0).v8 : false);
+    if (v8 && METHODS[iface.replace(/9$/, '8')]) iface = iface.replace(/9$/, '8');
+    if (!vtables.has(iface)) {
+      const ms = METHODS[iface], v = alloc(ms.length * PS);
+      ms.forEach(([n], i) => ptr.write(v + PS * i, host.method(iface, n, impl(iface, n))));
+      vtables.set(iface, v);
+    }
+    const p = zeroed(4 * PS);
+    ptr.write(p, vtables.get(iface));
+    objs.set(p, { iface, base, ref: 1, ...props, v8 });
+    return p;
+  };
+  const o = (p) => objs.get(p >>> 0);
+  const h = (p) => (p ? o(p)?.h ?? 0 : 0);
+  const D = (self) => o(self).dev;
+  const addRef = (p) => { if (p && o(p)) o(p).ref++; return p; };
+
+  /*
+   * STORES. A level record { w, h, format, usage, pool, mem, pitch } is one texture level, cube face level or
+   * surface: its bytes when it has been locked (or filled, or read back), and how the model knows it -- `push`
+   * hands a rectangle of it over, `pull` reads a render target's pixels back into it.
+   */
+  const store = (rec) => {
+    if (!rec.mem) { rec.pitch = rec.w * bpp(rec.format); rec.mem = zeroed(rec.pitch * rec.h); }
+    return rec.mem;
+  };
+  const pull = (rec) => {
+    if (!rec.surf || !(rec.usage & USAGE_RENDERTARGET) || headless()) return;
+    const { bytes, pitch } = rec.dev.surfaceRead(rec.surf), row = Math.min(pitch, rec.w * bpp(rec.format)), at = store(rec);
+    for (let y = 0; y < rec.h; y++) G.copyOut(at + y * rec.pitch, bytes.subarray(y * pitch, y * pitch + row));
+  };
+  // A rectangle [l, t, r, b) of a texture level (the whole when null) to the model, and to the host's capture.
+  const push = (rec, r) => {
+    if (!rec.tex || !rec.tex.h || (rec.usage & USAGE_RENDERTARGET)) return;
+    const [x0, y0, x1, y1] = r ?? [0, 0, rec.w, rec.h], b = bpp(rec.format);
+    if (x1 <= x0 || y1 <= y0) return;
+    const bytes = G.copyIn(rec.mem + y0 * rec.pitch + x0 * b, (y1 - y0 - 1) * rec.pitch + (x1 - x0) * b);
+    rec.tex.dev.textureWrite(rec.tex.h, rec.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, rec.pitch, Math.max(rec.face, 0));
+  };
+  // D3DLOCKED_RECT: Pitch, then pBits (at the pointer's alignment).
+  const lockRect = (rec, pLocked, pRect, flags) => {
+    pull(rec);
+    const at = store(rec), r = rect(pRect);
+    rec.locked = { r, flags: flags >>> 0 };
+    G.set32(pLocked, rec.pitch);
+    ptr.write(pLocked + PS, at + (r ? r[1] * rec.pitch + r[0] * bpp(rec.format) : 0));
+    return S_OK;
+  };
+  const unlockRect = (rec) => {
+    const lk = rec.locked; rec.locked = null;
+    if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;
+    if (rec.onUnlock) rec.onUnlock(rec);
+    push(rec, lk.r && clip(rec, lk.r));
+    return S_OK;
+  };
+  const clip = (rec, [l, t, r, b]) => [Math.max(0, l), Math.max(0, t), Math.min(rec.w, r), Math.min(rec.h, b)];
+  // Fill a rectangle of a store with a D3DCOLOR, in the store's own format.
+  const fillRect = (rec, r, c) => {
+    const [x0, y0, x1, y1] = clip(rec, r ?? [0, 0, rec.w, rec.h]), b = bpp(rec.format), at = store(rec);
+    if (x1 <= x0 || y1 <= y0) return;
+    const row = new Uint8Array((x1 - x0) * b);
+    for (let x = 0; x < x1 - x0; x++) {
+      if (rec.format === 28) row[x] = c >>> 24;
+      else for (let k = 0; k < b && k < 4; k++) row[x * b + k] = (c >>> (8 * k)) & 255;
+    }
+    for (let y = y0; y < y1; y++) G.copyOut(at + y * rec.pitch + x0 * b, row);
+  };
+  // A rectangle between two stores of one pixel size, nearest-sampled when the sizes differ.
+  const copyRect = (s, sr, d, dr) => {
+    const b = bpp(s.format);
+    if (bpp(d.format) !== b) return D3DERR_INVALIDCALL;
+    const [sx0, sy0, sx1, sy1] = sr ?? [0, 0, s.w, s.h], [dx0, dy0, dx1, dy1] = dr ?? [0, 0, d.w, d.h];
+    const sw = sx1 - sx0, sh = sy1 - sy0, dw = dx1 - dx0, dh = dy1 - dy0, src = store(s), dst = store(d);
+    for (let y = 0; y < dh; y++) {
+      const sy = sy0 + Math.floor(y * sh / dh);
+      if (sw === dw) { G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * b, G.copyIn(src + sy * s.pitch + sx0 * b, dw * b)); continue; }
+      const line = G.copyIn(src + sy * s.pitch, s.pitch), out = new Uint8Array(dw * b);
+      for (let x = 0; x < dw; x++) { const sx = sx0 + Math.floor(x * sw / dw); out.set(line.subarray(sx * b, sx * b + b), x * b); }
+      G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * b, out);
+    }
+    return S_OK;
+  };
+  const surfDesc = (p, rec) => u32(p, [rec.format, rec.type ?? 1, rec.usage || 0, rec.pool || 0, 0, 0, rec.w, rec.h]);
+  const freeStore = (rec) => { if (rec?.mem) { free(rec.mem); rec.mem = 0; } };
+
+  // The DWORDs of a shader's function: the version token to the end token, comments stepped over.
+  const shaderTokens = (p) => {
+    const out = [G.get32(p)], major = (out[0] >>> 8) & 0xff;
+    for (let i = 1; i < 1 << 20;) {
+      const t = G.get32(p + 4 * i);
+      if (t === 0xffff) { out.push(t); break; }
+      const n = (t & 0xffff) === 0xfffe ? t >>> 16 : major >= 2 ? (t >>> 24) & 0xf : 0;
+      for (let k = 0; k <= n; k++) out.push(G.get32(p + 4 * (i + k)));
+      i += n + 1;
+    }
+    return Uint32Array.from(out);
+  };
+
+  // A draw's vertices from the program's memory. With an FVF, a stride wider than the FVF's vertex (luxo4k
+  // draws XYZ, 12 bytes, 16 apart) reads each vertex's elements where they are and skips the rest, as
+  // Direct3D does; the vertices go to the model packed at the FVF's own size.
+  const packed = (self, p, n, stride) => {
+    const fvf = o(self).fvf, size = fvf ? fvfSize(fvf) : stride;
+    if (!fvf || stride <= size) return [G.copyIn(p, n * stride), stride];
+    const all = G.copyIn(p, n * stride), out = new Uint8Array(n * size);
+    for (let i = 0; i < n; i++) out.set(all.subarray(i * stride, i * stride + size), i * size);
+    return [out, size];
+  };
+
+  // ---- the methods ------------------------------------------------------------------------------------
+  const unknown = {
+    // the object itself for any interface asked, as d3d9.dll answers for its own (a surface has none)
+    QueryInterface: (self, riid, pp) => {
+      if (o(self)?.base === 'IDirect3DSurface9') { outPtr(pp, 0); return E_NOINTERFACE; }
+      outPtr(pp, addRef(self)); return S_OK;
+    },
+    // a texture level's surface counts on its texture as well
+    AddRef: (self) => { const ob = o(self); if (ob.tex) o(ob.tex).ref++; return ++ob.ref; },
+    Release: (self) => {
+      const ob = o(self); if (!ob) return 0;
+      if (ob.tex) { ob.ref = Math.max(0, ob.ref - 1); unknown.Release(ob.tex); return ob.ref; }
+      if (--ob.ref > 0) return ob.ref;
+      // A texture's level lives as long as its texture; the device's own surfaces (its back buffer, its depth
+      // buffer, as GetBackBuffer, GetRenderTarget and GetDepthStencilSurface hand them out) as long as the device:
+      // GameMaker 8 releases the render target it saved and set back.
+      if (ob.implicit || ob.base === 'IDirect3DSwapChain9' || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
+      if (ob.h && ob.dev) ob.dev.release(ob.h);
+      for (const rec of ob.levels ?? []) freeStore(rec);
+      freeStore(ob.rec); if (ob.mem && ob.ownsMem) free(ob.mem);
+      for (const s of ob.surfaces ?? []) if (s) { objs.delete(s >>> 0); free(s); }
+      objs.delete(self >>> 0); free(self);
+      return 0;
+    },
+  };
+  const getDevice = (self, pp) => { const d = o(self).devPtr; if (!d) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(d)); return S_OK; };
+  const resource = {
+    GetDevice: getDevice,
+    SetPrivateData: () => S_OK, GetPrivateData: () => D3DERR_NOTFOUND, FreePrivateData: () => S_OK,
+    SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => {},
+    GetType: (self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DVolumeTexture9: 4, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
+    SetLOD: () => 0, GetLOD: () => 0, GetLevelCount: (self) => o(self).nLevels,
+    SetAutoGenFilterType: () => S_OK, GetAutoGenFilterType: () => 2, GenerateMipSubLevels: () => {},
+  };
+
+  // A texture: its levels' records (a cube's face by face, face-major), each knowing its container.
+  const levelOf = (t, face, l) => (l < t.nLevels && face < t.faces ? t.levels[face * t.nLevels + l] : null);
+  const makeLevels = (t, w, hh, faces) => {
+    t.levels = [];
+    for (let f = 0; f < faces; f++) for (let l = 0; l < t.nLevels; l++)
+      t.levels.push({ w: Math.max(1, w >> l), h: Math.max(1, hh >> l), format: t.format, usage: t.usage, pool: t.pool, tex: t, level: l,
+        face: faces === 6 ? f : -1, dev: t.dev, onUnlock: captured });
+  };
+  // What a program wrote into a texture, as it unlocks it: for the host (PRISM's texture gate, MIRAGE's capture).
+  let texSeq = 0, nextId = 0;
+  function captured(rec) {
+    if (!host.onUnlocked) return;
+    const t = rec.tex;
+    host.onUnlocked({ seq: texSeq++, texture: t.id, handle: t.h, iface: rec.face < 0 ? 'texture' : 'cube', face: rec.face, level: rec.level, width: rec.w, height: rec.h,
+      format: rec.format, bits: rec.mem, pitch: rec.pitch, bytes: () => G.copyIn(rec.mem, rec.pitch * rec.h) });
+  }
+  // A level's surface object, made once and kept with its texture (its references the texture's).
+  const levelSurface = (self, rec) => {
+    const t = o(self), k = t.levels.indexOf(rec);
+    t.surfaces ??= [];
+    if (!t.surfaces[k]) {
+      if (t.h && !rec.surf) rec.surf = rec.face < 0 ? t.dev.getSurfaceLevel(t.h, rec.level) : t.dev.getCubeMapSurface(t.h, rec.face, rec.level);
+      t.surfaces[k] = make('IDirect3DSurface9', { rec, tex: self, devPtr: t.devPtr, dev: t.dev });
+      o(t.surfaces[k]).ref = 0;
+    }
+    o(t.surfaces[k]).ref++; t.ref++;
+    return t.surfaces[k];
+  };
+  const texture = {
+    GetLevelDesc: (self, l, p) => { const r = levelOf(o(self), 0, l); return r ? surfDesc(p, r) : D3DERR_INVALIDCALL; },
+    GetSurfaceLevel: (self, l, pp) => { const r = levelOf(o(self), 0, l); if (!r) return D3DERR_INVALIDCALL; outPtr(pp, levelSurface(self, r)); return S_OK; },
+    LockRect: (self, l, pLocked, pRect, flags) => { const r = levelOf(o(self), 0, l); return r ? lockRect(r, pLocked, pRect, flags) : D3DERR_INVALIDCALL; },
+    UnlockRect: (self, l) => { const r = levelOf(o(self), 0, l); return r ? unlockRect(r) : D3DERR_INVALIDCALL; },
+    AddDirtyRect: () => S_OK,
+  };
+  const cube = {
+    GetLevelDesc: (self, l, p) => { const r = levelOf(o(self), 0, l); return r ? surfDesc(p, r) : D3DERR_INVALIDCALL; },
+    GetCubeMapSurface: (self, f, l, pp) => { const r = levelOf(o(self), f, l); if (!r) return D3DERR_INVALIDCALL; outPtr(pp, levelSurface(self, r)); return S_OK; },
+    LockRect: (self, f, l, pLocked, pRect, flags) => { const r = levelOf(o(self), f, l); return r ? lockRect(r, pLocked, pRect, flags) : D3DERR_INVALIDCALL; },
+    UnlockRect: (self, f, l) => { const r = levelOf(o(self), f, l); return r ? unlockRect(r) : D3DERR_INVALIDCALL; },
+    AddDirtyRect: () => S_OK,
+  };
+  // Volume textures: a level's slices one after the other, to the model whole at the unlock.
+  const vdim = (n, l) => Math.max(1, n >> l);
+  const volume = {
+    GetLevelDesc: (self, l, p) => {
+      const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
+      return u32(p, [v.format, 4, v.usage, v.pool, vdim(v.w, l), vdim(v.hh, l), vdim(v.d, l)]);
+    },
+    GetVolumeLevel: (self, l, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    // D3DLOCKED_BOX: RowPitch, SlicePitch, pBits
+    LockBox: (self, l, pBox, pB, flags) => {
+      const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
+      const b = bpp(v.format), rp = vdim(v.w, l) * b, sp = rp * vdim(v.hh, l);
+      v.mems ??= []; v.mems[l] ||= zeroed(sp * vdim(v.d, l));
+      const box = pB ? r32s(pB, 6) : null;                                   // Left, Top, Right, Bottom, Front, Back
+      v.lockedBox = { l, flags: flags >>> 0 };
+      G.set32(pBox, rp); G.set32(pBox + 4, sp);
+      ptr.write(pBox + 8, v.mems[l] + (box ? box[4] * sp + box[1] * rp + box[0] * b : 0));
+      return S_OK;
+    },
+    UnlockBox: (self, l) => {
+      const v = o(self), lk = v.lockedBox; v.lockedBox = null;
+      if (!lk || (lk.flags & LOCK_READONLY) || !v.h || !v.mems?.[l]) return S_OK;
+      const rp = vdim(v.w, l) * bpp(v.format), sp = rp * vdim(v.hh, l);
+      v.dev.volumeWrite(v.h, l, G.copyIn(v.mems[l], sp * vdim(v.d, l)), rp, sp);
+      return S_OK;
+    },
+    AddDirtyBox: () => S_OK,
+  };
+  const surface = {
+    GetContainer: (self, riid, pp) => { const s = o(self); if (!s.tex) { outPtr(pp, 0); return E_NOINTERFACE; } outPtr(pp, addRef(s.tex)); return S_OK; },
+    GetDesc: (self, p) => surfDesc(p, o(self).rec),
+    LockRect: (self, pLocked, pRect, flags) => lockRect(o(self).rec, pLocked, pRect, flags),
+    UnlockRect: (self) => unlockRect(o(self).rec),
+    GetDC: (self, p) => { outPtr(p, 0); return D3DERR_INVALIDCALL; }, ReleaseDC: () => D3DERR_INVALIDCALL,
+  };
+  const buffer = {
+    Lock: (self, off, size, pp, flags) => {
+      const b = o(self);
+      b.mem ||= zeroed(b.length);
+      off = Math.min(off >>> 0, b.length);
+      const n = size && off + size <= b.length ? size >>> 0 : b.length - off;
+      b.lock = { off, n, flags: flags >>> 0 };
+      outPtr(pp, b.mem + off); return S_OK;
+    },
+    Unlock: (self) => {
+      const b = o(self), lk = b.lock; b.lock = null;
+      if (lk && lk.n && !(lk.flags & LOCK_READONLY) && b.h) b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n));
+      return S_OK;
+    },
+    GetDesc: (self, p) => {
+      const b = o(self), vb = b.base === 'IDirect3DVertexBuffer9';
+      return u32(p, vb ? [b.format, 6, b.usage, b.pool, b.length, b.fvf] : [b.format, 7, b.usage, b.pool, b.length]);
+    },
+  };
+  const shaderObj = {
+    GetDevice: getDevice,
+    GetFunction: (self, p, pSize) => { const s = o(self); if (p) G.copyOut(p, new Uint8Array(s.tokens.buffer)); G.set32(pSize, s.tokens.length * 4); return S_OK; },
+    // a declaration counts in elements, D3DDECL_END included, where a shader's function counts in bytes
+    GetDeclaration: (self, p, pN) => { const d = o(self); if (p) G.copyOut(p, d.bytes); G.set32(pN, d.bytes.length / 8); return S_OK; },
+  };
+  const query = {
+    GetDevice: getDevice, GetType: (self) => o(self).type, GetDataSize: () => 4, Issue: () => S_OK,
+    GetData: (self, p, n) => { if (p && n >= 4) G.set32(p, 1); return S_OK; },          // an event: done
+  };
+  // D3DPRESENT_PARAMETERS' k-th field: seven UINTs, then hDeviceWindow -- a pointer, 8-aligned and 8 bytes
+  // on x64 -- then six more UINTs.
+  const ppAt = (k) => (PS === 4 || k < 7 ? 4 * k : k === 7 ? 32 : 40 + 4 * (k - 8));
+  const ppSize = PS === 4 ? 56 : 64;
+  const d3d9 = {
+    RegisterSoftwareDevice: () => D3DERR_NOTAVAILABLE, GetAdapterCount: () => 1,
+    GetAdapterIdentifier: (self, ad, fl, p) => {
+      G.fill(p, 1100, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 9')); return S_OK;
+    },
+    GetAdapterModeCount: (self, ad, fmt) => (fmt === 22 ? 1 : 0),
+    EnumAdapterModes: (self, ad, fmt, i, p) => (i || fmt !== 22 ? D3DERR_INVALIDCALL : d3d9.GetAdapterDisplayMode(self, ad, p)),
+    GetAdapterDisplayMode: (self, ad, p) => { const m = model().getAdapterDisplayMode(); return u32(p, [m.width, m.height, m.refresh, m.format]); },
+    CheckDeviceType: (self, ...a) => model().checkDeviceType(...a),
+    CheckDeviceFormat: (self, ad, type, afmt, usage, rtype, fmt) => model().checkDeviceFormat(afmt, usage, rtype, fmt),
+    CheckDeviceMultiSampleType: (self, ad, type, fmt, win, ms, pQ) => { if (pQ) G.set32(pQ, 1); return ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE; },
+    CheckDepthStencilMatch: () => S_OK, CheckDeviceFormatConversion: () => S_OK,
+    GetDeviceCaps: (self, ad, type, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
+    GetAdapterMonitor: () => 1,
+    // D3DPRESENT_PARAMETERS: a windowed device's zero size is its window's client area, written back.
+    CreateDevice: (self, ad, type, hwnd, flags, pp, ppDev, v8 = false) => {
+      const r = (k) => G.get32(pp + ppAt(k)), windowed = !!r(8);
+      let w = r(0), hh = r(1);
+      if (!w || !hh) { const s = host.windowSize?.() ?? { w: 1280, h: 720 }; w = s.w; hh = s.h; G.set32(pp, w); G.set32(pp + 4, hh); }
+      const params = { width: w, height: hh, backBufferFormat: r(2) || 22, backBufferCount: r(3) || 1, autoDepthStencilFormat: r(9) ? r(10) : 0, windowed, presentInterval: r(13) };
+      host.onDevice?.(params, ptr.read(pp + ppAt(7)) || hwnd);
+      const dev = model().createDevice(params);
+      host.made?.(dev);
+      const p = make('IDirect3DDevice9', { dev, d3d: self, params, pp: G.copyIn(pp, ppSize), created: [ad, type, hwnd, flags], v8,
+        rs: new Map(), tss: new Map(), ss: new Map(), tex: [], rt: [0, 0, 0, 0], ds: 0, streams: [], consts: {}, transforms: new Map() });
+      const ob = o(p); ob.devPtr = p;
+      // the device's own surfaces, as the model holds them
+      ob.back = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.backBufferFormat === 21 ? 21 : 22, usage: USAGE_RENDERTARGET, pool: 0, surf: dev.getBackBuffer(0, 0), dev } });
+      if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev } });
+      ob.rt[0] = ob.back;
+      ob.vp = { x: 0, y: 0, width: w, height: hh, minZ: 0, maxZ: 1 };
+      addRef(self);
+      outPtr(ppDev, p); return S_OK;
+    },
+  };
+  const surfOf = (p) => o(p)?.rec;
+  const res = (self, iface, hd, props) => make(iface, { h: hd, dev: D(self), devPtr: self, ...props });
+  const regs = (ob, kind, n) => (ob.consts[kind] ??= new Uint8Array(n));
+  const setConsts = (kind, size, send) => (self, start, p, n) => {
+    const all = regs(o(self), kind, 256 * size), bytes = G.copyIn(p, n * size);
+    if (start * size < all.length) all.set(bytes.subarray(0, Math.max(0, all.length - start * size)), start * size);
+    return send(D(self), start, bytes) || S_OK;
+  };
+  const getConsts = (kind, size) => (self, start, p, n) => { G.copyOut(p, regs(o(self), kind, 256 * size).slice(start * size, (start + n) * size)); return S_OK; };
+  const f32 = (b) => new Float32Array(b.buffer, b.byteOffset, b.length / 4);
+  const i32 = (b) => new Int32Array(b.buffer, b.byteOffset, b.length / 4);
+  const device = {
+    TestCooperativeLevel: () => S_OK, GetAvailableTextureMem: () => 512 << 20, EvictManagedResources: () => S_OK,
+    GetDirect3D: (self, pp) => { outPtr(pp, addRef(o(self).d3d)); return S_OK; },
+    GetDeviceCaps: (self, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
+    GetDisplayMode: (self, sw, p) => { const q = o(self).params; return u32(p, [q.width, q.height, 60, 22]); },
+    GetCreationParameters: (self, p) => { const [a, t, w, f] = o(self).created; G.set32(p, a); G.set32(p + 4, t); ptr.write(p + 8, w); G.set32(p + 8 + PS, f); return S_OK; },
+    SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0, SetDialogBoxMode: () => S_OK,
+    CreateAdditionalSwapChain: (self, p, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    SetGammaRamp: () => {}, GetGammaRamp: (self, sw, p) => { const r = new Uint16Array(768); for (let i = 0; i < 768; i++) r[i] = (i & 255) * 257; G.copyOut(p, new Uint8Array(r.buffer)); },
+    GetNumberOfSwapChains: () => 1,
+    // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
+    GetSwapChain: (self, i, pp) => { if (i) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(o(self).swap ??= make('IDirect3DSwapChain9', { devPtr: self }))); return S_OK; },
+    Reset: (self, pp) => {
+      const r = (k) => G.get32(pp + ppAt(k)), q = o(self).params;
+      q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q });
+      const back = surfOf(o(self).back); back.w = q.width; back.h = q.height; freeStore(back);
+      return S_OK;
+    },
+    Present: (self) => {
+      const wait = host.present?.(); if (wait !== undefined) return wait;
+      o(self).presents = (o(self).presents | 0) + 1;
+      D(self).present();
+      host.presented?.();
+      return S_OK;
+    },
+    GetBackBuffer: (self, sw, i, type, pp) => { outPtr(pp, addRef(o(self).back)); return S_OK; },
+    GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
+    CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
+      let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
+      const p = res(self, 'IDirect3DTexture9', hosted(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
+      makeLevels(o(p), w, hh, 1);
+      outPtr(pp, p); return S_OK;
+    },
+    CreateCubeTexture: (self, edge, levels, usage, fmt, pool, pp) => {
+      let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
+      const p = res(self, 'IDirect3DCubeTexture9', hosted(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
+      makeLevels(o(p), edge, edge, 6);
+      outPtr(pp, p); return S_OK;
+    },
+    CreateVolumeTexture: (self, w, hh, d, levels, usage, fmt, pool, pp) => {
+      let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
+      outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
+      return S_OK;
+    },
+    CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hosted(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
+    CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hosted(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
+    CreateRenderTarget: (self, w, hh, fmt, ms, q, lockable, pp) => {
+      const surf = D(self).createRenderTarget(w, hh, fmt, ms, q, lockable);
+      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self) } })); return S_OK;
+    },
+    CreateDepthStencilSurface: (self, w, hh, fmt, ms, q, discard, pp) => {
+      const surf = D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard);
+      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self) } })); return S_OK;
+    },
+    // A surface in system memory: a store and nothing on the model (GetRenderTargetData reads back into it).
+    CreateOffscreenPlainSurface: (self, w, hh, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DSurface9', 0, { rec: { w, h: hh, format: fmt, usage: 0, pool } })); return S_OK; },
+    UpdateSurface: (self, s, pSr, d, pDp) => {
+      const a = surfOf(s), b = surfOf(d); if (!a || !b) return D3DERR_INVALIDCALL;
+      const sr = rect(pSr), dx = pDp ? G.gets32(pDp) : 0, dy = pDp ? G.gets32(pDp + 4) : 0;
+      const dr = [dx, dy, dx + (sr ? sr[2] - sr[0] : a.w), dy + (sr ? sr[3] - sr[1] : a.h)];
+      pull(a);
+      if (copyRect(a, sr, b, dr) !== S_OK) return D3DERR_INVALIDCALL;
+      push(b, dr); return S_OK;
+    },
+    // UpdateTexture(system-memory texture, default-pool texture): each level of the first into the second. SDL 2's
+    // Direct3D 9 renderer streams its textures so (Chocolate Doom's frames).
+    UpdateTexture: (self, src, dst) => {
+      const s = o(src), t = o(dst); if (!s?.levels || !t?.levels) return D3DERR_INVALIDCALL;
+      for (let k = 0; k < Math.min(s.levels.length, t.levels.length); k++) {
+        const a = s.levels[k], b = t.levels[k]; if (!a.mem) continue;
+        if (b.mem || !t.h) copyRect(a, null, b, null);
+        if (b.mem) push(b, null);
+        else if (t.h) { captured(Object.assign(Object.create(b), { mem: a.mem, pitch: a.pitch })); t.dev.textureWrite(t.h, b.level, null, G.copyIn(a.mem, a.pitch * a.h), a.pitch, Math.max(b.face, 0)); }
+      }
+      return S_OK;
+    },
+    GetRenderTargetData: (self, src, dst) => { const a = surfOf(src), b = surfOf(dst); if (!a || !b) return D3DERR_INVALIDCALL; pull(a); return copyRect(a, null, b, null); },
+    GetFrontBufferData: (self, sw, dst) => { const a = surfOf(o(self).back), b = surfOf(dst); if (!b) return D3DERR_INVALIDCALL; pull(a); return copyRect(a, null, b, null); },
+    // Between two of the model's render targets, on the model; otherwise between stores, the source read back first.
+    StretchRect: (self, src, pSr, dst, pDr, filter) => {
+      const a = surfOf(src), b = surfOf(dst); if (!a || !b) return D3DERR_INVALIDCALL;
+      if ((a.usage & USAGE_RENDERTARGET) && (b.usage & USAGE_RENDERTARGET) && a.surf && b.surf && !headless()) return D(self).stretchRect(a.surf, rect(pSr), b.surf, rect(pDr), filter) || S_OK;
+      pull(a);
+      const hr = copyRect(a, rect(pSr), b, rect(pDr));
+      push(b, rect(pDr) && clip(b, rect(pDr)));
+      return hr;
+    },
+    // ColorFill: on the model for its render target (the device's targets, viewport and scissor kept); into the store
+    // for anything else, then to the model.
+    ColorFill: (self, s, pRect, argb) => {
+      const r = surfOf(s), rr = rect(pRect); if (!r) return D3DERR_INVALIDCALL;
+      if ((r.usage & USAGE_RENDERTARGET) && r.surf && !headless()) {
+        const d = D(self);
+        if (d.colorFill) return d.colorFill(r.surf, rr, argb >>> 0) || S_OK;
+        const rts = [0, 1, 2, 3].map((i) => d.getRenderTarget(i)), vp = d.getViewport(), sc = d.getScissorRect();
+        d.setRenderTarget(0, r.surf); for (let i = 1; i < 4; i++) d.setRenderTarget(i, 0);
+        d.clear(rr ? [rr] : null, 1, argb >>> 0, 1, 0);
+        rts.forEach((hd, i) => d.setRenderTarget(i, hd));
+        d.setViewport(vp); d.setScissorRect(...sc);
+        return S_OK;
+      }
+      fillRect(r, rr, argb >>> 0);
+      push(r, rr && clip(r, rr));
+      return S_OK;
+    },
+    SetRenderTarget: (self, i, s) => {
+      const ob = o(self);
+      if (i > 3 || (i === 0 && !s)) return D3DERR_INVALIDCALL;
+      const rec = surfOf(s);
+      if (rec?.tex && !rec.surf && rec.tex.h) rec.surf = rec.face < 0 ? rec.tex.dev.getSurfaceLevel(rec.tex.h, rec.level) : rec.tex.dev.getCubeMapSurface(rec.tex.h, rec.face, rec.level);
+      ob.rt[i] = s;
+      if (i === 0) ob.vp = { x: 0, y: 0, width: rec.w, height: rec.h, minZ: 0, maxZ: 1 };
+      return D(self).setRenderTarget(i, rec?.surf ?? 0) || S_OK;
+    },
+    GetRenderTarget: (self, i, pp) => { const s = i < 4 ? o(self).rt[i] : 0; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
+    SetDepthStencilSurface: (self, s) => { o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
+    GetDepthStencilSurface: (self, pp) => { const s = o(self).ds; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
+    BeginScene: (self) => D(self).beginScene() || S_OK,
+    EndScene: (self) => D(self).endScene() || S_OK,
+    // Clear: on the model; headless, into the render target's store too (the viewport's rectangle, or those given).
+    Clear: (self, count, pRects, flags, color, z, stencil) => {
+      const rects = count && pRects ? Array.from({ length: count }, (_, i) => rect(pRects + 16 * i)) : null;
+      const hr = D(self).clear(rects, flags >>> 0, color >>> 0, z, stencil);
+      const ob = o(self), rt0 = surfOf(ob.rt[0]);
+      if ((flags & 1) && rt0 && headless()) for (const r of rects ?? [[ob.vp.x, ob.vp.y, ob.vp.x + ob.vp.width, ob.vp.y + ob.vp.height]]) fillRect(rt0, r, color >>> 0);
+      return hr || S_OK;
+    },
+    // The transforms, kept here for GetTransform and MultiplyTransform (identity until set). Multiply as
+    // the documentation and wined3d's multiply_matrix have it: the new matrix is pMatrix x the state's.
+    SetTransform: (self, st2, p) => { const m = Float32Array.from(floats(p, 16)); o(self).transforms.set(st2, m); return D(self).setTransform(st2, m) || S_OK; },
+    GetTransform: (self, st2, p) => { G.copyOut(p, new Uint8Array((o(self).transforms.get(st2) || IDENTITY).slice().buffer)); return S_OK; },
+    MultiplyTransform: (self, st2, p) => {
+      const a = floats(p, 16), b = o(self).transforms.get(st2) || IDENTITY, m = new Float32Array(16);
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) m[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j];
+      o(self).transforms.set(st2, m); return D(self).setTransform(st2, m) || S_OK;
+    },
+    // The fixed function's lights and material: D3DLIGHT9 (type; diffuse, specular, ambient; position,
+    // direction; range, falloff, attenuation 0-2, theta, phi) and D3DMATERIAL9 (diffuse, ambient,
+    // specular, emissive; power), kept here for the Gets and handed to the device model.
+    SetLight: (self, i, p) => {
+      if (!p) return D3DERR_INVALIDCALL;
+      const f = floats(p + 4, 25), L = { type: G.get32(p), diffuse: [...f.slice(0, 4)], specular: [...f.slice(4, 8)], ambient: [...f.slice(8, 12)],
+        position: [...f.slice(12, 15)], direction: [...f.slice(15, 18)], range: f[18], falloff: f[19], attenuation: [...f.slice(20, 23)], theta: f[23], phi: f[24] };
+      const dev = o(self); (dev.lights ??= new Map()).set(i, { bytes: G.copyIn(p, 104), on: dev.lights.has(i) && dev.lights.get(i).on });
+      return D(self).setLight?.(i, L) || S_OK;
+    },
+    GetLight: (self, i, p) => { const l = o(self).lights?.get(i); if (!l) return D3DERR_INVALIDCALL; G.copyOut(p, l.bytes); return S_OK; },
+    LightEnable: (self, i, on) => {
+      const lights = o(self).lights ??= new Map();
+      if (!lights.has(i)) {                                             // a light never set: Direct3D's default, white, along +z
+        const d = new Float32Array(26); d.set([1, 1, 1], 1); d[18] = 1; new Uint32Array(d.buffer)[0] = 3;
+        lights.set(i, { bytes: new Uint8Array(d.buffer), on: false });
+        D(self).setLight?.(i, { type: 3, diffuse: [1, 1, 1, 0], specular: [0, 0, 0, 0], ambient: [0, 0, 0, 0], position: [0, 0, 0],
+          direction: [0, 0, 1], range: 0, falloff: 0, attenuation: [0, 0, 0], theta: 0, phi: 0 });
+      }
+      lights.get(i).on = !!on;
+      return D(self).lightEnable?.(i, !!on) || S_OK;
+    },
+    GetLightEnable: (self, i, p) => { const l = o(self).lights?.get(i); if (!l) return D3DERR_INVALIDCALL; G.set32(p, l.on ? 128 : 0); return S_OK; },
+    SetMaterial: (self, p) => {
+      if (!p) return D3DERR_INVALIDCALL;
+      const f = floats(p, 17);
+      o(self).material = G.copyIn(p, 68);
+      return D(self).setMaterial?.({ diffuse: [...f.slice(0, 4)], ambient: [...f.slice(4, 8)], specular: [...f.slice(8, 12)], emissive: [...f.slice(12, 16)], power: f[16] }) || S_OK;
+    },
+    GetMaterial: (self, p) => { G.copyOut(p, o(self).material || new Uint8Array(68)); return S_OK; },
+    SetClipPlane: (self, i, p) => { (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); return S_OK; },
+    GetClipPlane: (self, i, p) => { G.copyOut(p, o(self).clip?.get(i) ?? new Uint8Array(16)); return S_OK; },
+    // A viewport beyond the render target is refused, the one SetRenderTarget set kept (D3DERR_INVALIDCALL,
+    // as Wine's d3d8 and d3d9 answer): GameMaker 8 sets its 640x480 port while drawing into a 320x240
+    // surface, and the room was drawn twice its size, its corner in the middle.
+    SetViewport: (self, p) => {
+      const u = r32s(p, 4), f = floats(p + 16, 2), v = { x: u[0], y: u[1], width: u[2], height: u[3], minZ: f[0], maxZ: f[1] };
+      const rt = surfOf(o(self).rt[0]);
+      if (rt && (v.x + v.width > rt.w || v.y + v.height > rt.h)) return D3DERR_INVALIDCALL;
+      o(self).vp = v;
+      return D(self).setViewport(v) || S_OK;
+    },
+    GetViewport: (self, p) => {
+      const v = o(self).vp, b = new DataView(new ArrayBuffer(24));
+      [v.x, v.y, v.width, v.height].forEach((x, i) => b.setUint32(4 * i, x, true)); b.setFloat32(16, v.minZ, true); b.setFloat32(20, v.maxZ, true);
+      G.copyOut(p, new Uint8Array(b.buffer)); return S_OK;
+    },
+    SetRenderState: (self, s, v) => { o(self).rs.set(s, v >>> 0); return D(self).setRenderState(s, v >>> 0) || S_OK; },
+    GetRenderState: (self, s, p) => { G.set32(p, o(self).rs.get(s) ?? 0); return S_OK; },
+    CreateStateBlock: (self, t, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    BeginStateBlock: () => D3DERR_NOTAVAILABLE,
+    EndStateBlock: (self, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    SetClipStatus: () => S_OK, GetClipStatus: (self, p) => u32(p, [0, 0]),
+    GetTexture: (self, s, pp) => { outPtr(pp, addRef(o(self).tex[s] ?? 0)); return S_OK; },
+    SetTexture: (self, stage, t) => { o(self).tex[stage] = t; return D(self).setTexture(stage, h(t)) || S_OK; },
+    GetTextureStageState: (self, s, t, p) => { G.set32(p, o(self).tss.get(s * 64 + t) ?? 0); return S_OK; },
+    SetTextureStageState: (self, s, t, v) => { o(self).tss.set(s * 64 + t, v >>> 0); return D(self).setTextureStageState(s, t, v >>> 0) || S_OK; },
+    GetSamplerState: (self, s, t, p) => { G.set32(p, o(self).ss.get(s * 64 + t) ?? 0); return S_OK; },
+    SetSamplerState: (self, s, t, v) => { o(self).ss.set(s * 64 + t, v >>> 0); return D(self).setSamplerState(s, t, v >>> 0) || S_OK; },
+    ValidateDevice: (self, p) => { G.set32(p, 1); return S_OK; },
+    SetPaletteEntries: () => S_OK, GetPaletteEntries: () => D3DERR_INVALIDCALL,
+    SetCurrentTexturePalette: () => S_OK, GetCurrentTexturePalette: (self, p) => { G.set32(p, 0); return S_OK; },
+    SetScissorRect: (self, p) => { const r = rect(p); o(self).scissor = r; return D(self).setScissorRect(...r) || S_OK; },
+    GetScissorRect: (self, p) => { const r = o(self).scissor ?? [0, 0, 0, 0]; G.copyOut(p, new Uint8Array(Int32Array.from(r).buffer)); return S_OK; },
+    SetSoftwareVertexProcessing: () => S_OK, GetSoftwareVertexProcessing: () => 0,
+    SetNPatchMode: () => S_OK, GetNPatchMode: () => 0,
+    DrawPrimitive: (self, type, start, n) => D(self).drawPrimitive(type, start, n) || S_OK,
+    DrawIndexedPrimitive: (self, ...a) => D(self).drawIndexedPrimitive(...a) || S_OK,
+    DrawPrimitiveUP: (self, type, n, p, stride) => { const [v, st] = packed(self, p, VERTS[type](n), stride); return D(self).drawPrimitiveUP(type, n, v, st) || S_OK; },
+    DrawIndexedPrimitiveUP: (self, type, minIndex, numVerts, n, pIdx, ifmt, pV, stride) => {
+      const [v, st] = packed(self, pV, minIndex + numVerts, stride);
+      return D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
+    },
+    ProcessVertices: () => D3DERR_INVALIDCALL,
+    // D3DVERTEXELEMENT9s to D3DDECL_END (stream 0xFF).
+    CreateVertexDeclaration: (self, p, pp) => {
+      let n = 0; while (n < 64 && G.get16(p + 8 * n) !== 0xff) n++;
+      const bytes = G.copyIn(p, 8 * (n + 1)), dv = new DataView(bytes.buffer);
+      const els = Array.from({ length: n }, (_, i) => ({ stream: dv.getUint16(8 * i, true), offset: dv.getUint16(8 * i + 2, true), type: bytes[8 * i + 4],
+        method: bytes[8 * i + 5], usage: bytes[8 * i + 6], usageIndex: bytes[8 * i + 7] }));
+      outPtr(pp, res(self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes })); return S_OK;
+    },
+    SetVertexDeclaration: (self, d) => { const ob = o(self); ob.decl = d; ob.fvf = 0; return D(self).setVertexDeclaration(h(d)) || S_OK; },
+    GetVertexDeclaration: (self, pp) => { outPtr(pp, addRef(o(self).decl ?? 0)); return S_OK; },
+    SetFVF: (self, fvf) => { const ob = o(self); ob.fvf = fvf >>> 0; ob.decl = 0; return D(self).setFVF(fvf >>> 0) || S_OK; },
+    GetFVF: (self, p) => { G.set32(p, o(self).fvf ?? 0); return S_OK; },
+    CreateVertexShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
+    CreatePixelShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
+    SetVertexShader: (self, s) => { o(self).vs = s; return D(self).setVertexShader(h(s)) || S_OK; },
+    GetVertexShader: (self, pp) => { outPtr(pp, addRef(o(self).vs ?? 0)); return S_OK; },
+    SetPixelShader: (self, s) => { o(self).ps = s; return D(self).setPixelShader(h(s)) || S_OK; },
+    GetPixelShader: (self, pp) => { outPtr(pp, addRef(o(self).ps ?? 0)); return S_OK; },
+    SetVertexShaderConstantF: setConsts('vsF', 16, (d, s, b) => d.setVertexShaderConstantF(s, f32(b))),
+    SetVertexShaderConstantI: setConsts('vsI', 16, (d, s, b) => d.setVertexShaderConstantI(s, i32(b))),
+    SetVertexShaderConstantB: setConsts('vsB', 4, (d, s, b) => d.setVertexShaderConstantB(s, new Uint32Array(b.buffer, b.byteOffset, b.length / 4))),
+    SetPixelShaderConstantF: setConsts('psF', 16, (d, s, b) => d.setPixelShaderConstantF(s, f32(b))),
+    SetPixelShaderConstantI: setConsts('psI', 16, (d, s, b) => d.setPixelShaderConstantI(s, i32(b))),
+    SetPixelShaderConstantB: setConsts('psB', 4, (d, s, b) => d.setPixelShaderConstantB(s, new Uint32Array(b.buffer, b.byteOffset, b.length / 4))),
+    GetVertexShaderConstantF: getConsts('vsF', 16), GetVertexShaderConstantI: getConsts('vsI', 16), GetVertexShaderConstantB: getConsts('vsB', 4),
+    GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
+    SetStreamSource: (self, n, b, off, stride) => { o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
+    GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
+    SetStreamSourceFreq: () => S_OK, GetStreamSourceFreq: (self, n, p) => { G.set32(p, 1); return S_OK; },
+    SetIndices: (self, b) => { o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
+    GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },
+    DrawRectPatch: () => D3DERR_INVALIDCALL, DrawTriPatch: () => D3DERR_INVALIDCALL, DeletePatch: () => S_OK,
+    // Queries: an event is done as soon as it is asked; others are not here.
+    CreateQuery: (self, type, pp) => { if (type !== 8) { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; } if (pp) outPtr(pp, make('IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
+  };
+  const swapChain = {
+    Present: (self, a, b, c, d) => device.Present(o(self).devPtr, a, b, c, d),
+    GetBackBuffer: (self, i, type, pp) => device.GetBackBuffer(o(self).devPtr, 0, i, type, pp),
+    GetFrontBufferData: (self, s) => device.GetFrontBufferData(o(self).devPtr, 0, s),
+    GetRasterStatus: (self, p) => device.GetRasterStatus(o(self).devPtr, 0, p),
+    GetDisplayMode: (self, p) => device.GetDisplayMode(o(self).devPtr, 0, p),
+    GetDevice: getDevice,
+    GetPresentParameters: (self, p) => {
+      const d = o(o(self).devPtr), q = d.params, b = d.pp.slice(), dv = new DataView(b.buffer);
+      dv.setUint32(0, q.width, true); dv.setUint32(4, q.height, true);
+      G.copyOut(p, b); return S_OK;
+    },
+  };
+
+  // ---- D3DX -------------------------------------------------------------------------------------------
+  const blobObj = (u8) => { const d = alloc(u8.length); G.copyOut(d, u8); return make('ID3DXBuffer', { mem: d, ownsMem: true, size: u8.length }); };
+  const xbuffer = { GetBufferPointer: (self) => o(self).mem, GetBufferSize: (self) => o(self).size };
+  /*
+   * ID3DXMatrixStack (D3DXCreateMatrixStack), as Wine's d3dx9_36/math.c: the matrices in guest memory,
+   * GetTop a pointer to the top one. An operation multiplies the top on the right ("MultMatrix": top x M),
+   * its Local form on the left (M x top) -- D3DX's row vectors, so Local applies M first. Atrium (2008)
+   * builds its scene's transforms with one.
+   */
+  const math = d3dxMath(G);
+  const stackTop = (s) => s.mem + 64 * s.depth;
+  // The operation's matrix made in JavaScript and multiplied with the top, read once and written once (Atrium makes
+  // thousands a frame; through a matrix in guest memory and D3DXMatrixMultiply, they cost a third of its time).
+  const stackOp = (mk) => (local) => (self, ...a) => {
+    const s = o(self), t = stackTop(s), m = mk(...a), top = math.read(t);
+    math.write(t, local ? math.mul(m, top) : math.mul(top, m));
+    return S_OK;
+  };
+  const rotAxis = stackOp(math.D3DXMatrixRotationAxis.pure);
+  const rotYPR = stackOp(math.D3DXMatrixRotationYawPitchRoll.pure);
+  const scale = stackOp(math.D3DXMatrixScaling.pure);
+  const translate = stackOp(math.D3DXMatrixTranslation.pure);
+  const mult = stackOp((pm) => math.read(pm));
+  const matrixStack = {
+    Push: (self) => {
+      const s = o(self);
+      if (s.depth + 1 >= s.cap) { const mem = alloc(128 * s.cap); G.copyOut(mem, G.copyIn(s.mem, 64 * s.cap)); free(s.mem); s.mem = mem; s.cap *= 2; }
+      G.copyOut(stackTop(s) + 64, G.copyIn(stackTop(s), 64)); s.depth++; return S_OK;
+    },
+    Pop: (self) => { const s = o(self); if (s.depth) s.depth--; return S_OK; },
+    LoadIdentity: (self) => (math.D3DXMatrixIdentity[1](stackTop(o(self))), S_OK),
+    LoadMatrix: (self, pm) => { if (!pm) return D3DERR_INVALIDCALL; G.copyOut(stackTop(o(self)), G.copyIn(pm, 64)); return S_OK; },
+    MultMatrix: mult(false), MultMatrixLocal: mult(true),
+    RotateAxis: rotAxis(false), RotateAxisLocal: rotAxis(true),
+    RotateYawPitchRoll: rotYPR(false), RotateYawPitchRollLocal: rotYPR(true),
+    Scale: scale(false), ScaleLocal: scale(true), Translate: translate(false), TranslateLocal: translate(true),
+    GetTop: (self) => stackTop(o(self)),
+  };
+  const createMatrixStack = (flags, pp) => {
+    if (!pp) return D3DERR_INVALIDCALL;
+    const cap = 32, mem = alloc(64 * cap);
+    math.D3DXMatrixIdentity[1](mem);
+    outPtr(pp, make('ID3DXMatrixStack', { mem, cap, depth: 0 }));
+    return S_OK;
+  };
+  const ctab = {
+    GetBufferPointer: (self) => o(self).mem, GetBufferSize: (self) => o(self).size,
+    GetDesc: (self, p) => { G.set32(p, 0); G.set32(p + PS, o(self).version); G.set32(p + PS + 4, o(self).consts.length); return S_OK; },
+    GetConstantByName: (self, hc, name) => { const s = G.cstr(name), i = o(self).consts.findIndex((c) => c.name === s); return i < 0 ? 0 : i + 1; },
+    GetConstant: (self, hc, i) => (i < o(self).consts.length ? i + 1 : 0),
+    GetConstantElement: (self, hc) => hc,
+    GetSamplerIndex: (self, hc) => o(self).consts[hc - 1]?.regIndex ?? -1,
+    // D3DXCONSTANT_DESC: Name, RegisterSet, RegisterIndex, RegisterCount, Class, Type, Rows, Columns, Elements, StructMembers, Bytes, DefaultValue.
+    GetConstantDesc: (self, hc, p, pCount) => {
+      const c = o(self).consts[hc - 1]; if (!c) return D3DERR_INVALIDCALL;
+      if (p) {
+        G.fill(p, 40 + 2 * PS, 0);
+        u32(p + PS, [c.regSet, c.regIndex, c.regCount, c.rows > 1 ? 3 : c.columns > 1 ? 1 : 0, c.type ?? 3, c.rows || 1, c.columns || 1, 1, 0, 4 * (c.rows || 1) * (c.columns || 1)]);
+      }
+      if (pCount) G.set32(pCount, 1); return S_OK;
+    },
+    SetDefaults: () => S_OK,
+  };
+  // A constant's registers set on the device the table's shader runs on: four floats a register; a
+  // matrix as fxc packs it by default (column-major: register i holds column i).
+  const setRegs = (self, dev, hc, f4) => {
+    const t = o(self), c = t.consts[hc - 1]; if (!c) return D3DERR_INVALIDCALL;
+    const d = D(dev), n = Math.min(c.regCount, f4.length / 4), data = f4.subarray(0, 4 * n);
+    if (c.regSet === 2) (t.ps ? d.setPixelShaderConstantF : d.setVertexShaderConstantF).call(d, c.regIndex, data);
+    else if (c.regSet === 1) (t.ps ? d.setPixelShaderConstantI : d.setVertexShaderConstantI).call(d, c.regIndex, Int32Array.from(data));
+    else if (c.regSet === 0) (t.ps ? d.setPixelShaderConstantB : d.setVertexShaderConstantB).call(d, c.regIndex, Uint32Array.from(data.filter((v, i) => i % 4 === 0)));
+    return S_OK;
+  };
+  const vec4 = (vals) => { const f = new Float32Array(Math.ceil(vals.length / 4) * 4); f.set(vals); return f; };
+  const matRegs = (m, transpose) => { const f = new Float32Array(16); for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) f[r * 4 + c] = transpose ? m[c * 4 + r] : m[r * 4 + c]; return f; };
+  Object.assign(ctab, {
+    SetFloat: (self, dev, hc, v) => setRegs(self, dev, hc, vec4([v])),
+    SetInt: (self, dev, hc, v) => setRegs(self, dev, hc, vec4([v | 0])),
+    SetBool: (self, dev, hc, v) => setRegs(self, dev, hc, vec4([v ? 1 : 0])),
+    SetVector: (self, dev, hc, p) => setRegs(self, dev, hc, Float32Array.from(floats(p, 4))),
+    SetValue: (self, dev, hc, p, n) => setRegs(self, dev, hc, vec4(floats(p, n >>> 2))),
+    SetFloatArray: (self, dev, hc, p, n) => { const v = floats(p, n); return setRegs(self, dev, hc, Float32Array.from({ length: 4 * n }, (_, i) => (i % 4 ? 0 : v[i / 4]))); },
+    SetVectorArray: (self, dev, hc, p, n) => setRegs(self, dev, hc, Float32Array.from(floats(p, 4 * n))),
+    SetMatrix: (self, dev, hc, p) => setRegs(self, dev, hc, matRegs(floats(p, 16), true)),
+    SetMatrixTranspose: (self, dev, hc, p) => setRegs(self, dev, hc, matRegs(floats(p, 16), false)),
+  });
+  const LATIN1 = new TextDecoder('latin1');
+  const d3dxCompile = (src, srcLen, pDefines, pInclude, pEntry, pProfile, flags, ppShader, ppErrors, ppTable) => {
+    let defs = '';
+    for (let d = pDefines; d && ptr.read(d); d += 2 * PS) defs += `#define ${G.cstr(ptr.read(d))} ${G.cstr(ptr.read(d + PS))}\n`;
+    const profile = G.cstr(pProfile), entry = G.cstr(pEntry), blob = hlslBlob(profile, entry, defs + LATIN1.decode(G.copyIn(src, srcLen)));
+    const bytes = new Uint8Array(blob.buffer), buf = blobObj(bytes);
+    outPtr(ppShader, buf);
+    outPtr(ppErrors, 0);
+    if (ppTable) {
+      const m = model(), consts = m.hlslConstants ? m.hlslConstants(blob) : [];
+      outPtr(ppTable, make('ID3DXConstantTable', { consts, ps: profile.startsWith('ps'), version: blob[0], mem: o(buf).mem, size: bytes.length }));
+    }
+    return S_OK;
+  };
+  // ID3DXMesh (d3dx9mesh.h; Wine's d3dx9_36/mesh.c as the oracle): a vertex buffer, an index buffer (16-bit
+  // unless D3DXMESH_32BIT) and an attribute a face, all on the device. DrawSubset draws each run of faces
+  // with that attribute as an indexed triangle list. Wine sets the vertex declaration made from the FVF;
+  // here the FVF itself, which declares the same vertex to the device.
+  const meshFVF = (faces, verts, options, fvf, devPtr) => {
+    const stride = fvfSize(fvf), wide = options & 1, d = D(devPtr), ilen = faces * 3 * (wide ? 4 : 2);
+    const vb = res(devPtr, 'IDirect3DVertexBuffer9', d.createVertexBuffer(verts * stride, 0, fvf, 1), { length: verts * stride, usage: 0, fvf, pool: 1, format: 100 });
+    const ib = res(devPtr, 'IDirect3DIndexBuffer9', d.createIndexBuffer(ilen, 0, wide ? 102 : 101, 1), { length: ilen, usage: 0, pool: 1, format: wide ? 102 : 101 });
+    const attr = zeroed(faces * 4);
+    addRef(devPtr);
+    return make('ID3DXMesh', { devPtr, faces, verts, options, fvf, stride, vb, ib, attr });
+  };
+  // A mesh's buffers as the program sees them: locked, written, unlocked.
+  const vbOf = (self) => { const b = o(o(self).vb); b.mem ||= zeroed(b.length); return b; };
+  const ibOf = (self) => { const b = o(o(self).ib); b.mem ||= zeroed(b.length); return b; };
+  const writeBuf = (bp, bytes) => { buffer.Lock(bp, 0, 0, 0, 0); G.copyOut(o(bp).mem, bytes); buffer.Unlock(bp); };
+  const meshIndices = (self) => {
+    const m = o(self), b = G.copyIn(ibOf(self).mem, 3 * m.faces * (m.options & 1 ? 4 : 2));
+    return m.options & 1 ? new Uint32Array(b.buffer, 0, 3 * m.faces) : Uint32Array.from(new Uint16Array(b.buffer, 0, 3 * m.faces));
+  };
+  const attrs = (self) => r32s(o(self).attr, o(self).faces);
+  const mesh = {
+    DrawSubset: (self, id) => {
+      const m = o(self), d = D(m.devPtr), a = attrs(self);
+      d.setFVF(m.fvf); o(m.devPtr).fvf = m.fvf; d.setStreamSource(0, h(m.vb), 0, m.stride); d.setIndices(h(m.ib));
+      for (let f = 0; f < m.faces;) {
+        if (a[f] !== id) { f++; continue; }
+        let e = f + 1;
+        while (e < m.faces && a[e] === id) e++;
+        d.drawIndexedPrimitive(4, 0, 0, m.verts, 3 * f, e - f);
+        f = e;
+      }
+      return S_OK;
+    },
+    GetNumFaces: (self) => o(self).faces, GetNumVertices: (self) => o(self).verts, GetFVF: (self) => o(self).fvf,
+    GetNumBytesPerVertex: (self) => o(self).stride, GetOptions: (self) => o(self).options,
+    GetDevice: getDevice,
+    GetVertexBuffer: (self, pp) => { outPtr(pp, addRef(o(self).vb)); return S_OK; }, GetIndexBuffer: (self, pp) => { outPtr(pp, addRef(o(self).ib)); return S_OK; },
+    LockVertexBuffer: (self, flags, pp) => buffer.Lock(o(self).vb, 0, 0, pp, flags), UnlockVertexBuffer: (self) => buffer.Unlock(o(self).vb),
+    LockIndexBuffer: (self, flags, pp) => buffer.Lock(o(self).ib, 0, 0, pp, flags), UnlockIndexBuffer: (self) => buffer.Unlock(o(self).ib),
+    LockAttributeBuffer: (self, flags, pp) => { outPtr(pp, o(self).attr); return S_OK; }, UnlockAttributeBuffer: () => S_OK,
+    GetAttributeTable: (self, p, pN) => { if (pN) G.set32(pN, 0); return S_OK; },          // none until Optimize makes one
+    // ConvertAdjacencyToPointReps as Wine's: each vertex represented by the lowest index its shared edges
+    // carry over, propagated across the faces forwards, then backwards.
+    ConvertAdjacencyToPointReps: (self, pAdj, pReps) => {
+      if (!pAdj || !pReps) return D3DERR_INVALIDCALL;
+      const reps = pointReps(self, r32s(pAdj, 3 * o(self).faces));
+      if (!reps) return D3DERR_INVALIDCALL;
+      G.copyOut(pReps, new Uint8Array(reps.buffer)); return S_OK;
+    },
+    // GenerateAdjacency as Wine's d3dx9_mesh_GenerateAdjacency: the vertices sorted by x + y + z to find
+    // the ones within epsilon of each other; two faces are adjacent across an edge whose ends are the
+    // same vertices or coincide, each edge taking the first such face.
+    GenerateAdjacency: (self, eps, pAdj) => {
+      if (!pAdj) return D3DERR_INVALIDCALL;
+      const m = o(self), S = m.stride / 4, nf = m.faces, nv = m.verts, F = Math.fround;
+      const vf = new Float32Array(G.copyIn(vbOf(self).mem, nv * m.stride).buffer), idx = meshIndices(self);
+      const key = Float32Array.from({ length: nv }, (_, v) => F(F(vf[v * S] + vf[v * S + 1]) + vf[v * S + 2]));
+      const first = new Int32Array(nv).fill(-1), shared = new Int32Array(3 * nf), adj = new Int32Array(3 * nf).fill(-1);
+      for (let i = 0; i < 3 * nf; i++) { shared[i] = first[idx[i]]; first[idx[i]] = i; }
+      const order = Array.from({ length: nv }, (_, i) => i).sort((a, c) => key[a] - key[c]), eps2 = F(eps * eps);
+      const d2 = (a, c) => { let s2 = 0; for (let k = 0; k < 3; k++) { const d = F(vf[a * S + k] - vf[c * S + k]); s2 = F(s2 + F(d * d)); } return s2; };
+      for (let i = 0; i < nv; i++) {
+        const va = order[i];
+        for (let sa = first[va]; sa !== -1; sa = first[va]) {
+          let j = i, sb = shared[sa], vb = va;
+          for (;;) {
+            for (; sb !== -1; sb = shared[sb]) {
+              const ba = sa - (sa % 3), bb = sb - (sb % 3);
+              let adjacent = false;
+              for (let k = 0; k < 3; k++) if (adj[bb + k] === ba / 3) { adjacent = true; break; }
+              if (adjacent) continue;
+              for (let k = 1; k <= 2; k++) {
+                const a2 = ba + (sa + k) % 3, b2 = bb + (sb + 3 - k) % 3;
+                adjacent = idx[a2] === idx[b2];
+                if (!adjacent && eps >= 0) { const l = d2(idx[a2], idx[b2]); adjacent = eps === 0 ? l === 0 : l < eps2; }
+                if (adjacent) {
+                  const aa = ba + 2 - (a2 + sa + 1) % 3, ab = bb + 2 - (b2 + sb + 1) % 3;
+                  if (adj[aa] === -1 && adj[ab] === -1) { adj[aa] = bb / 3; adj[ab] = ba / 3; break; }
+                }
+              }
+            }
+            while (++j < nv) {
+              vb = order[j];
+              if (key[vb] - key[va] > eps * 3) { j = nv; break; }
+              if ([0, 1, 2].every((k) => Math.abs(vf[va * S + k] - vf[vb * S + k]) <= eps)) break;
+            }
+            if (j >= nv) break;
+            sb = first[vb];
+          }
+          first[va] = shared[first[va]];
+        }
+      }
+      G.copyOut(pAdj, new Uint8Array(adj.buffer)); return S_OK;
+    },
+    // A copy with another FVF, index size or device, as Wine's CloneMesh: what both vertices have is
+    // copied (a texture coordinate set as far as the shorter), the rest starts at zero; indices widened or
+    // narrowed, attributes kept.
+    CloneMeshFVF: (self, options, fvf, dev, pp) => {
+      const m = o(self), c = meshFVF(m.faces, m.verts, options, fvf, dev || m.devPtr), n = o(c);
+      const from = fvfParts(m.fvf), to = fvfParts(fvf), src = G.copyIn(vbOf(self).mem, m.verts * m.stride);
+      const dst = new Uint8Array(m.verts * n.stride);
+      for (const [name, size, off] of to) {
+        const f = from.find((e) => e[0] === name); if (!f) continue;
+        for (let v = 0; v < m.verts; v++) dst.set(src.subarray(v * m.stride + f[2], v * m.stride + f[2] + Math.min(size, f[1])), v * n.stride + off);
+      }
+      writeBuf(n.vb, dst);
+      const idx = meshIndices(self);
+      writeBuf(n.ib, new Uint8Array((options & 1 ? Uint32Array.from(idx) : Uint16Array.from(idx)).buffer));
+      G.copyOut(n.attr, G.copyIn(m.attr, 4 * m.faces));
+      outPtr(pp, c); return S_OK;
+    },
+  };
+  const pointReps = (self, adj) => {
+    const m = o(self), idx = meshIndices(self), nw = idx.slice(), reps = Uint32Array.from({ length: m.verts }, (_, i) => i);
+    const face = (f) => {
+      for (let e = 0; e < 3; e++) {
+        const g = adj[3 * f + e]; if (g === 0xffffffff) continue;
+        if (g >= m.faces) return false;
+        let oe = 0; while (oe < 3 && adj[3 * g + oe] !== f) oe++;
+        for (let i = 0; i < 2; i++) {
+          const from = 3 * f + (e + 1 - i) % 3, to = 3 * g + (oe + i) % 3;
+          if (nw[to] > nw[from]) { nw[to] = nw[from]; reps[idx[to]] = nw[from]; }
+        }
+      }
+      return true;
+    };
+    for (let f = 0; f < m.faces; f++) if (!face(f)) return null;
+    for (let f = m.faces - 1; f >= 0; f--) if (!face(f)) return null;
+    return reps;
+  };
+  // D3DXComputeNormals as Wine's (D3DXComputeTangentFrameEx computing normals in place): each face's
+  // normal, weighted by its angle at each corner, summed on the corner's point representative, normalized
+  // there and copied to the vertices it represents.
+  const computeNormals = (self, pAdj) => {
+    const m = o(self); if (!m || m.iface !== 'ID3DXMesh') return D3DERR_INVALIDCALL;
+    const parts = fvfParts(m.fvf), pos = parts.find((e) => /^pos/.test(e[0])), nrm = parts.find((e) => e[0] === 'normal');
+    if (!pos || !nrm) return D3DERR_INVALIDCALL;
+    const reps = pAdj ? pointReps(self, r32s(pAdj, 3 * m.faces)) : Uint32Array.from({ length: m.verts }, (_, i) => i);
+    if (!reps) return D3DERR_INVALIDCALL;
+    const idx = meshIndices(self), S = m.stride / 4, F = Math.fround, at = vbOf(self).mem, vf = new Float32Array(G.copyIn(at, m.verts * m.stride).buffer);
+    const P = (v) => [0, 1, 2].map((k) => vf[v * S + pos[2] / 4 + k]), N = (v) => v * S + nrm[2] / 4;
+    const sub = (a, b) => a.map((c, k) => F(c - b[k])), len = (a) => F(Math.hypot(...a)), dot = (a, b) => F(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+    for (let v = 0; v < m.verts; v++) vf.set([0, 0, 0], N(v));
+    const angle = (a, b) => { const d = F(len(a) * len(b)); return d ? F(Math.acos(F(dot(a, b) / d))) : 0; };
+    for (let f = 0; f < m.faces; f++) {
+      const c = [idx[3 * f], idx[3 * f + 1], idx[3 * f + 2]], [v0, v1, v2] = c.map(P);
+      const a = sub(v0, v1), b = sub(v0, v2), cr = [F(a[1] * b[2] - a[2] * b[1]), F(a[2] * b[0] - a[0] * b[2]), F(a[0] * b[1] - a[1] * b[0])];
+      const w = [angle(a, b), angle(sub(v1, v0), sub(v1, v2)), angle(sub(v2, v0), sub(v2, v1))], l = len(cr), fn = l ? cr.map((q) => F(q / l)) : [0, 0, 0];
+      for (let j = 0; j < 3; j++) { const r = N(reps[c[j]]); for (let k = 0; k < 3; k++) vf[r + k] = F(vf[r + k] + F(fn[k] * w[j])); }
+    }
+    for (let v = 0; v < m.verts; v++) {
+      const r = reps[v];
+      if (r === v) { const n = Array.from(vf.subarray(N(v), N(v) + 3)), l = len(n); if (l) vf.set(n.map((q) => F(q / l)), N(v)); }
+      else vf.set(vf.subarray(N(r), N(r) + 3), N(v));
+    }
+    writeBuf(m.vb, new Uint8Array(vf.buffer)); return S_OK;
+  };
+  // ID3DXTextureShader (d3dx9shader.h): a compiled tx_1_0 function, for D3DXFillTextureTX to evaluate at
+  // each texel of each level of a texture — its centre as POSITION, the texel's size as PSIZE, as
+  // D3DXFillTexture's function is called. The evaluation is the device model's (src/env/d3d9.js draws it
+  // on the GPU, HLSL's tx-only noise() included); Wine leaves D3DXFillTextureTX a stub.
+  const textureShader = {
+    GetFunction: (self, pp) => { outPtr(pp, blobObj(new Uint8Array(o(self).tokens.buffer))); return S_OK; },
+    SetDefaults: () => S_OK,
+  };
+  const createTextureShader = (pFn, pp) => {
+    if (!pFn || !pp) return D3DERR_INVALIDCALL;
+    outPtr(pp, make('ID3DXTextureShader', { tokens: shaderTokens(pFn) })); return S_OK;
+  };
+  const fillTextureTX = (pTex, pTs) => {
+    const t = o(pTex), ts = o(pTs); if (!t || !ts) return D3DERR_INVALIDCALL;
+    return t.dev.fillTextureTX(t.h, ts.tokens) || S_OK;
+  };
+  // ID3DXSkinInfo (Wine's d3dx9_36/skin.c): each bone's influences (vertices and weights), its name and
+  // offset matrix, kept here; UpdateSkinnedMesh writes each vertex as the weighted sum of its position
+  // and normal transformed by its bones' matrices (the normal by the inverse transposes when given), the
+  // rest of the vertex copied — the offset matrices are the program's to fold into those it passes.
+  const skin = {
+    SetBoneInfluence: (self, bone, n, pV, pW) => {
+      const sk = o(self); if (bone >= sk.bones.length) return D3DERR_INVALIDCALL;
+      sk.bones[bone].v = Uint32Array.from(r32s(pV, n)); sk.bones[bone].w = Float32Array.from(floats(pW, n)); return S_OK;
+    },
+    GetNumBoneInfluences: (self, bone) => o(self).bones[bone]?.v.length ?? 0,
+    GetBoneInfluence: (self, bone, pV, pW) => {
+      const b = o(self).bones[bone]; if (!b) return D3DERR_INVALIDCALL;
+      G.copyOut(pV, new Uint8Array(b.v.slice().buffer)); G.copyOut(pW, new Uint8Array(b.w.slice().buffer)); return S_OK;
+    },
+    GetNumBones: (self) => o(self).bones.length,
+    SetBoneName: (self, bone, p) => {
+      const b = o(self).bones[bone]; if (!b) return D3DERR_INVALIDCALL;
+      const t = G.cstr(p); b.name = alloc(t.length + 1); G.copyOut(b.name, Uint8Array.from(t + '\0', (c) => c.charCodeAt(0))); return S_OK;
+    },
+    GetBoneName: (self, bone) => o(self).bones[bone]?.name ?? 0,
+    SetBoneOffsetMatrix: (self, bone, p) => { const b = o(self).bones[bone]; if (!b) return D3DERR_INVALIDCALL; G.copyOut(b.offset, G.copyIn(p, 64)); return S_OK; },
+    GetBoneOffsetMatrix: (self, bone) => o(self).bones[bone]?.offset ?? 0,
+    SetFVF: (self, fvf) => { o(self).fvf = fvf; return S_OK; }, GetFVF: (self) => o(self).fvf,
+    UpdateSkinnedMesh: (self, pM, pInvT, pSrc, pDst) => {
+      const sk = o(self), S = fvfSize(sk.fvf), parts = fvfParts(sk.fvf), n = sk.verts;
+      const src = new Float32Array(G.copyIn(pSrc, n * S).buffer), dst = new Uint8Array(src.buffer.slice(0)), df = new Float32Array(dst.buffer);
+      const pos = parts.find((e) => e[0] === 'pos2'), nrm = parts.find((e) => e[0] === 'normal');
+      for (const e of [pos, nrm]) if (e) for (let v = 0; v < n; v++) df.fill(0, (v * S + e[2]) / 4, (v * S + e[2]) / 4 + 3);
+      sk.bones.forEach((b, i) => {
+        const m = floats(pM + 64 * i, 16), mi = pInvT ? floats(pInvT + 64 * i, 16) : m;
+        b.v.forEach((v, j) => {
+          const w = b.w[j];
+          if (pos) { const k = (v * S + pos[2]) / 4, [a, c, d] = src.subarray(k, k + 3), hw = a * m[3] + c * m[7] + d * m[11] + m[15];
+            for (let q = 0; q < 3; q++) df[k + q] += w * (a * m[q] + c * m[4 + q] + d * m[8 + q] + m[12 + q]) / hw; }
+          if (nrm) { const k = (v * S + nrm[2]) / 4, [a, c, d] = src.subarray(k, k + 3);
+            for (let q = 0; q < 3; q++) df[k + q] += w * (a * mi[q] + c * mi[4 + q] + d * mi[8 + q]); }
+        });
+      });
+      G.copyOut(pDst, dst); return S_OK;
+    },
+  };
+  const createSkinInfoFVF = (verts, fvf, nBones, pp) => {
+    if (!pp) return D3DERR_INVALIDCALL;
+    const offsets = alloc(64 * Math.max(1, nBones));
+    const bones = Array.from({ length: nBones }, (_, i) => { G.copyOut(offsets + 64 * i, new Uint8Array(IDENTITY.slice().buffer)); return { v: new Uint32Array(0), w: new Float32Array(0), name: 0, offset: offsets + 64 * i }; });
+    outPtr(pp, make('ID3DXSkinInfo', { verts, fvf, bones })); return S_OK;
+  };
+  // A mesh of XYZ | NORMAL made from vertices and 16-bit indices, its adjacency as given.
+  const meshOf = (devPtr, faces, verts, v, idx, adj, ppMesh, ppAdj) => {
+    const m = meshFVF(faces, verts, 0x10 /* D3DXMESH_MANAGED */, 0x12 /* XYZ | NORMAL */, devPtr), ob = o(m);
+    writeBuf(ob.vb, new Uint8Array(v.buffer)); writeBuf(ob.ib, new Uint8Array(idx.buffer));
+    if (ppAdj && adj) outPtr(ppAdj, blobObj(new Uint8Array(adj.buffer)));
+    outPtr(ppMesh, m); return S_OK;
+  };
+  // D3DXCreatePolygon as Wine's: the centre and `sides` corners on a circle in z = 0, the first at +y, each
+  // side `length` long, normals +z; face i is (0, i+1, i+2), the last closing on corner 1. Its adjacency:
+  // the faces before and after across the spokes, none across the rim.
+  const createPolygon = (devPtr, length, sides, ppMesh, ppAdj) => {
+    if (!devPtr || length < 0 || sides < 3 || !ppMesh) return D3DERR_INVALIDCALL;
+    const v = new Float32Array(6 * (sides + 1)), sc = 0.5 * length / Math.sin(Math.PI / sides);
+    let angle = Math.PI / 2;
+    v[5] = 1;
+    for (let i = 1; i <= sides; i++, angle += 2 * Math.PI / sides) v.set([Math.cos(angle) * sc, Math.sin(angle) * sc, 0, 0, 0, 1], 6 * i);
+    const idx = new Uint16Array(3 * sides);
+    for (let i = 0; i < sides; i++) idx.set([0, i + 1, i + 2], 3 * i);
+    idx[3 * sides - 1] = 1;
+    const adj = new Uint32Array(3 * sides);
+    for (let i = 0; i < sides; i++) adj.set([(i + sides - 1) % sides, 0xffffffff, (i + 1) % sides], 3 * i);
+    return meshOf(devPtr, sides, sides + 1, v, idx, adj, ppMesh, ppAdj);
+  };
+  // D3DXCreateBox as Wine's: a unit cube scaled, four corners a side (-x, +y, +x, -y, +z, -z), each side
+  // two faces (a, a+1, a+2) and (a+2, a+3, a); Wine's adjacency table. Atrium (2008) builds with boxes.
+  const BOX = [-1, -1, -1, -1, -1, 1, -1, 1, 1, -1, 1, -1, -1, 1, -1, -1, 1, 1, 1, 1, 1, 1, 1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1, -1, -1,
+    -1, -1, 1, -1, -1, -1, 1, -1, -1, 1, -1, 1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1, -1, -1, -1, -1, 1, -1, 1, 1, -1, 1, -1, -1];
+  const BOX_NORMALS = [-1, 0, 0, 0, 1, 0, 1, 0, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1];
+  const BOX_ADJ = [6, 9, 1, 2, 10, 0, 1, 9, 3, 4, 10, 2, 3, 8, 5, 7, 11, 4, 0, 11, 7, 5, 8, 6, 7, 4, 9, 2, 0, 8, 1, 3, 11, 5, 6, 10];
+  const createBox = (devPtr, w, hh, dd, ppMesh, ppAdj) => {
+    if (!devPtr || w < 0 || hh < 0 || dd < 0 || !ppMesh) return D3DERR_INVALIDCALL;
+    const v = new Float32Array(6 * 24), idx = new Uint16Array(36);
+    for (let i = 0; i < 24; i++) v.set([w * BOX[3 * i] / 2, hh * BOX[3 * i + 1] / 2, dd * BOX[3 * i + 2] / 2, ...BOX_NORMALS.slice(3 * (i >> 2), 3 * (i >> 2) + 3)], 6 * i);
+    for (let i = 0, f = 0; i < 12; i++, f += 2) idx.set([f, f + 1, i % 2 ? f - 2 : f + 2], 3 * i);
+    return meshOf(devPtr, 12, 24, v, idx, Uint32Array.from(BOX_ADJ), ppMesh, ppAdj);
+  };
+  // D3DXCreateText: the text in the font selected into `hdc`, a mesh of XYZ | NORMAL in ems (the host's
+  // textMesh: MIRAGE's src/win32/textmesh.js, Wine's algorithm), its glyphs' metrics in ems if asked. As
+  // Wine: no adjacency.
+  const createText = (devPtr, hdc, text, deviation, extrusion, ppMesh, ppAdj, pGM) => {
+    if (!devPtr || !hdc || !text || deviation < 0 || extrusion < 0 || !ppMesh) return D3DERR_INVALIDCALL;
+    if (ppAdj) throw new Error('d3d9: D3DXCreateText: the adjacency out is not made');
+    if (!host.textMesh) return E_NOTIMPL;
+    const tm = host.textMesh(hdc, text, deviation, extrusion);
+    if (!tm || tm.nVerts > 0x10000) return D3DERR_INVALIDCALL;
+    meshOf(devPtr, tm.nFaces, tm.nVerts, tm.verts, tm.faces, null, ppMesh, 0);
+    // GLYPHMETRICSFLOAT: black box x, y, origin x, y, cell increment x, y
+    if (pGM) tm.metrics.forEach((g, i) => G.copyOut(pGM + 24 * i, new Uint8Array(new Float32Array([g.blackBoxX, g.blackBoxY, g.originX, g.originY, g.cellIncX, 0]).buffer)));
+    return S_OK;
+  };
+  const latin1 = (p) => G.cstr(p);
+  const utf16 = (p) => { let s = ''; for (let c; (c = G.get16(p)); p += 2) s += String.fromCharCode(c); return s; };
+  // D3DXTessellateNPatches: each triangle cut into segs x segs, its points on the PN triangle (Vlachos,
+  // Peters, Boyd, Mitchell, "Curved PN Triangles", 2001) its corners' positions and normals make — the
+  // position cubic, the normal linear (or quadratic), the other parts of the vertex linear. A face's
+  // pieces keep its winding and its attribute. Wine leaves this function a stub; Elevated (2009) cuts a
+  // quad into 512 segments an edge, flat since its normals are the plane's, for its vertex shader to raise.
+  const tessellate = (self, pAdjIn, segs, quadNormals, ppOut, ppAdjOut) => {
+    const m = o(self), n = Math.max(1, Math.round(segs)), parts = fvfParts(m.fvf), S = m.stride;
+    if (ppAdjOut) throw new Error('d3d9: D3DXTessellateNPatches: the adjacency out is not made');
+    const hasN = parts.find((e) => e[0] === 'normal'), nOff = hasN ? hasN[2] : -1;
+    const per = (n + 1) * (n + 2) / 2, verts = m.faces * per, faces = m.faces * n * n;
+    if (!(m.options & 1) && verts > 0x10000) return D3DERR_INVALIDCALL;
+    const wide = m.options & 1, src = G.copyIn(vbOf(self).mem, m.verts * S), sf = new Float32Array(src.slice().buffer), idx = meshIndices(self), at0 = attrs(self);
+    const out = meshFVF(faces, verts, m.options, m.fvf, m.devPtr), ob = o(out);
+    const vb = new Uint8Array(verts * S), vf = new Float32Array(vb.buffer), ib = wide ? new Uint32Array(3 * faces) : new Uint16Array(3 * faces);
+    const at = new Uint32Array(faces), sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const norm = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
+    let vo = 0, io = 0, fo = 0;
+    for (let f = 0; f < m.faces; f++) {
+      const c = [idx[3 * f], idx[3 * f + 1], idx[3 * f + 2]];
+      const P = c.map((v) => Array.from(sf.subarray(v * S / 4, v * S / 4 + 3)));
+      const N = c.map((v) => (hasN ? Array.from(sf.subarray((v * S + nOff) / 4, (v * S + nOff) / 4 + 3)) : [0, 0, 0]));
+      // the cubic's control points: b[i][j] the one two thirds of the way from corner i towards corner j
+      const b = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? P[i] : P[i].map((p, k) => (2 * p + P[j][k] - dot(sub(P[j], P[i]), N[i]) * N[i][k]) / 3))));
+      const E = [0, 1, 2].map((k) => (b[0][1][k] + b[1][0][k] + b[1][2][k] + b[2][1][k] + b[2][0][k] + b[0][2][k]) / 6);
+      const V = [0, 1, 2].map((k) => (P[0][k] + P[1][k] + P[2][k]) / 3), b111 = E.map((e, k) => e + (e - V[k]) / 2);
+      const nm = [0, 1, 2].map((i) => [0, 1, 2].map((j) => { if (i === j) return N[i]; const d = sub(P[j], P[i]), s2 = N[i].map((v, k) => v + N[j][k]);
+        const t = dot(d, d) ? 2 * dot(d, s2) / dot(d, d) : 0; return norm(s2.map((v, k) => v - t * d[k])); }));
+      const first = vo / S;
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) {
+        const w = [1 - (i + j) / n, i / n, j / n], here = vo;
+        // every part linear first, then position and normal as the patch says
+        for (const [name, size, off] of parts) {
+          if (name === 'diffuse' || name === 'specular') { for (let k = 0; k < 4; k++) vb[here + off + k] = Math.round(w[0] * src[c[0] * S + off + k] + w[1] * src[c[1] * S + off + k] + w[2] * src[c[2] * S + off + k]); continue; }
+          for (let k = off; k < off + size; k += 4) for (let q = 0; q < 3; q++) vf[(here + k) / 4] += w[q] * sf[(c[q] * S + k) / 4];
+        }
+        for (let k = 0; k < 3; k++) {
+          const [a, u, v] = w;
+          vf[here / 4 + k] = P[0][k] * a ** 3 + P[1][k] * u ** 3 + P[2][k] * v ** 3 + 3 * (b[0][1][k] * a * a * u + b[1][0][k] * a * u * u + b[0][2][k] * a * a * v
+            + b[1][2][k] * u * u * v + b[2][0][k] * a * v * v + b[2][1][k] * u * v * v) + 6 * b111[k] * a * u * v;
+        }
+        if (hasN) {
+          const [a, u, v] = w, nn = quadNormals
+            ? [0, 1, 2].map((k) => N[0][k] * a * a + N[1][k] * u * u + N[2][k] * v * v + nm[0][1][k] * a * u + nm[1][2][k] * u * v + nm[0][2][k] * a * v)
+            : [0, 1, 2].map((k) => N[0][k] * a + N[1][k] * u + N[2][k] * v);
+          vf.set(norm(nn), (here + nOff) / 4);
+        }
+        vo += S;
+      }
+      const pt = (i, j) => first + i * (n + 1) - (i * (i - 1)) / 2 + j;          // the point (i, j) of row i
+      for (let i = 0; i < n; i++) for (let j = 0; j < n - i; j++) {
+        ib.set([pt(i, j), pt(i + 1, j), pt(i, j + 1)], io); io += 3; at[fo++] = at0[f];
+        if (j < n - i - 1) { ib.set([pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)], io); io += 3; at[fo++] = at0[f]; }
+      }
+    }
+    writeBuf(ob.vb, vb); writeBuf(ob.ib, new Uint8Array(ib.buffer));
+    G.copyOut(ob.attr, new Uint8Array(at.buffer));
+    outPtr(ppOut, out); return S_OK;
+  };
+  const profile = (s) => { let p = 0; return () => (p ||= G.string ? G.string(s) : (() => { const q = alloc(s.length + 1); G.copyOut(q, Uint8Array.from(s + '\0', (c) => c.charCodeAt(0))); return q; })()); };
+  // D3DXFillTexture: the host calls the program's function for each texel (see host.fillTexture); the texture as
+  // its levels and a way to write one.
+  const fillTarget = (pTex) => {
+    const t = o(pTex);
+    return { format: t.format, levels: t.nLevels, size: (l) => [Math.max(1, t.w >> l), Math.max(1, t.hh >> l)],
+      write: (l, bytes, pitch) => { const rec = levelOf(t, 0, l); if (rec.mem) G.copyOut(rec.mem, bytes); if (t.h) t.dev.textureWrite(t.h, l, null, bytes, pitch); } };
+  };
+  const d3dx = {
+    D3DXCompileShader: ['puppppuppp', d3dxCompile],
+    D3DXCreateMatrixStack: ['up', createMatrixStack],
+    D3DXCreateBox: ['pfffpp', createBox],
+    D3DXCreateMeshFVF: ['uuuupp', (faces, verts, options, fvf, dev, pp) => {
+      if (!faces || !verts || !dev || !pp || (!(options & 1) && verts > 0x10000)) return D3DERR_INVALIDCALL;
+      outPtr(pp, meshFVF(faces, verts, options, fvf, dev)); return S_OK;
+    }],
+    D3DXCreatePolygon: ['pfupp', createPolygon],
+    D3DXCreateTextA: ['pppffppp', (dev, hdc, p, ...r) => createText(dev, hdc, p && latin1(p), ...r)],
+    D3DXCreateTextW: ['pppffppp', (dev, hdc, p, ...r) => createText(dev, hdc, p && utf16(p), ...r)],
+    D3DXCreateSkinInfoFVF: ['uuup', createSkinInfoFVF],
+    D3DXComputeNormals: ['pp', computeNormals],
+    D3DXCreateTextureShader: ['pp', createTextureShader],
+    D3DXFillTextureTX: ['pp', fillTextureTX],
+    D3DXTessellateNPatches: ['ppfupp', tessellate],
+    D3DXGetFVFVertexSize: ['u', (fvf) => fvfSize(fvf)],
+    D3DXGetPixelShaderProfile: ['p', profile('ps_3_0')], D3DXGetVertexShaderProfile: ['p', profile('vs_3_0')],
+    D3DXGetShaderVersion: ['p', (p) => G.get32(p)],
+    ...(host.fillTexture ? { D3DXFillTexture: ['ppp', (pTex, fn, data) => host.fillTexture(fillTarget(pTex), fn, data)] } : {}),
+    ...math,
+  };
+
+  // ---- Direct3D 8: Direct3D 9's methods, with what differs translated (see VTABLES' note) ----------------
+  // The texture stage states that became sampler states: ADDRESSU..MAXANISOTROPY, ADDRESSW.
+  const SAMPLER8 = { 13: 1, 14: 2, 15: 4, 16: 5, 17: 6, 18: 7, 19: 8, 20: 9, 21: 10, 25: 3 };
+  let scratch = 0;
+  const scratchAt = () => (scratch ||= alloc(64));
+  // D3DCAPS8: D3DCAPS9's first 212 bytes; vertex shader 1.1, pixel shader 1.4.
+  const caps8 = () => { const c = model().getDeviceCaps().slice(0, 212), v = new DataView(c.buffer); v.setUint32(196, 0xfffe0101, true); v.setUint32(204, 0xffff0104, true); return c; };
+  // D3DSURFACE_DESC8: D3DSURFACE_DESC9's offsets, with the size in bytes at 16 (D3D9's multisample type there).
+  const withSize = (p) => { const w = G.get32(p + 24), hh = G.get32(p + 28); G.set32(p + 16, w * hh * bpp(G.get32(p))); G.set32(p + 20, 0); return S_OK; };
+  const d3d8 = {
+    RegisterSoftwareDevice: () => E_FAIL, GetAdapterCount: () => 1,
+    GetAdapterIdentifier: (self, ad, fl, p) => { G.fill(p, 1068, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 8')); return S_OK; },
+    GetAdapterModeCount: () => 1,
+    EnumAdapterModes: (self, ad, i, p) => d3d9.GetAdapterDisplayMode(self, ad, p),
+    GetAdapterDisplayMode: d3d9.GetAdapterDisplayMode, CheckDeviceType: d3d9.CheckDeviceType, CheckDeviceFormat: d3d9.CheckDeviceFormat,
+    CheckDeviceMultiSampleType: (self, ad, type, fmt, win, ms) => (ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE),
+    CheckDepthStencilMatch: () => S_OK, GetAdapterMonitor: () => 1,
+    GetDeviceCaps: (self, ad, type, p) => { G.copyOut(p, caps8()); return S_OK; },
+    // D3DPRESENT_PARAMETERS8 laid out as Direct3D 9's (MultiSampleQuality 0 after MultiSampleType), and the
+    // size a windowed device took written back.
+    CreateDevice: (self, ad, type, hwnd, flags, pp, ppDev) => {
+      const q = scratchAt(), r = (k) => G.get32(pp + 4 * k);
+      u32(q, [r(0), r(1), r(2), r(3), r(4), 0, r(5), r(6), r(7), r(8), r(9), r(10), r(11), r(12)]);
+      const hr = d3d9.CreateDevice(self, ad, type, hwnd, flags, q, ppDev, true);
+      G.set32(pp, G.get32(q)); G.set32(pp + 4, G.get32(q + 4));
+      return hr;
+    },
+  };
+  const device8 = {
+    TestCooperativeLevel: device.TestCooperativeLevel, GetAvailableTextureMem: device.GetAvailableTextureMem, ResourceManagerDiscardBytes: () => S_OK,
+    GetDirect3D: device.GetDirect3D, GetDeviceCaps: (self, p) => { G.copyOut(p, caps8()); return S_OK; },
+    GetDisplayMode: (self, p) => device.GetDisplayMode(self, 0, p), GetCreationParameters: device.GetCreationParameters,
+    SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0,
+    Reset: device.Reset, Present: device.Present,
+    GetBackBuffer: (self, i, type, pp) => device.GetBackBuffer(self, 0, i, type, pp),
+    GetRasterStatus: (self, p) => device.GetRasterStatus(self, 0, p),
+    SetGammaRamp: () => {}, GetGammaRamp: (self, p) => device.GetGammaRamp(self, 0, p),
+    CreateTexture: (self, w, hh, l, u, f, pool, pp) => device.CreateTexture(self, w, hh, l, u, f, pool, pp),
+    CreateCubeTexture: (self, e, l, u, f, pool, pp) => device.CreateCubeTexture(self, e, l, u, f, pool, pp),
+    CreateVertexBuffer: (self, n, u, fvf, pool, pp) => device.CreateVertexBuffer(self, n, u, fvf, pool, pp),
+    CreateIndexBuffer: (self, n, u, f, pool, pp) => device.CreateIndexBuffer(self, n, u, f, pool, pp),
+    CreateRenderTarget: (self, w, hh, f, ms, lockable, pp) => device.CreateRenderTarget(self, w, hh, f, ms, 0, lockable, pp),
+    CreateDepthStencilSurface: (self, w, hh, f, ms, pp) => device.CreateDepthStencilSurface(self, w, hh, f, ms, 0, 0, pp),
+    CreateImageSurface: (self, w, hh, f, pp) => device.CreateOffscreenPlainSurface(self, w, hh, f, 2, pp),
+    // CopyRects: each source rectangle to a point of the destination, the same size (all of it when none is given).
+    CopyRects: (self, src, pRects, n, dst, pPts) => {
+      if (!pRects || !n) return device.StretchRect(self, src, 0, dst, 0, 0);
+      const q = scratchAt();
+      for (let i = 0; i < n; i++) {
+        const r = rect(pRects + 16 * i), X = pPts ? G.gets32(pPts + 8 * i) : r[0], Y = pPts ? G.gets32(pPts + 8 * i + 4) : r[1];
+        G.copyOut(q, new Uint8Array(Int32Array.of(...r, X, Y, X + r[2] - r[0], Y + r[3] - r[1]).buffer));
+        device.StretchRect(self, src, q, dst, q + 16, 0);
+      }
+      return S_OK;
+    },
+    // SetRenderTarget(target or NULL to keep it, depth stencil or NULL for none).
+    SetRenderTarget: (self, rt, zs) => { if (rt) device.SetRenderTarget(self, 0, rt); return device.SetDepthStencilSurface(self, zs); },
+    GetRenderTarget: (self, pp) => device.GetRenderTarget(self, 0, pp), GetDepthStencilSurface: device.GetDepthStencilSurface,
+    BeginScene: device.BeginScene, EndScene: device.EndScene, Clear: device.Clear,
+    SetTransform: device.SetTransform, GetTransform: device.GetTransform, MultiplyTransform: device.MultiplyTransform,
+    SetViewport: device.SetViewport, GetViewport: device.GetViewport, SetMaterial: device.SetMaterial, GetMaterial: device.GetMaterial,
+    SetLight: device.SetLight, GetLight: device.GetLight, LightEnable: device.LightEnable, GetLightEnable: device.GetLightEnable,
+    SetClipPlane: device.SetClipPlane, GetClipPlane: device.GetClipPlane, SetClipStatus: () => S_OK,
+    SetRenderState: (self, s2, v) => (s2 === 47 ? S_OK : device.SetRenderState(self, s2, v)),   // D3DRS_ZBIAS: not D3D9's
+    GetRenderState: device.GetRenderState,
+    // State blocks: tokens that record nothing.
+    BeginStateBlock: () => S_OK, EndStateBlock: (self, p) => { G.set32(p, 1); return S_OK; }, CreateStateBlock: (self, t, p) => { G.set32(p, 1); return S_OK; },
+    ApplyStateBlock: () => S_OK, CaptureStateBlock: () => S_OK, DeleteStateBlock: () => S_OK,
+    SetTexture: device.SetTexture, GetTexture: device.GetTexture,
+    SetTextureStageState: (self, stage, t, v) => { o(self).tss.set(stage * 64 + t, v >>> 0); return SAMPLER8[t] ? device.SetSamplerState(self, stage, SAMPLER8[t], v) : device.SetTextureStageState(self, stage, t, v); },
+    GetTextureStageState: device.GetTextureStageState,
+    ValidateDevice: device.ValidateDevice, GetInfo: () => 1,                                  // S_FALSE: nothing to tell
+    SetPaletteEntries: () => S_OK, SetCurrentTexturePalette: () => S_OK,
+    DrawPrimitive: device.DrawPrimitive, DrawPrimitiveUP: device.DrawPrimitiveUP, DrawIndexedPrimitiveUP: device.DrawIndexedPrimitiveUP,
+    // The base vertex index came with SetIndices.
+    DrawIndexedPrimitive: (self, type, minIndex, numVerts, start, n) => device.DrawIndexedPrimitive(self, type, o(self).base8 | 0, minIndex, numVerts, start, n),
+    SetIndices: (self, b, baseVertex) => { o(self).base8 = baseVertex | 0; return device.SetIndices(self, b); },
+    SetStreamSource: (self, n, b, stride) => device.SetStreamSource(self, n, b, 0, stride),
+    // A vertex shader handle that is an FVF: the fixed function, with that vertex. Programmable shaders are
+    // not here yet (CreateVertexShader: its declaration and vs_1_1 tokens).
+    SetVertexShader: (self, hnd) => { o(self).vs8 = hnd; device.SetVertexShader(self, 0); return device.SetFVF(self, hnd); },
+    GetVertexShader: (self, p) => { G.set32(p, o(self).vs8 | 0); return S_OK; },
+    SetPixelShader: (self, hnd) => (hnd ? NOT('IDirect3DDevice8', 'SetPixelShader')() : device.SetPixelShader(self, 0)),
+  };
+  const texture8 = { ...resource, ...texture, GetLevelDesc: (self, l, p) => { texture.GetLevelDesc(self, l, p); return withSize(p); } };
+  const cube8 = { ...resource, ...cube, GetLevelDesc: (self, l, p) => { cube.GetLevelDesc(self, l, p); return withSize(p); } };
+  const surface8 = { ...resource, ...surface, GetDesc: (self, p) => { surface.GetDesc(self, p); return withSize(p); } };
+  const swapChain8 = {
+    Present: (self, a, b, c, d) => device.Present(o(self).devPtr, a, b, c, d),
+    GetBackBuffer: (self, i, type, pp) => device.GetBackBuffer(o(self).devPtr, 0, i, type, pp),
+  };
+  const IMPL8 = {
+    IDirect3D8: d3d8, IDirect3DDevice8: device8, IDirect3DTexture8: texture8, IDirect3DCubeTexture8: cube8, IDirect3DSurface8: surface8,
+    IDirect3DSwapChain8: swapChain8, IDirect3DVertexBuffer8: { ...resource, ...buffer }, IDirect3DIndexBuffer8: { ...resource, ...buffer },
+  };
+  const IMPL = {
+    IDirect3D9: d3d9, IDirect3DDevice9: device, IDirect3DTexture9: { ...resource, ...texture }, IDirect3DCubeTexture9: { ...resource, ...cube },
+    IDirect3DVolumeTexture9: { ...resource, ...volume }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
+    IDirect3DVertexBuffer9: { ...resource, ...buffer }, IDirect3DIndexBuffer9: { ...resource, ...buffer },
+    IDirect3DVertexShader9: shaderObj, IDirect3DPixelShader9: shaderObj, IDirect3DVertexDeclaration9: shaderObj, IDirect3DQuery9: query,
+    ID3DXBuffer: xbuffer, ID3DXConstantTable: ctab, ID3DXMesh: mesh, ID3DXSkinInfo: skin, ID3DXTextureShader: textureShader, ID3DXMatrixStack: matrixStack,
+  };
+  /** The function behind `iface`'s method `n`, (self, ...args). */
+  function impl(iface, n) {
+    return unknown[n] || (/8$/.test(iface) ? IMPL8 : IMPL)[iface]?.[n] || NOT(iface, n);
+  }
+  return {
+    impl, d3dx, model,
+    /** Direct3DCreate9(sdk): the IDirect3D9 a program starts from. */
+    create9: (sdk) => make('IDirect3D9'),
+    create8: (sdk) => make('IDirect3D8', { v8: true }),
+    /** The object behind a pointer the program holds (tools, gates). */
+    object: o,
+  };
+}
