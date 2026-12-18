@@ -2864,6 +2864,41 @@ int main(void) {
 }`);
 
 /*
+ * A structure of one or two words copied and zeroed by value: CPython 3.15's _PyStackRef, a union of one
+ * uintptr_t returned by value from every stack helper. The runtime copies 4 and 8 bytes with one load and
+ * one store each (runtime.js copy/zero), so the copies here must still read their whole source first.
+ */
+C('struct-word-copy', `#include <stdio.h>
+typedef union { unsigned bits; } ref;
+typedef struct { int a, b; } pair;
+static ref steal(void *p, int tag) { return (ref){ .bits = (unsigned)(unsigned long)p | (unsigned)tag }; }
+static ref dup(ref r) { ref c = r; c.bits += 2; return c; }
+static pair swap(pair p) { pair q = { p.b, p.a }; return q; }
+typedef struct { short a, b; } half;
+typedef struct { short a, b, c, d; } quarter;
+static int dirty(void) { volatile int junk[16]; int i, s = 0; for (i = 0; i < 16; i++) junk[i] = -1 - i; for (i = 0; i < 16; i++) s += junk[i]; return s; }
+static int partial(int v) { half h = { .a = (short)v }; quarter q = { .c = (short)v }; return h.a + h.b * 7 + q.a * 11 + q.b * 13 + q.c + q.d * 17; }
+int main(void) {
+  static int obj[4];
+  ref stack[8];
+  int i;
+  for (i = 0; i < 8; i++) stack[i] = steal(&obj[i & 3], i & 1);
+  for (i = 7; i > 0; i--) stack[i] = dup(stack[i - 1]);
+  ref z = (ref){ 0 };
+  stack[0] = z;
+  unsigned h = 0;
+  for (i = 1; i < 8; i++) h = h * 31 + (stack[i].bits - (unsigned)(unsigned long)obj);
+  h = h * 31 + stack[0].bits;
+  pair ps[3] = { { 1, 2 }, { 3, 4 }, { 5, 6 } };
+  ps[1] = swap(ps[0]); ps[2] = ps[1]; ps[0] = swap(ps[2]);
+  pair e = (pair){ 0 };
+  int pz = dirty(); pz += partial(5); pz += dirty(); pz += partial(9);
+  printf("%u %d %d %d %d %d %d %d %d %d\\n", h, pz, ps[0].a, ps[0].b, ps[1].a, ps[1].b, ps[2].a, ps[2].b, e.a, e.b);
+  return 0;
+}
+`);
+
+/*
  * The C surface CPython 3.15 reaches for: __builtin_types_compatible_p (Py_ARRAY_LENGTH's check), _Alignof,
  * _Static_assert (not <assert.h>'s static_assert: glibc defines it for C11 alone, and gcc runs here as gnu89), the __atomic_*_n builtins at their operand's own width (pyatomic_gcc.h on 8, 16,
  * 64 bits and pointers), `?:` with a constant condition in a static initialiser (_Py_LATIN1_CHR), and glibc's

@@ -308,6 +308,23 @@ const storeExpr = (addr, t, val) => {
   return `D.${a.set}(${PAGED ? `xw(${addr})` : addr},${val}${a.endian ? ',1' : ''})`;
 };
 
+/*
+ * A copy or a zeroing of 1, 2 or 4 bytes whose RESULT nobody reads, as one load and one store instead of a
+ * call to M.copy/M.zero, whose fill/copyWithin builtins TurboFan cannot inline: CPython 3.15 copies its
+ * one-word _PyStackRef by value on every push. `D.set(dst, D.get(src))` evaluates dst, then src, then
+ * reads before it writes: M.copy's order, and still a memmove. Not under a memory map or a device window,
+ * where M.copy stays the plain block move it is today.
+ */
+const SMALL_MOVE = { 1: ['getUint8', 'setUint8', ''], 2: ['getUint16', 'setUint16', ',1'], 4: ['getInt32', 'setInt32', ',1'] };
+const copyDone = (dst, src, n) => {
+  const m = !PAGED && !WINDOW && SMALL_MOVE[n];
+  return m ? `D.${m[1]}(${dst},D.${m[0]}(${src}${m[2]})${m[2]})` : `M.copy(${dst},${src},${n})`;
+};
+const zeroDone = (addr, n) => {
+  const m = !PAGED && !WINDOW && SMALL_MOVE[n];
+  return m ? `D.${m[1]}(${addr},0${m[2]})` : `M.zero(${addr},${n})`;
+};
+
 /** Types tier-0 cannot represent at all. Checked on every conversion, which is the one place every
  *  value must pass through — a check only on load/store misses a local kept in a JS var. */
 const WIDE = new Set(['long double']);
@@ -871,7 +888,7 @@ export class FunctionEmitter {
     if (this.usesMsvcRegs) body.push(MSVC_REGISTER_DECLS);
     if (this.usesRegs && this.isInterrupt) body.push('if(M.isrRegs)for(const _k of ["ax","bx","cx","dx","si","di","bp","es"])$r[_k]=M.isrRegs[_k]&65535;');
     for (const p of pre) body.push('  ' + storeExpr(`(_fp+${p.off}|0)`, p.type, coerce(this.ty, p.from, p.type, p.type)) + ';');
-    for (const p of preCopy) body.push(`  M.copy((_fp+${p.off}|0),${p.from},${p.size});`);
+    for (const p of preCopy) body.push(`  ${copyDone(`(_fp+${p.off}|0)`, p.from, p.size)};`);
     for (const p of this.vaNamed ?? []) body.push('  ' + storeExpr(p.js, p.type, coerce(this.ty, p.from, p.type, p.type)) + ';');
     body.push(...this.out.map(l => '  ' + l));
     body.push('  ' + FRAME_RESTORE);
@@ -1205,18 +1222,18 @@ export class FunctionEmitter {
         // computes a value whose address is the result, and a real one converts.
         if (T.isComplex(type)) {
           const v = this.#cxConvert(this.#rval(init.expr), type);
-          this.out.push(`M.copy(${addr},${v.js},${type.size});`);
+          this.out.push(`${copyDone(addr, v.js, type.size)};`);
           return;
         }
         const r = this.#lval(init.expr);
-        this.out.push(`M.copy(${addr},${r.addr},${type.size});`);
+        this.out.push(`${copyDone(addr, r.addr, type.size)};`);
         return;
       }
       this.out.push(storeExpr(addr, type, this.#rvalCoerced(init.expr, type)) + ';');
       return;
     }
     // A brace initializer: zero the object, then write the listed members.
-    this.out.push(`M.zero(${addr},${type.size});`);
+    this.out.push(`${zeroDone(addr, type.size)};`);
     this.#initList(addr, type, init);
   }
 
@@ -1891,7 +1908,7 @@ export class FunctionEmitter {
         this.out.push(mark ? `M.sp=${mark};}` : '}');
         return;
       }
-      case 'exprstmt': this.out.push(this.#rval(s.expr).js + ';'); return;
+      case 'exprstmt': { const r = this.#rval(s.expr); this.out.push((r.done ?? r.js) + ';'); return; }
       case 'outlined': {
         // An arm outline.js moved into a nested function: call it with this frame, then take the
         // way out its code names, as the arm itself would have.
@@ -2081,7 +2098,7 @@ export class FunctionEmitter {
         // never by a hand-written case, because it needs an aggregate local AND a call in a return.
         if (T.isRecord(ret)) {
           const src = this.#lval(s.expr);
-          this.out.push(`M.copy(_sret,${src.addr},${ret.size});`);
+          this.out.push(`${copyDone('_sret', src.addr, ret.size)};`);
           this.out.push(FRAME_RESTORE);
           this.out.push('return _sret;');
           return;
@@ -3154,7 +3171,8 @@ export class FunctionEmitter {
       if (T.isComplex(rhsType) || T.isRecord(rhsType) || rhsType.k === 'array') {
         // Struct assignment is a byte copy; C allows it and game code uses it constantly.
         const src = T.isComplex(rhsType) ? this.#cxConvert(this.#rval(e.rhs), rhsType).js : this.#lval(e.rhs).addr;
-        if (order === undefined) return { js: `M.copy(${l.addr},${src},${rhsType.size})`, type: rhsType };
+        // `done`: the same copy for a statement, which does not read its value (copyDone).
+        if (order === undefined) return { js: `M.copy(${l.addr},${src},${rhsType.size})`, done: copyDone(l.addr, src, rhsType.size), type: rhsType };
         const at = this.newTmp(); this.#declareTmp(at);
         const st = this.newTmp(); this.#declareTmp(st);
         const first = leftFirst ? `${at}=${l.addr},${st}=${src}` : `${st}=${src},${at}=${l.addr}`;
@@ -3714,7 +3732,7 @@ export class FunctionEmitter {
       const addr = `(_fp+${base + it.off}|0)`;
       if (T.isRecord(it.type)) {
         const src = this.#lval(it.node);
-        parts.push(`M.copy(${addr},${src.addr},${it.type.size})`);
+        parts.push(copyDone(addr, src.addr, it.type.size));
       } else {
         parts.push(storeExpr(addr, it.type, this.#rvalCoerced(it.node, it.type)));
       }
@@ -3735,7 +3753,7 @@ export class FunctionEmitter {
       ? { addr: this.#cxConvert(this.#rval(node), type).js }
       : this.#lval(node);
     const t = this.newTmp(); this.#declareTmp(t);
-    return `(${t}=(_fp+${off}|0),M.copy(${t},${src.addr},${type.size}),${t})`;
+    return `(${t}=(_fp+${off}|0),${copyDone(t, src.addr, type.size)},${t})`;
   }
 
   #rvalForCall(node, want) {

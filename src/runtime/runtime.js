@@ -328,8 +328,23 @@ export function makeMachine(mod = new Module()) {
     funcs: mod.funcTable,
     rt: null,                   // the libc surface, installed below
 
-    zero(addr, n) { M.u8.fill(0, addr, addr + n); },
-    copy(dst, src, n) { M.u8.copyWithin(dst, src, src + n); return dst; },
+    /*
+     * Small sizes first: a structure of one word (CPython 3.15's _PyStackRef, on every value the
+     * interpreter pushes) is copied and zeroed through here, and fill/copyWithin cost a builtin call
+     * each, which TurboFan cannot inline. A copy reads its whole source before it writes, so an
+     * overlap is still a memmove.
+     */
+    zero(addr, n) {
+      if (n === 4) { M.dv.setInt32(addr, 0, true); return; }
+      if (n === 8) { M.dv.setInt32(addr, 0, true); M.dv.setInt32(addr + 4, 0, true); return; }
+      M.u8.fill(0, addr, addr + n);
+    },
+    copy(dst, src, n) {
+      if (n === 4) { M.dv.setInt32(dst, M.dv.getInt32(src, true), true); return dst; }
+      if (n === 8) { const lo = M.dv.getInt32(src, true), hi = M.dv.getInt32(src + 4, true); M.dv.setInt32(dst, lo, true); M.dv.setInt32(dst + 4, hi, true); return dst; }
+      M.u8.copyWithin(dst, src, src + n);
+      return dst;
+    },
     /*
      * A 16-bit model's FAR pointer is Borland's: segment in the high word, offset in the low
      * (src/sema/types.js `segoff`). lin() is the address it names; far() makes one from an address,
