@@ -62,13 +62,13 @@ export const STAT64 = Object.freeze({
 export const DIRENT64 = Object.freeze({ ino: 0, off: 8, reclen: 16, type: 18, name: 19 });
 /*
  * PRISM's struct stat (headers.js SYS_STAT): ten 4-byte fields then three timespecs, 64 bytes; and its
- * struct dirent, d_name[256] then d_type. Passed as options so a check can move one field and see it fail.
+ * struct dirent, d_name[256], d_type, then d_ino. Passed as options so a check can move one field and see it fail.
  */
 export const PRISM_STAT = Object.freeze({
   bytes: 64, dev: 0, ino: 4, mode: 8, nlink: 12, uid: 16, gid: 20, rdev: 24, size: 28, blksize: 32,
   blocks: 36, atim: 40, mtim: 48, ctim: 56,
 });
-export const PRISM_DIRENT = Object.freeze({ bytes: 260, name: 0, nameMax: 255, type: 256 });
+export const PRISM_DIRENT = Object.freeze({ bytes: 264, name: 0, nameMax: 255, type: 256, ino: 260 });
 
 // Linux's open flags, ioctl requests and the errnos this file produces itself.
 const O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200,
@@ -607,6 +607,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       M.u8.fill(0, d.ent, d.ent + L.bytes);
       M.u8.set(name, d.ent + L.name);
       M.u8[d.ent + L.type] = b[at + DIRENT64.type];
+      if (L.ino != null) M.u8.set(b.subarray(at + DIRENT64.ino, at + DIRENT64.ino + 4), d.ent + L.ino);
       d.pos += reclen || b.length;
       return d.ent;
     },
@@ -628,6 +629,8 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     usleep: (us) => ret(scope(() => { const a = alloc(8), k = kview(a, 8); k.setInt32(0, Math.floor((us >>> 0) / 1e6), true); k.setInt32(4, ((us >>> 0) % 1e6) * 1000, true); return sys(SYS.nanosleep, a, 0); })),
     sleep: (s) => { scope(() => { const a = alloc(8), k = kview(a, 8); k.setInt32(0, s >>> 0, true); k.setInt32(4, 0, true); return sys(SYS.nanosleep, a, 0); }); return 0; },
     getpid: () => sys(SYS.getpid),
+    // gettid (224) only: a process's first thread's id is its pid, and threads here do not ask the kernel
+    syscall: (n) => ((n | 0) === 224 ? sys(SYS.getpid) : (setErrno(ENOSYS), -1)),
     getppid: () => sys(SYS.getppid),
 
     getenv: (namePtr) => {

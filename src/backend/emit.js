@@ -1472,6 +1472,13 @@ export class FunctionEmitter {
       writeConst(this.mod, addr, type, this.#stringAddr(expr));
       return true;
     }
+    // `c ? a : b` with an integer constant c is the branch it picks: an address constant when that branch is
+    // one (C11 6.6p9), as CPython's _Py_LATIN1_CHR('n') is in the keyword tuples Argument Clinic writes.
+    if (expr.n === 'cond') {
+      let c;
+      try { c = constEval(expr.cond); } catch { c = null; }
+      if (c !== null) return this.#staticScalar(addr, type, c !== 0n && c !== 0 ? expr.then : expr.els);
+    }
     if (expr.n === 'labeladdr') {
       const k = this.labels?.index.get(expr.name);
       if (k === undefined) unsup(`the address of label '${expr.name}' in a static initialiser`);

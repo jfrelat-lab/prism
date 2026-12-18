@@ -114,6 +114,19 @@ export const TARGET_DEFINES = {
   '__atomic_exchange(p,v,r,o)': '({ __typeof__(*(p)) *__ap = (p), __av = *(v); *(r) = *__ap; *__ap = __av; (void)0; })',
   '__atomic_compare_exchange(p,e,d,w,s,f)': '({ __typeof__(*(p)) *__ap = (p), *__ae = (e); int __ok = *__ap == *__ae; if (__ok) *__ap = *(d); else *__ae = *__ap; __ok; })',
   '__atomic_thread_fence(o)': '((void)0)', '__atomic_signal_fence(o)': '((void)0)',
+  // The _n forms too: their width is the pointed-to type's (CPython's pyatomic_gcc.h uses them on 8, 16, 32 and
+  // 64 bits and on pointers), not the 32 bits of the functions in runtime.js these macros now stand in front of.
+  '__atomic_load_n(p,o)': '(*(p))',
+  '__atomic_store_n(p,v,o)': '((void)(*(p) = (v)))',
+  '__atomic_exchange_n(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __av = (v), __ao = *__ap; *__ap = __av; __ao; })',
+  '__atomic_compare_exchange_n(p,e,d,w,s,f)': '({ __typeof__(*(p)) *__ap = (p), *__ae = (e), __ad = (d); int __ok = *__ap == *__ae; if (__ok) *__ap = __ad; else *__ae = *__ap; __ok; })',
+  '__atomic_fetch_add(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __ao = *__ap; *__ap = __ao + (v); __ao; })',
+  '__atomic_fetch_sub(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __ao = *__ap; *__ap = __ao - (v); __ao; })',
+  '__atomic_fetch_and(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __ao = *__ap; *__ap = __ao & (v); __ao; })',
+  '__atomic_fetch_or(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __ao = *__ap; *__ap = __ao | (v); __ao; })',
+  '__atomic_fetch_xor(p,v,o)': '({ __typeof__(*(p)) *__ap = (p), __ao = *__ap; *__ap = __ao ^ (v); __ao; })',
+  '__atomic_add_fetch(p,v,o)': '({ __typeof__(*(p)) *__ap = (p); *__ap = *__ap + (v); })',
+  '__atomic_sub_fetch(p,v,o)': '({ __typeof__(*(p)) *__ap = (p); *__ap = *__ap - (v); })',
 
   __PRISM__: '1',
 };
@@ -465,6 +478,7 @@ export const BUILTINS = new Map(Object.entries({
   fdopen: { ret: P, params: [I, P] },
   ftruncate: { ret: I, params: [I, I] },
   fcntl: { ret: I, params: [I, I], variadic: true },
+  syscall: { ret: I, params: [I], variadic: true },
   pread: { ret: I, params: [I, P, U, I] },
   pwrite: { ret: I, params: [I, P, U, I] },
   fchmod: { ret: I, params: [I, U] },
@@ -526,6 +540,7 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_ctzll: { ret: I, params: [T.LLONG ?? U] },
   malloc_usable_size: { ret: U, params: [P] },
   clock_gettime: { ret: I, params: [I, P] },
+  clock_getres: { ret: I, params: [I, P] },
   execve: { ret: I, params: [P, P, P] },
   kill: { ret: I, params: [I, I] },
   utimes: { ret: I, params: [P, P] },

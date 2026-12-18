@@ -18,6 +18,17 @@
 import { format, vaReader, bytesOf } from '../runtime/runtime.js';
 
 const SEEK_SET = 0, SEEK_CUR = 1, SEEK_END = 2;
+// nl_langinfo in the C locale: glibc 2.36's answers, item by item (the items are <langinfo.h>'s).
+const LANGINFO_C = new Map([
+  [14, 'ANSI_X3.4-1968'], [0x10000, '.'], [0x10001, ''], [0x4000f, '-'], [0x50000, '^[yY]'], [0x50001, '^[nN]'],
+  [0x20026, 'AM'], [0x20027, 'PM'], [0x20028, '%a %b %e %H:%M:%S %Y'], [0x20029, '%m/%d/%y'], [0x2002a, '%H:%M:%S'],
+  [0x2002b, '%I:%M:%S %p'],
+  ...['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((s, i) => [0x20000 + i, s]),
+  ...['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((s, i) => [0x20007 + i, s]),
+  ...['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((s, i) => [0x2000e + i, s]),
+  ...['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
+    'December'].map((s, i) => [0x2001a + i, s]),
+]);
 
 // Sentinel handles for the three standard streams, and the base for real files. High enough that a
 // FILE* can never be confused with a data pointer in the guest's image.
@@ -1642,7 +1653,8 @@ export function installStdio(M, {
     fsync: () => 0,
     fdatasync: () => 0,
     // Answered by name: the page, one processor, and EINVAL for a name this host has no answer to.
-    sysconf: (name) => (name === 30 ? 4096 : name === 2 ? 100 : name === 83 || name === 84 ? 1 : name === 85 || name === 86 ? Math.floor(M.u8.length / 4096) : (setErrno(22), -1)),
+    // glibc's answers; _SC_GETPW_R_SIZE_MAX (70) is its NSS buffer, 1024
+    sysconf: (name) => (name === 30 ? 4096 : name === 2 ? 100 : name === 83 || name === 84 ? 1 : name === 85 || name === 86 ? Math.floor(M.u8.length / 4096) : name === 70 ? 1024 : (setErrno(22), -1)),
     // No terminal: isatty() says 0, and these fail the way they do on a descriptor that is not one.
     tcgetattr: () => (setErrno(25), -1),
     tcsetattr: () => (setErrno(25), -1),
@@ -1858,8 +1870,8 @@ export function installStdio(M, {
     fstatvfs: () => { setErrno(38 /* ENOSYS */); return -1; },
     openpty: () => { setErrno(38 /* ENOSYS */); return -1; },
     forkpty: () => { setErrno(38 /* ENOSYS */); return -1; },
-    // the C locale: ASCII by glibc's name for it, and nothing for any other item
-    nl_langinfo: (item) => staticString(item === 14 ? 'ANSI_X3.4-1968' : ''),
+    // the C locale, as glibc answers for it; an item it does not name is empty
+    nl_langinfo: (item) => staticString(LANGINFO_C.get(item) ?? ''),
     // glibc's answer: the controlling terminal is /dev/tty, into s or a buffer of its own
     ctermid: (s) => { const t = s || staticString('/dev/tty'); if (s) M.u8.set([...'/dev/tty\0'].map((c) => c.charCodeAt(0)), s); return t; },
     // No disk behind the files, so no capacity to report (<sys/vfs.h>).
@@ -1956,13 +1968,14 @@ export function installStdio(M, {
       if (!d || d.i >= d.names.length) return 0;
       const name = d.names[d.i++];
       // One reusable buffer per DIR, as a real readdir returns storage it owns.
-      if (!d.buf) d.buf = M.rt.malloc(260);
+      if (!d.buf) d.buf = M.rt.malloc(264);   // d_ino at 260 stays 0: the store has no inodes
       const bytes = enc.encode(name.slice(0, 255));
       M.u8.set(bytes, d.buf);
       M.u8[d.buf + bytes.length] = 0;
       M.u8[d.buf + 256] = 0;              // d_type: DT_UNKNOWN
       // Watcom's d_attr (headers-watcom.js direct.h): a directory is _A_SUBDIR, a file _A_ARCH.
       M.u8[d.buf + 257] = isDirKey(`${d.prefix ?? ''}${name}`) ? 0x10 : 0x20;
+      M.u8.fill(0, d.buf + 260, d.buf + 264);
       return d.buf;
     },
     rewinddir: (handle) => { const d = dirs[(handle | 0) - DIR_BASE]; if (d) d.i = 0; },

@@ -1,0 +1,852 @@
+{
+ "name": "cpython3",
+ "title": "CPython 3.15.2: the python interpreter, with the modules Setup.bootstrap builds in",
+ "dir": "corpus",
+ "fetch": "curl -sL -o corpus/cpython-3.15.2-dl/Python-3.15.2.tar.xz https://www.python.org/ftp/python/3.15.2/Python-3.15.2.tar.xz (sha256 8b5536d2...97de), untarred into corpus; then node tools/cpython3-configure.mjs",
+ "_build": "Written by tools/cpython3-configure.mjs from the link and compile lines of a real i386 build of python.exe. Meant to run as a process: tools/hle.mjs build targets/cpython3.json.",
+ "units": {
+  "list": [
+   "Python-3.15.2/Programs/python.c",
+   "Python-3.15.2/Modules/getbuildinfo.c",
+   "Python-3.15.2/Parser/token.c",
+   "Python-3.15.2/Parser/pegen.c",
+   "Python-3.15.2/Parser/pegen_errors.c",
+   "Python-3.15.2/Parser/action_helpers.c",
+   "Python-3.15.2/Parser/parser.c",
+   "Python-3.15.2/Parser/string_parser.c",
+   "Python-3.15.2/Parser/peg_api.c",
+   "Python-3.15.2/Parser/lexer/buffer.c",
+   "Python-3.15.2/Parser/lexer/lexer.c",
+   "Python-3.15.2/Parser/lexer/state.c",
+   "Python-3.15.2/Parser/tokenizer/file_tokenizer.c",
+   "Python-3.15.2/Parser/tokenizer/readline_tokenizer.c",
+   "Python-3.15.2/Parser/tokenizer/string_tokenizer.c",
+   "Python-3.15.2/Parser/tokenizer/utf8_tokenizer.c",
+   "Python-3.15.2/Parser/tokenizer/helpers.c",
+   "Python-3.15.2/Parser/myreadline.c",
+   "Python-3.15.2/Objects/abstract.c",
+   "Python-3.15.2/Objects/boolobject.c",
+   "Python-3.15.2/Objects/bytes_methods.c",
+   "Python-3.15.2/Objects/bytearrayobject.c",
+   "Python-3.15.2/Objects/bytesobject.c",
+   "Python-3.15.2/Objects/call.c",
+   "Python-3.15.2/Objects/capsule.c",
+   "Python-3.15.2/Objects/cellobject.c",
+   "Python-3.15.2/Objects/classobject.c",
+   "Python-3.15.2/Objects/codeobject.c",
+   "Python-3.15.2/Objects/complexobject.c",
+   "Python-3.15.2/Objects/descrobject.c",
+   "Python-3.15.2/Objects/enumobject.c",
+   "Python-3.15.2/Objects/exceptions.c",
+   "Python-3.15.2/Objects/genericaliasobject.c",
+   "Python-3.15.2/Objects/genobject.c",
+   "Python-3.15.2/Objects/fileobject.c",
+   "Python-3.15.2/Objects/floatobject.c",
+   "Python-3.15.2/Objects/frameobject.c",
+   "Python-3.15.2/Objects/funcobject.c",
+   "Python-3.15.2/Objects/interpolationobject.c",
+   "Python-3.15.2/Objects/iterobject.c",
+   "Python-3.15.2/Objects/lazyimportobject.c",
+   "Python-3.15.2/Objects/listobject.c",
+   "Python-3.15.2/Objects/longobject.c",
+   "Python-3.15.2/Objects/dictobject.c",
+   "Python-3.15.2/Objects/odictobject.c",
+   "Python-3.15.2/Objects/memoryobject.c",
+   "Python-3.15.2/Objects/methodobject.c",
+   "Python-3.15.2/Objects/moduleobject.c",
+   "Python-3.15.2/Objects/namespaceobject.c",
+   "Python-3.15.2/Objects/object.c",
+   "Python-3.15.2/Objects/obmalloc.c",
+   "Python-3.15.2/Objects/picklebufobject.c",
+   "Python-3.15.2/Objects/rangeobject.c",
+   "Python-3.15.2/Objects/sentinelobject.c",
+   "Python-3.15.2/Objects/setobject.c",
+   "Python-3.15.2/Objects/sliceobject.c",
+   "Python-3.15.2/Objects/structseq.c",
+   "Python-3.15.2/Objects/templateobject.c",
+   "Python-3.15.2/Objects/tupleobject.c",
+   "Python-3.15.2/Objects/typeobject.c",
+   "Python-3.15.2/Objects/typevarobject.c",
+   "Python-3.15.2/Objects/unicode_format.c",
+   "Python-3.15.2/Objects/unicode_formatter.c",
+   "Python-3.15.2/Objects/unicode_writer.c",
+   "Python-3.15.2/Objects/unicodectype.c",
+   "Python-3.15.2/Objects/unicodeobject.c",
+   "Python-3.15.2/Objects/unionobject.c",
+   "Python-3.15.2/Objects/weakrefobject.c",
+   "Python-3.15.2/Python/_contextvars.c",
+   "Python-3.15.2/Python/_warnings.c",
+   "Python-3.15.2/Python/Python-ast.c",
+   "Python-3.15.2/Python/Python-tokenize.c",
+   "Python-3.15.2/Python/asdl.c",
+   "Python-3.15.2/Python/assemble.c",
+   "Python-3.15.2/Python/ast.c",
+   "Python-3.15.2/Python/ast_preprocess.c",
+   "Python-3.15.2/Python/ast_unparse.c",
+   "Python-3.15.2/Python/bltinmodule.c",
+   "Python-3.15.2/Python/brc.c",
+   "Python-3.15.2/Python/ceval.c",
+   "Python-3.15.2/Python/codecs.c",
+   "Python-3.15.2/Python/codegen.c",
+   "Python-3.15.2/Python/compile.c",
+   "Python-3.15.2/Python/context.c",
+   "Python-3.15.2/Python/critical_section.c",
+   "Python-3.15.2/Python/crossinterp.c",
+   "Python-3.15.2/Python/dynamic_annotations.c",
+   "Python-3.15.2/Python/errors.c",
+   "Python-3.15.2/Python/flowgraph.c",
+   "Python-3.15.2/Python/frame.c",
+   "Python-3.15.2/Python/frozenmain.c",
+   "Python-3.15.2/Python/future.c",
+   "Python-3.15.2/Python/gc.c",
+   "Python-3.15.2/Python/gc_free_threading.c",
+   "Python-3.15.2/Python/gc_gil.c",
+   "Python-3.15.2/Python/getargs.c",
+   "Python-3.15.2/Python/getcompiler.c",
+   "Python-3.15.2/Python/getcopyright.c",
+   "Python-3.15.2/Python/getplatform.c",
+   "Python-3.15.2/Python/getversion.c",
+   "Python-3.15.2/Python/ceval_gil.c",
+   "Python-3.15.2/Python/hamt.c",
+   "Python-3.15.2/Python/hashtable.c",
+   "Python-3.15.2/Python/import.c",
+   "Python-3.15.2/Python/importdl.c",
+   "Python-3.15.2/Python/index_pool.c",
+   "Python-3.15.2/Python/initconfig.c",
+   "Python-3.15.2/Python/interpconfig.c",
+   "Python-3.15.2/Python/instrumentation.c",
+   "Python-3.15.2/Python/instruction_sequence.c",
+   "Python-3.15.2/Python/intrinsics.c",
+   "Python-3.15.2/Python/jit.c",
+   "Python-3.15.2/Python/jit_publish.c",
+   "Python-3.15.2/Python/legacy_tracing.c",
+   "Python-3.15.2/Python/lock.c",
+   "Python-3.15.2/Python/marshal.c",
+   "Python-3.15.2/Python/modsupport.c",
+   "Python-3.15.2/Python/mysnprintf.c",
+   "Python-3.15.2/Python/mystrtoul.c",
+   "Python-3.15.2/Python/object_stack.c",
+   "Python-3.15.2/Python/optimizer.c",
+   "Python-3.15.2/Python/optimizer_analysis.c",
+   "Python-3.15.2/Python/optimizer_symbols.c",
+   "Python-3.15.2/Python/parking_lot.c",
+   "Python-3.15.2/Python/pathconfig.c",
+   "Python-3.15.2/Python/preconfig.c",
+   "Python-3.15.2/Python/pyarena.c",
+   "Python-3.15.2/Python/pyctype.c",
+   "Python-3.15.2/Python/pyfpe.c",
+   "Python-3.15.2/Python/pyhash.c",
+   "Python-3.15.2/Python/pylifecycle.c",
+   "Python-3.15.2/Python/pymath.c",
+   "Python-3.15.2/Python/pystate.c",
+   "Python-3.15.2/Python/pystats.c",
+   "Python-3.15.2/Python/pythonrun.c",
+   "Python-3.15.2/Python/pytime.c",
+   "Python-3.15.2/Python/qsbr.c",
+   "Python-3.15.2/Python/bootstrap_hash.c",
+   "Python-3.15.2/Python/specialize.c",
+   "Python-3.15.2/Python/slots.c",
+   "Python-3.15.2/Python/slots_generated.c",
+   "Python-3.15.2/Python/stackrefs.c",
+   "Python-3.15.2/Python/structmember.c",
+   "Python-3.15.2/Python/symtable.c",
+   "Python-3.15.2/Python/sysmodule.c",
+   "Python-3.15.2/Python/thread.c",
+   "Python-3.15.2/Python/traceback.c",
+   "Python-3.15.2/Python/tracemalloc.c",
+   "Python-3.15.2/Python/uniqueid.c",
+   "Python-3.15.2/Python/getopt.c",
+   "Python-3.15.2/Python/pystrcmp.c",
+   "Python-3.15.2/Python/pystrtod.c",
+   "Python-3.15.2/Python/pystrhex.c",
+   "Python-3.15.2/Python/dtoa.c",
+   "Python-3.15.2/Python/fileutils.c",
+   "Python-3.15.2/Python/suggestions.c",
+   "Python-3.15.2/Python/perf_trampoline.c",
+   "Python-3.15.2/Python/perf_jit_trampoline.c",
+   "Python-3.15.2/Python/jit_unwind.c",
+   "Python-3.15.2/Python/remote_debugging.c",
+   "Python-3.15.2/Python/dynload_shlib.c",
+   "Python-3.15.2-generated/Modules/config.c",
+   "Python-3.15.2/Modules/main.c",
+   "Python-3.15.2/Modules/gcmodule.c",
+   "Python-3.15.2/Modules/_asynciomodule.c",
+   "Python-3.15.2/Modules/atexitmodule.c",
+   "Python-3.15.2/Modules/faulthandler.c",
+   "Python-3.15.2/Modules/posixmodule.c",
+   "Python-3.15.2/Modules/signalmodule.c",
+   "Python-3.15.2/Modules/_tracemalloc.c",
+   "Python-3.15.2/Modules/_suggestions.c",
+   "Python-3.15.2/Modules/_datetimemodule.c",
+   "Python-3.15.2/Modules/_codecsmodule.c",
+   "Python-3.15.2/Modules/_collectionsmodule.c",
+   "Python-3.15.2/Modules/errnomodule.c",
+   "Python-3.15.2/Modules/_io/_iomodule.c",
+   "Python-3.15.2/Modules/_io/iobase.c",
+   "Python-3.15.2/Modules/_io/fileio.c",
+   "Python-3.15.2/Modules/_io/bytesio.c",
+   "Python-3.15.2/Modules/_io/bufferedio.c",
+   "Python-3.15.2/Modules/_io/textio.c",
+   "Python-3.15.2/Modules/_io/stringio.c",
+   "Python-3.15.2/Modules/itertoolsmodule.c",
+   "Python-3.15.2/Modules/_sre/sre.c",
+   "Python-3.15.2/Modules/_sysconfig.c",
+   "Python-3.15.2/Modules/_threadmodule.c",
+   "Python-3.15.2/Modules/timemodule.c",
+   "Python-3.15.2/Modules/_typesmodule.c",
+   "Python-3.15.2/Modules/_typingmodule.c",
+   "Python-3.15.2/Modules/_weakref.c",
+   "Python-3.15.2/Modules/_abc.c",
+   "Python-3.15.2/Modules/_functoolsmodule.c",
+   "Python-3.15.2/Modules/_localemodule.c",
+   "Python-3.15.2/Modules/_opcode.c",
+   "Python-3.15.2/Modules/_operator.c",
+   "Python-3.15.2/Modules/_stat.c",
+   "Python-3.15.2/Modules/symtablemodule.c",
+   "Python-3.15.2/Modules/pwdmodule.c",
+   "Python-3.15.2/Modules/getpath.c",
+   "Python-3.15.2/Python/frozen.c",
+   "../src/env/wide.c"
+  ]
+ },
+ "include": [
+  "Python-3.15.2-generated",
+  "Python-3.15.2-generated/Python",
+  "Python-3.15.2/Include/internal",
+  "Python-3.15.2",
+  "Python-3.15.2/Include"
+ ],
+ "defines": {
+  "NDEBUG": "1",
+  "__linux__": "1"
+ },
+ "unitDefines": {
+  "python-3.15.2/programs/python.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/modules/getbuildinfo.c": {
+   "Py_BUILD_CORE": "1",
+   "GITVERSION": "\"\"",
+   "GITTAG": "\"\"",
+   "GITBRANCH": "\"\""
+  },
+  "python-3.15.2/parser/token.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/pegen.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/pegen_errors.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/action_helpers.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/parser.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/string_parser.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/peg_api.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/lexer/buffer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/lexer/lexer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/lexer/state.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/tokenizer/file_tokenizer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/tokenizer/readline_tokenizer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/tokenizer/string_tokenizer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/tokenizer/utf8_tokenizer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/tokenizer/helpers.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/parser/myreadline.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/abstract.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/boolobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/bytes_methods.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/bytearrayobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/bytesobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/call.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/capsule.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/cellobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/classobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/codeobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/complexobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/descrobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/enumobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/exceptions.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/genericaliasobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/genobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/fileobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/floatobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/frameobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/funcobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/interpolationobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/iterobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/lazyimportobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/listobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/longobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/dictobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/odictobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/memoryobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/methodobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/moduleobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/namespaceobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/object.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/obmalloc.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/picklebufobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/rangeobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/sentinelobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/setobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/sliceobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/structseq.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/templateobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/tupleobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/typeobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/typevarobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unicode_format.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unicode_formatter.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unicode_writer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unicodectype.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unicodeobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/unionobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/objects/weakrefobject.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/_contextvars.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/_warnings.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/python-ast.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/python-tokenize.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/asdl.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/assemble.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/ast.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/ast_preprocess.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/ast_unparse.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/bltinmodule.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/brc.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/ceval.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/codecs.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/codegen.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/compile.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/context.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/critical_section.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/crossinterp.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/dynamic_annotations.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/errors.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/flowgraph.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/frame.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/frozenmain.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/future.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/gc.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/gc_free_threading.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/gc_gil.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/getargs.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/getcompiler.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/getcopyright.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/getplatform.c": {
+   "Py_BUILD_CORE": "1",
+   "PLATFORM": "\"linux\""
+  },
+  "python-3.15.2/python/getversion.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/ceval_gil.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/hamt.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/hashtable.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/import.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/importdl.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/index_pool.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/initconfig.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/interpconfig.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/instrumentation.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/instruction_sequence.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/intrinsics.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/jit.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/jit_publish.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/legacy_tracing.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/lock.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/marshal.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/modsupport.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/mysnprintf.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/mystrtoul.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/object_stack.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/optimizer.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/optimizer_analysis.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/optimizer_symbols.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/parking_lot.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pathconfig.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/preconfig.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pyarena.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pyctype.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pyfpe.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pyhash.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pylifecycle.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pymath.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pystate.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pystats.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pythonrun.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pytime.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/qsbr.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/bootstrap_hash.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/specialize.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/slots.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/slots_generated.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/stackrefs.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/structmember.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/symtable.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/sysmodule.c": {
+   "Py_BUILD_CORE": "1",
+   "ABIFLAGS": "\"\"",
+   "MULTIARCH": "\"i386-linux-gnu\""
+  },
+  "python-3.15.2/python/thread.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/traceback.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/tracemalloc.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/uniqueid.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/getopt.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pystrcmp.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pystrtod.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/pystrhex.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/dtoa.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/fileutils.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/suggestions.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/perf_trampoline.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/perf_jit_trampoline.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/jit_unwind.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/remote_debugging.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/python/dynload_shlib.c": {
+   "Py_BUILD_CORE": "1",
+   "SOABI": "\"cpython-315-i386-linux-gnu\""
+  },
+  "python-3.15.2-generated/modules/config.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/modules/main.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/modules/gcmodule.c": {
+   "Py_BUILD_CORE": "1"
+  },
+  "python-3.15.2/modules/_asynciomodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/atexitmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/faulthandler.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/posixmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/signalmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_tracemalloc.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_suggestions.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_datetimemodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_codecsmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_collectionsmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/errnomodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/_iomodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/iobase.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/fileio.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/bytesio.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/bufferedio.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/textio.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_io/stringio.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/itertoolsmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_sre/sre.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_sysconfig.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_threadmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/timemodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_typesmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_typingmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_weakref.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_abc.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_functoolsmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_localemodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_opcode.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_operator.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/_stat.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/symtablemodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/pwdmodule.c": {
+   "Py_BUILD_CORE_BUILTIN": "1"
+  },
+  "python-3.15.2/modules/getpath.c": {
+   "Py_BUILD_CORE": "1",
+   "PYTHONPATH": "\"\"",
+   "PREFIX": "\"/usr/local\"",
+   "EXEC_PREFIX": "\"/usr/local\"",
+   "VERSION": "\"3.15\"",
+   "VPATH": "\"\"",
+   "PLATLIBDIR": "\"lib\"",
+   "PYTHONFRAMEWORK": "\"\""
+  },
+  "python-3.15.2/python/frozen.c": {
+   "Py_BUILD_CORE": "1"
+  }
+ },
+ "env": [
+  "stdio",
+  "getopt",
+  "tz",
+  "environ",
+  "fnmatch",
+  "pthread"
+ ],
+ "host": "console",
+ "compile": {
+  "memory": 256,
+  "longDouble": 64
+ }
+}

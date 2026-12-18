@@ -7,15 +7,18 @@
 //   node tools/gate-run.mjs [--verbose] [filter]
 
 import { sh, SCRATCH, version } from './oracle.mjs';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { compile } from '../src/compile.js';
 
 const VERBOSE = process.argv.includes('--verbose');
 const FILTER = process.argv.slice(2).find(a => !a.startsWith('--')) ?? null;
 
 const cases = [];
-const C = (name, src) => cases.push({ name, src });
+// `prismUnits`: C files of PRISM's own library (src/env/wide.c) appended to the case for PRISM alone, as a target
+// links them; gcc's build takes the same functions from glibc.
+const C = (name, src, { prismUnits = [] } = {}) => cases.push({ name, src, prismUnits });
 
 // A flexible array member filled by the initialiser. The object is then LARGER than its type says,
 // which is the whole point -- and the case that matters is the global defined right after it, which
@@ -2860,6 +2863,66 @@ int main(void) {
   return 0;
 }`);
 
+/*
+ * The C surface CPython 3.15 reaches for: __builtin_types_compatible_p (Py_ARRAY_LENGTH's check), _Alignof,
+ * _Static_assert (not <assert.h>'s static_assert: glibc defines it for C11 alone, and gcc runs here as gnu89), the __atomic_*_n builtins at their operand's own width (pyatomic_gcc.h on 8, 16,
+ * 64 bits and pointers), `?:` with a constant condition in a static initialiser (_Py_LATIN1_CHR), and glibc's
+ * C-locale nl_langinfo, wcsrchr/wcstok/wcstol, clock_getres.
+ */
+C('c-surface-cpython315', `#include <stdio.h>
+#include <stdint.h>
+#include <assert.h>
+#include <langinfo.h>
+#include <locale.h>
+#include <wchar.h>
+#include <errno.h>
+#include <time.h>
+#define LEN(a) (sizeof(a) / sizeof((a)[0]) + 0 * sizeof(char[1 - 2 * __builtin_types_compatible_p(__typeof__(a), __typeof__(&(a)[0]))]))
+_Static_assert(sizeof(int) == 4, "int");
+struct S { char c; double d; long long q; };
+static const int pick[] = { 1 ? 10 : 20, 0 ? 30 : 40, (sizeof(int) == 4) ? 50 : 60 };
+static const char *const said[] = { 1 ? "yes" : "no" };
+int main(void) {
+  int arr[6];
+  printf("len %u tc %d %d %d %d\\n", (unsigned)LEN(arr),
+         __builtin_types_compatible_p(int, const int), __builtin_types_compatible_p(int, unsigned),
+         __builtin_types_compatible_p(int *, int *), __builtin_types_compatible_p(char[3], char[3]));
+  printf("align %u %u %u %u\\n", (unsigned)_Alignof(char), (unsigned)_Alignof(struct S), (unsigned)_Alignof(long long), (unsigned)_Alignof(double));
+  uint8_t b = 250; uint16_t h = 65530; uint64_t q = 0xFFFFFFFFull; void *p = 0; int x = 7, e = 7;
+  uint8_t ob = __atomic_fetch_add(&b, 10, 5);
+  uint16_t oh = __atomic_fetch_add(&h, 10, 5);
+  uint64_t oq = __atomic_fetch_add(&q, 1, 5);
+  void *op = __atomic_exchange_n(&p, (void *)&x, 5);
+  int ok = __atomic_compare_exchange_n(&x, &e, 9, 0, 5, 5);
+  int ok2 = __atomic_compare_exchange_n(&x, &e, 11, 0, 5, 5);
+  printf("atomics %u %u %u %u %llu %llu %d %d %d %d %d %d\\n", ob, b, oh, h, (unsigned long long)oq, (unsigned long long)q,
+         op == 0, p == (void *)&x, ok, ok2, e, x);
+  /* one atomic a statement: the order of printf's arguments is unspecified (gcc goes right to left) */
+  int ld = __atomic_load_n(&x, 5);
+  unsigned sf = __atomic_sub_fetch(&h, 1, 5);
+  unsigned fo = __atomic_fetch_or(&b, 0x80, 5);
+  unsigned fx = __atomic_fetch_xor(&b, 0xff, 5);
+  printf("load %d sub %u or %u xor %u then %u\\n", ld, sf, fo, fx, b);
+  printf("pick %d %d %d %s\\n", pick[0], pick[1], pick[2], said[0]);
+  setlocale(LC_ALL, "C");
+  printf("langinfo [%s] [%s] [%s] [%s] [%s] [%s] [%s]\\n", nl_langinfo(CODESET), nl_langinfo(RADIXCHAR), nl_langinfo(DAY_1),
+         nl_langinfo(ABMON_12), nl_langinfo(D_T_FMT), nl_langinfo(YESEXPR), nl_langinfo(T_FMT_AMPM));
+  wchar_t w[] = L"12,ab,,cd", *save, *t, *end;
+  int n = 0;
+  printf("wcsrchr %d\\n", (int)(wcsrchr(w, L',') - w));
+  for (t = wcstok(w, L",", &save); t; t = wcstok(NULL, L",", &save)) n++;
+  errno = 0;
+  long v = wcstol(L"  -0x1F rest", &end, 16);
+  int rest = (int)(end - L"  -0x1F rest");
+  long big = wcstol(L"99999999999", &end, 10);
+  printf("wcstok %d wcstol %ld %d %ld %d\\n", n, v, rest, big, errno == ERANGE);
+  struct timespec r;
+  int gr = clock_getres(CLOCK_MONOTONIC, &r);
+  printf("getres %d %ld %ld\\n", gr, (long)r.tv_sec, r.tv_nsec);
+  return 0;
+}
+`, { prismUnits: ['src/env/wide.c'] });
+
 C('gotos-entered', `#include <stdio.h>
 
 /* BINARY_ADD's shape: the last else's label reached from the first branch */
@@ -3073,7 +3136,9 @@ for (const [n, c] of active.entries()) {
 
   let got;
   try {
-    got = compile(c.src, { file: `r${n}.c` }).run();
+    const root = dirname(dirname(fileURLToPath(import.meta.url)));
+    const src = [c.src, ...c.prismUnits.map((u) => readFileSync(join(root, u), 'utf8'))].join('\n');
+    got = compile(src, { file: `r${n}.c` }).run();
   } catch (e) {
     fails.push({ c, why: `PRISM: ${e.message.split('\n')[0]}` });
     continue;

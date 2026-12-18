@@ -394,8 +394,9 @@ export class Preprocessor {
     // measured: with hide sets disabled, a per-call guard of 100k ran for over ten minutes instead
     // of reporting a runaway. Found by sensitivity-checking the gate, not by a failing case.
     // Both bounds are on GROWTH, so a long line is not taken for a runaway: the C a C++ unit is
-    // lowered to writes a data table on one line, and Sky's compact tables are 300,000 tokens long.
-    if (depth === 0) { this.work = 0; this.workLimit = 400_000 + 4 * input.length; this.sizeLimit = 200_000 + input.length; }
+    // lowered to writes a data table on one line, and Sky's compact tables are 300,000 tokens long. Growth is
+    // legitimate too: CPython 3.15's `_PyRuntimeState_INIT(...)` grows one line into 249,381 tokens (gcc -E).
+    if (depth === 0) { this.work = 0; this.workLimit = 4_000_000 + 4 * input.length; this.sizeLimit = 1_000_000 + input.length; }
     const ts = input.slice();
     const out = [];
     let i = 0;

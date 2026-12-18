@@ -127,6 +127,10 @@ wint_t btowc(int c);
 int wctob(wint_t c);
 size_t wcsxfrm(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wcschr(const wchar_t *s, wchar_t c);
+/* src/env/wide.c, for a target that lists it */
+wchar_t *wcsrchr(const wchar_t *s, wchar_t c);
+wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **save);
+long wcstol(const wchar_t *s, wchar_t **end, int base);
 wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n);
@@ -659,6 +663,10 @@ const LIMITS = `
 const ASSERT = `
 #ifndef _PRISM_ASSERT_H
 #define _PRISM_ASSERT_H
+/* glibc's (2.16 on), for C11 and not C++, where static_assert is a keyword */
+#if !defined(__cplusplus) && !defined(static_assert)
+#define static_assert _Static_assert
+#endif
 #ifdef NDEBUG
 #define assert(e) ((void)0)
 #else
@@ -949,6 +957,7 @@ typedef int clockid_t;
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_THREAD_CPUTIME_ID 3
 int clock_gettime(clockid_t clk, struct timespec *tp);
+int clock_getres(clockid_t clk, struct timespec *res);
 struct tm *localtime(const long *t);
 struct tm *gmtime(const long *t);
 /* The re-entrant forms fill the caller's struct tm. There is no time zone: tzset has nothing to read. */
@@ -1090,8 +1099,10 @@ int errno;
 #define EADDRNOTAVAIL   99
 #define ENETDOWN        100
 #define ENETUNREACH     101
+#define ECONNABORTED    103
 #define ECONNRESET      104
 #define ECONNREFUSED    111
+#define EALREADY        114
 #define EINPROGRESS     115
 #define EDEADLK 35
 #define ENAMETOOLONG 36
@@ -1157,7 +1168,8 @@ struct flock { short l_type; short l_whence; long l_start; long l_len; int l_pid
 const DIRENT = `
 #ifndef _PRISM_DIRENT_H
 #define _PRISM_DIRENT_H
-struct dirent { char d_name[256]; unsigned char d_type; };
+/* d_ino after the two older fields, so their offsets stay (src/env/kernel.js PRISM_DIRENT); the low 32 bits. */
+struct dirent { char d_name[256]; unsigned char d_type; unsigned long d_ino; };
 /* glibc's: no d_namlen field, so the name's length is measured. */
 #define _D_EXACT_NAMLEN(d) (strlen((d)->d_name))
 #define _D_ALLOC_NAMLEN(d) (sizeof (d)->d_name)
@@ -1192,6 +1204,8 @@ const DLFCN = `
 #define RTLD_NOLOAD 0x0004
 #define RTLD_GLOBAL 0x0100
 #define RTLD_LOCAL  0x0000
+#define RTLD_NODELETE 0x1000
+#define RTLD_DEEPBIND 0x0008
 void *dlopen(const char *path, int flags);
 void *dlsym(void *handle, const char *name);
 int   dlclose(void *handle);
@@ -1320,6 +1334,7 @@ int execlp(const char *file, const char *arg, ...);
 int getuid(void);
 int getgid(void);
 int getpid(void);
+long syscall(long number, ...);
 int getentropy(void *buf, size_t len);
 int getpagesize(void);
 int readlink(const char *path, char *buf, size_t n);
@@ -1378,6 +1393,7 @@ void swab(const void *from, void *to, ssize_t n);
 #define _SC_NPROCESSORS_ONLN 84
 #define _SC_PHYS_PAGES 85
 #define _SC_AVPHYS_PAGES 86
+#define _SC_GETPW_R_SIZE_MAX 70
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -4122,7 +4138,64 @@ int getentropy(void *buf, size_t len);
 #ifndef _PRISM_LANGINFO_H
 #define _PRISM_LANGINFO_H
 typedef int nl_item;
+/* glibc's items, (category << 16) | index, as its langinfo.h numbers them on i386. */
 #define CODESET 14
+#define RADIXCHAR 0x10000
+#define THOUSEP 0x10001
+#define ABDAY_1 0x20000
+#define ABDAY_2 0x20001
+#define ABDAY_3 0x20002
+#define ABDAY_4 0x20003
+#define ABDAY_5 0x20004
+#define ABDAY_6 0x20005
+#define ABDAY_7 0x20006
+#define DAY_1 0x20007
+#define DAY_2 0x20008
+#define DAY_3 0x20009
+#define DAY_4 0x2000a
+#define DAY_5 0x2000b
+#define DAY_6 0x2000c
+#define DAY_7 0x2000d
+#define ABMON_1 0x2000e
+#define ABMON_2 0x2000f
+#define ABMON_3 0x20010
+#define ABMON_4 0x20011
+#define ABMON_5 0x20012
+#define ABMON_6 0x20013
+#define ABMON_7 0x20014
+#define ABMON_8 0x20015
+#define ABMON_9 0x20016
+#define ABMON_10 0x20017
+#define ABMON_11 0x20018
+#define ABMON_12 0x20019
+#define MON_1 0x2001a
+#define MON_2 0x2001b
+#define MON_3 0x2001c
+#define MON_4 0x2001d
+#define MON_5 0x2001e
+#define MON_6 0x2001f
+#define MON_7 0x20020
+#define MON_8 0x20021
+#define MON_9 0x20022
+#define MON_10 0x20023
+#define MON_11 0x20024
+#define MON_12 0x20025
+#define AM_STR 0x20026
+#define PM_STR 0x20027
+#define D_T_FMT 0x20028
+#define D_FMT 0x20029
+#define T_FMT 0x2002a
+#define T_FMT_AMPM 0x2002b
+#define ERA 0x2002c
+#define ERA_D_FMT 0x2002e
+#define ALT_DIGITS 0x2002f
+#define ERA_D_T_FMT 0x20030
+#define ERA_T_FMT 0x20031
+#define CRNCYSTR 0x4000f
+#define YESEXPR 0x50000
+#define NOEXPR 0x50001
+#define YESSTR 0x50002
+#define NOSTR 0x50003
 char *nl_langinfo(nl_item item);
 #endif
 `,
@@ -4269,6 +4342,8 @@ char *if_indextoname(unsigned int index, char *name);
   'errno.h': ERRNO,
   'fcntl.h': FCNTL,
   'unistd.h': UNISTD,
+  // glibc's i386 numbers, for syscall() (unistd.h): the one PRISM's kernel answers through it
+  'sys/syscall.h': '#ifndef _PRISM_SYS_SYSCALL_H\n#define _PRISM_SYS_SYSCALL_H\n#define SYS_gettid 224\n#define __NR_gettid 224\n#endif\n',
   'termios.h': "#ifndef _PRISM_TERMIOS_H\n#define _PRISM_TERMIOS_H\n/* glibc's i386 layout (60 bytes). There is no terminal here: isatty() says so, and tcgetattr and\n   tcsetattr fail with ENOTTY, which is what they do on a descriptor that is not one. */\ntypedef unsigned char cc_t;\ntypedef unsigned int speed_t;\ntypedef unsigned int tcflag_t;\n#define NCCS 32\nstruct termios {\n    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;\n    cc_t c_line;\n    cc_t c_cc[NCCS];\n    speed_t c_ispeed, c_ospeed;\n};\n#define VINTR 0\n#define VQUIT 1\n#define VERASE 2\n#define VKILL 3\n#define VEOF 4\n#define VTIME 5\n#define VMIN 6\n#define ISIG 0000001\n#define ICANON 0000002\n#define ECHO 0000010\n#define INPCK 0000020\n#define ISTRIP 0000040\n#define TCSANOW 0\n#define TCSADRAIN 1\n#define TCSAFLUSH 2\n#define B0 0000000\n#define B50 0000001\n#define B75 0000002\n#define B110 0000003\n#define B134 0000004\n#define B150 0000005\n#define B200 0000006\n#define B300 0000007\n#define B600 0000010\n#define B1200 0000011\n#define B1800 0000012\n#define B2400 0000013\n#define B4800 0000014\n#define B9600 0000015\n#define B19200 0000016\n#define B38400 0000017\n#define B57600 0010001\n#define B115200 0010002\n#define B230400 0010003\n#define B460800 0010004\n#define CSIZE 0000060\n#define CS5 0000000\n#define CS6 0000020\n#define CS7 0000040\n#define CS8 0000060\n#define CSTOPB 0000100\n#define CREAD 0000200\n#define PARENB 0000400\n#define PARODD 0001000\n#define HUPCL 0002000\n#define CLOCAL 0004000\n#define CRTSCTS 020000000000\n#define CMSPAR 010000000000\n#define IGNBRK 0000001\n#define BRKINT 0000002\n#define IGNPAR 0000004\n#define PARMRK 0000010\n#define INLCR 0000100\n#define IGNCR 0000200\n#define ICRNL 0000400\n#define IXON 0002000\n#define IXANY 0004000\n#define IXOFF 0010000\n#define OPOST 0000001\n#define ONLCR 0000004\n#define ECHOE 0000020\n#define ECHOK 0000040\n#define ECHONL 0000100\n#define NOFLSH 0000200\n#define TOSTOP 0000400\n#define IEXTEN 0100000\n#define VSTART 8\n#define VSTOP 9\n#define VSUSP 10\n#define VEOL 11\n#define TCIFLUSH 0\n#define TCOFLUSH 1\n#define TCIOFLUSH 2\nspeed_t cfgetispeed(const struct termios *t);\nspeed_t cfgetospeed(const struct termios *t);\nint cfsetispeed(struct termios *t, speed_t s);\nint cfsetospeed(struct termios *t, speed_t s);\nint tcflush(int fd, int queue);\nint tcdrain(int fd);\nint tcgetattr(int fd, struct termios *t);\nint tcsetattr(int fd, int when, const struct termios *t);\n#endif\n",
   'pwd.h': "#ifndef _PRISM_PWD_H\n#define _PRISM_PWD_H\n#include <sys/types.h>\n/* glibc's i386 layout (28 bytes). One user: $USER, home $HOME, uid 0 (src/env/stdio.js). */\nstruct passwd {\n    char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid;\n    char *pw_gecos; char *pw_dir; char *pw_shell;\n};\nstruct passwd *getpwuid(uid_t uid);\nint getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nint getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nstruct passwd *getpwnam(const char *name);\nstruct passwd *getpwent(void);\nvoid setpwent(void);\nvoid endpwent(void);\n#endif\n",
   // The kernel's CD-ROM ioctl ABI, i386 (struct cdrom_mcn 14 bytes, cdrom_read 12), as much as

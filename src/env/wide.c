@@ -16,6 +16,8 @@
 #include <stddef.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <errno.h>
+#include <limits.h>
 
 size_t wcslen(const wchar_t *s)
 {
@@ -115,4 +117,56 @@ int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n)
     while (n && *a && *a == *b) { a++; b++; n--; }
     if (!n) return 0;
     return *a < *b ? -1 : (*a > *b ? 1 : 0);
+}
+
+wchar_t *wcsrchr(const wchar_t *s, wchar_t c)
+{
+    const wchar_t *last = 0;
+    for (;; s++) {
+        if (*s == c) last = s;
+        if (!*s) return (wchar_t *)last;
+    }
+}
+
+/* glibc's: tokens between runs of the delimiters, the place to resume kept in *save. */
+wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **save)
+{
+    if (!s) s = *save;
+    while (*s && wcschr(delim, *s)) s++;
+    if (!*s) { *save = s; return 0; }
+    wchar_t *tok = s;
+    while (*s && !wcschr(delim, *s)) s++;
+    if (*s) *s++ = 0;
+    *save = s;
+    return tok;
+}
+
+/* strtol's rules on wide characters: white space, a sign, 0x for base 16 or 0, a leading 0 for base 0;
+   out of range is LONG_MAX or LONG_MIN with ERANGE, and no digits leaves *end at the start. */
+long wcstol(const wchar_t *s, wchar_t **end, int base)
+{
+    const wchar_t *p = s;
+    while (iswspace(*p)) p++;
+    int neg = 0;
+    if (*p == L'+' || *p == L'-') neg = *p++ == L'-';
+    if ((base == 0 || base == 16) && p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) {
+        wchar_t d = p[2];
+        if ((d >= L'0' && d <= L'9') || (d >= L'a' && d <= L'f') || (d >= L'A' && d <= L'F')) { p += 2; base = 16; }
+    }
+    if (base == 0) base = *p == L'0' ? 8 : 10;
+    unsigned long limit = neg ? (unsigned long)LONG_MAX + 1 : (unsigned long)LONG_MAX, v = 0;
+    int any = 0, over = 0;
+    for (;; p++) {
+        int d;
+        if (*p >= L'0' && *p <= L'9') d = *p - L'0';
+        else if (*p >= L'a' && *p <= L'z') d = *p - L'a' + 10;
+        else if (*p >= L'A' && *p <= L'Z') d = *p - L'A' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > (limit - d) / base) over = 1; else v = v * base + d;
+    }
+    if (end) *end = (wchar_t *)(any ? p : s);
+    if (over) { errno = ERANGE; return neg ? LONG_MIN : LONG_MAX; }
+    return neg ? (long)(0 - v) : (long)v;
 }

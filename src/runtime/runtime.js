@@ -1794,6 +1794,8 @@ function makeLibc(M) {
       M.mod.dv.setInt32(tp + 4, M.mod.dv.getInt32(tp + 4, true) * 1000, true);
       return 0;
     },
+    // Linux's answer for its high-resolution clocks: one nanosecond
+    clock_getres: (_clk, res) => { if (res) { M.mod.dv.setInt32(res, 0, true); M.mod.dv.setInt32(res + 4, 1, true); } return 0; },
     utimes: () => 0,
     gmtime: () => 0,
     // Waits only on the page's real clock (M.realSleep, as usleep in src/env/stdio.js).

@@ -31,7 +31,7 @@ export const KEYWORDS = new Set(['auto', 'break', 'case', 'char', 'const', 'cont
   '__volatile__', '__restrict', '__restrict__', '__signed', '__signed__', '__attribute__',
   // gcc accepts the un-suffixed spelling too, and torture programs use it.
   '__attribute',
-  '__extension__', '__typeof__', 'typeof', '__asm__', '__asm', 'asm', '__alignof__', '__alignof',
+  '__extension__', '__typeof__', 'typeof', '__asm__', '__asm', 'asm', '__alignof__', '__alignof', '_Alignof',
   '__builtin_offsetof', '__label__', '__complex__',
   '__real__', '__real', '__imag__', '__imag',
   // C11
@@ -1541,7 +1541,7 @@ export class Parser {
         const part = /imag/.test(t.v) ? 1 : 0;
         return { n: 'cxpart', part, expr: e, type: e.type?.complexOf ?? e.type ?? this.ty.DOUBLE };
       }
-      if (t.v === '__alignof__' || t.v === '__alignof') {
+      if (t.v === '__alignof__' || t.v === '__alignof' || t.v === '_Alignof') {
         this.i++;
         if (this.isP('(') && this.#isTypeNameAhead()) {
           this.i++; const type = this.#typeName(); this.expectP(')');
@@ -1557,6 +1557,16 @@ export class Parser {
         const path = this.#offsetofPath();
         this.expectP(')');
         return { n: 'offsetof', target: type, path, type: this.ty.UINT };
+      }
+      // gcc's: 1 when the two type names are compatible, their top-level qualifiers ignored; an integer constant.
+      if (t.v === '__builtin_types_compatible_p') {
+        this.i++;
+        this.expectP('(');
+        const a = this.#typeName();
+        this.expectP(',');
+        const b = this.#typeName();
+        this.expectP(')');
+        return { n: 'num', value: compatible(T.unqual(a), T.unqual(b)) ? 1n : 0n, type: this.ty.INT };
       }
       if (t.v === '__extension__') { this.i++; return this.unary(); }
     }
