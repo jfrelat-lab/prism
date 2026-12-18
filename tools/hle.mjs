@@ -20,6 +20,7 @@ import { prismHash } from '../src/build-cache.js';
 import { writeHle, runBundle } from '../src/hle.js';
 import { WIN32_NAMES, yieldedBy } from '../src/env/win32-names.js';
 import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
+import { nodeCodeCache } from '../src/host/code-cache.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -94,7 +95,7 @@ if (process.argv[1] === SELF) {
     if (!exe) { console.error('usage: node tools/hle.mjs run <exe> [args...]'); process.exit(2); }
     const tty = { 0: !!process.stdin.isTTY, 1: !!process.stdout.isTTY, 2: !!process.stderr.isTTY };
     const kernel = nodeFsKernel({ argv: [exe, ...args], envp: Object.entries(process.env).map(([k, v]) => `${k}=${v}`), stdin: 'inherit', stdout: 'inherit', stderr: 'inherit', tty });
-    process.exitCode = runBundle(new Uint8Array(readFileSync(exe)), { kernel, expectPrism: prismHash() });
+    process.exitCode = runBundle(new Uint8Array(readFileSync(exe)), { kernel, expectPrism: prismHash(), compileSource: nodeCodeCache() });
   } else {
     console.error('usage: node tools/hle.mjs build|run ...');
     process.exit(2);

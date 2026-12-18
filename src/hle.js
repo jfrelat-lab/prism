@@ -227,8 +227,12 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
  * kernel's own; `expectPrism` is the host's PRISM revision, refused when the file's differs.
  * `display` (docs/ARCHITECTURE.md, "A display"): { control?, fps?, log?, font?, win32?, onReady({ control, memory }) }.
  */
-export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, display = null }) {
-  const { header, snapshot } = readHle(bytes);
+export function runBundle(bytes, { kernel, argv, envp, expectPrism = null, display = null, compileSource = null }) {
+  const read = readHle(bytes);
+  const { header } = read;
+  // compileSource(src): the host's way to make the program's function, a code cache (src/host/code-cache.js).
+  const snapshot = compileSource && read.snapshot.src && !read.snapshot.factory
+    ? { ...read.snapshot, factory: compileSource(read.snapshot.src) } : read.snapshot;
   if (expectPrism && header.prism !== expectPrism) {
     throw new Error(`PRISM executable '${header.name}' was emitted by PRISM ${header.prism.slice(0, 12)}, and this runtime is ${expectPrism.slice(0, 12)}`);
   }
