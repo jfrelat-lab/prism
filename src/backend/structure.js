@@ -99,7 +99,23 @@ function enterBlocks(body, intType) {
   const holdsLabel = (n, name) => labelsIn(n).has(name);
   const enterableLoop = (s) => (s.n === 'for' && !s.init && (!s.cond || (s.cond.n === 'num' && s.cond.value != 0)))
     || (s.n === 'while' && s.cond?.n === 'num' && s.cond.value != 0) || s.n === 'do';
-  const labelChainHas = (it, name) => { for (let x = it; x?.n === 'label'; x = x.body) if (x.name === name) return true; return false; };
+  // The labels a statement starts with, through the case labels of a switch's item (`case op: TARGET_op:`).
+  // A declaration at the top of a skipped stretch (through its labels): wrapped, it would go out of scope. One in
+  // a nested block keeps its own scope. A case or default of THIS switch, not of one nested in the stretch.
+  const DECL = new Set(['vardecl', 'decls', 'typedef', 'tagdecl']);
+  const declares = (it) => { let x = it; while (x?.n === 'label') x = x.body; return DECL.has(x?.n); };
+  const ownCase = (n) => {
+    if (!n || typeof n !== 'object') return false;
+    if (Array.isArray(n)) return n.some(ownCase);
+    if (n.n === 'case' || n.n === 'default') return true;
+    if (n.n === 'switch') return false;
+    for (const k of Object.keys(n)) if (!SKIP.has(k) && ownCase(n[k])) return true;
+    return false;
+  };
+  const labelChainHas = (it, name) => {
+    for (let x = it; x?.n === 'label' || x?.n === 'case' || x?.n === 'default'; x = x.body) if (x.n === 'label' && x.name === name) return true;
+    return false;
+  };
   const decls = [];
   let changed = false;
 
@@ -134,20 +150,65 @@ function enterBlocks(body, intType) {
       const sub = enterStmt(items[m], name, fid);
       if (!sub) return null;
       const before = items.slice(0, m);
-      if (has(before, (x) => x.n === 'label' || x.n === 'case' || x.n === 'default' || x.n === 'vardecl' || x.n === 'decls' || x.n === 'typedef' || x.n === 'tagdecl')) return null;
+      /*
+       * A declaration would change scope inside the `if (!f)`, and a case would leave its switch. A label may be
+       * skipped (sre's MAX_UNTIL enters at jump_max_until_2 past jump_max_until_1): a goto to it from elsewhere is
+       * then one into that `if`, which this pass enters as any other -- or structure() refuses it, and the
+       * function stays the state machine it would have been.
+       */
+      if (before.some(declares) || before.some(ownCase)) return null;
       const notF = { n: 'unary', op: '!', expr: fid, type: intType };
       return [...(before.length ? [{ n: 'if', cond: notF, then: { n: 'block', items: before }, els: null }] : []), sub, ...items.slice(m + 1)];
     };
     const branch = (x) => (x?.n === 'block' ? enterStmt(x, name, fid) : x ? enterStmt({ n: 'block', items: [x] }, name, fid) : null);
     switch (s.n) {
-      case 'label': { const b = enterStmt(s.body, name, fid); return b && { ...s, body: b }; }
+      case 'label': case 'case': case 'default': { const b = enterStmt(s.body, name, fid); return b && { ...s, body: b }; }
       case 'block': { const items = enterList(s.items); return items && { ...s, items }; }
       case 'if':
         if (holdsLabel(s.then, name)) { const t = branch(s.then); return t && { ...s, cond: { n: 'bin', op: '||', a: fid, b: s.cond, type: intType }, then: t }; }
         if (holdsLabel(s.els, name)) { const e = branch(s.els); return e && { ...s, cond: { n: 'bin', op: '&&', a: { n: 'unary', op: '!', expr: fid, type: intType }, b: s.cond, type: intType }, els: e }; }
         return null;
+      case 'switch': {
+        /*
+         * Into a switch from outside it (sre's DO_JUMP: `goto entrance; jump_max_until_2:` inside an opcode's case,
+         * reached from the `switch (jump)` after the dispatch switch). The flag makes the discriminant the value
+         * of the case before the label -- C does not evaluate it on a goto either -- and the statements from that
+         * case down to the label are entered as a list is. Not below a `default:`, which has no value to select.
+         */
+        if (s.body?.n !== 'block') return null;
+        const items = s.body.items;
+        const m = items.findIndex((it) => holdsLabel(it, name));
+        if (m < 0) return null;
+        let c = m;
+        const startsCase = (it) => { let x = it; while (x?.n === 'label') x = x.body; return x?.n === 'case' || x?.n === 'default'; };
+        while (c >= 0 && !startsCase(items[c])) c--;
+        if (c < 0) return null;
+        // the first case value among the item's labels, as the emitter writes it, and the statement they stand on
+        const head = items[c];
+        let value = null, inner = head;
+        for (; inner?.n === 'label' || inner?.n === 'case' || inner?.n === 'default'; inner = inner.body) {
+          if (inner.n === 'case' && value === null && !inner.sentinel && inner.lo !== undefined && inner.lo !== null) value = inner.lo;
+        }
+        // the switch compares `disc|0` with `case ${Number(lo)}`: the value must be one it can meet
+        if (value === null || Number(value) !== (Number(value) | 0)) return null;
+        const list = enterList([inner, ...items.slice(c + 1)]);
+        if (!list) return null;
+        const put = (x) => (x?.n === 'label' || x?.n === 'case' || x?.n === 'default' ? { ...x, body: put(x.body) } : list[0]);
+        const out = [...items.slice(0, c), put(head), ...list.slice(1)];
+        const disc = { n: 'cond', cond: fid, then: { n: 'num', value: BigInt(value), type: s.disc.type ?? intType }, els: s.disc, type: s.disc.type ?? intType };
+        return { ...s, disc, body: { ...s.body, items: out } };
+      }
       default:
         if (enterableLoop(s)) { const b = branch(s.body); return b && { ...s, body: b }; }
+        /*
+         * A loop with a condition, entered past it as a goto does (sre's `while (ctx->count >= ...)` around a DO_JUMP
+         * return label): the condition becomes `f || c`, so the first test passes without evaluating c, and the flag
+         * is cleared at the label. Not a `for` with an initialiser, which entering must skip.
+         */
+        if ((s.n === 'while' || (s.n === 'for' && !s.init)) && s.cond) {
+          const b = branch(s.body);
+          return b && { ...s, cond: { n: 'bin', op: '||', a: fid, b: s.cond, type: intType }, body: b };
+        }
         return null;
     }
   };
@@ -158,7 +219,10 @@ function enterBlocks(body, intType) {
     if (n.n === 'block') {
       const items = n.items;
       for (let j = 0; j < items.length; j++) {
-        if (!items[j] || items[j].n === 'case' || items[j].n === 'default') continue;
+        // A case item too: a goto from another case into its block (ceval's JUMP_TO_PREDICTED, `goto
+        // PREDICTED_BINARY_OP` from BINARY_OP_ADD_INT) gets an entry label among the switch's statements,
+        // which the switch is re-entered at; the case's body then takes the flag down to the label.
+        if (!items[j]) continue;
         if (!labelsIn(items[j]).size) continue;
         const outside = new Set();
         items.forEach((it, i) => { if (i !== j) for (const g of gotosIn(it)) if (!labelChainHas(items[j], g) && holdsLabel(items[j], g)) outside.add(g); });
@@ -327,6 +391,19 @@ function groupByList(labels) {
   return out;
 }
 
+/*
+ * The value a re-entry can dispatch on to land where a label among a switch's statements is: the case the
+ * label's item starts with (`case BINARY_OP: ... PREDICTED_BINARY_OP:`), as the emitter writes it
+ * (`case ${Number(lo)}:`). Null for any other item, which gets a case of its own with a string sentinel.
+ * A switch with a string among its cases is a chain of comparisons in V8, not a jump table: CPython 3.15's
+ * 260-way dispatch spent most of its own time there.
+ */
+function caseValueAt(item) {
+  let x = item;
+  while (x?.n === 'label') x = x.body;
+  return x?.n === 'case' && !x.sentinel && x.lo !== undefined && x.lo !== null ? Number(x.lo) : null;
+}
+
 function structure(body) {
   /*
    * 1. Where each label is: the list (a block's items) that holds it and its index there, and
@@ -397,7 +474,7 @@ function structure(body) {
   for (const [list, arr] of plan) {
     const rs = [];
     for (const e of arr) {
-      if (e.sw) { jumps.set(e.name, { kind: 'redispatch', js: fresh(e.name) }); continue; }
+      if (e.sw) { jumps.set(e.name, { kind: 'redispatch', js: caseValueAt(list[e.k]) ?? fresh(e.name) }); continue; }
       if (e.fwd.length && e.bwd.length) {
         // Both: `L: for(;;) {...}` for the backward ones, and the forward ones break to just before it.
         const fl = fresh(`${e.name}_f`), bl = fresh(`${e.name}_b`);
@@ -549,7 +626,7 @@ function structure(body) {
       if (here.length) {
         // A case of its own just before the label's item, with nothing in it: the jump lands there and
         // falls into what follows -- `case "L": default: stmt` for `default: L: stmt`.
-        for (const n of here) built.push({ n: 'case', sentinel: jumps.get(n).js, body: { n: 'empty' } });
+        for (const n of here) if (typeof jumps.get(n).js === 'string') built.push({ n: 'case', sentinel: jumps.get(n).js, body: { n: 'empty' } });
         built.push(it);
       } else built.push(it);
     }

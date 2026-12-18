@@ -3005,6 +3005,151 @@ static int hop(const unsigned char *code, int len) {
   return acc * 100 + err;
 }
 
+/* ceval's JUMP_TO_PREDICTED: from a specialised case into the middle of the generic case's block,
+   past statements the generic entry runs and the specialised one must not */
+static int predicted(const unsigned char *code, int len) {
+  int pc = 0, acc = 0, stats = 0, misses = 0;
+  while (pc < len) {
+    switch (code[pc++]) {
+    case 1: {
+      stats++;
+      acc += 1000;
+    predicted_add:;
+      int k = code[pc - 1] + 1;
+      acc += k * 3;
+      break;
+    }
+    case 2: {
+      if (acc & 1) { misses++; goto predicted_add; }
+      acc += 7;
+      break;
+    }
+    case 3: {
+      int t = acc % 5;
+      if (t > 2) { misses += 10; goto predicted_add; }
+      acc -= t;
+      break;
+    }
+    default: acc /= 2; break;
+    }
+  }
+  return acc * 1000 + stats * 100 + misses;
+}
+
+/* sre's DO_JUMP: a "call" saves its place and jumps back to the top; the return label sits inside the
+   opcode's case, under an if, and the exit's own switch jumps to it from outside the dispatch switch */
+static int sre_like(const unsigned char *prog, int budget) {
+  int stack[64], sp = 0, depth = 0, jump;
+  unsigned acc = 0;   /* it wraps: unsigned, so the wrap is defined */
+  const unsigned char *pc = prog;
+entrance:;
+  unsigned local = depth * 10;
+dispatch:
+  if (--budget < 0) return -1000;
+  switch (*pc++) {
+  case 1: acc += 1 + local; goto dispatch;
+  case 2: {
+      local = acc;
+      if (depth < 3 && acc % 3 != 2) {
+        stack[sp++] = (int)(pc - prog);
+        stack[sp++] = 7;
+        depth++;
+        pc = prog + 1;
+        goto entrance;
+      ret7:
+        acc = acc * 2 + local;
+      }
+      acc++;
+      goto dispatch;
+    }
+  case 3: {
+      if (depth < 2) {
+        stack[sp++] = (int)(pc - prog);
+        stack[sp++] = 9;
+        depth++;
+        goto entrance;
+      ret9:
+        acc -= 3;
+      }
+      goto dispatch;
+    }
+  case 4: acc *= 3; goto dispatch;
+  default: goto exit;
+  }
+exit:
+  if (sp == 0) return (int)(acc % 1000003);
+  jump = stack[--sp];
+  pc = prog + stack[--sp];
+  depth--;
+  switch (jump) {
+  case 7: goto ret7;
+  case 9: goto ret9;
+  }
+  return -1;
+}
+
+/* sre's REPEAT_ONE / BRANCH: the return label inside a while with a condition and inside a for without an
+   initialiser, past a first call site and a declaration in a nested block that entering must skip */
+static int sre_loops(const unsigned char *prog, int budget) {
+  int stack[96], sp = 0, depth = 0, jump, count = 0, aux = 0;
+  unsigned acc = 0;
+  const unsigned char *pc = prog, *alt;
+entrance:;
+  unsigned local = depth * 7 + 1;
+dispatch:
+  if (--budget < 0) return -1000;
+  switch (*pc++) {
+  case 1: acc += local; goto dispatch;
+  case 2:
+    if (depth < 2) {
+      stack[sp++] = (int)(pc - prog); stack[sp++] = count; stack[sp++] = 5; depth++;
+      goto entrance;
+    ret5:
+      count = aux;
+      acc ^= 0x55;
+    }
+    { unsigned scratch = acc * 3u; acc = scratch + 1; }
+    count = 3;
+    while (count > depth) {
+      if (depth < 3) {
+        stack[sp++] = (int)(pc - prog); stack[sp++] = count; stack[sp++] = 6; depth++;
+        goto entrance;
+      ret6:
+        count = aux;
+      }
+      acc += (unsigned)count * 5u;
+      count--;
+    }
+    goto dispatch;
+  case 3: {
+    alt = prog + 1;
+    for (; *alt && *alt != 3; alt++) {
+      if (depth < 2 && *alt == 1) {
+        stack[sp++] = (int)(pc - prog); stack[sp++] = (int)(alt - prog); stack[sp++] = 8; depth++;
+        goto entrance;
+      ret8:
+        alt = prog + aux;
+        acc += 11;
+      }
+    }
+    goto dispatch;
+  }
+  default: goto exit;
+  }
+exit:
+  if (sp == 0) return (int)(acc % 1000003);
+  jump = stack[--sp];
+  aux = stack[--sp];
+  pc = prog + stack[--sp];
+  depth--;
+  switch (jump) {
+  case 5: goto ret5;
+  case 6: goto ret6;
+  case 8: goto ret8;
+  }
+  return -1;
+}
+
 int main(void) {
   static const unsigned char p1[] = { 1, 1, 2, 3, 2, 2, 1, 4, 2, 2, 3, 1, 1, 1, 2 };
   static const unsigned char p2[] = { 2, 1, 2, 1, 2, 1, 2, 3, 3, 1 };
@@ -3016,6 +3161,13 @@ int main(void) {
   printf("lookups %d\\n", calls);
   for (a = 0; a < 2; a++) for (b = 0; b < 70; b += 23) printf("intoloop(%d,%d) = %d\\n", a, b, intoloop(a, b));
   printf("hop %d %d\\n", hop(p1, sizeof p1), hop(p2, sizeof p2));
+  printf("predicted %d %d\\n", predicted(p1, sizeof p1), predicted(p2, sizeof p2));
+  {
+    static const unsigned char s1[] = { 1, 2, 1, 4, 3, 1, 0 }, s2[] = { 4, 1, 2, 2, 3, 4, 1, 0 }, s3[] = { 3, 1, 3, 2, 0 };
+    printf("sre_like %d %d %d\\n", sre_like(s1, 500), sre_like(s2, 500), sre_like(s3, 500));
+    static const unsigned char l2[] = { 1, 2, 1, 3, 1, 2, 0 };
+    printf("sre_loops %d %d %d\\n", sre_loops(s1, 5000), sre_loops(l2, 5000), sre_loops(s3, 5000));
+  }
   return 0;
 }
 `);

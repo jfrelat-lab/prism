@@ -11,12 +11,20 @@
 // Since 2026-12-05 also the jumps INTO a statement structure.js rewrites first (elsechain, nested,
 // intoloop, hop: the shapes CPython's ceval.c has), with gate-run's gotos-entered holding the answers.
 //
+// Since 2026-12-18 also a goto into a switch from outside it (sre: sre's DO_JUMP return labels, reached from the
+// switch after the dispatch switch), which selects the case before the label with a flag instead of the discriminant;
+// sreloop: the same label inside a `while` with a condition, past a declaration in a nested block.
+//
+// Since 2026-12-18 also a goto from one case into another case's block (predicted: CPython 3.15's
+// JUMP_TO_PREDICTED), which re-enters the switch at that case with a flag the block takes down to the label.
+//
 // Since 2026-12-14 also `case 1: case 2:` (stacked): the second label was taken for a nested one, and every
 // function with two stacked cases, goto or not, became a state machine.
 //
 // THE CLAIM: each function below is emitted without `switch(_pc)`. THE CONTROL, which must be red: a
-// goto INTO a loop past its condition, which no labelled statement can express, still gets the state machine -- were it
-// structured, this gate would be checking nothing the fallback could fail.
+// goto INTO a `for` past its initialiser, which entering cannot skip, still gets the state machine -- were it
+// structured, this gate would be checking nothing the fallback could fail. (Until 2026-12-18 the control was a goto
+// into a `while` past its condition, which the flag now enters: `while (f || c)`.)
 //
 //   node tools/gate-structure.mjs
 import { compile } from '../src/compile.js';
@@ -78,9 +86,50 @@ next:
 on_error:
     acc /= 2; }
   return acc; }
-int intoblock(int n) { if (n) goto in; while (n < 10) { n++;
+int intoblock(int n) { int i; if (n) goto in; for (i = 0; i < 10; i++) { n++;
 in:
   n *= 2; } return n; }
+int predicted(const unsigned char *c, int len) { int pc = 0, acc = 0;
+  while (pc < len) switch (c[pc++]) {
+    case 1: { acc += 1000;
+pred:;
+      int k = c[pc - 1] + 1; acc += k; break; }
+    case 2: { if (acc & 1) goto pred; acc += 7; break; }
+    default: acc /= 2; }
+  return acc; }
+int sre(const unsigned char *prog) { int st[16], sp = 0, acc = 0, jump; const unsigned char *pc = prog;
+entrance:;
+  int local = sp;
+dispatch:
+  switch (*pc++) {
+  case 1: acc += local; goto dispatch;
+  case 2: if (sp < 8) { st[sp++] = (int)(pc - prog); st[sp++] = 7; goto entrance;
+ret7:
+      acc++; } goto dispatch;
+  default: goto exit; }
+exit:
+  if (!sp) return acc;
+  jump = st[--sp]; pc = prog + st[--sp];
+  switch (jump) { case 7: goto ret7; }
+  return -1; }
+int sreloop(const unsigned char *prog) { int st[16], sp = 0, acc = 0, n = 0, jump; const unsigned char *pc = prog;
+entrance:;
+  int local = sp;
+dispatch:
+  switch (*pc++) {
+  case 1: acc += local; goto dispatch;
+  case 2: { int t = acc; acc = t * 2; }
+    n = 3;
+    while (n > sp) { if (sp < 8) { st[sp++] = (int)(pc - prog); st[sp++] = 7; goto entrance;
+ret7:
+        acc++; } n--; }
+    goto dispatch;
+  default: goto exit; }
+exit:
+  if (!sp) return acc;
+  jump = st[--sp]; pc = prog + st[--sp];
+  switch (jump) { case 7: goto ret7; }
+  return -1; }
 int stacked(int v) { int r = 0; switch (v) { case 1: case 2: r = 5; break; case 3: default: r = 6; } return r; }
 int duff(int v) { int r = 0; switch (v) { case 1: if (r) { case 2: r = 5; } } return r; }
 int main(void) { return 0; }
@@ -95,12 +144,12 @@ const body = (fn) => {
 };
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop', 'stacked']) {
+for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop', 'predicted', 'sre', 'sreloop', 'stacked']) {
   const b = body(fn);
   check(b !== null && !b.includes('switch(_pc)'), `${fn}: labelled statements, no state machine`);
 }
 const ctl = body('intoblock');
-check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a loop past its condition keeps the state machine');
+check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a for past its initialiser keeps the state machine');
 const inner = body('duff');
 check(inner !== null && inner.includes('switch(_pc)'), 'control: a case inside an if of the switch keeps the state machine');
 console.log(bad ? `\n${bad} WRONG` : '\nevery structured goto shape is emitted as labelled JavaScript.');
