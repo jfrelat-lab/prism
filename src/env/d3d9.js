@@ -702,10 +702,13 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   const stencilOp = (v) => g[STENCILOP[v] ?? fail(`stencil operation ${v}`)];
   const ADDRESS = { 1: 'REPEAT', 2: 'MIRRORED_REPEAT', 3: 'CLAMP_TO_EDGE', 4: 'CLAMP_TO_EDGE', 5: 'CLAMP_TO_EDGE' };   // BORDER, MIRRORONCE: see adapt
   const samplerObjs = [];
+  // The viewport's depth range as D3D9 uses it: an empty or inverted one (MaxZ <= MinZ -- a D3DVIEWPORT9 that leaves
+  // both 0) is [MinZ, MinZ + 0.001], which Wine's test_viewport expects of Windows. WebGL refuses near > far besides.
+  const zRange = () => [viewport.minZ, viewport.maxZ > viewport.minZ ? viewport.maxZ : viewport.minZ + 0.001];
   function applyState() {
     g.bindFramebuffer(g.FRAMEBUFFER, framebuffer());
     g.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
-    g.depthRange(viewport.minZ, viewport.maxZ);
+    g.depthRange(...zRange());
     if (rs.get(RS.SCISSORTESTENABLE)) { g.enable(g.SCISSOR_TEST); g.scissor(scissor[0], scissor[1], scissor[2] - scissor[0], scissor[3] - scissor[1]); } else g.disable(g.SCISSOR_TEST);
     const z = rs.get(RS.ZENABLE) && depthSurface;
     if (z) { g.enable(g.DEPTH_TEST); g.depthFunc(CMP(rs.get(RS.ZFUNC))); } else g.disable(g.DEPTH_TEST);
@@ -843,7 +846,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // D3D9's clip space to GL's (hlsl.js): the rows kept, so y negated, and pixel centres half a pixel off GL's
     if (p.posFix) g.uniform4f(p.posFix, 1, -1, 1 / viewport.width, 1 / viewport.height);
     if (p.vp) g.uniform4f(p.vp, viewport.x, viewport.y, viewport.width, viewport.height);
-    if (p.zr) g.uniform2f(p.zr, viewport.minZ, viewport.maxZ);
+    if (p.zr) g.uniform2f(p.zr, ...zRange());
     if (p.aref) g.uniform1f(p.aref, (rs.get(RS.ALPHAREF) & 255) / 255);
     if (p.tf) { const f = rs.get(RS.TEXTUREFACTOR) >>> 0; g.uniform4f(p.tf, ((f >> 16) & 255) / 255, ((f >> 8) & 255) / 255, (f & 255) / 255, (f >>> 24) / 255); }
     if (p.ff) ffUniforms(p, vsObj);
