@@ -1041,6 +1041,13 @@ BOOL WINAPI FlashWindow(HWND h, BOOL i) { (void)h; (void)i; return 0; }
 BOOL WINAPI FlashWindowEx(FLASHWINFO *f) { (void)f; return 0; }
 BOOL WINAPI OffsetRect(RECT *r, int dx, int dy)
 { if (!r) return 0; r->left += dx; r->right += dx; r->top += dy; r->bottom += dy; return 1; }
+BOOL WINAPI SetRect(LPRECT r, int left, int top, int right, int bottom)
+{ if (!r) return 0; r->left = left; r->top = top; r->right = right; r->bottom = bottom; return 1; }
+/* Right and bottom are outside the rectangle, as everywhere in GDI. */
+BOOL WINAPI PtInRect(const RECT *r, POINT p)
+{ return r && p.x >= r->left && p.x < r->right && p.y >= r->top && p.y < r->bottom; }
+BOOL WINAPI EqualRect(const RECT *a, const RECT *b)
+{ return a && b && a->left == b->left && a->top == b->top && a->right == b->right && a->bottom == b->bottom; }
 DWORD WINAPI SetClassLongPtr(HWND h, int i, LONG_PTR v) { (void)h; (void)i; (void)v; return 0; }
 UINT WINAPI GetDoubleClickTime(void) { return 500; }
 LONG WINAPI GetMessageTime(void) { return 0; }
