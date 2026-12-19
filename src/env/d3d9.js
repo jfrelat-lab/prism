@@ -269,6 +269,19 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       return { kind: type, broken: e.message.split('\n')[0] };
     }
   }
+  function levelWrite(t, face, level, rect, bytes, pitch) {
+    if (t.dim === '3D') fail('textureWrite on a volume texture (volumeWrite)');
+    const s = get(t.faces[face]?.[level] ?? fail(`face ${face} level ${level}`), 'surface');
+    // a rectangle [left, top, right, bottom) of the level: bytes is that box's, pitch apart (UpdateSubresource of a box
+    // into a 2048x2048 GameMaker texture page, through MIRAGE's d3d11.dll)
+    const [x0, y0, x1, y1] = rect ? [rect.left, rect.top, rect.right, rect.bottom] : [0, 0, s.w, s.h];
+    if (x0 < 0 || y0 < 0 || x1 > s.w || y1 > s.h || x1 <= x0 || y1 <= y0) fail(`texture write of [${x0}, ${y0}, ${x1}, ${y1}) into a ${s.w}x${s.h} level`);
+    g.bindTexture(g[t.target], t.tex);
+    g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
+    g.texSubImage2D(t.dim === 'Cube' ? g.TEXTURE_CUBE_MAP_POSITIVE_X + face : g.TEXTURE_2D, level, x0, y0, x1 - x0, y1 - y0, g[t.f[1]], g[t.f[2]], texels(t.f, bytes, x1 - x0, y1 - y0, pitch));
+    if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP) && (t.dim === '2D' || face === 5)) g.generateMipmap(g[t.target]);
+    return OK;
+  }
   function ps1Variant(o) {
     const dims = {};
     for (const sm of o.samplers) { const t = textures[sm.index] ? objects.get(textures[sm.index]) : null; if (t && t.dim !== '2D') dims[sm.index] = t.dim; }
@@ -1061,19 +1074,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // D3DXFillTextureTX(texture, a tx_1_0 shader): the host's d3dx9 hands over the blob D3DXCompileShader made
     fillTextureTX,
     // a 2D level, or a cube face's (face: D3DCUBEMAP_FACES, +X -X +Y -Y +Z -Z)
-    textureWrite: (h, level, rect, bytes, pitch, face = 0) => {
-      const t = get(h, 'texture');
-      if (t.dim === '3D') fail('textureWrite on a volume texture (volumeWrite)');
-      const s = get(t.faces[face]?.[level] ?? fail(`face ${face} level ${level}`), 'surface');
-      // a rectangle [left, top, right, bottom) of the level: bytes is that box's, pitch apart (UpdateSubresource of a box
-      // into a 2048x2048 GameMaker texture page, through MIRAGE's d3d11.dll)
-      const [x0, y0, x1, y1] = rect ? [rect.left, rect.top, rect.right, rect.bottom] : [0, 0, s.w, s.h];
-      if (x0 < 0 || y0 < 0 || x1 > s.w || y1 > s.h || x1 <= x0 || y1 <= y0) fail(`texture write of [${x0}, ${y0}, ${x1}, ${y1}) into a ${s.w}x${s.h} level`);
-      g.bindTexture(g[t.target], t.tex);
-      g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
-      g.texSubImage2D(t.dim === 'Cube' ? g.TEXTURE_CUBE_MAP_POSITIVE_X + face : g.TEXTURE_2D, level, x0, y0, x1 - x0, y1 - y0, g[t.f[1]], g[t.f[2]], texels(t.f, bytes, x1 - x0, y1 - y0, pitch));
-      if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP) && (t.dim === '2D' || face === 5)) g.generateMipmap(g[t.target]);
-      return OK;
+    textureWrite: (h, level, rect, bytes, pitch, face = 0) => levelWrite(get(h, 'texture'), face, level, rect, bytes, pitch),
+    // a render target's bytes from the application -- StretchRect from a surface in memory, a lockable render target
+    // written through LockRect -- into its texture's level, found by handle
+    surfaceWrite: (h, rect, bytes, pitch) => {
+      const t = get(h, 'surface').tex ?? fail('writing a depth surface is not supported');
+      for (let face = 0; face < t.faces.length; face++) {
+        const level = t.faces[face].indexOf(h);
+        if (level >= 0) return levelWrite(t, face, level, rect, bytes, pitch);
+      }
+      return fail(`surface ${h} is not a level of its texture`);
     },
     // a volume's level, slice 0 first: LockBox's bytes with its row and slice pitches
     volumeWrite: (h, level, bytes, rowPitch, slicePitch) => {

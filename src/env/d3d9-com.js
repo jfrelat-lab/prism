@@ -334,11 +334,15 @@ export function d3d9Com(G, host) {
     for (let y = 0; y < rec.h; y++) G.copyOut(at + y * rec.pitch, bytes.subarray(y * pitch, y * pitch + row));
   };
   // A rectangle [l, t, r, b) of a texture level (the whole when null) to the model, and to the host's capture.
+  // A render target's goes to its surface (StretchRect from memory, a lockable target written), where the model
+  // has one; it used to stop here, and the bytes never reached what is drawn or read back.
   const push = (rec, r) => {
-    if (!rec.tex || !rec.tex.h || (rec.usage & USAGE_RENDERTARGET)) return;
+    const rt = !!(rec.usage & USAGE_RENDERTARGET);
+    if (rt ? !rec.surf || headless() || !rec.dev?.surfaceWrite : !rec.tex || !rec.tex.h) return;
     const [x0, y0, x1, y1] = r ?? [0, 0, rec.w, rec.h], b = bpp(rec.format);
     if (x1 <= x0 || y1 <= y0) return;
     const bytes = G.copyIn(rec.mem + y0 * rec.pitch + x0 * b, (y1 - y0 - 1) * rec.pitch + (x1 - x0) * b);
+    if (rt) { rec.dev.surfaceWrite(rec.surf, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, rec.pitch); return; }
     rec.tex.dev.textureWrite(rec.tex.h, rec.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, rec.pitch, Math.max(rec.face, 0));
   };
   // D3DLOCKED_RECT: Pitch, then pBits (at the pointer's alignment).
@@ -731,8 +735,21 @@ export function d3d9Com(G, host) {
     GetRenderTargetData: (self, src, dst) => { const a = surfOf(src), b = surfOf(dst); if (!a || !b) return D3DERR_INVALIDCALL; pull(a); return copyRect(a, null, b, null); },
     GetFrontBufferData: (self, sw, dst) => { const a = surfOf(o(self).back), b = surfOf(dst); if (!b) return D3DERR_INVALIDCALL; pull(a); return copyRect(a, null, b, null); },
     // Between two of the model's render targets, on the model; otherwise between stores, the source read back first.
+    /*
+     * StretchRect's refusals, as Wine's stretchrect_test has Windows answer them: a rectangle inverted or outside
+     * its surface; a filter other than NONE, POINT or LINEAR; a destination that is a plain texture's level; into an
+     * offscreen plain surface, anything but an offscreen plain surface of the same size (Wine itself still lets those
+     * through, todo_wine). Both in the default pool.
+     */
     StretchRect: (self, src, pSr, dst, pDr, filter) => {
       const a = surfOf(src), b = surfOf(dst); if (!a || !b) return D3DERR_INVALIDCALL;
+      const sr = rect(pSr), dr = rect(pDr);
+      const bad = (r, s) => r && (r[0] > r[2] || r[1] > r[3] || r[0] < 0 || r[1] < 0 || r[2] > s.w || r[3] > s.h);
+      const plain = (s) => !s.tex && !(s.usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
+      const size = (r, s) => (r ? [r[2] - r[0], r[3] - r[1]] : [s.w, s.h]).join();
+      if (bad(sr, a) || bad(dr, b) || (filter >>> 0) > 2 || a.pool !== 0 || b.pool !== 0) return D3DERR_INVALIDCALL;
+      if (b.tex && !(b.usage & USAGE_RENDERTARGET)) return D3DERR_INVALIDCALL;
+      if (plain(b) && (!plain(a) || size(sr, a) !== size(dr, b))) return D3DERR_INVALIDCALL;
       if ((a.usage & USAGE_RENDERTARGET) && (b.usage & USAGE_RENDERTARGET) && a.surf && b.surf && !headless()) return D(self).stretchRect(a.surf, rect(pSr), b.surf, rect(pDr), filter) || S_OK;
       pull(a);
       const hr = copyRect(a, rect(pSr), b, rect(pDr));
