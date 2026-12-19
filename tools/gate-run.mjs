@@ -2900,7 +2900,7 @@ int main(void) {
 
 /*
  * The C surface CPython 3.15 reaches for: __builtin_types_compatible_p (Py_ARRAY_LENGTH's check), _Alignof,
- * _Static_assert (not <assert.h>'s static_assert: glibc defines it for C11 alone, and gcc runs here as gnu89), the __atomic_*_n builtins at their operand's own width (pyatomic_gcc.h on 8, 16,
+ * _Static_assert (<assert.h>'s static_assert has its own cases, static-assert-*), the __atomic_*_n builtins at their operand's own width (pyatomic_gcc.h on 8, 16,
  * 64 bits and pointers), `?:` with a constant condition in a static initialiser (_Py_LATIN1_CHR), and glibc's
  * C-locale nl_langinfo, wcsrchr/wcstok/wcstol, clock_getres.
  */
@@ -2957,6 +2957,45 @@ int main(void) {
   return 0;
 }
 `, { prismUnits: ['src/env/wide.c'] });
+
+/*
+ * <assert.h>'s static_assert as glibc 2.36 decides it (__USE_ISOC11): absent under gcc -std=gnu89 alone,
+ * present once _GNU_SOURCE (CPython's pyconfig.h) or _ISOC11_SOURCE asks. Both sides held to gcc.
+ */
+C('static-assert-gnu-source', `#define _GNU_SOURCE
+#include <stdio.h>
+#include <assert.h>
+static_assert(sizeof(short) == 2, "short");
+int main(void) {
+#ifdef static_assert
+  puts("static_assert defined");
+#endif
+  return 0;
+}
+`);
+C('static-assert-isoc11-source', `#define _ISOC11_SOURCE
+#include <stdio.h>
+#include <assert.h>
+int main(void) {
+#ifdef static_assert
+  puts("static_assert defined");
+#else
+  puts("static_assert absent");
+#endif
+  return 0;
+}
+`);
+C('static-assert-gnu89', `#include <stdio.h>
+#include <assert.h>
+int main(void) {
+#ifdef static_assert
+  puts("static_assert defined");
+#else
+  puts("static_assert absent");
+#endif
+  return 0;
+}
+`);
 
 C('gotos-entered', `#include <stdio.h>
 

@@ -663,8 +663,15 @@ const LIMITS = `
 const ASSERT = `
 #ifndef _PRISM_ASSERT_H
 #define _PRISM_ASSERT_H
-/* glibc's (2.16 on), for C11 and not C++, where static_assert is a keyword */
-#if !defined(__cplusplus) && !defined(static_assert)
+/*
+ * glibc's (2.16 on) condition, transcribed from 2.36's assert.h and features.h: __USE_ISOC11, which
+ * _ISOC11_SOURCE, _ISOC2X_SOURCE, _GNU_SOURCE (it sets _ISOC11_SOURCE) or a C11 __STDC_VERSION__ turn
+ * on -- so not under gcc -std=gnu89 alone, which a program may test for -- and never in C++, where
+ * static_assert is a keyword.
+ */
+#if !defined(__cplusplus) && (defined(_ISOC11_SOURCE) || defined(_ISOC2X_SOURCE) || defined(_GNU_SOURCE) \
+    || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L))
+#undef static_assert
 #define static_assert _Static_assert
 #endif
 #ifdef NDEBUG
