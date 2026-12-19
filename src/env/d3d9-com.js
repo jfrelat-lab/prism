@@ -815,6 +815,7 @@ export function d3d9Com(G, host) {
     EndScene: (self) => D(self).endScene() || S_OK,
     // Clear: on the model; headless, into the render target's store too (the viewport's rectangle, or those given).
     Clear: (self, count, pRects, flags, color, z, stencil) => {
+      if (!count && pRects) return S_OK;          // rectangles given and a count of 0: Windows clears nothing (clear_test)
       const rects = count && pRects ? Array.from({ length: count }, (_, i) => rect(pRects + 16 * i)) : null;
       const hr = D(self).clear(rects, flags >>> 0, color >>> 0, z, stencil);
       const ob = o(self), rt0 = surfOf(ob.rt[0]);

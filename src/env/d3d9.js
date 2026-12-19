@@ -121,7 +121,9 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
     checkDeviceType: () => OK,
     checkDeviceFormat: (adapterFmt, usage, rtype, fmt) => {
       // depth formats as surfaces (D3DRTYPE_SURFACE 1) only: a depth texture (shadow maps, INTZ) is not made here
-      if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
+      // ...and not the LOCKABLE ones (D16_LOCKABLE 70, D32F_LOCKABLE 82): WebGL cannot read depth back, so a lock
+      // would hand out bytes that were never the buffer's. A program asking first takes D24S8 instead.
+      if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && fmt !== 70 && fmt !== 82 && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
       const f = FMT[fmt];
       if (!f) return D3DERR_NOTAVAILABLE;
       if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
@@ -958,7 +960,10 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.clearColor(((argb >> 16) & 255) / 255, ((argb >> 8) & 255) / 255, (argb & 255) / 255, (argb >>> 24) / 255);
       g.clearDepth(z); g.clearStencil(stencil);
       const mask = (flags & 1 ? g.COLOR_BUFFER_BIT : 0) | (flags & 2 && depthSurface ? g.DEPTH_BUFFER_BIT : 0) | (flags & 4 && depthSurface ? g.STENCIL_BUFFER_BIT : 0);
-      const v = viewport;
+      // each rectangle within the viewport, and within the scissor rectangle when its test is on (clear_test)
+      const sc = rs.get(RS.SCISSORTESTENABLE) ? scissor : [-Infinity, -Infinity, Infinity, Infinity];
+      const v = { x: Math.max(viewport.x, sc[0]), y: Math.max(viewport.y, sc[1]), x1: Math.min(viewport.x + viewport.width, sc[2]), y1: Math.min(viewport.y + viewport.height, sc[3]) };
+      v.width = v.x1 - v.x; v.height = v.y1 - v.y;
       for (const r of rects?.length ? rects : [[v.x, v.y, v.x + v.width, v.y + v.height]]) {
         const x0 = Math.max(r[0], v.x), y0 = Math.max(r[1], v.y), x1 = Math.min(r[2], v.x + v.width), y1 = Math.min(r[3], v.y + v.height);
         if (x1 <= x0 || y1 <= y0) continue;
