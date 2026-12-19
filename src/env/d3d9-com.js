@@ -411,31 +411,50 @@ export function d3d9Com(G, host) {
   };
 
   // ---- the methods ------------------------------------------------------------------------------------
+  const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;
   const unknown = {
     // the object itself for any interface asked, as d3d9.dll answers for its own (a surface has none)
     QueryInterface: (self, riid, pp) => {
       if (o(self)?.base === 'IDirect3DSurface9') { outPtr(pp, 0); return E_NOINTERFACE; }
       outPtr(pp, addRef(self)); return S_OK;
     },
-    // a texture level's surface counts on its texture as well
-    AddRef: (self) => { const ob = o(self); if (ob.tex) o(ob.tex).ref++; return ++ob.ref; },
+    // a texture level's surface counts on its texture as well (a surface's `tex` is its texture; a device's, the
+    // textures it has bound: an array, which `>>> 0` reads as its one element's pointer)
+    AddRef: (self) => { const ob = o(self); if (texLevel(ob)) o(ob.tex).ref++; return ++ob.ref; },
     Release: (self) => {
       const ob = o(self); if (!ob) return 0;
-      if (ob.tex) { ob.ref = Math.max(0, ob.ref - 1); unknown.Release(ob.tex); return ob.ref; }
+      if (texLevel(ob)) { ob.ref = Math.max(0, ob.ref - 1); unknown.Release(ob.tex); return ob.ref; }
       if (--ob.ref > 0) return ob.ref;
       // A texture's level lives as long as its texture; the device's own surfaces (its back buffer, its depth
       // buffer, as GetBackBuffer, GetRenderTarget and GetDepthStencilSurface hand them out) as long as the device:
       // GameMaker 8 releases the render target it saved and set back.
       if (ob.implicit || (ob.base === 'IDirect3DSwapChain9' && !ob.additional) || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
-      if (ob.back && ob.additional) unknown.Release(ob.back);
-      if (ob.holdsDevice) unknown.Release(ob.devPtr);
-      if (ob.h && ob.dev) ob.dev.release(ob.h);
-      for (const rec of ob.levels ?? []) freeStore(rec);
-      freeStore(ob.rec); if (ob.mem && ob.ownsMem) free(ob.mem);
-      for (const s of ob.surfaces ?? []) if (s) { objs.delete(s >>> 0); free(s); }
-      objs.delete(self >>> 0); free(self);
+      if (ob.bound > 0) { ob.dead = true; return 0; }
+      destroy(self);
       return 0;
     },
+  };
+  function destroy(self) {
+    const ob = o(self);
+    if (ob.back && ob.additional) unknown.Release(ob.back);
+    if (ob.holdsDevice) unknown.Release(ob.devPtr);
+    if (ob.h && ob.dev) ob.dev.release(ob.h);
+    for (const rec of ob.levels ?? []) freeStore(rec);
+    freeStore(ob.rec); if (ob.mem && ob.ownsMem) free(ob.mem);
+    for (const s of ob.surfaces ?? []) if (s) { objs.delete(s >>> 0); free(s); }
+    objs.delete(self >>> 0); free(self);
+  }
+  /*
+   * What a device has bound -- textures, vertex and index buffers, shaders, declarations -- it keeps alive, as
+   * Direct3D 9 does by a reference of its own that the program's count does not show (Wine's release_buffer_test
+   * releases a bound index buffer and draws with it). A Release to 0 of a bound object marks it dead; the
+   * unbinding that leaves it unbound and unreferenced destroys it. A state block's recorder binds nothing.
+   */
+  const rebind = (self, old, nu) => {
+    if (o(self).base !== 'IDirect3DDevice9' || old === nu) return;
+    if (nu && o(nu)) o(nu).bound = (o(nu).bound | 0) + 1;
+    const x = old && o(old);
+    if (x && --x.bound <= 0 && x.dead && x.ref <= 0) destroy(old);
   };
   const getDevice = (self, pp) => { const d = o(self).devPtr; if (!d) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(d)); return S_OK; };
   const resource = {
@@ -790,13 +809,14 @@ export function d3d9Com(G, host) {
     GetMaterial: (self, p) => { G.copyOut(p, o(self).material || new Uint8Array(68)); return S_OK; },
     SetClipPlane: (self, i, p) => { (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); return S_OK; },
     GetClipPlane: (self, i, p) => { G.copyOut(p, o(self).clip?.get(i) ?? new Uint8Array(16)); return S_OK; },
-    // A viewport beyond the render target is refused, the one SetRenderTarget set kept (D3DERR_INVALIDCALL,
-    // as Wine's d3d8 and d3d9 answer): GameMaker 8 sets its 640x480 port while drawing into a 320x240
-    // surface, and the room was drawn twice its size, its corner in the middle.
+    // On a Direct3D 8 device a viewport beyond the render target is refused, the one SetRenderTarget set kept
+    // (D3DERR_INVALIDCALL): GameMaker 8 sets its 640x480 port while drawing into a 320x240 surface, and the
+    // room was drawn twice its size, its corner in the middle. Direct3D 9 takes it as given. Both measured
+    // under Wine 8.0, a 640x640 viewport on a 1x1 target (Wine's visual test sets one).
     SetViewport: (self, p) => {
       const u = r32s(p, 4), f = floats(p + 16, 2), v = { x: u[0], y: u[1], width: u[2], height: u[3], minZ: f[0], maxZ: f[1] };
       const rt = surfOf(o(self).rt[0]);
-      if (rt && (v.x + v.width > rt.w || v.y + v.height > rt.h)) return D3DERR_INVALIDCALL;
+      if (o(self).v8 && rt && (v.x + v.width > rt.w || v.y + v.height > rt.h)) return D3DERR_INVALIDCALL;
       o(self).vp = v;
       return D(self).setViewport(v) || S_OK;
     },
@@ -833,7 +853,7 @@ export function d3d9Com(G, host) {
     },
     SetClipStatus: () => S_OK, GetClipStatus: (self, p) => u32(p, [0, 0]),
     GetTexture: (self, s, pp) => { outPtr(pp, addRef(o(self).tex[s] ?? 0)); return S_OK; },
-    SetTexture: (self, stage, t) => { o(self).tex[stage] = t; return D(self).setTexture(stage, h(t)) || S_OK; },
+    SetTexture: (self, stage, t) => { rebind(self, o(self).tex[stage], t); o(self).tex[stage] = t; return D(self).setTexture(stage, h(t)) || S_OK; },
     GetTextureStageState: (self, s, t, p) => { G.set32(p, o(self).tss.get(s * 64 + t) ?? 0); return S_OK; },
     SetTextureStageState: (self, s, t, v) => { o(self).tss.set(s * 64 + t, v >>> 0); return D(self).setTextureStageState(s, t, v >>> 0) || S_OK; },
     GetSamplerState: (self, s, t, p) => { G.set32(p, o(self).ss.get(s * 64 + t) ?? 0); return S_OK; },
@@ -861,15 +881,15 @@ export function d3d9Com(G, host) {
         method: bytes[8 * i + 5], usage: bytes[8 * i + 6], usageIndex: bytes[8 * i + 7] }));
       outPtr(pp, res(self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes })); return S_OK;
     },
-    SetVertexDeclaration: (self, d) => { const ob = o(self); ob.decl = d; ob.fvf = 0; return D(self).setVertexDeclaration(h(d)) || S_OK; },
+    SetVertexDeclaration: (self, d) => { const ob = o(self); rebind(self, ob.decl, d); ob.decl = d; ob.fvf = 0; return D(self).setVertexDeclaration(h(d)) || S_OK; },
     GetVertexDeclaration: (self, pp) => { outPtr(pp, addRef(o(self).decl ?? 0)); return S_OK; },
-    SetFVF: (self, fvf) => { const ob = o(self); ob.fvf = fvf >>> 0; ob.decl = 0; return D(self).setFVF(fvf >>> 0) || S_OK; },
+    SetFVF: (self, fvf) => { const ob = o(self); rebind(self, ob.decl, 0); ob.fvf = fvf >>> 0; ob.decl = 0; return D(self).setFVF(fvf >>> 0) || S_OK; },
     GetFVF: (self, p) => { G.set32(p, o(self).fvf ?? 0); return S_OK; },
     CreateVertexShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
     CreatePixelShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
-    SetVertexShader: (self, s) => { o(self).vs = s; return D(self).setVertexShader(h(s)) || S_OK; },
+    SetVertexShader: (self, s) => { rebind(self, o(self).vs, s); o(self).vs = s; return D(self).setVertexShader(h(s)) || S_OK; },
     GetVertexShader: (self, pp) => { outPtr(pp, addRef(o(self).vs ?? 0)); return S_OK; },
-    SetPixelShader: (self, s) => { o(self).ps = s; return D(self).setPixelShader(h(s)) || S_OK; },
+    SetPixelShader: (self, s) => { rebind(self, o(self).ps, s); o(self).ps = s; return D(self).setPixelShader(h(s)) || S_OK; },
     GetPixelShader: (self, pp) => { outPtr(pp, addRef(o(self).ps ?? 0)); return S_OK; },
     SetVertexShaderConstantF: setConsts('vsF', 16, (d, s, b) => d.setVertexShaderConstantF(s, f32(b))),
     SetVertexShaderConstantI: setConsts('vsI', 16, (d, s, b) => d.setVertexShaderConstantI(s, i32(b))),
@@ -879,11 +899,11 @@ export function d3d9Com(G, host) {
     SetPixelShaderConstantB: setConsts('psB', 4, (d, s, b) => d.setPixelShaderConstantB(s, new Uint32Array(b.buffer, b.byteOffset, b.length / 4))),
     GetVertexShaderConstantF: getConsts('vsF', 16), GetVertexShaderConstantI: getConsts('vsI', 16), GetVertexShaderConstantB: getConsts('vsB', 4),
     GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
-    SetStreamSource: (self, n, b, off, stride) => { o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
+    SetStreamSource: (self, n, b, off, stride) => { rebind(self, o(self).streams[n]?.[0], b); o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
     SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); return S_OK; },
     GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
-    SetIndices: (self, b) => { o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
+    SetIndices: (self, b) => { rebind(self, o(self).ib, b); o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
     GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },
     DrawRectPatch: () => D3DERR_INVALIDCALL, DrawTriPatch: () => D3DERR_INVALIDCALL, DeletePatch: () => S_OK,
     // Queries: an event is done as soon as it is asked; others are not here.

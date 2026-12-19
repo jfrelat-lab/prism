@@ -10,8 +10,11 @@
 //   - a lock with D3DLOCK_READONLY sends nothing at its unlock.
 // The device model is recordD3D9() (headless), wrapped to keep every call; the guest the scattered one
 // (src/runtime/guest.js), pages of 16 bytes, so a copy that assumes flat memory shows.
+// Also: a device Release (after GetDevice) leaves a bound texture alone; the texture's last Release while bound does not
+// destroy it, its unbinding then does.
 // RED CONTROLS, each a mutated copy of d3d9-com.js: the whole level pushed at an unlock, READONLY ignored, the
-// whole buffer pushed, the store made again at each lock.
+// whole buffer pushed, the store made again at each lock, a bound object destroyed at its last Release, any object with a `tex`
+// counted as a texture level.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -77,22 +80,36 @@ async function run(modUrl) {
   call(vb, 'Unlock');
   const bw = log.filter(([k]) => k === 'bufferWrite');
   got.range = bw.length === 1 ? `${bw[0][1][1]}+${bw[0][1][2].length}` : `${bw.length} writes`;
+
+  // a device reference taken and dropped (GetDevice, then Release) leaves the texture bound to a stage alone:
+  // a device's `tex` is its bound textures, not a level's texture; releasing the texture itself does reach the model
+  const releases = () => log.filter(([k]) => k === 'release').length;
+  call(dev, 'SetTexture', 0, tex);
+  call(tex, 'GetDevice', out); call(G.get32(out), 'Release');
+  got.boundKept = releases() === 0 && call(tex, 'AddRef') === 2 && call(tex, 'Release') === 1;   // its count untouched too
+  // ... and its last Release while bound leaves it to the device (Direct3D 9's own reference), until it is unbound
+  if (com.object(tex)) call(tex, 'Release');            // freed already, when the device's Release took it
+  got.boundAlive = releases() === 0;
+  call(dev, 'SetTexture', 0, 0);
+  got.texFreed = releases() === 1;
   return got;
 }
 
-const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40' };
+const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', boundKept: true, boundAlive: true, texFreed: true };
 const wrong = (got) => Object.keys(WANT).filter((k) => got[k] !== WANT[k]).map((k) => `${k} ${got[k]}`);
 let bad = 0;
 const report = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; };
 
 const w0 = wrong(await run(pathToFileURL(MODULE).href));
-report(w0.length === 0, `one copy, the locked rect and range only, nothing after a READONLY lock${w0.length ? ' -- ' + w0.join(', ') : ''}`);
+report(w0.length === 0, `one copy, the locked rect and range only, nothing after a READONLY lock; a device Release keeps its bound texture, which outlives its last Release until unbound${w0.length ? ' -- ' + w0.join(', ') : ''}`);
 
 const CONTROLS = [
   ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
   ['READONLY ignored', 'if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;\n    if (rec.onUnlock)', 'if (!lk) return S_OK;\n    if (rec.onUnlock)'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
   ['the store made again at each lock', 'if (!rec.mem) { rec.pitch', '{ rec.pitch'],
+  ['a bound object destroyed at its last Release', 'if (ob.bound > 0) { ob.dead = true; return 0; }', ''],
+  ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
 ];
 const dir = mkdtempSync(join(tmpdir(), 'd3d9store-'));
 const text = readFileSync(MODULE, 'utf8').replace("from './d3dx-math.js'", `from '${pathToFileURL(join(ROOT, 'src/env/d3dx-math.js')).href}'`);
