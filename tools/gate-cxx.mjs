@@ -2789,13 +2789,16 @@ int main() {
 const active = cases.filter((c) => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-cxx: ${active.length} cases\n`);
-const dir = join(SCRATCH, 'cxx');
+// A directory and binaries of this run's own: gate-cxx-try runs this gate as a child (its exception cases)
+// while tools/gates.mjs may be running the whole gate beside it, and a shared cxx/ lost the other's sources.
+const work = `cxx-${process.pid}`, dir = join(SCRATCH, work);
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 for (const [n, c] of active.entries()) writeFileSync(join(dir, `x${n}.cpp`), c.src);
 const script = active.map((c, n) =>
-  `echo "===CASE ${n}"; g++ -std=${c.std ?? 'gnu++98'} -w -o /tmp/x${n} cxx/x${n}.cpp -lm 2>&1 && /tmp/x${n}; rc=$?; echo; echo "===RC $rc"`).join('; ');
-const r = sh(script, { timeout: 900000 });
+  `echo "===CASE ${n}"; g++ -std=${c.std ?? 'gnu++98'} -w -o /tmp/${work}-x${n} ${work}/x${n}.cpp -lm 2>&1 && /tmp/${work}-x${n}; rc=$?; echo; echo "===RC $rc"`).join('; ');
+let r;
+try { r = sh(`${script}; rm -f /tmp/${work}-x*`, { timeout: 900000 }); } finally { rmSync(dir, { recursive: true, force: true }); }
 const ref = new Map();
 {
   let cur = null, buf = [];
