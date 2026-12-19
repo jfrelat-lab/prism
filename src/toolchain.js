@@ -65,6 +65,40 @@ export const GCC_STD = {
   '4.9': 'gnu89', '6': 'gnu11', '8': 'gnu17', '10': 'gnu17', '12': 'gnu17',
 };
 
+/*
+ * What __has_attribute answers under each gcc, transcribed from goldens/has-attribute-gcc.json
+ * (tools/oracle/has-attribute.sh in every prism-gcc image, for the names the corpus asks about and those PRISM
+ * treats specially): absent up to 4.9, present from 6. A name not listed answers 0. tools/gate-has-attribute.mjs
+ * holds this table to the golden.
+ */
+const ATTR_COMMON = ['aligned', 'alias', 'alloc_size', 'always_inline', 'cleanup', 'cold', 'const', 'constructor',
+  'destructor', 'force_align_arg_pointer', 'format', 'malloc', 'mode', 'ms_abi', 'ms_hook_prologue', 'no_sanitize_address',
+  'noinline', 'nonnull', 'optimize', 'packed', 'section', 'tls_model', 'transparent_union', 'unused', 'vector_size',
+  'visibility', 'warn_unused_result', 'weak'];
+const attrs = (extra) => ({ ...Object.fromEntries(ATTR_COMMON.map((n) => [n, '1'])), ...extra });
+export const GCC_ATTRIBUTES = {
+  '6': attrs({ deprecated: '201309', noreturn: '200809' }),
+  '8': attrs({ deprecated: '1', noreturn: '1', fallthrough: '1', noipa: '1', nonstring: '1' }),
+  '10': attrs({ deprecated: '1', noreturn: '1', fallthrough: '1', noipa: '1', nonstring: '1', indirect_return: '1' }),
+  '12': attrs({ deprecated: '201904', noreturn: '1', fallthrough: '201904', noipa: '1', nonstring: '1', indirect_return: '1' }),
+};
+/*
+ * ...and what PRISM answers instead where it does not do what the attribute asks: a program that asks is told
+ * no, and takes the path it has for a compiler without it. vector_size and transparent_union are refused by
+ * the parser; constructor, destructor, cleanup and section are not carried out.
+ */
+export const PRISM_LACKS_ATTRIBUTES = ['vector_size', 'transparent_union', 'constructor', 'destructor', 'cleanup', 'section'];
+/** __has_attribute's table for gcc `version`, or null where that gcc had no __has_attribute (or nobody measured). */
+export function gccHasAttribute(version) {
+  const series = gccSeries(version);
+  if (Number(series.split('.')[0]) < 5) return null;
+  const row = GCC_ATTRIBUTES[series];
+  if (!row) throw new Error(`compile.gcc ${JSON.stringify(version)}: __has_attribute not measured for gcc ${series} (measured: ${Object.keys(GCC_ATTRIBUTES).join(', ')})`);
+  const out = { ...row };
+  for (const n of PRISM_LACKS_ATTRIBUTES) delete out[n];
+  return out;
+}
+
 /** The GCC_ORDERS key for a version string: "2.7.2.3" -> "2.7", "4.9.2" -> "4.9", "12.2" -> "12". */
 export function gccSeries(version) {
   const m = /^(\d+)(?:\.(\d+))?/.exec(String(version));
@@ -81,7 +115,8 @@ export function gccOrders(version, lang = 'c') {
       "or add the series to tools/gate-evalorder.mjs's matrix");
   }
   // The C standard is a C unit's: a C++ unit's own (compile.cxx.std) is not this.
-  return lang === 'c' ? { ...row[lang], std: GCC_STD[gccSeries(version)] } : { ...row[lang] };
+  const hasAttribute = gccHasAttribute(version);
+  return { ...row[lang], ...(lang === 'c' ? { std: GCC_STD[gccSeries(version)] } : {}), ...(hasAttribute ? { hasAttribute } : {}) };
 }
 
 /**

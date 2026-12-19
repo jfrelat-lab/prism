@@ -1,0 +1,17 @@
+{
+ "has_attribute_sh_md5": "470a741df990a9b15f8c3292de9ead5e",
+ "lines": [
+  "potato gcc-2.95.2 has_attribute:no",
+  "woody gcc-2.95.4 has_attribute:no",
+  "sarge gcc-3.3.5 has_attribute:no",
+  "etch gcc-4.1.2 has_attribute:no",
+  "lenny gcc-4.3.2 has_attribute:no",
+  "squeeze gcc-4.4.5 has_attribute:no",
+  "wheezy gcc-4.7 has_attribute:no",
+  "jessie gcc-4.9.2 has_attribute:no",
+  "stretch gcc-6.3.0 has_attribute:yes aligned=1 alias=1 alloc_size=1 always_inline=1 availability=0 cleanup=1 cold=1 const=1 constructor=1 counted_by=0 deprecated=201309 destructor=1 force_align_arg_pointer=1 format=1 fallthrough=0 indirect_return=0 malloc=1 mode=1 ms_abi=1 ms_hook_prologue=1 musttail=0 no_sanitize_address=1 noinline=1 noipa=0 nonnull=1 nonstring=0 noreturn=200809 optimize=1 packed=1 preserve_none=0 section=1 tls_model=1 transparent_union=1 unused=1 vector_size=1 visibility=1 warn_unused_result=1 weak=1 __packed__=1 x=0",
+  "buster gcc-8 has_attribute:yes aligned=1 alias=1 alloc_size=1 always_inline=1 availability=0 cleanup=1 cold=1 const=1 constructor=1 counted_by=0 deprecated=1 destructor=1 force_align_arg_pointer=1 format=1 fallthrough=1 indirect_return=0 malloc=1 mode=1 ms_abi=1 ms_hook_prologue=1 musttail=0 no_sanitize_address=1 noinline=1 noipa=1 nonnull=1 nonstring=1 noreturn=1 optimize=1 packed=1 preserve_none=0 section=1 tls_model=1 transparent_union=1 unused=1 vector_size=1 visibility=1 warn_unused_result=1 weak=1 __packed__=1 x=0",
+  "bullseye gcc-10 has_attribute:yes aligned=1 alias=1 alloc_size=1 always_inline=1 availability=0 cleanup=1 cold=1 const=1 constructor=1 counted_by=0 deprecated=1 destructor=1 force_align_arg_pointer=1 format=1 fallthrough=1 indirect_return=1 malloc=1 mode=1 ms_abi=1 ms_hook_prologue=1 musttail=0 no_sanitize_address=1 noinline=1 noipa=1 nonnull=1 nonstring=1 noreturn=1 optimize=1 packed=1 preserve_none=0 section=1 tls_model=1 transparent_union=1 unused=1 vector_size=1 visibility=1 warn_unused_result=1 weak=1 __packed__=1 x=0",
+  "bookworm gcc-12 has_attribute:yes aligned=1 alias=1 alloc_size=1 always_inline=1 availability=0 cleanup=1 cold=1 const=1 constructor=1 counted_by=0 deprecated=201904 destructor=1 force_align_arg_pointer=1 format=1 fallthrough=201904 indirect_return=1 malloc=1 mode=1 ms_abi=1 ms_hook_prologue=1 musttail=0 no_sanitize_address=1 noinline=1 noipa=1 nonnull=1 nonstring=1 noreturn=1 optimize=1 packed=1 preserve_none=0 section=1 tls_model=1 transparent_union=1 unused=1 vector_size=1 visibility=1 warn_unused_result=1 weak=1 __packed__=1 x=0"
+ ]
+}

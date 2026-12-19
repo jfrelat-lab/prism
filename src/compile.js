@@ -1098,11 +1098,12 @@ function unitTokens(pp, source, file, cxx) {
   return new Preprocessor({}).run(c, file);
 }
 
-export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx } = {}) {
+export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   const pp = new Preprocessor({
     ppSizeof,
+    hasAttribute,
     defines: mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, signedChar), ...longDoubleDefines(longDouble), ...(unitLanguage(file, cxx) === 'c++' ? {} : stdDefines(std)) }), defines),
     resolve: resolve ?? builtinHeaderResolver(),
   });
@@ -1281,7 +1282,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // moduleExports: module name -> the names it makes visible to the main module. See `visible` below.
@@ -1332,6 +1333,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
      */
     const pp = new Preprocessor({
       ppSizeof,
+      hasAttribute,
       lenientPaste,
       fileLabel,
       defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, u.signedChar ?? signedChar), ...longDoubleDefines(u.longDouble ?? longDouble), ...(unitLanguage(u.file, cxx) === 'c++' ? {} : stdDefines(std)) }),

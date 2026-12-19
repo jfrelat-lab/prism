@@ -409,6 +409,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     // is Watcom's (see backend/emit.js #callArgs); absent is left to right.
     // ...and the C standard it was compiled for (compile.std, or its gcc's default: src/toolchain.js).
     std: c.std,
+    // ...and, when its gcc had it, what __has_attribute answers there (src/toolchain.js).
+    hasAttribute: c.hasAttribute ?? null,
     argOrder: c.argOrder,
     // ...and which side of an assignment it designated first (see backend/emit.js #assign).
     assignOrder: c.assignOrder,

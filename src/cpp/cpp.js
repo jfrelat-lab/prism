@@ -49,6 +49,12 @@ export class Preprocessor {
     // sizeof(T) in #if, answered from the build's own statement of the size (see expr.js).
     this.ppSizeof = opts.ppSizeof ?? null;
     /*
+     * gcc's __has_attribute, which gcc has from 5 on (absent in 4.9, present in 6: tools/oracle/has-attribute.sh):
+     * null when the program's gcc did not have it, as PRISM's own __GNUC__ 4.9 has not; else { name: value },
+     * what that gcc answers (src/toolchain.js), every other name answering 0.
+     */
+    this.hasAttribute = opts.hasAttribute ?? null;
+    /*
      * `a ## b` that does not form one token. An error since gcc 3; gcc 2.95 and its contemporaries
      * emitted the two tokens unjoined, and programs of 2001 lean on it -- Tux Racer writes
      * `Params. ## nam ## .loaded`. A target built by such a compiler says so (compile.lenientPaste).
@@ -347,7 +353,7 @@ export class Preprocessor {
   #evalIf(kind, rest, loc) {
     if (kind === 'ifdef' || kind === 'ifndef') {
       if (!rest.length || rest[0].k !== ID) throw new CppError(`#${kind} needs an identifier`, loc);
-      const has = this.macros.has(rest[0].v) || this.dynamic.has(rest[0].v);
+      const has = this.macros.has(rest[0].v) || this.dynamic.has(rest[0].v) || (rest[0].v === '__has_attribute' && !!this.hasAttribute);
       return kind === 'ifdef' ? has : !has;
     }
     if (!rest.length) throw new CppError('#if with no expression', loc);
@@ -366,6 +372,19 @@ export class Preprocessor {
     const out = [];
     for (let i = 0; i < ts.length; i++) {
       const t = ts[i];
+      if (t.k === ID && t.v === '__has_attribute' && this.hasAttribute) {
+        // `__has_attribute(name)`, the name with or without its __ __ (gcc treats __packed__ as packed)
+        const [open, nameTok, close] = [ts[i + 1], ts[i + 2], ts[i + 3]];
+        if (!(open?.k === PUNCT && open.v === '(' && nameTok?.k === ID && close?.k === PUNCT && close.v === ')')) {
+          throw new CppError('__has_attribute needs (attribute-name)', t.loc);
+        }
+        // own keys only: `constructor` is an attribute name, and every object has one
+        const name = nameTok.v.replace(/^__(.*)__$/, '$1');
+        const value = Object.hasOwn(this.hasAttribute, name) ? this.hasAttribute[name] : '0';
+        out.push(tok(NUM, String(value), { ws: t.ws, bol: t.bol, loc: t.loc }));
+        i += 3;
+        continue;
+      }
       if (!(t.k === ID && t.v === 'defined')) { out.push(t); continue; }
       let j = i + 1, paren = false;
       if (ts[j] && ts[j].k === PUNCT && ts[j].v === '(') { paren = true; j++; }
@@ -378,7 +397,7 @@ export class Preprocessor {
         }
         j++;
       }
-      const has = this.macros.has(nameTok.v) || this.dynamic.has(nameTok.v);
+      const has = this.macros.has(nameTok.v) || this.dynamic.has(nameTok.v) || (nameTok.v === '__has_attribute' && !!this.hasAttribute);
       out.push(tok(NUM, has ? '1' : '0', { ws: t.ws, bol: t.bol, loc: t.loc }));
       i = j - 1;
     }
