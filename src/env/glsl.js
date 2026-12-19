@@ -319,6 +319,18 @@ function translate(src, stage) {
         if ((side.v === ')' && d === -1) || (side.v === '(' && d === 1)) { if (intGroup(k + 2 * d, d)) return true; }
       }
     }
+    // a branch of ?: whose whole expression initialises or is assigned to an int: `int ns=k==3?6:(k==1?0:1)`
+    // (Bunker Era, 2021) -- a float branch beside it would make the int initialiser an error anyway
+    if (at(k - 1) && (at(k - 1).v === '?' || at(k - 1).v === ':')) {
+      let j = k - 1;
+      for (let depth = 0; j >= 0; j--) {
+        const y = at(j).v;
+        if (y === ')' || y === ']') depth++;
+        else if (y === '(' || y === '[') { if (!depth) break; depth--; }
+        else if (!depth && [';', '{', '}', ',', '=', '+=', '-=', '*=', '/='].includes(y)) break;
+      }
+      if (at(j) && at(j).v === '=' && at(j - 1) && at(j - 1).t === 'id' && isInt(j - 1) && !isField(j - 1)) return true;
+    }
     // the initialiser of an int declaration: `int i = 0`, `int n = 3`
     if (at(k - 1) && at(k - 1).v === '=' && at(k - 2) && isInt(k - 2)) return true;
     // a `case` label, a `return` in a function declared int (rare in the intros) — left as integers
