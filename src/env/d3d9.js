@@ -282,7 +282,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.bindTexture(g[t.target], t.tex);
     g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
     g.texSubImage2D(t.dim === 'Cube' ? g.TEXTURE_CUBE_MAP_POSITIVE_X + face : g.TEXTURE_2D, level, x0, y0, x1 - x0, y1 - y0, g[t.f[1]], g[t.f[2]], texels(t.f, bytes, x1 - x0, y1 - y0, pitch));
-    if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP) && (t.dim === '2D' || face === 5)) g.generateMipmap(g[t.target]);
+    if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP) && (t.dim === '2D' || face === 5)) { g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, 0); g.generateMipmap(g[t.target]); }   // from level 0, whatever MAXMIPLEVEL left
     return OK;
   }
   function ps1Variant(o) {
@@ -754,6 +754,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const want = p.dims.get(unit) ?? '2D';
       if (t && t.dim !== want) fail(`sampler ${unit}: a ${t.dim} texture bound where the shader samples a ${want} one`);
       for (const k of ['TEXTURE_2D', 'TEXTURE_CUBE_MAP', 'TEXTURE_3D']) g.bindTexture(g[k], t && k === t.target ? t.tex : null);
+      // D3DSAMP_MAXMIPLEVEL: the most detailed level sampled, whatever the filter -- the texture's base level in GL
+      if (t && t.levels > 1) g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, Math.min(samp[unit][9], t.levels - 1));
       g.uniform1i(loc, unit);
       const st = samp[unit];
       let so = samplerObjs[unit];
@@ -1118,7 +1120,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.bindTexture(g.TEXTURE_3D, t.tex);
       g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
       g.texSubImage3D(g.TEXTURE_3D, level, 0, 0, 0, w, ht, d, g[t.f[1]], g[t.f[2]], all);
-      if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP)) g.generateMipmap(g.TEXTURE_3D);
+      if (level === 0 && (t.usage & USAGE_AUTOGENMIPMAP)) { g.texParameteri(g.TEXTURE_3D, g.TEXTURE_BASE_LEVEL, 0); g.generateMipmap(g.TEXTURE_3D); }
       return OK;
     },
     createCubeTexture: (edge, levels, usage, format) => add(makeTexture(edge, edge, levels, usage, format, 'Cube')),

@@ -45,7 +45,7 @@ const TSS_STAGE0 = [[1, 4], [4, 2]], TSS_TEXCOORDINDEX = 11;
 // Every sampler, the vertex texture samplers included: ADDRESSU/V/W WRAP, MAGFILTER/MINFILTER POINT, MAXANISOTROPY 1.
 const SS_DEFAULTS = [[1, 1], [2, 1], [3, 1], [5, 1], [6, 1], [10, 1]];
 const SAMPLERS = [...Array(16).keys(), 257, 258, 259, 260];
-const LOCK_READONLY = 0x10;
+const LOCK_READONLY = 0x10, LOCK_NO_DIRTY_UPDATE = 0x8000, USAGE_DYNAMIC = 0x200, POOL_MANAGED = 1;
 const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
@@ -365,11 +365,32 @@ export function d3d9Com(G, host) {
     ptr.write(pLocked + PS, at + (r ? r[1] * rec.pitch + r[0] * bpp(rec.format) : 0));
     return S_OK;
   };
+  /*
+   * DIRTY REGIONS, as Wine's add_dirty_rect_test has Windows keep them: a texture's rectangles in level 0's texels
+   * ('all', or none once UpdateTexture has taken them). A texture is made dirty; a lock marks its rectangle unless
+   * READONLY or NO_DIRTY_UPDATE; AddDirtyRect marks one. UpdateTexture copies only a dirty source's rectangles. A
+   * managed texture locked with NO_DIRTY_UPDATE keeps the old texels on the model until AddDirtyRect or
+   * EvictManagedResources; a dynamic one ignores the flag.
+   */
+  const markDirty = (t, r) => { if (!t) return; if (!r) t.dirty = 'all'; else if (t.dirty !== 'all') (t.dirty ??= []).push(r); };
+  const toLevel = (r, k, rec) => [r[0] >> k, r[1] >> k, Math.min(rec.w, Math.max((r[2] + (1 << k) - 1) >> k, (r[0] >> k) + 1)), Math.min(rec.h, Math.max((r[3] + (1 << k) - 1) >> k, (r[1] >> k) + 1))];
+  const dirtyRects = (t, rec, k) => (t.dirty === 'all' ? [null] : (t.dirty ?? []).map((r) => toLevel(r, k, rec)));
   const unlockRect = (rec) => {
     const lk = rec.locked; rec.locked = null;
     if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;
+    const t = rec.tex, noDirty = (lk.flags & LOCK_NO_DIRTY_UPDATE) && !(t?.usage & USAGE_DYNAMIC);
+    if (t && !noDirty) markDirty(t, lk.r && clip(rec, lk.r).map((v) => v << (rec.level ?? 0)));
     if (rec.onUnlock) rec.onUnlock(rec);
+    if (noDirty && t?.pool === POOL_MANAGED) return S_OK;
     push(rec, lk.r && clip(rec, lk.r));
+    return S_OK;
+  };
+  // AddDirtyRect: a rectangle outside level 0 is refused; a managed texture's marked texels reach the model now
+  const addDirtyRect = (t, face, pRect) => {
+    const r = rect(pRect), l0 = t.levels?.[0];
+    if (r && l0 && (r[0] < 0 || r[1] < 0 || r[2] > l0.w || r[3] > l0.h || r[0] >= r[2] || r[1] >= r[3])) return D3DERR_INVALIDCALL;
+    markDirty(t, r);
+    if (t.pool === POOL_MANAGED) for (let k = 0; k < t.nLevels; k++) { const rec = levelOf(t, face, k); if (rec?.mem) push(rec, r && toLevel(r, k, rec)); }
     return S_OK;
   };
   const clip = (rec, [l, t, r, b]) => [Math.max(0, l), Math.max(0, t), Math.min(rec.w, r), Math.min(rec.h, b)];
@@ -509,7 +530,7 @@ export function d3d9Com(G, host) {
   // A texture: its levels' records (a cube's face by face, face-major), each knowing its container.
   const levelOf = (t, face, l) => (l < t.nLevels && face < t.faces ? t.levels[face * t.nLevels + l] : null);
   const makeLevels = (t, w, hh, faces) => {
-    t.levels = [];
+    t.levels = []; t.dirty = 'all';
     for (let f = 0; f < faces; f++) for (let l = 0; l < t.nLevels; l++)
       t.levels.push({ w: Math.max(1, w >> l), h: Math.max(1, hh >> l), format: t.format, usage: t.usage, pool: t.pool, tex: t, level: l,
         face: faces === 6 ? f : -1, dev: t.dev, onUnlock: captured });
@@ -539,14 +560,14 @@ export function d3d9Com(G, host) {
     GetSurfaceLevel: (self, l, pp) => { const r = levelOf(o(self), 0, l); if (!r) return D3DERR_INVALIDCALL; outPtr(pp, levelSurface(self, r)); return S_OK; },
     LockRect: (self, l, pLocked, pRect, flags) => { const r = levelOf(o(self), 0, l); return r ? lockRect(r, pLocked, pRect, flags) : D3DERR_INVALIDCALL; },
     UnlockRect: (self, l) => { const r = levelOf(o(self), 0, l); return r ? unlockRect(r) : D3DERR_INVALIDCALL; },
-    AddDirtyRect: () => S_OK,
+    AddDirtyRect: (self, pRect) => addDirtyRect(o(self), 0, pRect),
   };
   const cube = {
     GetLevelDesc: (self, l, p) => { const r = levelOf(o(self), 0, l); return r ? surfDesc(p, r) : D3DERR_INVALIDCALL; },
     GetCubeMapSurface: (self, f, l, pp) => { const r = levelOf(o(self), f, l); if (!r) return D3DERR_INVALIDCALL; outPtr(pp, levelSurface(self, r)); return S_OK; },
     LockRect: (self, f, l, pLocked, pRect, flags) => { const r = levelOf(o(self), f, l); return r ? lockRect(r, pLocked, pRect, flags) : D3DERR_INVALIDCALL; },
     UnlockRect: (self, f, l) => { const r = levelOf(o(self), f, l); return r ? unlockRect(r) : D3DERR_INVALIDCALL; },
-    AddDirtyRect: () => S_OK,
+    AddDirtyRect: (self, f, pRect) => addDirtyRect(o(self), f, pRect),
   };
   // Volume textures: a level's slices one after the other, to the model whole at the unlock.
   const vdim = (n, l) => Math.max(1, n >> l);
@@ -670,7 +691,10 @@ export function d3d9Com(G, host) {
   const f32 = (b) => new Float32Array(b.buffer, b.byteOffset, b.length / 4);
   const i32 = (b) => new Int32Array(b.buffer, b.byteOffset, b.length / 4);
   const device = {
-    TestCooperativeLevel: () => S_OK, GetAvailableTextureMem: () => 512 << 20, EvictManagedResources: () => S_OK,
+    TestCooperativeLevel: () => S_OK, GetAvailableTextureMem: () => 512 << 20, EvictManagedResources: () => {               // a managed texture's every level goes to the model again
+      for (const t of objs.values()) if (t.pool === POOL_MANAGED && t.levels) for (const rec of t.levels) if (rec.mem) push(rec, null);
+      return S_OK;
+    },
     GetDirect3D: (self, pp) => { outPtr(pp, addRef(o(self).d3d)); return S_OK; },
     GetDeviceCaps: (self, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
     GetDisplayMode: (self, sw, p) => { const q = o(self).params; return u32(p, [q.width, q.height, 60, 22]); },
@@ -762,12 +786,23 @@ export function d3d9Com(G, host) {
         return S_OK;
       }
       if (!s?.levels || !t?.levels) return D3DERR_INVALIDCALL;
-      for (let k = 0; k + skip < s.levels.length && k < t.levels.length; k++) {
-        const a = s.levels[k + skip], b = t.levels[k]; if (!a.mem) continue;
-        if (b.mem || !t.h) copyRect(a, null, b, null);
-        if (b.mem) push(b, null);
-        else if (t.h) { captured(Object.assign(Object.create(b), { mem: a.mem, pitch: a.pitch })); t.dev.textureWrite(t.h, b.level, null, G.copyIn(a.mem, a.pitch * a.h), a.pitch, Math.max(b.face, 0)); }
+      if (!s.dirty) return S_OK;                                            // nothing marked since the last one
+      for (const face of Array.from({ length: Math.min(s.faces, t.faces) }, (_, f) => f)) {
+        for (let k = 0; k + skip < s.nLevels && k < t.nLevels; k++) {
+          const a = levelOf(s, face, k + skip), b = levelOf(t, face, k); if (!a?.mem || !b) continue;
+          for (const r of dirtyRects(s, a, k + skip)) {
+            if (r && (r[2] <= r[0] || r[3] <= r[1])) continue;
+            if (b.mem || !t.h) copyRect(a, r, b, r);
+            if (b.mem) push(b, r);
+            else if (t.h) {
+              if (!r) captured(Object.assign(Object.create(b), { mem: a.mem, pitch: a.pitch }));
+              const [x0, y0, x1, y1] = r ?? [0, 0, a.w, a.h], at = a.mem + y0 * a.pitch + x0 * bpp(a.format);
+              t.dev.textureWrite(t.h, b.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, G.copyIn(at, (y1 - y0 - 1) * a.pitch + (x1 - x0) * bpp(a.format)), a.pitch, Math.max(b.face, 0));
+            }
+          }
+        }
       }
+      s.dirty = null;
       return S_OK;
     },
     GetRenderTargetData: (self, src, dst) => { const a = surfOf(src), b = surfOf(dst); if (!a || !b) return D3DERR_INVALIDCALL; pull(a); return copyRect(a, null, b, null); },
