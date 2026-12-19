@@ -279,6 +279,21 @@ function translate(src, stage) {
         // an int constructor's argument is integer unless the literal sits in float arithmetic there:
         // Valleyball (2009) hashes with int(j.x*40+j.y*6400), where 40 and 6400 multiply floats
         if (f && f.t === 'id' && INT_TYPES.has(f.v)) return !besideFloat(k);
+        // min, max, clamp have integer overloads: a literal that is a whole argument stays an integer when another
+        // argument is one -- `min(0, int(iTime))`, Shadertoy's loop start that stops unrolling (Bunker Era, 2021)
+        if (f && f.t === 'id' && ['min', 'max', 'clamp'].includes(f.v) && !isField(j - 1)) {
+          const args = [];
+          for (let e = j + 1, d = 0, from = j + 1; at(e); e++) {
+            const z = at(e).v;
+            if (z === '(' || z === '[') d++;
+            else if ((z === ')' || z === ']') && d) d--;
+            else if ((z === ',' || z === ')') && !d) { args.push([from, e - 1]); from = e + 1; if (z === ')') break; }
+          }
+          const intArg = ([a, b]) => (a === b && at(a).t === 'id' && isInt(a) && !isField(a))
+            || (at(a).t === 'id' && INT_TYPES.has(at(a).v) && at(a + 1)?.v === '(' && ((e) => { for (let d = 0; e <= b; e++) { const z = at(e).v; if (z === '(') d++; else if (z === ')' && !--d) return e === b; } return false; })(a + 1));
+          const mine = args.find(([a, b]) => a <= k && k <= b);
+          if (mine && mine[0] === k && mine[1] === k && args.some((r) => r !== mine && intArg(r))) return true;
+        }
         if (f && f.t === 'id' && params.has(f.v)) {
           let n = 1;                                         // the call's arguments, from its '(' at j
           for (let e = j + 1, d = 0; at(e) && !(d === 0 && at(e).v === ')'); e++) {
