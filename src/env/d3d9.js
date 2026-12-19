@@ -61,7 +61,7 @@ const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2, USAGE_AUTOGENMIPMAP = 0x40
 const TARGET = { '2D': 'TEXTURE_2D', Cube: 'TEXTURE_CUBE_MAP', '3D': 'TEXTURE_3D' };
 
 // Render states (D3DRENDERSTATETYPE) and their defaults; the device's auto depth buffer sets ZENABLE.
-const RS = { ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, ZWRITEENABLE: 14, ALPHATESTENABLE: 15, SRCBLEND: 19, DESTBLEND: 20, CULLMODE: 22, ZFUNC: 23,
+const RS = { VERTEXBLEND: 151, INDEXEDVERTEXBLENDENABLE: 167, ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, ZWRITEENABLE: 14, ALPHATESTENABLE: 15, SRCBLEND: 19, DESTBLEND: 20, CULLMODE: 22, ZFUNC: 23,
   ALPHAREF: 24, ALPHAFUNC: 25, DITHERENABLE: 26, ALPHABLENDENABLE: 27, FOGENABLE: 28, SPECULARENABLE: 29, FOGCOLOR: 34, FOGTABLEMODE: 35, FOGSTART: 36, FOGEND: 37, FOGDENSITY: 38, RANGEFOGENABLE: 48, FOGVERTEXMODE: 140, STENCILENABLE: 52, STENCILFAIL: 53, STENCILZFAIL: 54,
   STENCILPASS: 55, STENCILFUNC: 56, STENCILREF: 57, STENCILMASK: 58, STENCILWRITEMASK: 59, TEXTUREFACTOR: 60, LIGHTING: 137, COLORWRITEENABLE: 168,
   BLENDOP: 171, SCISSORTESTENABLE: 174, SLOPESCALEDEPTHBIAS: 175, SRGBWRITEENABLE: 194, DEPTHBIAS: 195, SEPARATEALPHABLENDENABLE: 206,
@@ -315,7 +315,10 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (pos === 0x4) el(4, 'positiont');                     // XYZRHW
     else if (pos === 0x2) el(3, 'position');                 // XYZ
     else if (pos === 0x4002) el(4, 'position');              // XYZW
-    else fail(`FVF 0x${f.toString(16)}: position type 0x${pos.toString(16)} (blend weights) is not supported yet`);
+    else if (pos >= 0x6 && pos <= 0xe) {                     // XYZB1..5: XYZ, then 1..5 blend weights
+      if (f & 0x9000) fail(`FVF 0x${f.toString(16)}: LASTBETA (indexed vertex blending) is not supported yet`);
+      el(3, 'position'); el((pos - 4) / 2, 'blendweight');
+    } else fail(`FVF 0x${f.toString(16)}: position type 0x${pos.toString(16)} is not supported`);
     if (f & 0x10) el(3, 'normal');
     if (f & 0x20) el(1, 'psize');
     if (f & 0x40) el(4, 'color', 0, true);
@@ -490,7 +493,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
     p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
-      ff: vsObj?.ffp ? { world: u('prism_ff_world'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
+      ff: vsObj?.ffp ? { world: u('prism_ff_world'), worlds: u('prism_ff_worlds'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
     programs.set(key, p);
@@ -566,10 +569,19 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       tcs.push({ k, src, gen, flags, n: gen ? 3 : e.size });
       tcSig.push(`${k}:${src},${gen},${flags},${gen ? 3 : e.size}`);
     }
-    const sig = `${L.E.map((e) => e.usage + e.index).join(',')}|${lit ? on.map((l) => l.type).join('') : 'unlit'}|${[RS.SPECULARENABLE, RS.LOCALVIEWER, RS.NORMALIZENORMALS].map((r) => rs.get(r) ? 1 : 0).join('')}|${lit ? [RS.DIFFUSEMATERIALSOURCE, RS.SPECULARMATERIALSOURCE, RS.AMBIENTMATERIALSOURCE, RS.EMISSIVEMATERIALSOURCE].map((r) => src(r, '-')).join(',') : ''}|f${fogSig(fog)}|t${tcSig.join(';')}${tcs.some((t) => t.gen) ? `|g${rs.get(RS.NORMALIZENORMALS) ? 1 : 0}${rs.get(RS.LOCALVIEWER) ? 1 : 0}` : ''}`;
+    /*
+     * Vertex blending (D3DRS_VERTEXBLEND): n weights blend n + 1 world matrices, D3DTS_WORLDMATRIX(0..n), the last
+     * weighted 1 - the others' sum; 0WEIGHTS (256) is world 0 alone. One blended matrix W stands for the world
+     * matrix, positions and normals alike (D3D blends each transformed normal; equal for rigid matrices).
+     */
+    const vb = rs.get(RS.VERTEXBLEND) ?? 0, nb = vb === 256 ? 0 : vb >= 1 && vb <= 3 ? vb : -1;
+    if (vb && nb < 0) fail(`D3DRS_VERTEXBLEND ${vb} (tweening) is not supported yet`);
+    if (rs.get(RS.INDEXEDVERTEXBLENDENABLE)) fail('D3DRS_INDEXEDVERTEXBLENDENABLE is not supported yet');
+    const bw = nb > 0 && has('blendweight');
+    const sig = `vb${vb}|${L.E.map((e) => e.usage + e.index).join(',')}|${lit ? on.map((l) => l.type).join('') : 'unlit'}|${[RS.SPECULARENABLE, RS.LOCALVIEWER, RS.NORMALIZENORMALS].map((r) => rs.get(r) ? 1 : 0).join('')}|${lit ? [RS.DIFFUSEMATERIALSOURCE, RS.SPECULARMATERIALSOURCE, RS.AMBIENTMATERIALSOURCE, RS.EMISSIVEMATERIALSOURCE].map((r) => src(r, '-')).join(',') : ''}|f${fogSig(fog)}|t${tcSig.join(';')}${tcs.some((t) => t.gen) ? `|g${rs.get(RS.NORMALIZENORMALS) ? 1 : 0}${rs.get(RS.LOCALVIEWER) ? 1 : 0}` : ''}`;
     let o = ffCache.get(`v${sig}`);
     if (o) return o;
-    const ins = ['position0', ...(has('normal') ? ['normal0'] : []), ...(has('psize') ? ['psize0'] : []), 'color0', 'color1', ...[...new Set(tcs.filter((t) => !t.gen).map((t) => t.src))].map((i) => `texcoord${i}`)];
+    const ins = ['position0', ...(bw ? ['blendweight0'] : []), ...(has('normal') ? ['normal0'] : []), ...(has('psize') ? ['psize0'] : []), 'color0', 'color1', ...[...new Set(tcs.filter((t) => !t.gen).map((t) => t.src))].map((i) => `texcoord${i}`)];
     const outs = [{ semantic: 'COLOR', index: 0, name: 'prism_col0' }, { semantic: 'COLOR', index: 1, name: 'prism_col1' }, ...tcs.map(({ k }) => ({ semantic: 'TEXCOORD', index: k, name: `prism_t${k}` })),
       ...(fog && !(fog.kind === 'table' && !fog.w) ? [{ semantic: 'FOG', index: 0, name: 'prism_fog' }] : [])];
     const body = [];
@@ -607,12 +619,15 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         `  prism_fog = vec4(${fogFormula(fog.mode, fog.range ? 'length(E)' : 'E.z')});`);
     } else if (fog?.kind === 'table' && fog.w) body.push('  prism_fog = vec4(p.w);');
     else if (fog?.kind === 'specular') body.push('  prism_fog = vec4(prism_col1.a);');
+    const wts = ['x', 'y', 'z'].slice(0, nb).map((c) => (bw ? `prism_a_blendweight0.${c}` : '0.0'));
+    const blendW = vb ? [`  mat4 W = ${[...wts.map((w, k) => `${w} * prism_ff_worlds[${k}]`), `${nb ? `(1.0 - (${wts.join(' + ')}))` : '1.0'} * prism_ff_worlds[${nb}]`].join(' + ')};`]
+      : ['  mat4 W = prism_ff_world;'];
     const glsl = ['#version 300 es', 'precision highp float;', ...ins.map((n) => `in vec4 prism_a_${n};`),
-      'uniform mat4 prism_ff_world, prism_ff_view, prism_ff_proj;', ...(tcs.some((t) => t.flags > 1) ? ['uniform mat4 prism_ff_tm[8];'] : []), 'uniform vec4 prism_posFix;', 'uniform vec4 prism_ff_mat[5];', ...(fog?.kind === 'vertex' ? ['uniform vec4 prism_fog_p;'] : []), 'uniform vec4 prism_ff_ambient;',
+      'uniform mat4 prism_ff_world, prism_ff_view, prism_ff_proj;', ...(vb ? ['uniform mat4 prism_ff_worlds[4];'] : []), ...(tcs.some((t) => t.flags > 1) ? ['uniform mat4 prism_ff_tm[8];'] : []), 'uniform vec4 prism_posFix;', 'uniform vec4 prism_ff_mat[5];', ...(fog?.kind === 'vertex' ? ['uniform vec4 prism_fog_p;'] : []), 'uniform vec4 prism_ff_ambient;',
       ...(on.length ? [`uniform vec4 prism_ff_light[${on.length * 8}];`] : []), ...outs.map((x) => `out vec4 ${x.name};`),
-      'void main() {', '  vec4 p = prism_ff_proj * (prism_ff_view * (prism_ff_world * vec4(prism_a_position0.xyz, 1.0)));',
+      'void main() {', ...blendW, '  vec4 p = prism_ff_proj * (prism_ff_view * (W * vec4(prism_a_position0.xyz, 1.0)));',
       '  gl_Position = vec4(p.xy * prism_posFix.xy + prism_posFix.zw * p.w, p.z * 2.0 - p.w, p.w);',
-      ...body, ...texcoordBody(tcs, has('normal')), '}', ''].join('\n');
+      ...[...body, ...texcoordBody(tcs, has('normal'))].map((line) => line.replace(/prism_ff_world\b/g, 'W')), '}', ''].join('\n');
     o = { kind: 'vertex', ffp: true, glsl, samplers: [], outputs: outs, inputs: [] };
     ffCache.set(`v${sig}`, o);
     return o;
@@ -681,6 +696,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
   function ffUniforms(p, vsObj) {
     g.uniformMatrix4fv(p.ff.world, false, transform(256)); g.uniformMatrix4fv(p.ff.view, false, transform(2)); g.uniformMatrix4fv(p.ff.proj, false, transform(3));
+    if (p.ff.worlds) { const m = new Float32Array(64); for (let k = 0; k < 4; k++) m.set(transform(256 + k), 16 * k); g.uniformMatrix4fv(p.ff.worlds, false, m); }
     if (p.ff.tm) { const m = new Float32Array(128); for (let k = 0; k < 8; k++) m.set(transform(16 + k), k * 16); g.uniformMatrix4fv(p.ff.tm, false, m); }
     if (p.ff.mat) g.uniform4fv(p.ff.mat, [...material.diffuse, ...material.ambient, ...material.specular, ...material.emissive, material.power, 0, 0, 0]);
     if (p.ff.ambient) { const a = rs.get(RS.AMBIENT) >>> 0; g.uniform4f(p.ff.ambient, ((a >> 16) & 255) / 255, ((a >> 8) & 255) / 255, (a & 255) / 255, (a >>> 24) / 255); }
