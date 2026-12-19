@@ -929,7 +929,7 @@ export function d3d9Com(G, host) {
     GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
     SetStreamSource: (self, n, b, off, stride) => { rebind(self, o(self).streams[n]?.[0], b); o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
-    SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); return S_OK; },
+    SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); D(self).setStreamSourceFreq?.(n, f >>> 0); return S_OK; },
     GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
     SetIndices: (self, b) => { rebind(self, o(self).ib, b); o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
     GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },

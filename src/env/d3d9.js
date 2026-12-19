@@ -348,12 +348,12 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   //   clamping to the edge -- mirrored once about 0, then clamped (GL's MIRROR_CLAMP_TO_EDGE).
   // A cube or volume texture keeps GL's clamp for both: a cube's face lookup leaves addressing nothing to do.
   // - the channels a format does not store, which D3D9 fills where GL gives 0: R16F/R32F read (r, 1, 1, 1),
-  //   G16R16F/G32R32F (r, g, 1, 1), L8 (l, l, l, 1), A8 (0, 0, 0, a), X8R8G8B8 (r, g, b, 1). WebGL has no
+  //   G16R16F/G32R32F and V8U8 (r, g, 1, 1), L8 (l, l, l, 1), A8 (0, 0, 0, a), X8R8G8B8 (r, g, b, 1). WebGL has no
   //   texture swizzle, so the shader does it.
   // The reads of such a sampler go through a function; the program is built per combination.
   const BORDER = 4, MIRRORONCE = 5;
   const FILL = { 111: 'vec4(c.r, 1.0, 1.0, 1.0)', 114: 'vec4(c.r, 1.0, 1.0, 1.0)', 112: 'vec4(c.rg, 1.0, 1.0)', 115: 'vec4(c.rg, 1.0, 1.0)',
-    50: 'vec4(c.rrr, 1.0)', 28: 'vec4(0.0, 0.0, 0.0, c.r)', 22: 'vec4(c.rgb, 1.0)' };
+    60: 'vec4(c.rg, 1.0, 1.0)', 50: 'vec4(c.rrr, 1.0)', 28: 'vec4(0.0, 0.0, 0.0, c.r)', 22: 'vec4(c.rgb, 1.0)' };
   function adaptations(samplers, base) {
     const out = [];
     for (const sm of samplers) {
@@ -859,15 +859,18 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     else { g.bindBuffer(g.ARRAY_BUFFER, v.buf); base = v.base; }
     for (let k = 0; k < maxAttrib; k++) g.disableVertexAttribArray(k);
     maxAttrib = p.attrs.length;
+    const instances = idx && (freqs[0] & INDEXEDDATA) ? Math.max(1, freqs[0] & 0x3fffffff) : 0;
+    const divisor = (stream) => (instances && (freqs[stream] & INSTANCEDATA) ? (freqs[stream] & 0x3fffffff) || 1 : 0);
     for (const a of p.attrs) {
       const e = L.E.find((x) => x.usage === a.usage && x.index === a.index);
       // an input no element feeds: D3DCOLOR's defaults for the colours, (0, 0, 0, 1) otherwise
       if (!e) { g.vertexAttrib4f(a.loc, ...(a.usage === 'color' ? (a.index ? [0, 0, 0, 0] : [1, 1, 1, 1]) : [0, 0, 0, 1])); continue; }
       g.enableVertexAttribArray(a.loc);
+      g.vertexAttribDivisor(a.loc, divisor(e.stream ?? 0));
       if (e.stream) {
         // another stream (a vertex declaration's Stream; Direct3D 11's input slots): its own buffer, offset and
         // stride, from the same first vertex; its D3DCOLORs go up from its CPU copy, swapped
-        const st = streams[e.stream], sb = get(st.vb, 'vb'), first = st.offset + (v.vbase ?? 0) * st.stride;
+        const st = streams[e.stream], sb = get(st.vb, 'vb'), first = st.offset + (divisor(e.stream) ? 0 : (v.vbase ?? 0) * st.stride);
         if (e.color) {
           const tmp = streamBuf(e.stream), copy = new Uint8Array(sb.bytes.subarray(first));
           for (let o = e.off; o + 3 < copy.length; o += st.stride) { const t = copy[o]; copy[o] = copy[o + 2]; copy[o + 2] = t; }
@@ -884,12 +887,20 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     if (idx) {
       if (idx.bytes) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ibo); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx.bytes, g.STREAM_DRAW); } else g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, idx.buf);
-      g.drawElements(g[MODE[type]], n, idx.fmt === 102 ? g.UNSIGNED_INT : g.UNSIGNED_SHORT, idx.offset ?? 0);
+      if (instances) g.drawElementsInstanced(g[MODE[type]], n, idx.fmt === 102 ? g.UNSIGNED_INT : g.UNSIGNED_SHORT, idx.offset ?? 0, instances);
+      else g.drawElements(g[MODE[type]], n, idx.fmt === 102 ? g.UNSIGNED_INT : g.UNSIGNED_SHORT, idx.offset ?? 0);
     } else g.drawArrays(g[MODE[type]], v.first ?? 0, n);
     g.bindVertexArray(null);
   }
   // a GL buffer per stream for the swapped D3DCOLORs of a stream other than 0
   const streamBufs = [];
+  /*
+   * Instancing (SetStreamSourceFreq), for indexed draws as in D3D9: stream 0's D3DSTREAMSOURCE_INDEXEDDATA | n draws
+   * n instances -- whichever stream holds the positions; Wine's stream_test sets it on an unused stream 0 to show
+   * that -- and a stream marked D3DSTREAMSOURCE_INSTANCEDATA | m steps once every m instances, from its own offset.
+   */
+  const freqs = [];
+  const INDEXEDDATA = 0x40000000, INSTANCEDATA = 0x80000000;
   const streamBuf = (k) => (streamBufs[k] ??= g.createBuffer());
   // D3DCOLOR's B,G,R,A bytes as GL's R,G,B,A: swapped in a copy of the vertices.
   function swizzleColours(bytes, stride, L) {
@@ -1047,6 +1058,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       return OK;
     },
     setStreamSource: (stream, h, offset, stride) => { streams[stream] = { vb: h, offset, stride }; return OK; },
+    setStreamSourceFreq: (stream, f) => { freqs[stream] = f >>> 0; return OK; },
     setIndices: (h, format = 0) => { indices = h; indexFormat = format; return OK; },
 
     // draws
