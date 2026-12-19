@@ -821,6 +821,13 @@ export function d3d9Com(G, host) {
       const plain = (s) => !s.tex && !(s.usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
       const size = (r, s) => (r ? [r[2] - r[0], r[3] - r[1]] : [s.w, s.h]).join();
       if (bad(sr, a) || bad(dr, b) || (filter >>> 0) > 2 || a.pool !== 0 || b.pool !== 0) return D3DERR_INVALIDCALL;
+      // depth: only whole surfaces of one size, depth into depth (depth_blit_test)
+      const depth = (x) => !!(x.usage & USAGE_DEPTHSTENCIL), whole = (r, x) => !r || (r[0] === 0 && r[1] === 0 && r[2] === x.w && r[3] === x.h);
+      if (depth(a) || depth(b)) {
+        if (!depth(a) || !depth(b) || !whole(sr, a) || !whole(dr, b) || a.w !== b.w || a.h !== b.h) return D3DERR_INVALIDCALL;
+        if (a.surf && b.surf && !headless()) D(self).depthBlit?.(a.surf, b.surf);
+        return S_OK;
+      }
       if (b.tex && !(b.usage & USAGE_RENDERTARGET)) return D3DERR_INVALIDCALL;
       if (plain(b) && (!plain(a) || size(sr, a) !== size(dr, b))) return D3DERR_INVALIDCALL;
       if ((a.usage & USAGE_RENDERTARGET) && (b.usage & USAGE_RENDERTARGET) && a.surf && b.surf && !headless()) return D(self).stretchRect(a.surf, rect(pSr), b.surf, rect(pDr), filter) || S_OK;

@@ -1147,6 +1147,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     createDepthStencilSurface: (w, h) => add(makeDepth(w, h)),
     createRenderTarget: (w, h, format) => makeTexture(w, h, 1, USAGE_RENDERTARGET, format).surfaces[0],
     getSurfaceDesc: (h) => { const s = get(h, 'surface'); return { width: s.w, height: s.h, format: s.format ?? 75 }; },
+    // StretchRect between two depth surfaces of one size, whole (the only one D3D9 allows): depth and stencil copied
+    depthBlit: (src, dst) => {
+      const a = get(src, 'surface'), b = get(dst, 'surface'), fa = g.createFramebuffer(), fb = g.createFramebuffer();
+      g.bindFramebuffer(g.READ_FRAMEBUFFER, fa); g.framebufferRenderbuffer(g.READ_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, a.depth);
+      g.bindFramebuffer(g.DRAW_FRAMEBUFFER, fb); g.framebufferRenderbuffer(g.DRAW_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, b.depth);
+      g.disable(g.SCISSOR_TEST);
+      g.blitFramebuffer(0, 0, a.w, a.h, 0, 0, b.w, b.h, g.DEPTH_BUFFER_BIT | g.STENCIL_BUFFER_BIT, g.NEAREST);
+      g.bindFramebuffer(g.FRAMEBUFFER, null); g.deleteFramebuffer(fa); g.deleteFramebuffer(fb);
+      return OK;
+    },
     stretchRect: (src, srcRect, dst, dstRect, filter) => {
       const a = get(src, 'surface'), b = get(dst, 'surface');
       const save = [rt, depthSurface];
