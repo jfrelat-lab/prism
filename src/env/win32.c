@@ -238,6 +238,66 @@ DWORD WINAPI WaitForMultipleObjects(DWORD n, HANDLE *h, BOOL all, DWORD ms)
     return WAIT_OBJECT_0;
 }
 HANDLE WINAPI GetCurrentThread(void) { return HANDLE_OF(HANDLE); }
+
+/*
+ * Mutexes, thread-local storage and the interlocked operations, at one thread's depth: Wine's test
+ * runner (include/wine/test.h) takes a mutex around every line it prints, keeps its per-thread state
+ * in a TLS slot and counts tests with InterlockedIncrement. With one thread a mutex is always free and
+ * a TLS slot is a variable -- but slots are still handed out and checked, so a program that runs out
+ * of them, or reads one it never allocated, sees what Windows would show it.
+ */
+HANDLE WINAPI CreateMutexA(LPSECURITY_ATTRIBUTES sa, BOOL owned, LPCSTR name)
+{
+    (void)sa; (void)owned; (void)name;
+    return HANDLE_OF(HANDLE);
+}
+BOOL WINAPI ReleaseMutex(HANDLE h) { (void)h; return TRUE; }
+#define PRISM_TLS_SLOTS 64
+static LPVOID prism_tls[PRISM_TLS_SLOTS];
+static unsigned char prism_tls_used[PRISM_TLS_SLOTS];
+DWORD WINAPI TlsAlloc(void)
+{
+    DWORD i;
+    for (i = 0; i < PRISM_TLS_SLOTS; i++)
+        if (!prism_tls_used[i]) { prism_tls_used[i] = 1; prism_tls[i] = NULL; return i; }
+    return TLS_OUT_OF_INDEXES;
+}
+static BOOL prism_tls_ok(DWORD i)
+{
+    if (i < PRISM_TLS_SLOTS && prism_tls_used[i]) return TRUE;
+    SetLastError(87 /* ERROR_INVALID_PARAMETER */);
+    return FALSE;
+}
+LPVOID WINAPI TlsGetValue(DWORD i)
+{
+    if (!prism_tls_ok(i)) return NULL;
+    SetLastError(0);                  /* a NULL value is a value: the caller tells it apart by this */
+    return prism_tls[i];
+}
+BOOL WINAPI TlsSetValue(DWORD i, LPVOID v) { if (!prism_tls_ok(i)) return FALSE; prism_tls[i] = v; return TRUE; }
+BOOL WINAPI TlsFree(DWORD i) { if (!prism_tls_ok(i)) return FALSE; prism_tls_used[i] = 0; return TRUE; }
+LONG WINAPI InterlockedIncrement(LONG volatile *p) { return ++*p; }
+LONG WINAPI InterlockedDecrement(LONG volatile *p) { return --*p; }
+LONG WINAPI InterlockedExchange(LONG volatile *p, LONG v) { LONG o = *p; *p = v; return o; }
+LONG WINAPI InterlockedCompareExchange(LONG volatile *p, LONG v, LONG cmp) { LONG o = *p; if (o == cmp) *p = v; return o; }
+/*
+ * No exception reaches a filter here: a fault in PRISM is a JavaScript exception that ends the run.
+ * The filter is kept so the previous one can be returned, as Windows does.
+ */
+static PTOP_LEVEL_EXCEPTION_FILTER prism_exc_filter;
+PTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(PTOP_LEVEL_EXCEPTION_FILTER f)
+{
+    PTOP_LEVEL_EXCEPTION_FILTER old = prism_exc_filter;
+    prism_exc_filter = f;
+    return old;
+}
+/* There is no other process to start, so none to ask about. */
+DWORD WINAPI GetProcessId(HANDLE h) { return h == (HANDLE)-1 ? 1 : 0; }
+BOOL WINAPI GetExitCodeProcess(HANDLE h, LPDWORD code) { (void)h; (void)code; SetLastError(6 /* ERROR_INVALID_HANDLE */); return FALSE; }
+/* The console's mode: not a console a program can switch into VT mode, so the query fails. */
+BOOL WINAPI GetConsoleMode(HANDLE h, DWORD *mode) { (void)h; if (mode) *mode = 0; SetLastError(6); return FALSE; }
+BOOL WINAPI SetConsoleMode(HANDLE h, DWORD mode) { (void)h; (void)mode; SetLastError(6); return FALSE; }
+intptr_t __cdecl _get_osfhandle(int fd) { return fd >= 0 && fd <= 2 ? (intptr_t)(fd + 1) : -1; }
 BOOL WINAPI SetPriorityClass(HANDLE h, DWORD c) { (void)h; (void)c; return TRUE; }
 BOOL WINAPI SetThreadPriority(HANDLE h, int p) { (void)h; (void)p; return TRUE; }
 
@@ -1617,6 +1677,12 @@ extern int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine,
 char prism_win32_cmdline[1024];
 char prism_win32_cmdline_full[1152];
 
+/*
+ * Weak: a console program defines main itself and the C runtime calls that one, not WinMain (Wine's
+ * conformance tests, through include/wine/test.h). A later definition replaces an earlier one in
+ * PRISM's link, so without this the bridge, generated after the program, would win.
+ */
+int main(int argc, char **argv) __attribute__((weak));
 int main(int argc, char **argv)
 {
     int i;
