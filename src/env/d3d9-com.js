@@ -47,6 +47,17 @@ const SS_DEFAULTS = [[1, 1], [2, 1], [3, 1], [5, 1], [6, 1], [10, 1]];
 const SAMPLERS = [...Array(16).keys(), 257, 258, 259, 260];
 const LOCK_READONLY = 0x10;
 const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
+// a float as IEEE half bits, rounded to nearest even
+const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
+function halfBits(v) {
+  f32b[0] = v; const x = u32b[0], sign = (x >>> 16) & 0x8000, e = (x >>> 23) & 255, m = x & 0x7fffff;
+  if (e === 255) return sign | 0x7c00 | (m ? 0x200 : 0);
+  const he = e - 112;
+  if (he >= 31) return sign | 0x7c00;
+  if (he <= 0) { if (he < -10) return sign; const mm = (m | 0x800000) >>> (1 - he); return sign | ((mm >>> 13) + ((mm >>> 12) & 1 && ((mm & 0x1fff) !== 0x1000 || (mm >>> 13) & 1) ? 1 : 0)); }
+  const r = (he << 10) | (m >>> 13), rest = m & 0x1fff;
+  return sign | (r + (rest > 0x1000 || (rest === 0x1000 && (r & 1)) ? 1 : 0));
+}
 const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
 
 // ---- the vtables ------------------------------------------------------------------------------------
@@ -363,14 +374,28 @@ export function d3d9Com(G, host) {
   };
   const clip = (rec, [l, t, r, b]) => [Math.max(0, l), Math.max(0, t), Math.min(rec.w, r), Math.min(rec.h, b)];
   // Fill a rectangle of a store with a D3DCOLOR, in the store's own format.
+  /*
+   * A D3DCOLOR as one texel of a store's format, for ColorFill into memory: each channel taken as a unit float and
+   * written as the format holds it -- half floats, floats, 16-bit channels (the byte replicated: 0xad -> 0xadad), 5/6
+   * bits. Wine's color_fill_test has Windows' bytes for each. Other formats keep the colour's own four bytes.
+   */
+  const fillTexel = (format, c) => {
+    const ch = [(c >>> 16) & 255, (c >>> 8) & 255, c & 255, c >>> 24];          // R, G, B, A
+    const buf = new ArrayBuffer(16), dv = new DataView(buf);
+    const halves = { 111: 1, 112: 2, 113: 4 }[format], floats = { 114: 1, 115: 2, 116: 4 }[format], shorts = { 34: 2, 36: 4 }[format];
+    if (halves) { ch.slice(0, halves).forEach((v, i) => dv.setUint16(2 * i, halfBits(v / 255), true)); return new Uint8Array(buf, 0, 2 * halves); }
+    if (floats) { ch.slice(0, floats).forEach((v, i) => dv.setFloat32(4 * i, v / 255, true)); return new Uint8Array(buf, 0, 4 * floats); }
+    if (shorts) { ch.slice(0, shorts).forEach((v, i) => dv.setUint16(2 * i, v * 257, true)); return new Uint8Array(buf, 0, 2 * shorts); }
+    if (format === 23) { dv.setUint16(0, ((ch[0] >> 3) << 11) | ((ch[1] >> 2) << 5) | (ch[2] >> 3), true); return new Uint8Array(buf, 0, 2); }
+    if (format === 28) return new Uint8Array([ch[3]]);
+    dv.setUint32(0, c >>> 0, true);
+    return new Uint8Array(buf, 0, Math.min(4, bpp(format)));
+  };
   const fillRect = (rec, r, c) => {
     const [x0, y0, x1, y1] = clip(rec, r ?? [0, 0, rec.w, rec.h]), b = bpp(rec.format), at = store(rec);
     if (x1 <= x0 || y1 <= y0) return;
-    const row = new Uint8Array((x1 - x0) * b);
-    for (let x = 0; x < x1 - x0; x++) {
-      if (rec.format === 28) row[x] = c >>> 24;
-      else for (let k = 0; k < b && k < 4; k++) row[x * b + k] = (c >>> (8 * k)) & 255;
-    }
+    const row = new Uint8Array((x1 - x0) * b), texel = fillTexel(rec.format, c);
+    for (let x = 0; x < x1 - x0; x++) row.set(texel.subarray(0, b), x * b);
     for (let y = y0; y < y1; y++) G.copyOut(at + y * rec.pitch + x0 * b, row);
   };
   // A rectangle between two stores of one pixel size, nearest-sampled when the sizes differ.
