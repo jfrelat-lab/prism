@@ -747,10 +747,23 @@ export function d3d9Com(G, host) {
     },
     // UpdateTexture(system-memory texture, default-pool texture): each level of the first into the second. SDL 2's
     // Direct3D 9 renderer streams its textures so (Chocolate Doom's frames).
+    // A larger source starts at its level of the destination's size, as in wined3d_device_update_texture
+    // (test_updatetexture: 8x8 into 2x2 takes levels 2 and 3).
     UpdateTexture: (self, src, dst) => {
-      const s = o(src), t = o(dst); if (!s?.levels || !t?.levels) return D3DERR_INVALIDCALL;
-      for (let k = 0; k < Math.min(s.levels.length, t.levels.length); k++) {
-        const a = s.levels[k], b = t.levels[k]; if (!a.mem) continue;
+      const s = o(src), t = o(dst);
+      const size = (x) => Math.max(x.w ?? x.levels?.[0]?.w ?? 1, x.hh ?? x.levels?.[0]?.h ?? 1, x.d ?? 1);
+      let skip = 0; for (let n = size(s ?? {}); n > size(t ?? {}); n >>= 1) skip++;
+      if (s?.d && t?.d) {                                                   // volume textures: whole levels of slices
+        for (let k = 0; k + skip < s.nLevels && k < t.nLevels; k++) {
+          const m = s.mems?.[k + skip]; if (!m || !t.h) continue;
+          const rp = vdim(t.w, k) * bpp(t.format), sp = rp * vdim(t.hh, k);
+          t.dev.volumeWrite(t.h, k, G.copyIn(m, sp * vdim(t.d, k)), rp, sp);
+        }
+        return S_OK;
+      }
+      if (!s?.levels || !t?.levels) return D3DERR_INVALIDCALL;
+      for (let k = 0; k + skip < s.levels.length && k < t.levels.length; k++) {
+        const a = s.levels[k + skip], b = t.levels[k]; if (!a.mem) continue;
         if (b.mem || !t.h) copyRect(a, null, b, null);
         if (b.mem) push(b, null);
         else if (t.h) { captured(Object.assign(Object.create(b), { mem: a.mem, pitch: a.pitch })); t.dev.textureWrite(t.h, b.level, null, G.copyIn(a.mem, a.pitch * a.h), a.pitch, Math.max(b.face, 0)); }

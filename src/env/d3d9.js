@@ -33,6 +33,7 @@ const FMT = {
   22: ['RGBA8', 'RGBA', 'UNSIGNED_BYTE', 4, 'bgrx'],      // X8R8G8B8
   32: ['RGBA8', 'RGBA', 'UNSIGNED_BYTE', 4, 'rgba'],      // A8B8G8R8
   28: ['R8', 'RED', 'UNSIGNED_BYTE', 1, 'a8'],            // A8: alpha only
+  23: ['RGB565', 'RGB', 'UNSIGNED_SHORT_5_6_5', 2, 'copy'],   // R5G6B5: one little-endian word, R in the top bits in both APIs
   50: ['R8', 'RED', 'UNSIGNED_BYTE', 1, 'l8'],            // L8
   111: ['R16F', 'RED', 'HALF_FLOAT', 2, 'copy'],          // R16F
   112: ['RG16F', 'RG', 'HALF_FLOAT', 4, 'copy'],          // G16R16F
@@ -1161,14 +1162,15 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const f = sf.tex.f, w = sf.w, ht = sf.h;
       const save = [rt, depthSurface]; rt = [h, 0, 0, 0]; depthSurface = 0; const fb = framebuffer(); [rt, depthSurface] = save;
       g.bindFramebuffer(g.READ_FRAMEBUFFER, fb); g.readBuffer(g.COLOR_ATTACHMENT0);
-      const isFloat = f[2] !== 'UNSIGNED_BYTE';
+      const isFloat = f[2] === 'FLOAT' || f[2] === 'HALF_FLOAT';
       const px = isFloat ? new Float32Array(w * ht * 4) : new Uint8Array(w * ht * 4);
       g.readPixels(0, 0, w, ht, g.RGBA, isFloat ? g.FLOAT : g.UNSIGNED_BYTE, px);
       g.bindFramebuffer(g.READ_FRAMEBUFFER, null);
       const comps = { RGBA: 4, RG: 2, RED: 1 }[f[1]], pitch = w * f[3], out = new Uint8Array(pitch * ht), dv = new DataView(out.buffer);
       for (let i = 0; i < w * ht; i++) {
         if (!isFloat) {
-          if (f[4] === 'bgra' || f[4] === 'bgrx') { out[4 * i] = px[4 * i + 2]; out[4 * i + 1] = px[4 * i + 1]; out[4 * i + 2] = px[4 * i]; out[4 * i + 3] = f[4] === 'bgrx' ? 255 : px[4 * i + 3]; }
+          if (f[0] === 'RGB565') dv.setUint16(2 * i, ((px[4 * i] >> 3) << 11) | ((px[4 * i + 1] >> 2) << 5) | (px[4 * i + 2] >> 3), true);
+          else if (f[4] === 'bgra' || f[4] === 'bgrx') { out[4 * i] = px[4 * i + 2]; out[4 * i + 1] = px[4 * i + 1]; out[4 * i + 2] = px[4 * i]; out[4 * i + 3] = f[4] === 'bgrx' ? 255 : px[4 * i + 3]; }
           else for (let c = 0; c < comps; c++) out[comps * i + c] = px[4 * i + c];
         } else if (f[2] === 'FLOAT') for (let c = 0; c < comps; c++) dv.setFloat32((comps * i + c) * 4, px[4 * i + c], true);
         else for (let c = 0; c < comps; c++) dv.setUint16((comps * i + c) * 2, half(px[4 * i + c]), true);
