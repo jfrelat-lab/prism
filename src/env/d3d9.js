@@ -177,7 +177,9 @@ function createDevice(g, params, { floatRT, onPresent }) {
   // a renderbuffer of that size, its own: what is drawn through one size is not seen through another.
   function depthFor(d, w, h) {
     if (d.w === w && d.h === h) return d.depth;
-    if (w > d.w || h > d.h) fail(`a ${w}x${h} render target with a ${d.w}x${d.h} depth buffer (D3D9 wants the depth buffer at least as large)`);
+    // D3D9 wants the depth buffer at least as large; with a smaller one what a draw does is undefined (Wine's ds_size_test:
+    // NVIDIA and AMD differ) and a colour clear still works: the target is used with no depth buffer.
+    if (w > d.w || h > d.h) return null;
     let rb = d.sized.get(`${w}x${h}`);
     if (!rb) { rb = g.createRenderbuffer(); g.bindRenderbuffer(g.RENDERBUFFER, rb); g.renderbufferStorage(g.RENDERBUFFER, g.DEPTH24_STENCIL8, w, h); d.sized.set(`${w}x${h}`, rb); }
     return rb;
@@ -187,25 +189,29 @@ function createDevice(g, params, { floatRT, onPresent }) {
   const backBuffer = backTex.surfaces[0];
   const autoDepth = params.autoDepthStencilFormat ? add(makeDepth(W, H)) : 0;
 
-  // Framebuffers, one per (colour surfaces, depth surface).
-  const fbos = new Map(), fbBufs = new Map();
+  // Framebuffers, one per (colour surfaces, depth surface). WebGL 2 wants every attachment the same size, D3D9 does
+  // not (Wine's visual test sets a 1x1 and a 1x2 target): a colour target whose size is not render target 0's is left
+  // out of the framebuffer (fbApart): a Clear clears it on its own, a draw does not reach it.
+  const fbos = new Map(), fbBufs = new Map(), fbApart = new Map();
   function framebuffer() {
     const key = `${rt.join(',')}/${depthSurface}`;
     let fb = fbos.get(key);
     if (!fb) {
       fb = g.createFramebuffer();
       g.bindFramebuffer(g.FRAMEBUFFER, fb);
-      const bufs = [];
+      const bufs = [], apart = [], s0 = rt[0] ? get(rt[0], 'surface') : null;
       rt.forEach((h, k) => {
         if (!h) { bufs.push(g.NONE); return; }
         const s = get(h, 'surface');
+        if (s0 && (s.w !== s0.w || s.h !== s0.h)) { bufs.push(g.NONE); apart.push(h); return; }
         g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0 + k, g.TEXTURE_2D, s.tex.tex, s.level);
         bufs.push(g.COLOR_ATTACHMENT0 + k);
       });
       g.drawBuffers(bufs);
-      fbBufs.set(fb, bufs);
+      fbBufs.set(fb, bufs); fbApart.set(fb, apart);
       const first = rt.find(Boolean);
-      if (depthSurface && first) { const c = get(first, 'surface'); g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, depthFor(get(depthSurface, 'surface'), c.w, c.h)); }
+      const drb = depthSurface && first ? depthFor(get(depthSurface, 'surface'), get(first, 'surface').w, get(first, 'surface').h) : null;
+      if (drb) g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, drb);
       const st = g.checkFramebufferStatus(g.FRAMEBUFFER);
       if (st !== g.FRAMEBUFFER_COMPLETE) fail(`render target incomplete (0x${st.toString(16)})`);
       fbos.set(key, fb);
@@ -309,27 +315,32 @@ function createDevice(g, params, { floatRT, onPresent }) {
   // What a sampler read must be made into, beyond GL's own read, per draw:
   // - D3DTADDRESS_BORDER, which WebGL lacks: the border colour outside [0, 1] on that axis (the GL sampler
   //   clamps). Exact with point filtering; with linear, D3D also blends the border into the outermost half texel.
+  // - D3DTADDRESS_MIRRORONCE, which WebGL lacks too: the coordinate's absolute value on that axis, the GL sampler
+  //   clamping to the edge -- mirrored once about 0, then clamped (GL's MIRROR_CLAMP_TO_EDGE).
+  // A cube or volume texture keeps GL's clamp for both: a cube's face lookup leaves addressing nothing to do.
   // - the channels a format does not store, which D3D9 fills where GL gives 0: R16F/R32F read (r, 1, 1, 1),
   //   G16R16F/G32R32F (r, g, 1, 1), L8 (l, l, l, 1), A8 (0, 0, 0, a), X8R8G8B8 (r, g, b, 1). WebGL has no
   //   texture swizzle, so the shader does it.
   // The reads of such a sampler go through a function; the program is built per combination.
-  const BORDER = 4;
+  const BORDER = 4, MIRRORONCE = 5;
   const FILL = { 111: 'vec4(c.r, 1.0, 1.0, 1.0)', 114: 'vec4(c.r, 1.0, 1.0, 1.0)', 112: 'vec4(c.rg, 1.0, 1.0)', 115: 'vec4(c.rg, 1.0, 1.0)',
     50: 'vec4(c.rrr, 1.0)', 28: 'vec4(0.0, 0.0, 0.0, c.r)', 22: 'vec4(c.rgb, 1.0)' };
   function adaptations(samplers, base) {
     const out = [];
     for (const sm of samplers) {
       const sl = base + sm.index, st = samp[sl], t = textures[sl] ? objects.get(textures[sl]) : null;
-      const u = sm.dim === '2D' && st[1] === BORDER, v = sm.dim === '2D' && st[2] === BORDER, fill = sm.dim === '2D' && t ? FILL[t.format] : undefined;
-      if (u || v || fill) out.push({ index: sm.index, slot: sl, u, v, fill });
+      const flat = sm.dim === '2D', u = flat && st[1] === BORDER, v = flat && st[2] === BORDER, fill = flat && t ? FILL[t.format] : undefined;
+      const mu = flat && st[1] === MIRRORONCE, mv = flat && st[2] === MIRRORONCE;
+      if (u || v || mu || mv || fill) out.push({ index: sm.index, slot: sl, u, v, mu, mv, fill });
     }
     return out;
   }
   function adapt(glsl, prefix, list) {
-    for (const { index, u, v, fill } of list) {
+    for (const { index, u, v, mu, mv, fill } of list) {
       const out = [u && 'uv.x < 0.0 || uv.x > 1.0', v && 'uv.y < 0.0 || uv.y > 1.0'].filter(Boolean).join(' || ');
       const id = `${prefix}${index}`, s = `prism_${id}`;
-      const fn = (name, args, call) => `vec4 ${name}${id}(${args}) { vec4 c = ${call};${fill ? ` c = ${fill};` : ''} return ${out ? `(${out}) ? prism_bc${id} : c` : 'c'}; }`;
+      const mirror = mu || mv ? ` uv = vec2(${mu ? 'abs(uv.x)' : 'uv.x'}, ${mv ? 'abs(uv.y)' : 'uv.y'});` : '';
+      const fn = (name, args, call) => `vec4 ${name}${id}(${args}) {${mirror} vec4 c = ${call};${fill ? ` c = ${fill};` : ''} return ${out ? `(${out}) ? prism_bc${id} : c` : 'c'}; }`;
       // the reads first, then the functions (whose own reads must stay plain) after the sampler's declaration
       for (const [call, name] of [['texture', 'bt'], ['textureLod', 'btl'], ['textureGrad', 'btg'], ['textureProj', 'btp']]) glsl = glsl.replace(new RegExp(`\\b${call}\\(${s}, `, 'g'), `prism_${name}${id}(`);
       glsl = glsl.replace(`uniform highp sampler2D ${s};`, (d) => [d, ...(out ? [`uniform vec4 prism_bc${id};`] : []),
@@ -357,7 +368,7 @@ function createDevice(g, params, { floatRT, onPresent }) {
   const programs = new Map();
   function program(vsObj, psObj, L) {
     const psA = adaptations(psObj.samplers, 0), vsA = vsObj ? adaptations(vsObj.samplers, 16) : [];
-    const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
+    const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.mu ? 'U' : ''}${x.mv ? 'V' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
     // the alpha test, which WebGL lacks: the pixel shader discards what D3DRS_ALPHAFUNC rejects (see alphaTested)
     const at = rs.get(RS.ALPHATESTENABLE) && psObj.outputs.some((o) => o.semantic === 'COLOR' && o.index === 0) ? rs.get(RS.ALPHAFUNC) : 0;
     const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}`;
@@ -577,7 +588,7 @@ function createDevice(g, params, { floatRT, onPresent }) {
   // D3DSTENCILOP: KEEP ZERO REPLACE INCRSAT DECRSAT INVERT INCR DECR
   const STENCILOP = { 1: 'KEEP', 2: 'ZERO', 3: 'REPLACE', 4: 'INCR', 5: 'DECR', 6: 'INVERT', 7: 'INCR_WRAP', 8: 'DECR_WRAP' };
   const stencilOp = (v) => g[STENCILOP[v] ?? fail(`stencil operation ${v}`)];
-  const ADDRESS = { 1: 'REPEAT', 2: 'MIRRORED_REPEAT', 3: 'CLAMP_TO_EDGE', 4: 'CLAMP_TO_EDGE' };   // BORDER: see adapt
+  const ADDRESS = { 1: 'REPEAT', 2: 'MIRRORED_REPEAT', 3: 'CLAMP_TO_EDGE', 4: 'CLAMP_TO_EDGE', 5: 'CLAMP_TO_EDGE' };   // BORDER, MIRRORONCE: see adapt
   const samplerObjs = [];
   function applyState() {
     g.bindFramebuffer(g.FRAMEBUFFER, framebuffer());
@@ -824,6 +835,19 @@ function createDevice(g, params, { floatRT, onPresent }) {
         if (x1 <= x0 || y1 <= y0) continue;
         g.scissor(x0, y0, x1 - x0, y1 - y0);
         g.clear(mask);
+      }
+      if (flags & 1 && fbApart.get(fb).length) {
+        const save = [rt, depthSurface];
+        for (const h of fbApart.get(fb)) {
+          rt = [h, 0, 0, 0]; depthSurface = 0;
+          g.bindFramebuffer(g.FRAMEBUFFER, framebuffer());
+          for (const r of rects?.length ? rects : [[v.x, v.y, v.x + v.width, v.y + v.height]]) {
+            const x0 = Math.max(r[0], v.x), y0 = Math.max(r[1], v.y), x1 = Math.min(r[2], v.x + v.width), y1 = Math.min(r[3], v.y + v.height);
+            if (x1 > x0 && y1 > y0) { g.scissor(x0, y0, x1 - x0, y1 - y0); g.clear(g.COLOR_BUFFER_BIT); }
+          }
+        }
+        [rt, depthSurface] = save;
+        g.bindFramebuffer(g.FRAMEBUFFER, fb);
       }
       return OK;
     },
