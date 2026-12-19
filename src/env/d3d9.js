@@ -74,6 +74,7 @@ const RS_DEFAULT = { [RS.FILLMODE]: 3, [RS.SHADEMODE]: 2, [RS.ZWRITEENABLE]: 1, 
   [RS.SPECULARMATERIALSOURCE]: 2, [RS.FOGEND]: 0x3f800000, [RS.FOGDENSITY]: 0x3f800000, [RS.CCW_STENCILFAIL]: 1, [RS.CCW_STENCILZFAIL]: 1, [RS.CCW_STENCILPASS]: 1, [RS.CCW_STENCILFUNC]: 8 };
 // Texture stage states (D3DTEXTURESTAGESTATETYPE) the fixed function's pixel stage reads, and their defaults: stage 0
 // modulates its texture by the diffuse colour and takes the texture's alpha, the others are disabled.
+const TTFF_PROJECTED = 0x100;
 const TSS = { COLOROP: 1, COLORARG1: 2, COLORARG2: 3, ALPHAOP: 4, ALPHAARG1: 5, ALPHAARG2: 6, TEXCOORDINDEX: 11, TEXTURETRANSFORMFLAGS: 24 };
 const tssDefault = (k) => ({ [TSS.COLOROP]: k ? 1 : 4, [TSS.COLORARG1]: 2, [TSS.COLORARG2]: 1, [TSS.ALPHAOP]: k ? 1 : 2, [TSS.ALPHAARG1]: 2, [TSS.ALPHAARG2]: 1,
   [TSS.TEXCOORDINDEX]: k, [TSS.TEXTURETRANSFORMFLAGS]: 0 });
@@ -271,11 +272,14 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   function ps1Variant(o) {
     const dims = {};
     for (const sm of o.samplers) { const t = textures[sm.index] ? objects.get(textures[sm.index]) : null; if (t && t.dim !== '2D') dims[sm.index] = t.dim; }
-    const key = JSON.stringify(dims);
-    if (key === '{}') return o;
+    // ...and per D3DTTFF_PROJECTED: ps_1_1 to 1_3 divide a tex's coordinates by their w when the stage says so
+    const projected = {};
+    for (const sm of o.samplers) if (tss[sm.index].get(TSS.TEXTURETRANSFORMFLAGS) & TTFF_PROJECTED) projected[sm.index] = true;
+    const key = JSON.stringify([dims, projected]);
+    if (key === '[{},{}]') return o;
     let x = o.variants.get(key);
     if (!x) {
-      const t = translateBytecode(o.ps1, { samplerDims: dims });
+      const t = translateBytecode(o.ps1, { samplerDims: dims, projected });
       const sh = g.createShader(g.FRAGMENT_SHADER); g.shaderSource(sh, t.glsl); g.compileShader(sh);
       if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${t.profile} with samplers ${key}: ${g.getShaderInfoLog(sh)}\n${t.glsl}`);
       o.variants.set(key, x = { kind: 'pixel', sh, ...t });
@@ -470,7 +474,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
     p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
-      ff: vsObj?.ffp ? { world: u('prism_ff_world'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light') } : null,
+      ff: vsObj?.ffp ? { world: u('prism_ff_world'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
     programs.set(key, p);
@@ -502,6 +506,24 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   const fogFormula = (mode, d) => (mode === 3 ? `clamp((prism_fog_p.y - ${d}) / (prism_fog_p.y - prism_fog_p.x), 0.0, 1.0)`
     : mode === 1 ? `clamp(exp(-prism_fog_p.z * ${d}), 0.0, 1.0)` : mode === 2 ? `clamp(exp(-(prism_fog_p.z * ${d}) * (prism_fog_p.z * ${d})), 0.0, 1.0)`
     : fail(`D3DFOGMODE ${mode}`));
+  function texcoordBody(tcs, normal) {
+    const out = [];
+    if (tcs.some((t) => t.gen)) {
+      out.push('  mat4 tcwv = prism_ff_view * prism_ff_world;', '  vec3 tcP = (tcwv * vec4(prism_a_position0.xyz, 1.0)).xyz;',
+        `  vec3 tcN = ${normal ? 'transpose(inverse(mat3(tcwv))) * prism_a_normal0.xyz' : 'vec3(0.0)'};${normal && rs.get(RS.NORMALIZENORMALS) ? ' tcN = normalize(tcN);' : ''}`);
+    }
+    const DEF = { 1: (a) => `vec4(${a}.x, 1.0, 0.0, 0.0)`, 2: (a) => `vec4(${a}.xy, 1.0, 0.0)`, 3: (a) => `vec4(${a}.xyz, 1.0)`, 4: (a) => a };
+    const GEN = { 1: 'vec4(tcN, 1.0)', 2: 'vec4(tcP, 1.0)', 3: `vec4(reflect(${rs.get(RS.LOCALVIEWER) ? 'normalize(tcP)' : 'vec3(0.0, 0.0, 1.0)'}, tcN), 1.0)` };
+    for (const { k, src, gen, flags, n } of tcs) {
+      const vin = gen ? GEN[gen] : DEF[n](`prism_a_texcoord${src}`);
+      const count = flags & 0xff, proj = !!(flags & TTFF_PROJECTED), xf = flags !== 0 && flags !== 1;
+      const eff = count >= 1 && count <= 4 ? count : n;
+      const t = xf ? `(prism_ff_tm[${k}] * ${vin})` : vin;
+      const w = proj && eff >= 2 ? `${t}.${'xyzw'[eff - 1]}` : '1.0';
+      out.push(`  prism_t${k} = vec4(${t}.xy, ${xf && eff < 3 ? '0.0' : `${t}.z`}, ${w});`);
+    }
+    return out;
+  }
   function ffVertex(L) {
     const has = (u, i = 0) => L.E.some((e) => e.usage === u && e.index === i);
     const fog = fogInfo(false);
@@ -510,13 +532,29 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const cv = rs.get(RS.COLORVERTEX);
     // a material colour taken from the vertex: D3DMCS_COLOR1 or COLOR2, when the vertex has that colour
     const src = (r, fallback) => { const m = rs.get(r); return cv && m === 1 && has('color', 0) ? 'prism_a_color0' : cv && m === 2 && has('color', 1) ? 'prism_a_color1' : fallback; };
-    const tcs = [...Array(8).keys()].filter((k) => has('texcoord', k));
-    for (let k = 0; k < 8; k++) if (tss[k].get(TSS.TEXCOORDINDEX) !== k || tss[k].get(TSS.TEXTURETRANSFORMFLAGS)) fail(`texture stage ${k}: generated or transformed texture coordinates (D3DTSS_TEXCOORDINDEX, TEXTURETRANSFORMFLAGS) are not supported yet`);
-    const sig = `${L.E.map((e) => e.usage + e.index).join(',')}|${lit ? on.map((l) => l.type).join('') : 'unlit'}|${[RS.SPECULARENABLE, RS.LOCALVIEWER, RS.NORMALIZENORMALS].map((r) => rs.get(r) ? 1 : 0).join('')}|${lit ? [RS.DIFFUSEMATERIALSOURCE, RS.SPECULARMATERIALSOURCE, RS.AMBIENTMATERIALSOURCE, RS.EMISSIVEMATERIALSOURCE].map((r) => src(r, '-')).join(',') : ''}|f${fogSig(fog)}`;
+    /*
+     * Texture coordinates, per stage k (D3D9's "Texture Coordinate Processing"). The source is the vertex's set
+     * TEXCOORDINDEX & 0xffff, or one generated (its high word: the camera-space normal, position or reflection
+     * vector); a set of fewer than four components gets 1 in the one after its last and 0 beyond -- (s, 1, 0, 0),
+     * (s, t, 1, 0), (s, t, r, 1) -- not GL's (.., 0, 1). TEXTURETRANSFORMFLAGS other than DISABLE and COUNT1 multiply
+     * it by D3DTS_TEXTURE0 + k (a row vector); COUNTn keeps n components, and a count outside 1..4 means the
+     * source's own. PROJECTED moves the last kept component into w, which the pixel stage divides by. Wine's
+     * projected_textures_test and texture_transform_flags_test hold each of these.
+     */
+    const tcs = [], tcSig = [];
+    for (let k = 0; k < 8; k++) {
+      const tci = tss[k].get(TSS.TEXCOORDINDEX) ?? k, flags = tss[k].get(TSS.TEXTURETRANSFORMFLAGS) ?? 0, src = tci & 0xffff, gen = tci >>> 16;
+      const e = L.E.find((x) => x.usage === 'texcoord' && x.index === src);
+      if (!gen && !e) continue;
+      if (gen > 3) fail(`texture stage ${k}: D3DTSS_TCI ${gen} (SPHEREMAP) is not supported yet`);
+      tcs.push({ k, src, gen, flags, n: gen ? 3 : e.size });
+      tcSig.push(`${k}:${src},${gen},${flags},${gen ? 3 : e.size}`);
+    }
+    const sig = `${L.E.map((e) => e.usage + e.index).join(',')}|${lit ? on.map((l) => l.type).join('') : 'unlit'}|${[RS.SPECULARENABLE, RS.LOCALVIEWER, RS.NORMALIZENORMALS].map((r) => rs.get(r) ? 1 : 0).join('')}|${lit ? [RS.DIFFUSEMATERIALSOURCE, RS.SPECULARMATERIALSOURCE, RS.AMBIENTMATERIALSOURCE, RS.EMISSIVEMATERIALSOURCE].map((r) => src(r, '-')).join(',') : ''}|f${fogSig(fog)}|t${tcSig.join(';')}${tcs.some((t) => t.gen) ? `|g${rs.get(RS.NORMALIZENORMALS) ? 1 : 0}${rs.get(RS.LOCALVIEWER) ? 1 : 0}` : ''}`;
     let o = ffCache.get(`v${sig}`);
     if (o) return o;
-    const ins = ['position0', ...(has('normal') ? ['normal0'] : []), ...(has('psize') ? ['psize0'] : []), 'color0', 'color1', ...tcs.map((k) => `texcoord${k}`)];
-    const outs = [{ semantic: 'COLOR', index: 0, name: 'prism_col0' }, { semantic: 'COLOR', index: 1, name: 'prism_col1' }, ...tcs.map((k) => ({ semantic: 'TEXCOORD', index: k, name: `prism_t${k}` })),
+    const ins = ['position0', ...(has('normal') ? ['normal0'] : []), ...(has('psize') ? ['psize0'] : []), 'color0', 'color1', ...[...new Set(tcs.filter((t) => !t.gen).map((t) => t.src))].map((i) => `texcoord${i}`)];
+    const outs = [{ semantic: 'COLOR', index: 0, name: 'prism_col0' }, { semantic: 'COLOR', index: 1, name: 'prism_col1' }, ...tcs.map(({ k }) => ({ semantic: 'TEXCOORD', index: k, name: `prism_t${k}` })),
       ...(fog && !(fog.kind === 'table' && !fog.w) ? [{ semantic: 'FOG', index: 0, name: 'prism_fog' }] : [])];
     const body = [];
     if (lit) {
@@ -554,11 +592,11 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     } else if (fog?.kind === 'table' && fog.w) body.push('  prism_fog = vec4(p.w);');
     else if (fog?.kind === 'specular') body.push('  prism_fog = vec4(prism_col1.a);');
     const glsl = ['#version 300 es', 'precision highp float;', ...ins.map((n) => `in vec4 prism_a_${n};`),
-      'uniform mat4 prism_ff_world, prism_ff_view, prism_ff_proj;', 'uniform vec4 prism_posFix;', 'uniform vec4 prism_ff_mat[5];', ...(fog?.kind === 'vertex' ? ['uniform vec4 prism_fog_p;'] : []), 'uniform vec4 prism_ff_ambient;',
+      'uniform mat4 prism_ff_world, prism_ff_view, prism_ff_proj;', ...(tcs.some((t) => t.flags > 1) ? ['uniform mat4 prism_ff_tm[8];'] : []), 'uniform vec4 prism_posFix;', 'uniform vec4 prism_ff_mat[5];', ...(fog?.kind === 'vertex' ? ['uniform vec4 prism_fog_p;'] : []), 'uniform vec4 prism_ff_ambient;',
       ...(on.length ? [`uniform vec4 prism_ff_light[${on.length * 8}];`] : []), ...outs.map((x) => `out vec4 ${x.name};`),
       'void main() {', '  vec4 p = prism_ff_proj * (prism_ff_view * (prism_ff_world * vec4(prism_a_position0.xyz, 1.0)));',
       '  gl_Position = vec4(p.xy * prism_posFix.xy + prism_posFix.zw * p.w, p.z * 2.0 - p.w, p.w);',
-      ...body, ...tcs.map((k) => `  prism_t${k} = prism_a_texcoord${k};`), '}', ''].join('\n');
+      ...body, ...texcoordBody(tcs, has('normal')), '}', ''].join('\n');
     o = { kind: 'vertex', ffp: true, lights: on, glsl, samplers: [], outputs: outs, inputs: [] };
     ffCache.set(`v${sig}`, o);
     return o;
@@ -592,9 +630,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       if (invalid(co, c1, c2)) { co = 2; c1 = 1; }
       if (invalid(ao, a1, a2)) { ao = 2; a1 = 1; }
       const reads = co === 13 || ao === 13 || [c1, c2, a1, a2].some(isTex);
-      stages.push({ k, cop: co, aop: ao, args: [c1, c2, a1, a2], tex: reads && h ? objects.get(h).dim : null });
+      stages.push({ k, cop: co, aop: ao, args: [c1, c2, a1, a2], tex: reads && h ? objects.get(h).dim : null, proj: !!(t.get(TSS.TEXTURETRANSFORMFLAGS) & TTFF_PROJECTED) });
     }
-    const sig = `p${spec ? 's' : ''}|f${fogSig(fog)}|${stages.map((s) => `${s.cop},${s.aop},${s.args.join(',')},${s.tex ?? '-'}`).join('|')}`;
+    const sig = `p${spec ? 's' : ''}|f${fogSig(fog)}|${stages.map((s) => `${s.cop},${s.aop},${s.args.join(',')},${s.tex ?? '-'}${s.proj ? 'p' : ''}`).join('|')}`;
     let o = ffCache.get(sig);
     if (o) return o;
     const texd = stages.filter((s) => s.tex), col1 = spec || stages.some((s) => s.args.some((a) => (a & 15) === 4));
@@ -610,7 +648,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const combine = (op, a, b) => (FF_BLEND[op] ? `mix(${b}, ${a}, ${FF_BLEND[op]})` : FF_OP[op](a, b));
     const body = ['  vec4 cur = prism_col0, tex;'];
     for (const s of stages) {
-      body.push(`  tex = ${s.tex ? `texture(prism_s${s.k}, prism_t${s.k}.${FF_SAMPLER[s.tex][1]})` : 'vec4(1.0)'};`,
+      body.push(`  tex = ${s.tex ? `texture(prism_s${s.k}, prism_t${s.k}.${FF_SAMPLER[s.tex][1]}${s.proj ? ` / prism_t${s.k}.w` : ''})` : 'vec4(1.0)'};`,
         `  cur = vec4(${combine(s.cop, arg(s.args[0], 'rgb'), arg(s.args[1], 'rgb'))}, ${s.aop === 1 ? 'cur.a' : combine(s.aop, arg(s.args[2], 'a'), arg(s.args[3], 'a'))});`);
     }
     const glsl = ['#version 300 es', 'precision highp float;', ...inputs.map((i) => `in vec4 ${i.name};`),
@@ -627,6 +665,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
   function ffUniforms(p, vsObj) {
     g.uniformMatrix4fv(p.ff.world, false, transform(256)); g.uniformMatrix4fv(p.ff.view, false, transform(2)); g.uniformMatrix4fv(p.ff.proj, false, transform(3));
+    if (p.ff.tm) { const m = new Float32Array(128); for (let k = 0; k < 8; k++) m.set(transform(16 + k), k * 16); g.uniformMatrix4fv(p.ff.tm, false, m); }
     if (p.ff.mat) g.uniform4fv(p.ff.mat, [...material.diffuse, ...material.ambient, ...material.specular, ...material.emissive, material.power, 0, 0, 0]);
     if (p.ff.ambient) { const a = rs.get(RS.AMBIENT) >>> 0; g.uniform4f(p.ff.ambient, ((a >> 16) & 255) / 255, ((a >> 8) & 255) / 255, (a & 255) / 255, (a >>> 24) / 255); }
     if (p.ff.light && vsObj.lights.length) {

@@ -57,7 +57,7 @@ export function bytecodeVersion(tokens) {
  * none, so a tex reads whatever kind of texture is bound to the stage, and the caller translates again
  * when that kind changes.
  */
-export function translateBytecode(tokens, { samplerDims = {} } = {}) {
+export function translateBytecode(tokens, { samplerDims = {}, projected = {} } = {}) {
   const ver = bytecodeVersion(tokens) ?? fail(`version token 0x${(tokens[0] >>> 0).toString(16)}`);
   const { stage, major, minor } = ver;
   const profile = `${stage}_${major}_${minor}`;
@@ -278,7 +278,8 @@ export function translateBytecode(tokens, { samplerDims = {} } = {}) {
       case 'tex': {                                                                 // ps_1_x: t<n> = sampler n at coordinate set n
         const n = dst.num, dim = samplerDims[n] ?? '2D';
         samplers.set(n, dim);
-        write(`texture(prism_s${n}, ${varyingIn('texcoord', n)}.${dim === '2D' ? 'xy' : 'xyz'})`);
+        const tc = varyingIn('texcoord', n), xy = dim === '2D' ? 'xy' : 'xyz';
+        write(`texture(prism_s${n}, ${tc}.${xy}${projected[n] ? ` / ${tc}.w` : ''})`);
         break;
       }
       case 'texcoord': write(`vec4(clamp(${varyingIn('texcoord', dst.num)}.xyz, 0.0, 1.0), 1.0)`); break;
