@@ -1,0 +1,996 @@
+all rs 7 1
+all rs 8 1
+all rs 9 1
+all rs a 1
+all rs b 1
+all rs c 1
+all rs d 1
+all rs e 1
+all rs f 1
+all rs 10 1
+all rs 11 1
+all rs 12 1
+all rs 13 1
+all rs 14 1
+all rs 15 1
+all rs 16 1
+all rs 17 1
+all rs 18 1
+all rs 19 1
+all rs 1a 1
+all rs 1b 1
+all rs 1c 1
+all rs 1d 1
+all rs 1e 1
+all rs 1f 1
+all rs 20 1
+all rs 21 1
+all rs 22 1
+all rs 23 1
+all rs 24 1
+all rs 25 1
+all rs 26 1
+all rs 27 1
+all rs 28 1
+all rs 29 1
+all rs 2a 1
+all rs 2b 1
+all rs 2c 1
+all rs 2d 1
+all rs 2e 1
+all rs 2f 1
+all rs 30 1
+all rs 31 1
+all rs 32 1
+all rs 33 1
+all rs 34 1
+all rs 35 1
+all rs 36 1
+all rs 37 1
+all rs 38 1
+all rs 39 1
+all rs 3a 1
+all rs 3b 1
+all rs 3c 1
+all rs 3d 1
+all rs 3e 1
+all rs 3f 1
+all rs 40 1
+all rs 41 1
+all rs 42 1
+all rs 43 1
+all rs 44 1
+all rs 45 1
+all rs 46 1
+all rs 47 1
+all rs 48 1
+all rs 49 1
+all rs 4a 1
+all rs 4b 1
+all rs 4c 1
+all rs 4d 1
+all rs 4e 1
+all rs 4f 1
+all rs 50 1
+all rs 51 1
+all rs 52 1
+all rs 53 1
+all rs 54 1
+all rs 55 1
+all rs 56 1
+all rs 57 1
+all rs 58 1
+all rs 59 1
+all rs 5a 1
+all rs 5b 1
+all rs 5c 1
+all rs 5d 1
+all rs 5e 1
+all rs 5f 1
+all rs 60 1
+all rs 61 1
+all rs 62 1
+all rs 63 1
+all rs 64 1
+all rs 65 1
+all rs 66 1
+all rs 67 1
+all rs 68 1
+all rs 69 1
+all rs 6a 1
+all rs 6b 1
+all rs 6c 1
+all rs 6d 1
+all rs 6e 1
+all rs 6f 1
+all rs 70 1
+all rs 71 1
+all rs 72 1
+all rs 73 1
+all rs 74 1
+all rs 75 1
+all rs 76 1
+all rs 77 1
+all rs 78 1
+all rs 79 1
+all rs 7a 1
+all rs 7b 1
+all rs 7c 1
+all rs 7d 1
+all rs 7e 1
+all rs 7f 1
+all rs 80 1
+all rs 81 1
+all rs 82 1
+all rs 83 1
+all rs 84 1
+all rs 85 1
+all rs 86 1
+all rs 87 1
+all rs 88 1
+all rs 89 1
+all rs 8a 1
+all rs 8b 1
+all rs 8c 1
+all rs 8d 1
+all rs 8e 1
+all rs 8f 1
+all rs 90 1
+all rs 91 1
+all rs 92 1
+all rs 93 1
+all rs 94 1
+all rs 95 1
+all rs 96 1
+all rs 97 1
+all rs 98 1
+all rs 99 1
+all rs 9a 1
+all rs 9b 1
+all rs 9c 1
+all rs 9d 1
+all rs 9e 1
+all rs 9f 1
+all rs a0 1
+all rs a1 1
+all rs a2 1
+all rs a3 1
+all rs a4 1
+all rs a5 1
+all rs a6 1
+all rs a7 1
+all rs a8 1
+all rs a9 1
+all rs aa 1
+all rs ab 1
+all rs ac 1
+all rs ad 1
+all rs ae 1
+all rs af 1
+all rs b0 1
+all rs b1 1
+all rs b2 1
+all rs b3 1
+all rs b4 1
+all rs b5 1
+all rs b6 1
+all rs b7 1
+all rs b8 1
+all rs b9 1
+all rs ba 1
+all rs bb 1
+all rs bc 1
+all rs bd 1
+all rs be 1
+all rs bf 1
+all rs c0 1
+all rs c1 1
+all rs c2 1
+all rs c3 1
+all rs c4 1
+all rs c5 1
+all rs c6 1
+all rs c7 1
+all rs c8 1
+all rs c9 1
+all rs ca 1
+all rs cb 1
+all rs cc 1
+all rs cd 1
+all rs ce 1
+all rs cf 1
+all rs d0 1
+all rs d1 1
+all tss 0 1 1
+all tss 0 2 1
+all tss 0 3 1
+all tss 0 4 1
+all tss 0 5 1
+all tss 0 6 1
+all tss 0 7 1
+all tss 0 8 1
+all tss 0 9 1
+all tss 0 a 1
+all tss 0 b 1
+all tss 0 c 1
+all tss 0 d 1
+all tss 0 e 1
+all tss 0 f 1
+all tss 0 10 1
+all tss 0 11 1
+all tss 0 12 1
+all tss 0 13 1
+all tss 0 14 1
+all tss 0 15 1
+all tss 0 16 1
+all tss 0 17 1
+all tss 0 18 1
+all tss 0 19 1
+all tss 0 1a 1
+all tss 0 1b 1
+all tss 0 1c 1
+all tss 0 1d 1
+all tss 0 1e 1
+all tss 0 1f 1
+all tss 0 20 1
+all tss 7 1 1
+all tss 7 2 1
+all tss 7 3 1
+all tss 7 4 1
+all tss 7 5 1
+all tss 7 6 1
+all tss 7 7 1
+all tss 7 8 1
+all tss 7 9 1
+all tss 7 a 1
+all tss 7 b 1
+all tss 7 c 1
+all tss 7 d 1
+all tss 7 e 1
+all tss 7 f 1
+all tss 7 10 1
+all tss 7 11 1
+all tss 7 12 1
+all tss 7 13 1
+all tss 7 14 1
+all tss 7 15 1
+all tss 7 16 1
+all tss 7 17 1
+all tss 7 18 1
+all tss 7 19 1
+all tss 7 1a 1
+all tss 7 1b 1
+all tss 7 1c 1
+all tss 7 1d 1
+all tss 7 1e 1
+all tss 7 1f 1
+all tss 7 20 1
+all ss 0 1 1
+all ss 0 2 1
+all ss 0 3 1
+all ss 0 4 1
+all ss 0 5 1
+all ss 0 6 1
+all ss 0 7 1
+all ss 0 8 1
+all ss 0 9 1
+all ss 0 a 1
+all ss 0 b 1
+all ss 0 c 1
+all ss 0 d 1
+all ss f 1 1
+all ss f 2 1
+all ss f 3 1
+all ss f 4 1
+all ss f 5 1
+all ss f 6 1
+all ss f 7 1
+all ss f 8 1
+all ss f 9 1
+all ss f a 1
+all ss f b 1
+all ss f c 1
+all ss f d 1
+all ss 101 1 1
+all ss 101 2 1
+all ss 101 3 1
+all ss 101 4 1
+all ss 101 5 1
+all ss 101 6 1
+all ss 101 7 1
+all ss 101 8 1
+all ss 101 9 1
+all ss 101 a 1
+all ss 101 b 1
+all ss 101 c 1
+all ss 101 d 1
+all transform-world 1
+all transform-view 1
+all transform-projection 1
+all transform-texture0 1
+all transform-texture7 1
+all transform-world255 1
+all light 1
+all light-enable 1
+all material 1
+all viewport 1
+all clipplane 1
+all vsconstF 1
+all vsconstI 1
+all vsconstB 1
+all psconstF 1
+all psconstI 1
+all psconstB 1
+all scissor 1
+all fvf 1
+all texture 1
+all stream 1
+all streamfreq 1
+all indices 1
+all declaration 0
+all vertexshader 1
+all pixelshader 1
+vertex rs 7 0
+vertex rs 8 0
+vertex rs 9 1
+vertex rs a 0
+vertex rs b 0
+vertex rs c 0
+vertex rs d 0
+vertex rs e 0
+vertex rs f 0
+vertex rs 10 0
+vertex rs 11 0
+vertex rs 12 0
+vertex rs 13 0
+vertex rs 14 0
+vertex rs 15 0
+vertex rs 16 1
+vertex rs 17 0
+vertex rs 18 0
+vertex rs 19 0
+vertex rs 1a 0
+vertex rs 1b 0
+vertex rs 1c 1
+vertex rs 1d 1
+vertex rs 1e 0
+vertex rs 1f 0
+vertex rs 20 0
+vertex rs 21 0
+vertex rs 22 1
+vertex rs 23 1
+vertex rs 24 1
+vertex rs 25 1
+vertex rs 26 1
+vertex rs 27 0
+vertex rs 28 0
+vertex rs 29 0
+vertex rs 2a 0
+vertex rs 2b 0
+vertex rs 2c 0
+vertex rs 2d 0
+vertex rs 2e 0
+vertex rs 2f 0
+vertex rs 30 1
+vertex rs 31 0
+vertex rs 32 0
+vertex rs 33 0
+vertex rs 34 0
+vertex rs 35 0
+vertex rs 36 0
+vertex rs 37 0
+vertex rs 38 0
+vertex rs 39 0
+vertex rs 3a 0
+vertex rs 3b 0
+vertex rs 3c 0
+vertex rs 3d 0
+vertex rs 3e 0
+vertex rs 3f 0
+vertex rs 40 0
+vertex rs 41 0
+vertex rs 42 0
+vertex rs 43 0
+vertex rs 44 0
+vertex rs 45 0
+vertex rs 46 0
+vertex rs 47 0
+vertex rs 48 0
+vertex rs 49 0
+vertex rs 4a 0
+vertex rs 4b 0
+vertex rs 4c 0
+vertex rs 4d 0
+vertex rs 4e 0
+vertex rs 4f 0
+vertex rs 50 0
+vertex rs 51 0
+vertex rs 52 0
+vertex rs 53 0
+vertex rs 54 0
+vertex rs 55 0
+vertex rs 56 0
+vertex rs 57 0
+vertex rs 58 0
+vertex rs 59 0
+vertex rs 5a 0
+vertex rs 5b 0
+vertex rs 5c 0
+vertex rs 5d 0
+vertex rs 5e 0
+vertex rs 5f 0
+vertex rs 60 0
+vertex rs 61 0
+vertex rs 62 0
+vertex rs 63 0
+vertex rs 64 0
+vertex rs 65 0
+vertex rs 66 0
+vertex rs 67 0
+vertex rs 68 0
+vertex rs 69 0
+vertex rs 6a 0
+vertex rs 6b 0
+vertex rs 6c 0
+vertex rs 6d 0
+vertex rs 6e 0
+vertex rs 6f 0
+vertex rs 70 0
+vertex rs 71 0
+vertex rs 72 0
+vertex rs 73 0
+vertex rs 74 0
+vertex rs 75 0
+vertex rs 76 0
+vertex rs 77 0
+vertex rs 78 0
+vertex rs 79 0
+vertex rs 7a 0
+vertex rs 7b 0
+vertex rs 7c 0
+vertex rs 7d 0
+vertex rs 7e 0
+vertex rs 7f 0
+vertex rs 80 0
+vertex rs 81 0
+vertex rs 82 0
+vertex rs 83 0
+vertex rs 84 0
+vertex rs 85 0
+vertex rs 86 0
+vertex rs 87 0
+vertex rs 88 1
+vertex rs 89 1
+vertex rs 8a 0
+vertex rs 8b 1
+vertex rs 8c 1
+vertex rs 8d 1
+vertex rs 8e 1
+vertex rs 8f 1
+vertex rs 90 0
+vertex rs 91 1
+vertex rs 92 1
+vertex rs 93 1
+vertex rs 94 1
+vertex rs 95 0
+vertex rs 96 0
+vertex rs 97 1
+vertex rs 98 1
+vertex rs 99 0
+vertex rs 9a 1
+vertex rs 9b 1
+vertex rs 9c 1
+vertex rs 9d 1
+vertex rs 9e 1
+vertex rs 9f 1
+vertex rs a0 1
+vertex rs a1 1
+vertex rs a2 1
+vertex rs a3 1
+vertex rs a4 0
+vertex rs a5 0
+vertex rs a6 1
+vertex rs a7 1
+vertex rs a8 0
+vertex rs a9 0
+vertex rs aa 1
+vertex rs ab 0
+vertex rs ac 1
+vertex rs ad 1
+vertex rs ae 0
+vertex rs af 0
+vertex rs b0 0
+vertex rs b1 0
+vertex rs b2 1
+vertex rs b3 1
+vertex rs b4 1
+vertex rs b5 1
+vertex rs b6 1
+vertex rs b7 1
+vertex rs b8 1
+vertex rs b9 0
+vertex rs ba 0
+vertex rs bb 0
+vertex rs bc 0
+vertex rs bd 0
+vertex rs be 0
+vertex rs bf 0
+vertex rs c0 0
+vertex rs c1 0
+vertex rs c2 0
+vertex rs c3 0
+vertex rs c4 0
+vertex rs c5 0
+vertex rs c6 0
+vertex rs c7 0
+vertex rs c8 0
+vertex rs c9 0
+vertex rs ca 0
+vertex rs cb 0
+vertex rs cc 0
+vertex rs cd 0
+vertex rs ce 0
+vertex rs cf 0
+vertex rs d0 0
+vertex rs d1 0
+vertex tss 0 1 0
+vertex tss 0 2 0
+vertex tss 0 3 0
+vertex tss 0 4 0
+vertex tss 0 5 0
+vertex tss 0 6 0
+vertex tss 0 7 0
+vertex tss 0 8 0
+vertex tss 0 9 0
+vertex tss 0 a 0
+vertex tss 0 b 1
+vertex tss 0 c 1
+vertex tss 0 d 1
+vertex tss 0 e 1
+vertex tss 0 f 1
+vertex tss 0 10 1
+vertex tss 0 11 1
+vertex tss 0 12 1
+vertex tss 0 13 1
+vertex tss 0 14 1
+vertex tss 0 15 1
+vertex tss 0 16 0
+vertex tss 0 17 0
+vertex tss 0 18 1
+vertex tss 0 19 1
+vertex tss 0 1a 0
+vertex tss 0 1b 0
+vertex tss 0 1c 0
+vertex tss 0 1d 0
+vertex tss 0 1e 0
+vertex tss 0 1f 0
+vertex tss 0 20 0
+vertex tss 7 1 0
+vertex tss 7 2 0
+vertex tss 7 3 0
+vertex tss 7 4 0
+vertex tss 7 5 0
+vertex tss 7 6 0
+vertex tss 7 7 0
+vertex tss 7 8 0
+vertex tss 7 9 0
+vertex tss 7 a 0
+vertex tss 7 b 1
+vertex tss 7 c 1
+vertex tss 7 d 1
+vertex tss 7 e 1
+vertex tss 7 f 1
+vertex tss 7 10 1
+vertex tss 7 11 1
+vertex tss 7 12 1
+vertex tss 7 13 1
+vertex tss 7 14 1
+vertex tss 7 15 1
+vertex tss 7 16 0
+vertex tss 7 17 0
+vertex tss 7 18 1
+vertex tss 7 19 1
+vertex tss 7 1a 0
+vertex tss 7 1b 0
+vertex tss 7 1c 0
+vertex tss 7 1d 0
+vertex tss 7 1e 0
+vertex tss 7 1f 0
+vertex tss 7 20 0
+vertex ss 0 1 0
+vertex ss 0 2 0
+vertex ss 0 3 0
+vertex ss 0 4 0
+vertex ss 0 5 0
+vertex ss 0 6 0
+vertex ss 0 7 0
+vertex ss 0 8 0
+vertex ss 0 9 0
+vertex ss 0 a 0
+vertex ss 0 b 0
+vertex ss 0 c 0
+vertex ss 0 d 1
+vertex ss f 1 0
+vertex ss f 2 0
+vertex ss f 3 0
+vertex ss f 4 0
+vertex ss f 5 0
+vertex ss f 6 0
+vertex ss f 7 0
+vertex ss f 8 0
+vertex ss f 9 0
+vertex ss f a 0
+vertex ss f b 0
+vertex ss f c 0
+vertex ss f d 1
+vertex ss 101 1 0
+vertex ss 101 2 0
+vertex ss 101 3 0
+vertex ss 101 4 0
+vertex ss 101 5 0
+vertex ss 101 6 0
+vertex ss 101 7 0
+vertex ss 101 8 0
+vertex ss 101 9 0
+vertex ss 101 a 0
+vertex ss 101 b 0
+vertex ss 101 c 0
+vertex ss 101 d 1
+vertex transform-world 0
+vertex transform-view 0
+vertex transform-projection 0
+vertex transform-texture0 0
+vertex transform-texture7 0
+vertex transform-world255 0
+vertex light 1
+vertex light-enable 1
+vertex material 0
+vertex viewport 0
+vertex clipplane 0
+vertex vsconstF 1
+vertex vsconstI 1
+vertex vsconstB 1
+vertex psconstF 0
+vertex psconstI 0
+vertex psconstB 0
+vertex scissor 0
+vertex fvf 1
+vertex texture 0
+vertex stream 0
+vertex streamfreq 0
+vertex indices 0
+vertex declaration 0
+vertex vertexshader 1
+vertex pixelshader 0
+pixel rs 7 1
+pixel rs 8 1
+pixel rs 9 1
+pixel rs a 0
+pixel rs b 0
+pixel rs c 0
+pixel rs d 0
+pixel rs e 1
+pixel rs f 1
+pixel rs 10 1
+pixel rs 11 0
+pixel rs 12 0
+pixel rs 13 1
+pixel rs 14 1
+pixel rs 15 0
+pixel rs 16 0
+pixel rs 17 1
+pixel rs 18 1
+pixel rs 19 1
+pixel rs 1a 1
+pixel rs 1b 1
+pixel rs 1c 0
+pixel rs 1d 0
+pixel rs 1e 0
+pixel rs 1f 0
+pixel rs 20 0
+pixel rs 21 0
+pixel rs 22 0
+pixel rs 23 0
+pixel rs 24 1
+pixel rs 25 1
+pixel rs 26 1
+pixel rs 27 0
+pixel rs 28 0
+pixel rs 29 0
+pixel rs 2a 0
+pixel rs 2b 0
+pixel rs 2c 0
+pixel rs 2d 0
+pixel rs 2e 0
+pixel rs 2f 0
+pixel rs 30 0
+pixel rs 31 0
+pixel rs 32 0
+pixel rs 33 0
+pixel rs 34 1
+pixel rs 35 1
+pixel rs 36 1
+pixel rs 37 1
+pixel rs 38 1
+pixel rs 39 1
+pixel rs 3a 1
+pixel rs 3b 1
+pixel rs 3c 1
+pixel rs 3d 0
+pixel rs 3e 0
+pixel rs 3f 0
+pixel rs 40 0
+pixel rs 41 0
+pixel rs 42 0
+pixel rs 43 0
+pixel rs 44 0
+pixel rs 45 0
+pixel rs 46 0
+pixel rs 47 0
+pixel rs 48 0
+pixel rs 49 0
+pixel rs 4a 0
+pixel rs 4b 0
+pixel rs 4c 0
+pixel rs 4d 0
+pixel rs 4e 0
+pixel rs 4f 0
+pixel rs 50 0
+pixel rs 51 0
+pixel rs 52 0
+pixel rs 53 0
+pixel rs 54 0
+pixel rs 55 0
+pixel rs 56 0
+pixel rs 57 0
+pixel rs 58 0
+pixel rs 59 0
+pixel rs 5a 0
+pixel rs 5b 0
+pixel rs 5c 0
+pixel rs 5d 0
+pixel rs 5e 0
+pixel rs 5f 0
+pixel rs 60 0
+pixel rs 61 0
+pixel rs 62 0
+pixel rs 63 0
+pixel rs 64 0
+pixel rs 65 0
+pixel rs 66 0
+pixel rs 67 0
+pixel rs 68 0
+pixel rs 69 0
+pixel rs 6a 0
+pixel rs 6b 0
+pixel rs 6c 0
+pixel rs 6d 0
+pixel rs 6e 0
+pixel rs 6f 0
+pixel rs 70 0
+pixel rs 71 0
+pixel rs 72 0
+pixel rs 73 0
+pixel rs 74 0
+pixel rs 75 0
+pixel rs 76 0
+pixel rs 77 0
+pixel rs 78 0
+pixel rs 79 0
+pixel rs 7a 0
+pixel rs 7b 0
+pixel rs 7c 0
+pixel rs 7d 0
+pixel rs 7e 0
+pixel rs 7f 0
+pixel rs 80 1
+pixel rs 81 1
+pixel rs 82 1
+pixel rs 83 1
+pixel rs 84 1
+pixel rs 85 1
+pixel rs 86 1
+pixel rs 87 1
+pixel rs 88 0
+pixel rs 89 0
+pixel rs 8a 0
+pixel rs 8b 0
+pixel rs 8c 0
+pixel rs 8d 0
+pixel rs 8e 0
+pixel rs 8f 0
+pixel rs 90 0
+pixel rs 91 0
+pixel rs 92 0
+pixel rs 93 0
+pixel rs 94 0
+pixel rs 95 0
+pixel rs 96 0
+pixel rs 97 0
+pixel rs 98 0
+pixel rs 99 0
+pixel rs 9a 0
+pixel rs 9b 0
+pixel rs 9c 0
+pixel rs 9d 0
+pixel rs 9e 0
+pixel rs 9f 0
+pixel rs a0 0
+pixel rs a1 0
+pixel rs a2 0
+pixel rs a3 0
+pixel rs a4 0
+pixel rs a5 0
+pixel rs a6 0
+pixel rs a7 0
+pixel rs a8 1
+pixel rs a9 0
+pixel rs aa 0
+pixel rs ab 1
+pixel rs ac 0
+pixel rs ad 0
+pixel rs ae 1
+pixel rs af 1
+pixel rs b0 1
+pixel rs b1 0
+pixel rs b2 0
+pixel rs b3 0
+pixel rs b4 0
+pixel rs b5 0
+pixel rs b6 0
+pixel rs b7 0
+pixel rs b8 0
+pixel rs b9 1
+pixel rs ba 1
+pixel rs bb 1
+pixel rs bc 1
+pixel rs bd 0
+pixel rs be 1
+pixel rs bf 1
+pixel rs c0 1
+pixel rs c1 1
+pixel rs c2 1
+pixel rs c3 1
+pixel rs c4 0
+pixel rs c5 0
+pixel rs c6 1
+pixel rs c7 1
+pixel rs c8 1
+pixel rs c9 1
+pixel rs ca 1
+pixel rs cb 1
+pixel rs cc 1
+pixel rs cd 1
+pixel rs ce 1
+pixel rs cf 1
+pixel rs d0 1
+pixel rs d1 1
+pixel tss 0 1 1
+pixel tss 0 2 1
+pixel tss 0 3 1
+pixel tss 0 4 1
+pixel tss 0 5 1
+pixel tss 0 6 1
+pixel tss 0 7 1
+pixel tss 0 8 1
+pixel tss 0 9 1
+pixel tss 0 a 1
+pixel tss 0 b 1
+pixel tss 0 c 1
+pixel tss 0 d 1
+pixel tss 0 e 1
+pixel tss 0 f 1
+pixel tss 0 10 1
+pixel tss 0 11 1
+pixel tss 0 12 1
+pixel tss 0 13 1
+pixel tss 0 14 1
+pixel tss 0 15 1
+pixel tss 0 16 1
+pixel tss 0 17 1
+pixel tss 0 18 1
+pixel tss 0 19 1
+pixel tss 0 1a 1
+pixel tss 0 1b 1
+pixel tss 0 1c 1
+pixel tss 0 1d 1
+pixel tss 0 1e 1
+pixel tss 0 1f 1
+pixel tss 0 20 0
+pixel tss 7 1 1
+pixel tss 7 2 1
+pixel tss 7 3 1
+pixel tss 7 4 1
+pixel tss 7 5 1
+pixel tss 7 6 1
+pixel tss 7 7 1
+pixel tss 7 8 1
+pixel tss 7 9 1
+pixel tss 7 a 1
+pixel tss 7 b 1
+pixel tss 7 c 1
+pixel tss 7 d 1
+pixel tss 7 e 1
+pixel tss 7 f 1
+pixel tss 7 10 1
+pixel tss 7 11 1
+pixel tss 7 12 1
+pixel tss 7 13 1
+pixel tss 7 14 1
+pixel tss 7 15 1
+pixel tss 7 16 1
+pixel tss 7 17 1
+pixel tss 7 18 1
+pixel tss 7 19 1
+pixel tss 7 1a 1
+pixel tss 7 1b 1
+pixel tss 7 1c 1
+pixel tss 7 1d 1
+pixel tss 7 1e 1
+pixel tss 7 1f 1
+pixel tss 7 20 0
+pixel ss 0 1 1
+pixel ss 0 2 1
+pixel ss 0 3 1
+pixel ss 0 4 1
+pixel ss 0 5 1
+pixel ss 0 6 1
+pixel ss 0 7 1
+pixel ss 0 8 1
+pixel ss 0 9 1
+pixel ss 0 a 1
+pixel ss 0 b 1
+pixel ss 0 c 1
+pixel ss 0 d 0
+pixel ss f 1 1
+pixel ss f 2 1
+pixel ss f 3 1
+pixel ss f 4 1
+pixel ss f 5 1
+pixel ss f 6 1
+pixel ss f 7 1
+pixel ss f 8 1
+pixel ss f 9 1
+pixel ss f a 1
+pixel ss f b 1
+pixel ss f c 1
+pixel ss f d 0
+pixel ss 101 1 1
+pixel ss 101 2 1
+pixel ss 101 3 1
+pixel ss 101 4 1
+pixel ss 101 5 1
+pixel ss 101 6 1
+pixel ss 101 7 1
+pixel ss 101 8 1
+pixel ss 101 9 1
+pixel ss 101 a 1
+pixel ss 101 b 1
+pixel ss 101 c 1
+pixel ss 101 d 0
+pixel transform-world 0
+pixel transform-view 0
+pixel transform-projection 0
+pixel transform-texture0 0
+pixel transform-texture7 0
+pixel transform-world255 0
+pixel light 0
+pixel light-enable 0
+pixel material 0
+pixel viewport 0
+pixel clipplane 0
+pixel vsconstF 0
+pixel vsconstI 0
+pixel vsconstB 0
+pixel psconstF 1
+pixel psconstI 1
+pixel psconstB 1
+pixel scissor 0
+pixel fvf 0
+pixel texture 0
+pixel stream 0
+pixel streamfreq 0
+pixel indices 0
+pixel declaration 0
+pixel vertexshader 0
+pixel pixelshader 1

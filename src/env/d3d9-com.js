@@ -27,6 +27,24 @@ import { d3dxMath, d3dxVectorMath } from './d3dx-math.js';
 export const S_OK = 0;
 const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
 const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866;
+
+/*
+ * A fresh device's states, as GetRenderState/GetTextureStageState/GetSamplerState read them after CreateDevice:
+ * measured by tools/oracle/d3d9defaults.c under Wine 8.0 (goldens/d3d9-defaults-wine.txt; tools/gate-d3d9-stateblock.mjs),
+ * with DXVK 1.10.3 as a second opinion that agrees on all but the last two below. Render states not listed read 0.
+ * Two follow the device rather than a table: D3DRS_ZENABLE is 1 with an automatic depth buffer and 0 without,
+ * and D3DRS_POINTSIZE_MAX is the caps' MaxPointSize (DXVK: 64.0 whatever its caps). D3DRS_DEBUGMONITORTOKEN
+ * reads 0xbaadcafe in Wine, 0 in DXVK. Wine's are kept: its tests pass on Windows.
+ */
+const RS_DEFAULTS = [[8, 0x3], [9, 0x2], [14, 0x1], [16, 0x1], [19, 0x2], [20, 0x1], [22, 0x3], [23, 0x4], [25, 0x8], [37, 0x3f800000], [38, 0x3f800000], [53, 0x1], [54, 0x1], [55, 0x1], [56, 0x8], [58, 0xffffffff], [59, 0xffffffff], [60, 0xffffffff], [136, 0x1], [137, 0x1], [141, 0x1], [142, 0x1], [145, 0x1], [146, 0x2], [154, 0x3f800000], [155, 0x3f800000], [158, 0x3f800000], [161, 0x1], [162, 0xffffffff], [165, 0xbaadcafe], [168, 0xf], [171, 0x1], [172, 0x3], [173, 0x1], [178, 0x3f800000], [179, 0x3f800000], [182, 0x3f800000], [186, 0x1], [187, 0x1], [188, 0x1], [189, 0x8], [190, 0xf], [191, 0xf], [192, 0xf], [193, 0xffffffff], [207, 0x2], [208, 0x1], [209, 0x1]];
+const RS_ZENABLE = 7, RS_POINTSIZE_MAX = 166, CAPS_MAXPOINTSIZE = 176;
+// Every stage: COLOROP DISABLE, COLORARG1 TEXTURE, COLORARG2 CURRENT, ALPHAOP DISABLE, ALPHAARG1 TEXTURE,
+// ALPHAARG2 CURRENT, COLORARG0/ALPHAARG0/RESULTARG CURRENT; stage 0's ops MODULATE and SELECTARG1; TEXCOORDINDEX the stage.
+const TSS_DEFAULTS = [[1, 1], [2, 2], [3, 1], [4, 1], [5, 2], [6, 1], [26, 1], [27, 1], [28, 1]];
+const TSS_STAGE0 = [[1, 4], [4, 2]], TSS_TEXCOORDINDEX = 11;
+// Every sampler, the vertex texture samplers included: ADDRESSU/V/W WRAP, MAGFILTER/MINFILTER POINT, MAXANISOTROPY 1.
+const SS_DEFAULTS = [[1, 1], [2, 1], [3, 1], [5, 1], [6, 1], [10, 1]];
+const SAMPLERS = [...Array(16).keys(), 257, 258, 259, 260];
 const LOCK_READONLY = 0x10;
 const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
 const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
@@ -71,6 +89,7 @@ export const VTABLES = {
   IDirect3DPixelShader9: `${UNK} GetDevice:1 GetFunction:2`,
   IDirect3DVertexDeclaration9: `${UNK} GetDevice:1 GetDeclaration:2`,
   IDirect3DQuery9: `${UNK} GetDevice:1 GetType:0 GetDataSize:0 Issue:1 GetData:3`,
+  IDirect3DStateBlock9: `${UNK} GetDevice:1 Capture:0 Apply:0`,
   ID3DXBuffer: `${UNK} GetBufferPointer:0 GetBufferSize:0`,
   ID3DXConstantTable: `${UNK} GetBufferPointer:0 GetBufferSize:0 GetDesc:1 GetConstantDesc:3 GetSamplerIndex:1 GetConstant:2
     GetConstantByName:2 GetConstantElement:2 SetDefaults:1 SetValue:4 SetBool:3 SetBoolArray:4 SetInt:3 SetIntArray:4 SetFloat:ppf
@@ -139,6 +158,8 @@ const BPP = { 20: 3, 21: 4, 22: 4, 23: 2, 24: 2, 25: 2, 26: 2, 28: 1, 31: 4, 32:
   60: 2, 63: 4, 64: 4, 67: 4, 70: 2, 71: 4, 75: 4, 77: 4, 80: 2, 81: 2, 101: 2, 102: 4, 110: 8, 111: 2, 112: 4, 113: 8, 114: 4, 115: 8, 116: 16 };
 export const bpp = (format) => BPP[format] || 4;
 const IDENTITY = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+// Behind a state block's recorder: every renderer call answers 0 and does nothing.
+const NO_RENDERER = new Proxy({}, { get: () => () => 0 });
 // Bytes a vertex of an FVF takes (D3DXGetFVFVertexSize): the position (XYZ, XYZRHW, XYZB1..5, XYZW), a
 // normal, a point size, two colours, then each texture coordinate set's 1 to 4 floats.
 export function fvfSize(fvf) {
@@ -405,7 +426,9 @@ export function d3d9Com(G, host) {
       // A texture's level lives as long as its texture; the device's own surfaces (its back buffer, its depth
       // buffer, as GetBackBuffer, GetRenderTarget and GetDepthStencilSurface hand them out) as long as the device:
       // GameMaker 8 releases the render target it saved and set back.
-      if (ob.implicit || ob.base === 'IDirect3DSwapChain9' || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
+      if (ob.implicit || (ob.base === 'IDirect3DSwapChain9' && !ob.additional) || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
+      if (ob.back && ob.additional) unknown.Release(ob.back);
+      if (ob.holdsDevice) unknown.Release(ob.devPtr);
       if (ob.h && ob.dev) ob.dev.release(ob.h);
       for (const rec of ob.levels ?? []) freeStore(rec);
       freeStore(ob.rec); if (ob.mem && ob.ownsMem) free(ob.mem);
@@ -560,6 +583,13 @@ export function d3d9Com(G, host) {
       const p = make('IDirect3DDevice9', { dev, d3d: self, params, pp: G.copyIn(pp, ppSize), created: [ad, type, hwnd, flags], v8,
         rs: new Map(), tss: new Map(), ss: new Map(), tex: [], rt: [0, 0, 0, 0], ds: 0, streams: [], consts: {}, transforms: new Map() });
       const ob = o(p); ob.devPtr = p;
+      ob.rs = new Map(RS_DEFAULTS);
+      ob.rs.set(RS_ZENABLE, params.autoDepthStencilFormat ? 1 : 0);
+      ob.rs.set(RS_POINTSIZE_MAX, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXPOINTSIZE, true));
+      for (let st = 0; st < 8; st++) {
+        for (const [k, v] of [...TSS_DEFAULTS, ...(st ? [] : TSS_STAGE0), [TSS_TEXCOORDINDEX, st]]) ob.tss.set(st * 64 + k, v);
+      }
+      for (const sm of SAMPLERS) for (const [k, v] of SS_DEFAULTS) ob.ss.set(sm * 64 + k, v);
       // the device's own surfaces, as the model holds them
       ob.back = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.backBufferFormat === 21 ? 21 : 22, usage: USAGE_RENDERTARGET, pool: 0, surf: dev.getBackBuffer(0, 0), dev } });
       if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev } });
@@ -587,7 +617,19 @@ export function d3d9Com(G, host) {
     GetDisplayMode: (self, sw, p) => { const q = o(self).params; return u32(p, [q.width, q.height, 60, 22]); },
     GetCreationParameters: (self, p) => { const [a, t, w, f] = o(self).created; G.set32(p, a); G.set32(p + 4, t); ptr.write(p + 8, w); G.set32(p + 8 + PS, f); return S_OK; },
     SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0, SetDialogBoxMode: () => S_OK,
-    CreateAdditionalSwapChain: (self, p, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    // An additional swap chain: a back buffer of its own, a render target the program can draw into; its
+    // Present shows nothing. A zero size is the device window's client area, the device's own back buffer size.
+    CreateAdditionalSwapChain: (self, p, pp) => {
+      if (!p || !pp) return D3DERR_INVALIDCALL;
+      const q = o(self).params, r = (k) => G.get32(p + ppAt(k)), w = r(0) || q.width, hh = r(1) || q.height;
+      const fmt = r(2) || q.backBufferFormat, sp = zeroed(PS);
+      const hr = device.CreateRenderTarget(self, w, hh, fmt, 0, 0, 0, sp);
+      if (hr) { free(sp); outPtr(pp, 0); return hr; }
+      const back = ptr.read(sp); free(sp);
+      const pb = G.copyIn(p, ppSize), dv = new DataView(pb.buffer, pb.byteOffset); dv.setUint32(0, w, true); dv.setUint32(4, hh, true); dv.setUint32(8, fmt, true);
+      outPtr(pp, make('IDirect3DSwapChain9', { devPtr: addRef(self), holdsDevice: true, additional: true, back, pp: pb }));
+      return S_OK;
+    },
     SetGammaRamp: () => {}, GetGammaRamp: (self, sw, p) => { const r = new Uint16Array(768); for (let i = 0; i < 768; i++) r[i] = (i & 255) * 257; G.copyOut(p, new Uint8Array(r.buffer)); },
     GetNumberOfSwapChains: () => 1,
     // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
@@ -765,9 +807,30 @@ export function d3d9Com(G, host) {
     },
     SetRenderState: (self, s, v) => { o(self).rs.set(s, v >>> 0); return D(self).setRenderState(s, v >>> 0) || S_OK; },
     GetRenderState: (self, s, p) => { G.set32(p, o(self).rs.get(s) ?? 0); return S_OK; },
-    CreateStateBlock: (self, t, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
-    BeginStateBlock: () => D3DERR_NOTAVAILABLE,
-    EndStateBlock: (self, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    CreateStateBlock: (self, t, pp) => {
+      if (!pp || !SB_TYPES[t] || o(self).recording) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      const sb = make('IDirect3DStateBlock9', { devPtr: addRef(self), holdsDevice: true, slots: new Map() });
+      for (const key of blockKeys(o(self), t)) o(sb).slots.set(key, slotGet(o(self), key));
+      outPtr(pp, sb); return S_OK;
+    },
+    // Recording: until EndStateBlock the device's setters write into a recorder, an object with the device's
+    // state containers, empty, and no renderer behind it; what they wrote is what the block holds.
+    BeginStateBlock: (self) => {
+      const ob = o(self);
+      if (ob.recording) return D3DERR_INVALIDCALL;
+      ob.recording = make('IDirect3DStateBlock9', { devPtr: self, dev: NO_RENDERER, rt: ob.rt, rs: new Map(), tss: new Map(), ss: new Map(), transforms: new Map(),
+        lights: new Map(), clip: new Map(), freq: new Map(), tex: [], streams: [], consts: {}, keys: new Set() });
+      return S_OK;
+    },
+    EndStateBlock: (self, pp) => {
+      const ob = o(self), rec = ob.recording;
+      if (!rec || !pp) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      ob.recording = 0;
+      const r = o(rec), slots = new Map([...r.keys].map((key) => [key, slotGet(r, key)]));
+      for (const k of Object.keys(r)) if (!['iface', 'base', 'ref', 'v8'].includes(k)) delete r[k];
+      Object.assign(r, { devPtr: addRef(self), holdsDevice: true, slots });
+      outPtr(pp, rec); return S_OK;
+    },
     SetClipStatus: () => S_OK, GetClipStatus: (self, p) => u32(p, [0, 0]),
     GetTexture: (self, s, pp) => { outPtr(pp, addRef(o(self).tex[s] ?? 0)); return S_OK; },
     SetTexture: (self, stage, t) => { o(self).tex[stage] = t; return D(self).setTexture(stage, h(t)) || S_OK; },
@@ -818,21 +881,137 @@ export function d3d9Com(G, host) {
     GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
     SetStreamSource: (self, n, b, off, stride) => { o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
-    SetStreamSourceFreq: () => S_OK, GetStreamSourceFreq: (self, n, p) => { G.set32(p, 1); return S_OK; },
+    SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); return S_OK; },
+    GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
     SetIndices: (self, b) => { o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
     GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },
     DrawRectPatch: () => D3DERR_INVALIDCALL, DrawTriPatch: () => D3DERR_INVALIDCALL, DeletePatch: () => S_OK,
     // Queries: an event is done as soon as it is asked; others are not here.
     CreateQuery: (self, type, pp) => { if (type !== 8) { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; } if (pp) outPtr(pp, make('IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
   };
+  /*
+   * STATE BLOCKS. A block is a map of slots, `kind:index` -> value. A slot is read off a device (or off a
+   * recorder, which has the device's containers) by slotGet and set back through the device's own method by
+   * slotPut, so the renderer sees an Apply as it sees the program's calls. Which slots a block of each type
+   * holds was measured on Wine 8.0 (tools/oracle/d3d9sbsets.c): the same render states, stage states and
+   * sampler states for every stage and sampler.
+   */
+  const sbScratch = (n) => (scratchMem.n >= n ? scratchMem.p : (scratchMem.p && free(scratchMem.p), Object.assign(scratchMem, { p: zeroed(n), n })).p);
+  const scratchMem = { p: 0, n: 0 };
+  const putBytes = (b, f) => { const p = sbScratch(b.length); G.copyOut(p, b); return f(p); };
+  const CONSTS = { vsF: [16, 'VertexShaderConstantF'], vsI: [16, 'VertexShaderConstantI'], vsB: [4, 'VertexShaderConstantB'],
+    psF: [16, 'PixelShaderConstantF'], psI: [16, 'PixelShaderConstantI'], psB: [4, 'PixelShaderConstantB'] };
+  const SLOT = {
+    rs: [(ob, i) => ob.rs.get(i) ?? 0, (d, i, v) => device.SetRenderState(d, i, v)],
+    tss: [(ob, i) => ob.tss.get(i) ?? 0, (d, i, v) => device.SetTextureStageState(d, i >> 6, i & 63, v)],
+    ss: [(ob, i) => ob.ss.get(i) ?? 0, (d, i, v) => device.SetSamplerState(d, i >> 6, i & 63, v)],
+    xf: [(ob, i) => (ob.transforms.get(i) ?? IDENTITY).slice(), (d, i, v) => putBytes(new Uint8Array(v.buffer), (p) => device.SetTransform(d, i, p))],
+    light: [(ob, i) => ob.lights?.get(i)?.bytes, (d, i, v) => v && putBytes(v, (p) => device.SetLight(d, i, p))],
+    lighton: [(ob, i) => ob.lights?.get(i)?.on, (d, i, v) => v !== undefined && device.LightEnable(d, i, v ? 1 : 0)],
+    material: [(ob) => ob.material?.slice() ?? new Uint8Array(68), (d, i, v) => putBytes(v, (p) => device.SetMaterial(d, p))],
+    vp: [(ob) => ({ ...ob.vp }), (d, i, v) => {
+      const b = new DataView(new ArrayBuffer(24));
+      [v.x, v.y, v.width, v.height].forEach((x, k) => b.setUint32(4 * k, x, true)); b.setFloat32(16, v.minZ, true); b.setFloat32(20, v.maxZ, true);
+      return putBytes(new Uint8Array(b.buffer), (p) => device.SetViewport(d, p));
+    }],
+    clip: [(ob, i) => ob.clip?.get(i)?.slice() ?? new Uint8Array(16), (d, i, v) => putBytes(v, (p) => device.SetClipPlane(d, i, p))],
+    scissor: [(ob) => ob.scissor?.slice(), (d, i, v) => v && putBytes(new Uint8Array(Int32Array.from(v).buffer), (p) => device.SetScissorRect(d, p))],
+    tex: [(ob, i) => ob.tex[i] ?? 0, (d, i, v) => device.SetTexture(d, i, v)],
+    // Capture takes a stream's buffer and stride but keeps the offset the block had (Wine's test marks it
+    // SB_QUIRK_STREAM_OFFSET_NOT_UPDATED): slotCapture passes the old value in.
+    stream: [(ob, i, old) => { const [b = 0, off = 0, st = 0] = ob.streams[i] ?? []; return [b, old ? old[1] : off, st]; },
+      (d, i, v) => device.SetStreamSource(d, i, ...v)],
+    freq: [(ob, i) => ob.freq?.get(i) ?? 1, (d, i, v) => device.SetStreamSourceFreq(d, i, v)],
+    ib: [(ob) => ob.ib ?? 0, (d, i, v) => device.SetIndices(d, v)],
+    // The vertex declaration and the FVF are one state: the one set last. A block holding neither sets nothing.
+    vdecl: [(ob) => [ob.decl ?? 0, ob.fvf ?? 0], (d, i, [decl, fvf]) => (fvf ? device.SetFVF(d, fvf) : decl ? device.SetVertexDeclaration(d, decl) : 0)],
+    vs: [(ob) => ob.vs ?? 0, (d, i, v) => device.SetVertexShader(d, v)],
+    ps: [(ob) => ob.ps ?? 0, (d, i, v) => device.SetPixelShader(d, v)],
+  };
+  for (const [kind, [size, name]] of Object.entries(CONSTS)) {
+    SLOT[kind] = [(ob, i) => regs(ob, kind, 256 * size).slice(i * size, (i + 1) * size), (d, i, v) => putBytes(v, (p) => device[`Set${name}`](d, i, p, 1))];
+  }
+  const keyOf = (kind, i = 0) => `${kind}:${i}`;
+  const slotGet = (ob, key, old) => { const [kind, i] = key.split(':'); return SLOT[kind][0](ob, +i, old); };
+  const slotPut = (d, key, v) => { const [kind, i] = key.split(':'); return SLOT[kind][1](d, +i, v); };
+  const span = (ranges) => ranges.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, k) => a + k));
+  const RS_ALL = span([[7, 9], [14, 16], [19, 20], [22, 29], [34, 38], [48, 48], [52, 60], [128, 137], [139, 143], [145, 148], [151, 152], [154, 163], [165, 168], [170, 176], [178, 195], [198, 209]]);
+  const RS_VERTEX = span([[9, 9], [22, 22], [28, 29], [34, 38], [48, 48], [136, 137], [139, 143], [145, 148], [151, 152], [154, 163], [166, 167], [170, 170], [172, 173], [178, 184]]);
+  const RS_PIXEL = span([[7, 9], [14, 16], [19, 20], [23, 27], [36, 38], [52, 60], [128, 135], [168, 168], [171, 171], [174, 176], [185, 188], [190, 195], [198, 209]]);
+  const TSS_PIXEL = span([[1, 11], [22, 24], [26, 28]]);
+  const STAGES = [...Array(8).keys()], TEXUNITS = [...Array(16).keys(), 257, 258, 259, 260];
+  // D3DSBT_ALL 1, D3DSBT_PIXELSTATE 2, D3DSBT_VERTEXSTATE 3
+  const SB_TYPES = {
+    1: { rs: RS_ALL, tss: [...TSS_PIXEL, 32], ss: span([[1, 13]]), all: true, vertex: true, pixel: true },
+    2: { rs: RS_PIXEL, tss: TSS_PIXEL, ss: span([[1, 12]]), pixel: true },
+    3: { rs: RS_VERTEX, tss: [11, 24], ss: [13], vertex: true },
+  };
+  const blockKeys = (ob, type) => {
+    const T = SB_TYPES[type], keys = T.rs.map((s) => keyOf('rs', s));
+    for (const st of STAGES) for (const t of T.tss) keys.push(keyOf('tss', st * 64 + t));
+    for (const sm of TEXUNITS) for (const t of T.ss) keys.push(keyOf('ss', sm * 64 + t));
+    if (T.vertex) {
+      for (const i of ob.lights?.keys() ?? []) keys.push(keyOf('light', i), keyOf('lighton', i));
+      for (const k of ['vsF', 'vsI', 'vsB']) for (let i = 0; i < (k === 'vsF' ? 256 : 16); i++) keys.push(keyOf(k, i));
+      keys.push(keyOf('vs'), keyOf('vdecl'));
+    }
+    if (T.pixel) {
+      for (const k of ['psF', 'psI', 'psB']) for (let i = 0; i < (k === 'psF' ? 224 : 16); i++) keys.push(keyOf(k, i));
+      keys.push(keyOf('ps'));
+    }
+    if (T.all) {
+      for (const i of [2, 3, ...span([[16, 23], [256, 511]])]) keys.push(keyOf('xf', i));
+      for (let i = 0; i < 6; i++) keys.push(keyOf('clip', i));
+      for (const i of TEXUNITS) keys.push(keyOf('tex', i));
+      for (let i = 0; i < 16; i++) keys.push(keyOf('stream', i), keyOf('freq', i));
+      keys.push(keyOf('material'), keyOf('vp'), keyOf('scissor'), keyOf('ib'));
+    }
+    return keys;
+  };
+  // What each setter writes, as slot keys: a recorder notes them.
+  const RECORDS = {
+    SetRenderState: (s) => [keyOf('rs', s)], SetTextureStageState: (st, t) => [keyOf('tss', st * 64 + t)], SetSamplerState: (sm, t) => [keyOf('ss', sm * 64 + t)],
+    SetTransform: (t) => [keyOf('xf', t)], MultiplyTransform: (t) => [keyOf('xf', t)], SetLight: (i) => [keyOf('light', i)], LightEnable: (i) => [keyOf('lighton', i)],
+    SetMaterial: () => [keyOf('material')], SetViewport: () => [keyOf('vp')], SetClipPlane: (i) => [keyOf('clip', i)], SetScissorRect: () => [keyOf('scissor')],
+    SetTexture: (i) => [keyOf('tex', i)], SetStreamSource: (i) => [keyOf('stream', i)], SetStreamSourceFreq: (i) => [keyOf('freq', i)], SetIndices: () => [keyOf('ib')],
+    SetVertexDeclaration: () => [keyOf('vdecl')], SetFVF: () => [keyOf('vdecl')], SetVertexShader: () => [keyOf('vs')], SetPixelShader: () => [keyOf('ps')],
+  };
+  for (const [kind, [, name]] of Object.entries(CONSTS)) RECORDS[`Set${name}`] = (start, p, n) => Array.from({ length: n }, (_, k) => keyOf(kind, start + k));
+  for (const [name, keys] of Object.entries(RECORDS)) {
+    const set = device[name];
+    device[name] = (self, ...a) => {
+      const rec = o(self).recording;
+      if (!rec) return set(self, ...a);
+      const hr = set(rec, ...a);
+      if (!hr) for (const k of keys(...a)) o(rec).keys.add(k);
+      return hr;
+    };
+  }
+  const stateBlock = {
+    GetDevice: getDevice,
+    Capture: (self) => {
+      const ob = o(self), d = o(ob.devPtr);
+      if (d.recording) return D3DERR_INVALIDCALL;
+      for (const [key, v] of ob.slots) ob.slots.set(key, slotGet(d, key, v));
+      return S_OK;
+    },
+    Apply: (self) => {
+      const ob = o(self);
+      if (o(ob.devPtr).recording) return D3DERR_INVALIDCALL;
+      for (const [key, v] of ob.slots) slotPut(ob.devPtr, key, v);
+      return S_OK;
+    },
+  };
+
   const swapChain = {
-    Present: (self, a, b, c, d) => device.Present(o(self).devPtr, a, b, c, d),
-    GetBackBuffer: (self, i, type, pp) => device.GetBackBuffer(o(self).devPtr, 0, i, type, pp),
+    Present: (self, a, b, c, d) => (o(self).additional ? S_OK : device.Present(o(self).devPtr, a, b, c, d)),
+    GetBackBuffer: (self, i, type, pp) => (o(self).additional ? (outPtr(pp, addRef(o(self).back)), S_OK) : device.GetBackBuffer(o(self).devPtr, 0, i, type, pp)),
     GetFrontBufferData: (self, s) => device.GetFrontBufferData(o(self).devPtr, 0, s),
     GetRasterStatus: (self, p) => device.GetRasterStatus(o(self).devPtr, 0, p),
     GetDisplayMode: (self, p) => device.GetDisplayMode(o(self).devPtr, 0, p),
     GetDevice: getDevice,
     GetPresentParameters: (self, p) => {
+      if (o(self).additional) { G.copyOut(p, o(self).pp); return S_OK; }
       const d = o(o(self).devPtr), q = d.params, b = d.pp.slice(), dv = new DataView(b.buffer);
       dv.setUint32(0, q.width, true); dv.setUint32(4, q.height, true);
       G.copyOut(p, b); return S_OK;
@@ -1401,6 +1580,7 @@ export function d3d9Com(G, host) {
     IDirect3DVolumeTexture9: { ...resource, ...volume }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
     IDirect3DVertexBuffer9: { ...resource, ...buffer }, IDirect3DIndexBuffer9: { ...resource, ...buffer },
     IDirect3DVertexShader9: shaderObj, IDirect3DPixelShader9: shaderObj, IDirect3DVertexDeclaration9: shaderObj, IDirect3DQuery9: query,
+    IDirect3DStateBlock9: stateBlock,
     ID3DXBuffer: xbuffer, ID3DXConstantTable: ctab, ID3DXMesh: mesh, ID3DXSkinInfo: skin, ID3DXTextureShader: textureShader, ID3DXMatrixStack: matrixStack,
   };
   /** The function behind `iface`'s method `n`, (self, ...args). */
