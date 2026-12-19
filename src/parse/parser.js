@@ -689,6 +689,20 @@ export class Parser {
        * declares its one piece of dialogue state this way.
        */
       if (v === '__thread' || v === '_Thread_local') { this.i++; continue; }
+      /*
+       * C11's `_Alignas(type)` and `_Alignas(constant)`: the alignment of that type, or that number, as
+       * __attribute__((aligned)) gives one -- several take the greatest. CPython's _Py_ALIGNED_DEF writes
+       * `_Alignas(N) _Alignas(T) T` when __STDC_VERSION__ says C11 (compile.std).
+       */
+      if (v === '_Alignas' && this.isP('(', 1)) {
+        this.i++;
+        let n;
+        if (this.#isTypeNameAhead()) { this.i++; n = this.#typeName().align ?? 1; }
+        else { this.i++; n = Number(this.#constExpr()); }
+        this.expectP(')');
+        alignAttr = Math.max(alignAttr, n);
+        continue;
+      }
       if (v === '__attribute__' || v === '__attribute') { const a = this.#skipAttributeLike(); if (a.aligned) alignAttr = Math.max(alignAttr, a.aligned); if (a.mode) modeAttr = a.mode; continue; }
 
       if (v === 'signed' || v === '__signed' || v === '__signed__') { this.i++; signed++; sawTypeSpec = true; continue; }
@@ -1229,7 +1243,7 @@ export class Parser {
   #looksLikeTypeName() {
     const t = this.peek();
     if (t.k !== ID) return false;
-    if (STORAGE.has(t.v) || QUALS.has(t.v) || this.#funcspec(t.v)) return true;
+    if (STORAGE.has(t.v) || QUALS.has(t.v) || this.#funcspec(t.v) || t.v === '_Alignas') return true;
     if (TYPE_STARTERS.includes(t.v) || isComplexSpelling(t.v)) return true;
     return this.scope.isTypedef(t.v);
   }
@@ -1314,7 +1328,7 @@ export class Parser {
     // `__extension__ ({ ... });` is an expression statement -- glibc's macros write it -- and a
     // declaration cannot continue with a parenthesis.
     if (t.v === '__extension__') return !this.isP('(', at + 1);
-    if (STORAGE.has(t.v) || QUALS.has(t.v) || this.#funcspec(t.v)) return true;
+    if (STORAGE.has(t.v) || QUALS.has(t.v) || this.#funcspec(t.v) || t.v === '_Alignas') return true;
     if (TYPE_STARTERS.includes(t.v) || isComplexSpelling(t.v)) return true;
     // `T x;` is a declaration; `T;` and `T:` are not, and neither is `T = 1` (T as a variable).
     return this.scope.isTypedef(t.v) && !this.isP(':', at + 1);

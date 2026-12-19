@@ -2997,6 +2997,27 @@ int main(void) {
 }
 `);
 
+// C11's _Alignas, by a number and by a type, several on one declaration, at file and block scope and on a
+// member: CPython 3.15's PyObject header under C11 is `union { ...; _Alignas(N) _Alignas(char) char _aligner; }`.
+C('alignas-c11', `#include <stdio.h>
+#include <stddef.h>
+struct ob { union { unsigned refcnt; _Alignas(8) _Alignas(char) char aligner; } u; void *type; };
+struct mix { char c; _Alignas(double) char d; _Alignas(16) short s; char tail; _Alignas(long long) char ll; };
+_Alignas(32) static char filebuf[5];
+static int aligned(const void *p, unsigned n) { return ((unsigned long)p & (n - 1)) == 0; }
+int main(void) {
+  _Alignas(16) char local[3];
+  char pad = 1;
+  _Alignas(8) int two[2];
+  printf("ob %u %u %u\\n", (unsigned)sizeof(struct ob), (unsigned)_Alignof(struct ob), (unsigned)offsetof(struct ob, type));
+  printf("mix %u %u %u %u %u %u\\n", (unsigned)sizeof(struct mix), (unsigned)_Alignof(struct mix),
+         (unsigned)offsetof(struct mix, d), (unsigned)offsetof(struct mix, s), (unsigned)offsetof(struct mix, tail),
+         (unsigned)offsetof(struct mix, ll));
+  printf("aligned %d %d %d %d\\n", aligned(filebuf, 32), aligned(local, 16), aligned(two, 8), pad);
+  return 0;
+}
+`);
+
 C('gotos-entered', `#include <stdio.h>
 
 /* BINARY_ADD's shape: the last else's label reached from the first branch */
