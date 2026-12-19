@@ -316,7 +316,8 @@ export function d3d9Com(G, host) {
   const o = (p) => objs.get(p >>> 0);
   const h = (p) => (p ? o(p)?.h ?? 0 : 0);
   const D = (self) => o(self).dev;
-  const addRef = (p) => { if (p && o(p)) o(p).ref++; return p; };
+  // as AddRef counts: a texture level's reference is its texture's as well, which its Release gives back
+  const addRef = (p) => { const ob = p && o(p); if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; } return p; };
 
   /*
    * STORES. A level record { w, h, format, usage, pool, mem, pitch } is one texture level, cube face level or
@@ -428,6 +429,15 @@ export function d3d9Com(G, host) {
       // A texture's level lives as long as its texture; the device's own surfaces (its back buffer, its depth
       // buffer, as GetBackBuffer, GetRenderTarget and GetDepthStencilSurface hand them out) as long as the device:
       // GameMaker 8 releases the render target it saved and set back.
+      // a device let go drops what it held bound and its own surfaces' bytes (the objects stay: see above)
+      if (ob.base === 'IDirect3DDevice9') {
+        ob.tex.forEach((t, i) => { rebind(self, t, 0); ob.tex[i] = 0; });
+        ob.streams.forEach((st, i) => { rebind(self, st?.[0], 0); ob.streams[i] = undefined; });
+        for (const k of ['ib', 'decl', 'vs', 'ps']) { rebind(self, ob[k], 0); ob[k] = 0; }
+        ob.rt.forEach((r, i) => { if (r !== ob.back) { rebind(self, r, 0); ob.rt[i] = i ? 0 : ob.back; } });
+        if (ob.ds && !o(ob.ds)?.implicit) { rebind(self, ob.ds, 0); ob.ds = 0; }
+        for (const sf of [ob.back, ob.ds]) if (sf && o(sf)) freeStore(o(sf).rec);   // made again at a later lock or read
+      }
       if (ob.implicit || (ob.base === 'IDirect3DSwapChain9' && !ob.additional) || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
       if (ob.bound > 0) { ob.dead = true; return 0; }
       destroy(self);
@@ -445,7 +455,8 @@ export function d3d9Com(G, host) {
     objs.delete(self >>> 0); free(self);
   }
   /*
-   * What a device has bound -- textures, vertex and index buffers, shaders, declarations -- it keeps alive, as
+   * What a device has bound -- textures, vertex and index buffers, shaders, declarations, render targets and the
+ * depth surface -- it keeps alive, as
    * Direct3D 9 does by a reference of its own that the program's count does not show (Wine's release_buffer_test
    * releases a bound index buffer and draws with it). A Release to 0 of a bound object marks it dead; the
    * unbinding that leaves it unbound and unreferenced destroys it. A state block's recorder binds nothing.
@@ -751,12 +762,12 @@ export function d3d9Com(G, host) {
       if (i > 3 || (i === 0 && !s)) return D3DERR_INVALIDCALL;
       const rec = surfOf(s);
       if (rec?.tex && !rec.surf && rec.tex.h) rec.surf = rec.face < 0 ? rec.tex.dev.getSurfaceLevel(rec.tex.h, rec.level) : rec.tex.dev.getCubeMapSurface(rec.tex.h, rec.face, rec.level);
-      ob.rt[i] = s;
+      rebind(self, ob.rt[i], s); ob.rt[i] = s;
       if (i === 0) ob.vp = { x: 0, y: 0, width: rec.w, height: rec.h, minZ: 0, maxZ: 1 };
       return D(self).setRenderTarget(i, rec?.surf ?? 0) || S_OK;
     },
     GetRenderTarget: (self, i, pp) => { const s = i < 4 ? o(self).rt[i] : 0; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
-    SetDepthStencilSurface: (self, s) => { o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
+    SetDepthStencilSurface: (self, s) => { rebind(self, o(self).ds, s); o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
     GetDepthStencilSurface: (self, pp) => { const s = o(self).ds; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
     BeginScene: (self) => D(self).beginScene() || S_OK,
     EndScene: (self) => D(self).endScene() || S_OK,

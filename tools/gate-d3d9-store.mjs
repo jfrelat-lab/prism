@@ -10,7 +10,8 @@
 //   - a lock with D3DLOCK_READONLY sends nothing at its unlock.
 // The device model is recordD3D9() (headless), wrapped to keep every call; the guest the scattered one
 // (src/runtime/guest.js), pages of 16 bytes, so a copy that assumes flat memory shows.
-// Also: a device Release (after GetDevice) leaves a bound texture alone; the texture's last Release while bound does not
+// Also: a texture level that GetRenderTarget hands out and the program releases leaves its texture's count as it was;
+// a device Release (after GetDevice) leaves a bound texture alone; the texture's last Release while bound does not
 // destroy it, its unbinding then does.
 // RED CONTROLS, each a mutated copy of d3d9-com.js: the whole level pushed at an unlock, READONLY ignored, the
 // whole buffer pushed, the store made again at each lock, a bound object destroyed at its last Release, any object with a `tex`
@@ -84,9 +85,19 @@ async function run(modUrl) {
   // a device reference taken and dropped (GetDevice, then Release) leaves the texture bound to a stage alone:
   // a device's `tex` is its bound textures, not a level's texture; releasing the texture itself does reach the model
   const releases = () => log.filter(([k]) => k === 'release').length;
-  call(dev, 'SetTexture', 0, tex);
-  call(tex, 'GetDevice', out); call(G.get32(out), 'Release');
-  got.boundKept = releases() === 0 && call(tex, 'AddRef') === 2 && call(tex, 'Release') === 1;   // its count untouched too
+  // a texture level set as the render target, handed out by GetRenderTarget and released: the texture's count is back
+  call(tex, 'GetSurfaceLevel', 0, out);
+  const level = G.get32(out);
+  call(dev, 'SetRenderTarget', 0, level);
+  call(dev, 'GetRenderTarget', 0, out); call(G.get32(out), 'Release');
+  got.levelCount = releases() === 0 && call(tex, 'AddRef') === 3 && call(tex, 'Release') === 2;   // the texture's and the level's
+  call(level, 'Release');
+  call(dev, 'SetTexture', 0, tex); call(dev, 'SetTexture', 1, tex);
+  try {
+    call(tex, 'GetDevice', out); call(G.get32(out), 'Release');
+    got.boundKept = releases() === 0 && call(tex, 'AddRef') === 2 && call(tex, 'Release') === 1;   // its count untouched too
+  } catch { got.boundKept = false; }
+  call(dev, 'SetTexture', 1, 0);
   // ... and its last Release while bound leaves it to the device (Direct3D 9's own reference), until it is unbound
   if (com.object(tex)) call(tex, 'Release');            // freed already, when the device's Release took it
   got.boundAlive = releases() === 0;
@@ -95,7 +106,7 @@ async function run(modUrl) {
   return got;
 }
 
-const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', boundKept: true, boundAlive: true, texFreed: true };
+const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', levelCount: true, boundKept: true, boundAlive: true, texFreed: true };
 const wrong = (got) => Object.keys(WANT).filter((k) => got[k] !== WANT[k]).map((k) => `${k} ${got[k]}`);
 let bad = 0;
 const report = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; };
@@ -108,6 +119,7 @@ const CONTROLS = [
   ['READONLY ignored', 'if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;\n    if (rec.onUnlock)', 'if (!lk) return S_OK;\n    if (rec.onUnlock)'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
   ['the store made again at each lock', 'if (!rec.mem) { rec.pitch', '{ rec.pitch'],
+  ['a handed-out texture level not counted on its texture', 'if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; }', 'if (ob) { ob.ref++; }'],
   ['a bound object destroyed at its last Release', 'if (ob.bound > 0) { ob.dead = true; return 0; }', ''],
   ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
 ];
