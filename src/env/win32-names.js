@@ -25,7 +25,7 @@ export const WIN32_NAMES = new Set(`
   DrawTextExA DrawTextExW DrawTextW Ellipse EmptyClipboard EnableMenuItem EnableScrollBar EnableWindow
   EndDeferWindowPos EndDialog EndDoc EndPage EndPaint EndPath EnumChildWindows EnumClipboardFormats
   EnumDisplayDevices EnumDisplayDevicesA EnumDisplayDevicesW EnumDisplayMonitors EnumDisplaySettings
-  EnumDisplaySettingsA EnumDisplaySettingsExW EnumDisplaySettingsW EnumFontFamilies EnumFontFamiliesA
+  EnumDisplaySettingsA EnumDisplaySettingsExW EnumDisplaySettingsW EnumFontFamilies EnumFontFamiliesA EnumFonts EnumFontsA
   EnumFontFamiliesEx EnumFontFamiliesExA EnumFontFamiliesExW EnumThreadWindows EnumWindows EqualRect EqualRgn Escape
   ExcludeClipRect ExcludeUpdateRgn ExitWindowsEx ExtCreatePen ExtCreateRegion ExtSelectClipRgn ExtTextOut ExtTextOutA
   ExtTextOutW FillPath FillRect FillRgn FindText FindTextA FindWindow FindWindowA FindWindowEx FindWindowExA
