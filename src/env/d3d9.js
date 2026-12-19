@@ -61,14 +61,14 @@ const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2, USAGE_AUTOGENMIPMAP = 0x40
 const TARGET = { '2D': 'TEXTURE_2D', Cube: 'TEXTURE_CUBE_MAP', '3D': 'TEXTURE_3D' };
 
 // Render states (D3DRENDERSTATETYPE) and their defaults; the device's auto depth buffer sets ZENABLE.
-const RS = { VERTEXBLEND: 151, INDEXEDVERTEXBLENDENABLE: 167, ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, ZWRITEENABLE: 14, ALPHATESTENABLE: 15, SRCBLEND: 19, DESTBLEND: 20, CULLMODE: 22, ZFUNC: 23,
+const RS = { CLIPPING: 136, CLIPPLANEENABLE: 152, VERTEXBLEND: 151, INDEXEDVERTEXBLENDENABLE: 167, ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, ZWRITEENABLE: 14, ALPHATESTENABLE: 15, SRCBLEND: 19, DESTBLEND: 20, CULLMODE: 22, ZFUNC: 23,
   ALPHAREF: 24, ALPHAFUNC: 25, DITHERENABLE: 26, ALPHABLENDENABLE: 27, FOGENABLE: 28, SPECULARENABLE: 29, FOGCOLOR: 34, FOGTABLEMODE: 35, FOGSTART: 36, FOGEND: 37, FOGDENSITY: 38, RANGEFOGENABLE: 48, FOGVERTEXMODE: 140, STENCILENABLE: 52, STENCILFAIL: 53, STENCILZFAIL: 54,
   STENCILPASS: 55, STENCILFUNC: 56, STENCILREF: 57, STENCILMASK: 58, STENCILWRITEMASK: 59, TEXTUREFACTOR: 60, LIGHTING: 137, COLORWRITEENABLE: 168,
   BLENDOP: 171, SCISSORTESTENABLE: 174, SLOPESCALEDEPTHBIAS: 175, SRGBWRITEENABLE: 194, DEPTHBIAS: 195, SEPARATEALPHABLENDENABLE: 206,
   SRCBLENDALPHA: 207, DESTBLENDALPHA: 208, BLENDOPALPHA: 209, BLENDFACTOR: 193, POINTSIZE: 154, POINTSIZE_MIN: 155, POINTSPRITEENABLE: 156, POINTSCALEENABLE: 157, POINTSCALE_A: 158, POINTSCALE_B: 159, POINTSCALE_C: 160, POINTSIZE_MAX: 166, AMBIENT: 139, COLORVERTEX: 141, LOCALVIEWER: 142,
   NORMALIZENORMALS: 143, DIFFUSEMATERIALSOURCE: 145, SPECULARMATERIALSOURCE: 146, AMBIENTMATERIALSOURCE: 147, EMISSIVEMATERIALSOURCE: 148,
   TWOSIDEDSTENCILMODE: 185, CCW_STENCILFAIL: 186, CCW_STENCILZFAIL: 187, CCW_STENCILPASS: 188, CCW_STENCILFUNC: 189 };
-const RS_DEFAULT = { [RS.FILLMODE]: 3, [RS.SHADEMODE]: 2, [RS.ZWRITEENABLE]: 1, [RS.SRCBLEND]: 2, [RS.DESTBLEND]: 1, [RS.CULLMODE]: 3, [RS.ZFUNC]: 4,
+const RS_DEFAULT = { [RS.CLIPPING]: 1, [RS.FILLMODE]: 3, [RS.SHADEMODE]: 2, [RS.ZWRITEENABLE]: 1, [RS.SRCBLEND]: 2, [RS.DESTBLEND]: 1, [RS.CULLMODE]: 3, [RS.ZFUNC]: 4,
   [RS.ALPHAFUNC]: 8, [RS.DITHERENABLE]: 0, [RS.STENCILFAIL]: 1, [RS.STENCILZFAIL]: 1, [RS.STENCILPASS]: 1, [RS.STENCILFUNC]: 8, [RS.STENCILMASK]: 0xffffffff,
   [RS.STENCILWRITEMASK]: 0xffffffff, [RS.TEXTUREFACTOR]: 0xffffffff, [RS.LIGHTING]: 1, [RS.COLORWRITEENABLE]: 0xf, [RS.BLENDOP]: 1, [RS.SRCBLENDALPHA]: 2,
   [RS.DESTBLENDALPHA]: 1, [RS.BLENDOPALPHA]: 1, [RS.BLENDFACTOR]: 0xffffffff, [RS.COLORVERTEX]: 1, [RS.LOCALVIEWER]: 1, [RS.DIFFUSEMATERIALSOURCE]: 1,
@@ -194,6 +194,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     return rb;
   }
   const W = params.width || g.drawingBufferWidth, H = params.height || g.drawingBufferHeight;
+  const depthClamp = g.getExtension('EXT_depth_clamp'), clipExt = g.getExtension('WEBGL_clip_cull_distance');
+  const clipPlanes = new Float32Array(24);
   const backTex = makeTexture(W, H, 1, USAGE_RENDERTARGET, params.backBufferFormat === 22 ? 22 : 21);
   const backBuffer = backTex.surfaces[0];
   const autoDepth = params.autoDepthStencilFormat ? add(makeDepth(W, H)) : 0;
@@ -444,6 +446,19 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     return `${src.replace('void main() {', 'uniform vec4 prism_pts, prism_ptsc;\nfloat prism_ptsz = 0.0;\nvoid prism_ptmain() {')}\nvoid main() {\n  prism_ptmain();\n${dist}`
       + `  float s = min(max(${base}, prism_pts.y), prism_pts.z);\n  gl_PointSize = s;\n  if (!(s > 0.0)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n}\n`;
   }
+  /*
+   * User clip planes (WEBGL_clip_cull_distance): the vertex stage writes six distances and each draw enables those of
+   * D3DRS_CLIPPLANEENABLE. A plane is in world space for the fixed function and in clip space for a vertex shader,
+   * as SetClipPlane's documentation has it. Without the extension nothing is clipped, as before.
+   */
+  const clipped = (src, ffp) => {
+    const m = src.match(/^ {2}gl_Position = vec4\((\w+)\.xy \* prism_posFix.*$/m);
+    if (!m) return src;
+    const space = ffp ? '(W * vec4(prism_a_position0.xyz, 1.0))' : m[1];
+    return src.replace('#version 300 es', '#version 300 es\n#extension GL_ANGLE_clip_cull_distance : require')
+      .replace('void main() {', 'uniform vec4 prism_clip[6];\nvoid main() {')
+      .replace(m[0], `${m[0]}\n${[0, 1, 2, 3, 4, 5].map((k) => `  gl_ClipDistance[${k}] = dot(${space}, prism_clip[${k}]);`).join('\n')}`);
+  };
   const sprited = (glsl) => glsl.replace(/^in vec4 (prism_t\d+);$/gm, '#define $1 vec4(gl_PointCoord.x, 1.0 - gl_PointCoord.y, 0.0, 0.0)');
   const programs = new Map();
   function program(vsObj, psObj, L, points = false) {
@@ -483,6 +498,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     const prog = g.createProgram();
     if (vsA.length) vsrc = adapt(vsrc, 'vs', vsA);
+    if (clipExt && vsObj) vsrc = clipped(vsrc, vsObj.ffp);
     if (points) vsrc = pointSized(vsrc, vsObj, L);
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
     const fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
@@ -493,7 +509,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.linkProgram(prog);
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
-    p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: psObj.ffp ? u('prism_ff_bump') : null, fl: psObj.ffp ? u('prism_ff_lum') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
+    p = { prog, attrs, aref: at ? u('prism_aref') : null, clip: u('prism_clip'), tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: psObj.ffp ? u('prism_ff_bump') : null, fl: psObj.ffp ? u('prism_ff_lum') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
       ff: vsObj?.ffp ? { world: u('prism_ff_world'), worlds: u('prism_ff_worlds'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
@@ -670,7 +686,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       if (cop === 1) break;
       const aop = t.get(TSS.ALPHAOP), args = [TSS.COLORARG1, TSS.COLORARG2, TSS.ALPHAARG1, TSS.ALPHAARG2, TSS.COLORARG0, TSS.ALPHAARG0].map((s) => t.get(s) ?? 1);
       const bump = cop === 22 || cop === 23;
-      for (const op of bump ? [aop] : [cop, aop]) if (op !== 1 && !FF_OP[op] && !FF_BLEND[op] && !FF_OP3[op]) fail(`texture stage ${k} without a pixel shader: D3DTOP ${op} is not supported yet`);
+      for (const op of bump ? [] : [cop, aop]) if (op !== 1 && !FF_OP[op] && !FF_BLEND[op] && !FF_OP3[op]) fail(`texture stage ${k} without a pixel shader: D3DTOP ${op} is not supported yet`);
       for (const a of args) if ((a & 15) > 6 || (a & ~0x3f)) fail(`texture stage ${k} without a pixel shader: D3DTA ${a} is not supported`);
       const res = t.get(TSS.RESULTARG) ?? 1;
       if (res !== 1 && res !== 5) fail(`texture stage ${k} without a pixel shader: D3DTSS_RESULTARG ${res} is not supported`);
@@ -706,14 +722,14 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     /*
      * BUMPENVMAP(LUMINANCE), D3D9's bump mapping formulas: the stage's texel (du, dv, L) moves the next stage's
      * coordinates by its matrix -- u + M00 du + M10 dv, v + M01 du + M11 dv -- and, with LUMINANCE, scales the next
-     * stage's texel by clamp(L LSCALE + LOFFSET). The bump stage itself leaves CURRENT's colour as it is.
+     * stage's texel by clamp(L LSCALE + LOFFSET). The bump stage itself writes nothing: its alpha operation and its
+     * RESULTARG are ignored, CURRENT and TEMP pass through (Windows in test_texture_blending).
      */
     const body = ['  vec4 cur = prism_col0, tex, temp = vec4(0.0), bump = vec4(0.0);'];
     for (const [i, s] of stages.entries()) {
       const [c1, c2, a1, a2, c0, a0] = s.args, dst = s.res === 5 ? 'temp' : 'cur', prev = stages[i - 1];
       if (s.cop === 22 || s.cop === 23) {
-        body.push(`  tex = ${s.tex ? `texture(prism_s${s.k}, prism_t${s.k}.${FF_SAMPLER[s.tex][1]})` : 'vec4(0.0)'};`, '  bump = tex;',
-          `  ${dst} = vec4(${dst}.rgb, ${s.aop === 1 ? `${dst}.a` : combine(s.aop, 'a', [a1, a2, a0], s.k)});`);
+        body.push(`  tex = ${s.tex ? `texture(prism_s${s.k}, prism_t${s.k}.${FF_SAMPLER[s.tex][1]})` : 'vec4(0.0)'};`, '  bump = tex;');
         continue;
       }
       if (prev && (prev.cop === 22 || prev.cop === 23) && s.tex === '2D') {
@@ -819,8 +835,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const want = p.dims.get(unit) ?? '2D';
       if (t && t.dim !== want) fail(`sampler ${unit}: a ${t.dim} texture bound where the shader samples a ${want} one`);
       for (const k of ['TEXTURE_2D', 'TEXTURE_CUBE_MAP', 'TEXTURE_3D']) g.bindTexture(g[k], t && k === t.target ? t.tex : null);
-      // D3DSAMP_MAXMIPLEVEL: the most detailed level sampled, whatever the filter -- the texture's base level in GL
-      if (t && t.levels > 1) g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, Math.min(samp[unit][9], t.levels - 1));
+      // the most detailed level sampled -- GL's base level: the texture's LOD (SetLOD) and, with a mip filter,
+      // D3DSAMP_MAXMIPLEVEL, the larger of the two (maxmip_test: without one MAXMIPLEVEL is ignored)
+      if (t && t.levels > 1) g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, Math.min(samp[unit][7] ? Math.max(samp[unit][9], t.lod ?? 0) : t.lod ?? 0, t.levels - 1));
       g.uniform1i(loc, unit);
       const st = samp[unit];
       let so = samplerObjs[unit];
@@ -903,11 +920,19 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     for (const [hd, kind] of [[ps, 'pixel'], [pre ? 0 : vs, 'vertex']]) if (hd && get(hd, kind).broken) fail(`a draw with a ${kind} shader not made: ${get(hd, kind).broken}`);
     const psObj = ps ? (((o) => (o.ps1 ? ps1Variant(o) : o))(get(ps, 'pixel'))) : ffPixel(pre), vsObj = pre ? null : vs ? get(vs, 'vertex') : ffVertex(L);
     applyState();
+    // pretransformed vertices with the depth test off are not clipped on z (zenable_test), as wined3d's state_zenable
+    // has it: depth clamping, where EXT_depth_clamp is offered
+    if (clipExt) {
+      const mask = !pre && rs.get(RS.CLIPPING) ? rs.get(RS.CLIPPLANEENABLE) ?? 0 : 0;
+      for (let k = 0; k < 6; k++) if ((mask >> k) & 1) g.enable(clipExt.CLIP_DISTANCE0_WEBGL + k); else g.disable(clipExt.CLIP_DISTANCE0_WEBGL + k);
+    }
+    if (depthClamp) { if (pre && !(rs.get(RS.ZENABLE) && depthSurface)) g.enable(depthClamp.DEPTH_CLAMP_EXT); else g.disable(depthClamp.DEPTH_CLAMP_EXT); }
     // WebGL refuses a draw with a bound target the pixel shader writes nothing to; D3D leaves that target as it was
     g.drawBuffers(fbBufs.get(framebuffer()).map((b, k) => (b !== g.NONE && psObj?.outputs.some((o) => o.semantic === 'COLOR' && o.index === k) ? b : g.NONE)));
     const p = program(vsObj, psObj, L, type === 1);
     g.useProgram(p.prog);
     if (p.c) g.uniform4fv(p.c, psF);
+    if (p.clip) g.uniform4fv(p.clip, clipPlanes);
     if (p.vc) g.uniform4fv(p.vc, vsF);
     if (p.i) g.uniform4iv(p.i, psI);
     if (p.vi) g.uniform4iv(p.vi, vsI);
@@ -1087,6 +1112,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     setTextureStageState: (stage, type, value) => { if (stage < 8) tss[stage].set(type, value >>> 0); return OK; },
     getTextureStageState: (stage, type) => tss[stage]?.get(type) ?? 0,
     // a D3D matrix, row-major as D3DMATRIX lays it out; D3DTS_WORLD is 256
+    setClipPlane: (i, f) => { if (i < 6) clipPlanes.set(f, 4 * i); return OK; },
     setTransform: (state, m) => { transforms.set(state, Float32Array.from(m)); return OK; },
     getTransform: (state) => Float32Array.from(transform(state)),
     // D3DLIGHT9 as { type (1 point, 2 spot, 3 directional), diffuse, specular, ambient: [r,g,b,a], position, direction: [x,y,z], range, falloff, attenuation: [3], theta, phi }
@@ -1225,6 +1251,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.bindFramebuffer(g.FRAMEBUFFER, null); g.deleteFramebuffer(fa); g.deleteFramebuffer(fb);
       return OK;
     },
+    setLOD: (h, lod) => { get(h, 'texture').lod = lod; return OK; },
     stretchRect: (src, srcRect, dst, dstRect, filter) => {
       const a = get(src, 'surface'), b = get(dst, 'surface');
       const save = [rt, depthSurface];

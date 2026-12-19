@@ -523,7 +523,13 @@ export function d3d9Com(G, host) {
     SetPrivateData: () => S_OK, GetPrivateData: () => D3DERR_NOTFOUND, FreePrivateData: () => S_OK,
     SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => {},
     GetType: (self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DVolumeTexture9: 4, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
-    SetLOD: () => 0, GetLOD: () => 0, GetLevelCount: (self) => o(self).nLevels,
+    // a managed texture's most detailed level (the previous one returned); other pools keep 0
+    SetLOD: (self, lod) => {
+      const t = o(self), old = t.lod ?? 0; if (t.pool !== POOL_MANAGED) return 0;
+      t.lod = Math.min(lod >>> 0, (t.nLevels || 1) - 1); if (t.h) t.dev?.setLOD?.(t.h, t.lod);
+      return old;
+    },
+    GetLOD: (self) => o(self).lod ?? 0, GetLevelCount: (self) => o(self).nLevels,
     SetAutoGenFilterType: () => S_OK, GetAutoGenFilterType: () => 2, GenerateMipSubLevels: () => {},
   };
 
@@ -792,13 +798,10 @@ export function d3d9Com(G, host) {
           const a = levelOf(s, face, k + skip), b = levelOf(t, face, k); if (!a?.mem || !b) continue;
           for (const r of dirtyRects(s, a, k + skip)) {
             if (r && (r[2] <= r[0] || r[3] <= r[1])) continue;
-            if (b.mem || !t.h) copyRect(a, r, b, r);
-            if (b.mem) push(b, r);
-            else if (t.h) {
-              if (!r) captured(Object.assign(Object.create(b), { mem: a.mem, pitch: a.pitch }));
-              const [x0, y0, x1, y1] = r ?? [0, 0, a.w, a.h], at = a.mem + y0 * a.pitch + x0 * bpp(a.format);
-              t.dev.textureWrite(t.h, b.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, G.copyIn(at, (y1 - y0 - 1) * a.pitch + (x1 - x0) * bpp(a.format)), a.pitch, Math.max(b.face, 0));
-            }
+            // into the destination's store too: a later StretchRect or GetRenderTargetData reads it (test_mipmap_autogen)
+            copyRect(a, r, b, r);
+            if (!r && t.h) captured(b);
+            push(b, r);
           }
         }
       }
@@ -918,7 +921,7 @@ export function d3d9Com(G, host) {
       return D(self).setMaterial?.({ diffuse: [...f.slice(0, 4)], ambient: [...f.slice(4, 8)], specular: [...f.slice(8, 12)], emissive: [...f.slice(12, 16)], power: f[16] }) || S_OK;
     },
     GetMaterial: (self, p) => { G.copyOut(p, o(self).material || new Uint8Array(68)); return S_OK; },
-    SetClipPlane: (self, i, p) => { (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); return S_OK; },
+    SetClipPlane: (self, i, p) => { (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); D(self).setClipPlane?.(i, floats(p, 4)); return S_OK; },
     GetClipPlane: (self, i, p) => { G.copyOut(p, o(self).clip?.get(i) ?? new Uint8Array(16)); return S_OK; },
     // On a Direct3D 8 device a viewport beyond the render target is refused, the one SetRenderTarget set kept
     // (D3DERR_INVALIDCALL): GameMaker 8 sets its 640x480 port while drawing into a 320x240 surface, and the
@@ -928,6 +931,8 @@ export function d3d9Com(G, host) {
       const u = r32s(p, 4), f = floats(p + 16, 2), v = { x: u[0], y: u[1], width: u[2], height: u[3], minZ: f[0], maxZ: f[1] };
       const rt = surfOf(o(self).rt[0]);
       if (o(self).v8 && rt && (v.x + v.width > rt.w || v.y + v.height > rt.h)) return D3DERR_INVALIDCALL;
+      // a depth range outside [0, 1]: Windows 7's D3D9 refuses it, which Wine's depth_clamp_test allows (XP took it)
+      if (!o(self).v8 && (v.minZ < 0 || v.maxZ > 1)) return D3DERR_INVALIDCALL;
       o(self).vp = v;
       return D(self).setViewport(v) || S_OK;
     },
