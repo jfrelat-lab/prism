@@ -64,7 +64,7 @@ const RS = { ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, ZWRITEENABLE: 14, ALPHATESTE
   ALPHAREF: 24, ALPHAFUNC: 25, DITHERENABLE: 26, ALPHABLENDENABLE: 27, FOGENABLE: 28, SPECULARENABLE: 29, FOGCOLOR: 34, FOGTABLEMODE: 35, FOGSTART: 36, FOGEND: 37, FOGDENSITY: 38, RANGEFOGENABLE: 48, FOGVERTEXMODE: 140, STENCILENABLE: 52, STENCILFAIL: 53, STENCILZFAIL: 54,
   STENCILPASS: 55, STENCILFUNC: 56, STENCILREF: 57, STENCILMASK: 58, STENCILWRITEMASK: 59, TEXTUREFACTOR: 60, LIGHTING: 137, COLORWRITEENABLE: 168,
   BLENDOP: 171, SCISSORTESTENABLE: 174, SLOPESCALEDEPTHBIAS: 175, SRGBWRITEENABLE: 194, DEPTHBIAS: 195, SEPARATEALPHABLENDENABLE: 206,
-  SRCBLENDALPHA: 207, DESTBLENDALPHA: 208, BLENDOPALPHA: 209, BLENDFACTOR: 193, POINTSIZE: 154, AMBIENT: 139, COLORVERTEX: 141, LOCALVIEWER: 142,
+  SRCBLENDALPHA: 207, DESTBLENDALPHA: 208, BLENDOPALPHA: 209, BLENDFACTOR: 193, POINTSIZE: 154, POINTSIZE_MIN: 155, POINTSPRITEENABLE: 156, POINTSCALEENABLE: 157, POINTSCALE_A: 158, POINTSCALE_B: 159, POINTSCALE_C: 160, POINTSIZE_MAX: 166, AMBIENT: 139, COLORVERTEX: 141, LOCALVIEWER: 142,
   NORMALIZENORMALS: 143, DIFFUSEMATERIALSOURCE: 145, SPECULARMATERIALSOURCE: 146, AMBIENTMATERIALSOURCE: 147, EMISSIVEMATERIALSOURCE: 148,
   TWOSIDEDSTENCILMODE: 185, CCW_STENCILFAIL: 186, CCW_STENCILZFAIL: 187, CCW_STENCILPASS: 188, CCW_STENCILFUNC: 189 };
 const RS_DEFAULT = { [RS.FILLMODE]: 3, [RS.SHADEMODE]: 2, [RS.ZWRITEENABLE]: 1, [RS.SRCBLEND]: 2, [RS.DESTBLEND]: 1, [RS.CULLMODE]: 3, [RS.ZFUNC]: 4,
@@ -398,14 +398,38 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const decl = ['uniform vec4 prism_fog_p, prism_fog_c;', ...(sf.varying ? ['in vec4 prism_fog;'] : []), 'void prism_fgmain() {'].join('\n');
     return `${glsl.replace('void main() {', decl)}\nvoid main() { prism_fgmain(); float f = ${sf.expr}; prism_o0.rgb = mix(prism_fog_c.rgb, prism_o0.rgb, f); }\n`;
   }
+  /*
+   * Points. GL draws a point gl_PointSize pixels wide, which no stage wrote: D3D's size is the vertex's (a PSIZE
+   * element, a vertex shader's oPts) or else D3DRS_POINTSIZE; under the fixed function with POINTSCALEENABLE it is
+   * scaled by the viewport's height / sqrt(A + B d + C d^2), d the camera-space distance; then clamped to
+   * [POINTSIZE_MIN, POINTSIZE_MAX] (oPts too). A size of 0 draws nothing. With POINTSPRITEENABLE every texture
+   * coordinate the pixel stage reads is the position inside the point, (0, 0) at its top left, z = w = 0.
+   */
+  function pointSized(src, vsObj, L) {
+    const hasPsize = L.E.some((e) => e.usage === 'psize' && e.index === 0);
+    let base;
+    if (src.includes('  gl_PointSize = prism_psize.x;')) { src = src.replace('  gl_PointSize = prism_psize.x;', '  prism_ptsz = prism_psize.x;'); base = 'prism_ptsz'; }
+    else {
+      if (hasPsize && !vsObj && !src.includes('in vec4 prism_a_psize0;')) src = src.replace('void main() {', 'in vec4 prism_a_psize0;\nvoid main() {');
+      base = hasPsize && (!vsObj || vsObj.ffp) ? 'prism_a_psize0.x' : 'prism_pts.x';
+      if (vsObj?.ffp && rs.get(RS.POINTSCALEENABLE)) {
+        base = `${base} * prism_pts.w / sqrt(prism_ptsc.x + prism_ptsc.y * d + prism_ptsc.z * d * d)`;
+      }
+    }
+    const dist = vsObj?.ffp && rs.get(RS.POINTSCALEENABLE) ? '  float d = length((prism_ff_view * (prism_ff_world * vec4(prism_a_position0.xyz, 1.0))).xyz);\n' : '';
+    return `${src.replace('void main() {', 'uniform vec4 prism_pts, prism_ptsc;\nfloat prism_ptsz = 0.0;\nvoid prism_ptmain() {')}\nvoid main() {\n  prism_ptmain();\n${dist}`
+      + `  float s = min(max(${base}, prism_pts.y), prism_pts.z);\n  gl_PointSize = s;\n  if (!(s > 0.0)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n}\n`;
+  }
+  const sprited = (glsl) => glsl.replace(/^in vec4 (prism_t\d+);$/gm, '#define $1 vec4(gl_PointCoord.x, 1.0 - gl_PointCoord.y, 0.0, 0.0)');
   const programs = new Map();
-  function program(vsObj, psObj, L) {
+  function program(vsObj, psObj, L, points = false) {
     const psA = adaptations(psObj.samplers, 0), vsA = vsObj ? adaptations(vsObj.samplers, 16) : [];
     const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.mu ? 'U' : ''}${x.mv ? 'V' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
     // the alpha test, which WebGL lacks: the pixel shader discards what D3DRS_ALPHAFUNC rejects (see alphaTested)
     const at = rs.get(RS.ALPHATESTENABLE) && psObj.outputs.some((o) => o.semantic === 'COLOR' && o.index === 0) ? rs.get(RS.ALPHAFUNC) : 0;
     const sf = shaderFog(vsObj, psObj);
-    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}`;
+    const sprite = points && !!rs.get(RS.POINTSPRITEENABLE), pt = points ? `p${sprite ? 's' : ''}${rs.get(RS.POINTSCALEENABLE) ? 'c' : ''}` : '';
+    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}`;
     // what the vertex stage must hand over: the pixel shader's inputs, and the fog factor when the fog after it reads one
     const psIn = sf?.varying && !psObj.inputs.some((i) => i.name === 'prism_fog') ? [...psObj.inputs, { semantic: 'FOG', index: 0, name: 'prism_fog' }] : psObj.inputs;
     let p = programs.get(key);
@@ -435,8 +459,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     const prog = g.createProgram();
     if (vsA.length) vsrc = adapt(vsrc, 'vs', vsA);
+    if (points) vsrc = pointSized(vsrc, vsObj, L);
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
-    const fsrc = psA.length || at || sf ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl), at) : null;
+    const fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
     g.attachShader(prog, fsrc ? compile(g.FRAGMENT_SHADER, fsrc, 'pixel shader with its sampler reads adapted or its alpha tested') : psObj.sh);
     // attributes by semantic: prism_a_<usage><index>, matched to the vertex elements at each draw
     const attrs = [...vsrc.matchAll(/^in vec4 prism_a_([a-z]+?)(\d+);$/gm)].map((m, loc) => ({ loc, usage: m[1], index: +m[2] }));
@@ -444,7 +469,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.linkProgram(prog);
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
-    p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), fogC: u('prism_fog_c'),
+    p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
       ff: vsObj?.ffp ? { world: u('prism_ff_world'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
@@ -479,7 +504,6 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     : fail(`D3DFOGMODE ${mode}`));
   function ffVertex(L) {
     const has = (u, i = 0) => L.E.some((e) => e.usage === u && e.index === i);
-    if (has('psize')) fail('the fixed function with a point size in the vertex is not supported yet');
     const fog = fogInfo(false);
     const lit = !!rs.get(RS.LIGHTING);
     const on = lit ? [...lightOn].sort((a, b) => a - b).slice(0, 8).map((i) => lights.get(i)) : [];
@@ -491,7 +515,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const sig = `${L.E.map((e) => e.usage + e.index).join(',')}|${lit ? on.map((l) => l.type).join('') : 'unlit'}|${[RS.SPECULARENABLE, RS.LOCALVIEWER, RS.NORMALIZENORMALS].map((r) => rs.get(r) ? 1 : 0).join('')}|${lit ? [RS.DIFFUSEMATERIALSOURCE, RS.SPECULARMATERIALSOURCE, RS.AMBIENTMATERIALSOURCE, RS.EMISSIVEMATERIALSOURCE].map((r) => src(r, '-')).join(',') : ''}|f${fogSig(fog)}`;
     let o = ffCache.get(`v${sig}`);
     if (o) return o;
-    const ins = ['position0', ...(has('normal') ? ['normal0'] : []), 'color0', 'color1', ...tcs.map((k) => `texcoord${k}`)];
+    const ins = ['position0', ...(has('normal') ? ['normal0'] : []), ...(has('psize') ? ['psize0'] : []), 'color0', 'color1', ...tcs.map((k) => `texcoord${k}`)];
     const outs = [{ semantic: 'COLOR', index: 0, name: 'prism_col0' }, { semantic: 'COLOR', index: 1, name: 'prism_col1' }, ...tcs.map((k) => ({ semantic: 'TEXCOORD', index: k, name: `prism_t${k}` })),
       ...(fog && !(fog.kind === 'table' && !fog.w) ? [{ semantic: 'FOG', index: 0, name: 'prism_fog' }] : [])];
     const body = [];
@@ -756,7 +780,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     applyState();
     // WebGL refuses a draw with a bound target the pixel shader writes nothing to; D3D leaves that target as it was
     g.drawBuffers(fbBufs.get(framebuffer()).map((b, k) => (b !== g.NONE && psObj?.outputs.some((o) => o.semantic === 'COLOR' && o.index === k) ? b : g.NONE)));
-    const p = program(vsObj, psObj, L);
+    const p = program(vsObj, psObj, L, type === 1);
     g.useProgram(p.prog);
     if (p.c) g.uniform4fv(p.c, psF);
     if (p.vc) g.uniform4fv(p.vc, vsF);
@@ -771,6 +795,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (p.aref) g.uniform1f(p.aref, (rs.get(RS.ALPHAREF) & 255) / 255);
     if (p.tf) { const f = rs.get(RS.TEXTUREFACTOR) >>> 0; g.uniform4f(p.tf, ((f >> 16) & 255) / 255, ((f >> 8) & 255) / 255, (f & 255) / 255, (f >>> 24) / 255); }
     if (p.ff) ffUniforms(p, vsObj);
+    if (p.pts) g.uniform4f(p.pts, fbits(rs.get(RS.POINTSIZE) ?? 0x3f800000), fbits(rs.get(RS.POINTSIZE_MIN) ?? 0x3f800000), Math.min(fbits(rs.get(RS.POINTSIZE_MAX) ?? 0x42800000), 64), viewport.height);
+    if (p.ptsc) g.uniform4f(p.ptsc, fbits(rs.get(RS.POINTSCALE_A) ?? 0x3f800000), fbits(rs.get(RS.POINTSCALE_B) ?? 0), fbits(rs.get(RS.POINTSCALE_C) ?? 0), 0);
     if (p.fogP) g.uniform4f(p.fogP, fbits(rs.get(RS.FOGSTART) ?? 0), fbits(rs.get(RS.FOGEND)), fbits(rs.get(RS.FOGDENSITY)), 0);
     if (p.fogC) { const c = rs.get(RS.FOGCOLOR) >>> 0; g.uniform4f(p.fogC, ((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255, (c >>> 24) / 255); }
     bindSamplers(p);
