@@ -76,7 +76,8 @@ const RS_DEFAULT = { [RS.FILLMODE]: 3, [RS.SHADEMODE]: 2, [RS.ZWRITEENABLE]: 1, 
 // Texture stage states (D3DTEXTURESTAGESTATETYPE) the fixed function's pixel stage reads, and their defaults: stage 0
 // modulates its texture by the diffuse colour and takes the texture's alpha, the others are disabled.
 const TTFF_PROJECTED = 0x100;
-const TSS = { COLOROP: 1, COLORARG1: 2, COLORARG2: 3, ALPHAOP: 4, ALPHAARG1: 5, ALPHAARG2: 6, TEXCOORDINDEX: 11, TEXTURETRANSFORMFLAGS: 24 };
+const TSS = { COLOROP: 1, COLORARG1: 2, COLORARG2: 3, ALPHAOP: 4, ALPHAARG1: 5, ALPHAARG2: 6, TEXCOORDINDEX: 11, TEXTURETRANSFORMFLAGS: 24,
+  COLORARG0: 26, ALPHAARG0: 27, RESULTARG: 28, CONSTANT: 32 };
 const tssDefault = (k) => ({ [TSS.COLOROP]: k ? 1 : 4, [TSS.COLORARG1]: 2, [TSS.COLORARG2]: 1, [TSS.ALPHAOP]: k ? 1 : 2, [TSS.ALPHAARG1]: 2, [TSS.ALPHAARG2]: 1,
   [TSS.TEXCOORDINDEX]: k, [TSS.TEXTURETRANSFORMFLAGS]: 0 });
 // Sampler states (D3DSAMPLERSTATETYPE): ADDRESSU/V/W, BORDERCOLOR, MAG/MIN/MIPFILTER, MIPMAPLODBIAS, MAXMIPLEVEL, MAXANISOTROPY, SRGBTEXTURE
@@ -492,7 +493,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.linkProgram(prog);
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
-    p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
+    p = { prog, attrs, aref: at ? u('prism_aref') : null, tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
       ff: vsObj?.ffp ? { world: u('prism_ff_world'), worlds: u('prism_ff_worlds'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
@@ -645,25 +646,43 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   };
   // BLENDDIFFUSEALPHA, BLENDTEXTUREALPHA, BLENDFACTORALPHA, BLENDCURRENTALPHA: arg1 * alpha + arg2 * (1 - alpha)
   const FF_BLEND = { 12: 'prism_col0.a', 13: 'tex.a', 14: 'prism_ff_tfactor.a', 16: 'cur.a' };
+  /*
+   * The other operations, as wined3d's fixed-function GLSL writes them (a1, a2, a0: the arguments in the channel's
+   * swizzle; a1a: argument 1's alpha; T: the channel's type; v1, v2: the arguments' rgb for DOTPRODUCT3):
+   * BLENDTEXTUREALPHAPM a1 + a2 (1 - texture alpha); PREMODULATE a1 (wined3d's FIXME too); MODULATEALPHA_ADDCOLOR
+   * a1 + a1a a2; MODULATECOLOR_ADDALPHA a1 a2 + a1a; MODULATEINVALPHA_ADDCOLOR (1 - a1a) a2 + a1; MODULATEINVCOLOR_
+   * ADDALPHA (1 - a1) a2 + a1a; DOTPRODUCT3 4 (v1 - 0.5).(v2 - 0.5) in every channel; MULTIPLYADD a0 + a1 a2;
+   * LERP a0 a1 + (1 - a0) a2.
+   */
+  const sat = (x) => `clamp(${x}, 0.0, 1.0)`;
+  const FF_OP3 = {
+    15: (a1, a2) => sat(`${a1} + ${a2} * (1.0 - tex.a)`), 17: (a1) => a1,
+    18: (a1, a2, a0, a1a) => sat(`${a1} + ${a1a} * ${a2}`), 19: (a1, a2, a0, a1a) => sat(`${a1} * ${a2} + ${a1a}`),
+    20: (a1, a2, a0, a1a) => sat(`(1.0 - ${a1a}) * ${a2} + ${a1}`), 21: (a1, a2, a0, a1a) => sat(`(1.0 - ${a1}) * ${a2} + ${a1a}`),
+    24: (a1, a2, a0, a1a, T, v1, v2) => `${T}(${sat(`4.0 * dot(${v1} - 0.5, ${v2} - 0.5)`)})`,
+    25: (a1, a2, a0) => sat(`${a0} + ${a1} * ${a2}`), 26: (a1, a2, a0) => `mix(${a2}, ${a1}, ${a0})`,
+  };
   const FF_SAMPLER = { '2D': ['sampler2D', 'xy'], Cube: ['samplerCube', 'xyz'], '3D': ['sampler3D', 'xyz'] };
   function ffPixel(pre) {
     const spec = !!rs.get(RS.SPECULARENABLE), stages = [], fog = fogInfo(pre);
     for (let k = 0; k < 8; k++) {
       const t = tss[k], cop = t.get(TSS.COLOROP);
       if (cop === 1) break;
-      const aop = t.get(TSS.ALPHAOP), args = [TSS.COLORARG1, TSS.COLORARG2, TSS.ALPHAARG1, TSS.ALPHAARG2].map((s) => t.get(s));
-      for (const op of [cop, aop]) if (op !== 1 && !FF_OP[op] && !FF_BLEND[op]) fail(`texture stage ${k} without a pixel shader: D3DTOP ${op} is not supported yet`);
-      for (const a of args) if ((a & 15) > 4 || (a & ~0x3f)) fail(`texture stage ${k} without a pixel shader: D3DTA ${a} (TEMP, CONSTANT) is not supported yet`);
-      if ((t.get(28) ?? 1) !== 1) fail(`texture stage ${k} without a pixel shader: D3DTSS_RESULTARG ${t.get(28)} is not supported yet`);
+      const aop = t.get(TSS.ALPHAOP), args = [TSS.COLORARG1, TSS.COLORARG2, TSS.ALPHAARG1, TSS.ALPHAARG2, TSS.COLORARG0, TSS.ALPHAARG0].map((s) => t.get(s) ?? 1);
+      for (const op of [cop, aop]) if (op !== 1 && !FF_OP[op] && !FF_BLEND[op] && !FF_OP3[op]) fail(`texture stage ${k} without a pixel shader: D3DTOP ${op} is not supported yet`);
+      for (const a of args) if ((a & 15) > 6 || (a & ~0x3f)) fail(`texture stage ${k} without a pixel shader: D3DTA ${a} is not supported`);
+      const res = t.get(TSS.RESULTARG) ?? 1;
+      if (res !== 1 && res !== 5) fail(`texture stage ${k} without a pixel shader: D3DTSS_RESULTARG ${res} is not supported`);
       const h = textures[k], isTex = (a) => (a & 15) === 2;
       const invalid = (op, a1, a2) => !h && op !== 1 && ((isTex(a1) && op !== 3) || (isTex(a2) && op !== 2));
-      let [c1, c2, a1, a2] = args, co = cop, ao = aop;
+      let [c1, c2, a1, a2, c0, a0] = args, co = cop, ao = aop;
       if (invalid(co, c1, c2)) { co = 2; c1 = 1; }
       if (invalid(ao, a1, a2)) { ao = 2; a1 = 1; }
-      const reads = co === 13 || ao === 13 || [c1, c2, a1, a2].some(isTex);
-      stages.push({ k, cop: co, aop: ao, args: [c1, c2, a1, a2], tex: reads && h ? objects.get(h).dim : null, proj: !!(t.get(TSS.TEXTURETRANSFORMFLAGS) & TTFF_PROJECTED) });
+      const used = [c1, c2, a1, a2, ...(FF_OP3[co] ? [c0] : []), ...(FF_OP3[ao] ? [a0] : [])];
+      const reads = [13, 15].includes(co) || [13, 15].includes(ao) || used.some(isTex);
+      stages.push({ k, cop: co, aop: ao, args: [c1, c2, a1, a2, c0, a0], res, tex: reads && h ? objects.get(h).dim : null, proj: !!(t.get(TSS.TEXTURETRANSFORMFLAGS) & TTFF_PROJECTED) });
     }
-    const sig = `p${spec ? 's' : ''}|f${fogSig(fog)}|${stages.map((s) => `${s.cop},${s.aop},${s.args.join(',')},${s.tex ?? '-'}${s.proj ? 'p' : ''}`).join('|')}`;
+    const sig = `p${spec ? 's' : ''}|f${fogSig(fog)}|${stages.map((s) => `${s.cop},${s.aop},${s.args.join(',')},${s.res},${s.tex ?? '-'}${s.proj ? 'p' : ''}`).join('|')}`;
     let o = ffCache.get(sig);
     if (o) return o;
     const texd = stages.filter((s) => s.tex), col1 = spec || stages.some((s) => s.args.some((a) => (a & 15) === 4));
@@ -671,19 +690,28 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       ...texd.map((s) => ({ semantic: 'TEXCOORD', index: s.k, name: `prism_t${s.k}` })),
       ...(fog && !(fog.kind === 'table' && !fog.w) ? [{ semantic: 'FOG', index: 0, name: 'prism_fog' }] : [])];
     // an argument: its source, then COMPLEMENT (1 - x), then ALPHAREPLICATE (its alpha in every channel)
-    const arg = (a, ch) => {
-      let x = ['prism_col0', 'cur', 'tex', 'prism_ff_tfactor', 'prism_col1'][a & 15];
+    // TEMP (5) and CONSTANT (6, the stage's D3DTSS_CONSTANT) as well
+    const arg = (a, ch, k) => {
+      let x = ['prism_col0', 'cur', 'tex', 'prism_ff_tfactor', 'prism_col1', 'temp', `prism_ff_const[${k}]`][a & 15];
       if (a & 0x10) x = `(1.0 - ${x})`;
       return `${x}.${a & 0x20 ? (ch === 'a' ? 'a' : 'aaa') : ch}`;
     };
-    const combine = (op, a, b) => (FF_BLEND[op] ? `mix(${b}, ${a}, ${FF_BLEND[op]})` : FF_OP[op](a, b));
-    const body = ['  vec4 cur = prism_col0, tex;'];
+    const combine = (op, ch, [r1, r2, r0], k) => {
+      const A = (r) => arg(r, ch, k);
+      if (FF_BLEND[op]) return `mix(${A(r2)}, ${A(r1)}, ${FF_BLEND[op]})`;
+      if (FF_OP3[op]) return FF_OP3[op](A(r1), A(r2), A(r0), arg(r1, 'a', k), ch === 'a' ? 'float' : 'vec3', arg(r1, 'rgb', k), arg(r2, 'rgb', k));
+      return FF_OP[op](A(r1), A(r2));
+    };
+    const body = ['  vec4 cur = prism_col0, tex, temp = vec4(0.0);'];
     for (const s of stages) {
+      const [c1, c2, a1, a2, c0, a0] = s.args, dst = s.res === 5 ? 'temp' : 'cur';
+      // DOTPRODUCT3 as the colour operation fills alpha too, whatever the alpha operation
+      const alpha = s.cop === 24 ? combine(24, 'a', [c1, c2, c0], s.k) : s.aop === 1 ? `${dst}.a` : combine(s.aop, 'a', [a1, a2, a0], s.k);
       body.push(`  tex = ${s.tex ? `texture(prism_s${s.k}, prism_t${s.k}.${FF_SAMPLER[s.tex][1]}${s.proj ? ` / prism_t${s.k}.w` : ''})` : 'vec4(1.0)'};`,
-        `  cur = vec4(${combine(s.cop, arg(s.args[0], 'rgb'), arg(s.args[1], 'rgb'))}, ${s.aop === 1 ? 'cur.a' : combine(s.aop, arg(s.args[2], 'a'), arg(s.args[3], 'a'))});`);
+        `  ${dst} = vec4(${combine(s.cop, 'rgb', [c1, c2, c0], s.k)}, ${alpha});`);
     }
     const glsl = ['#version 300 es', 'precision highp float;', ...inputs.map((i) => `in vec4 ${i.name};`),
-      ...texd.map((s) => `uniform highp ${FF_SAMPLER[s.tex][0]} prism_s${s.k};`), 'uniform vec4 prism_ff_tfactor;', ...(fog ? ['uniform vec4 prism_fog_p, prism_fog_c;'] : []),
+      ...texd.map((s) => `uniform highp ${FF_SAMPLER[s.tex][0]} prism_s${s.k};`), 'uniform vec4 prism_ff_tfactor;', 'uniform vec4 prism_ff_const[8];', ...(fog ? ['uniform vec4 prism_fog_p, prism_fog_c;'] : []),
       'layout(location = 0) out vec4 prism_o0;', 'void main() {', ...body,
       ...(spec ? ['  cur.rgb = min(cur.rgb + prism_col1.rgb, 1.0);'] : []),
       ...(fog ? [`  float f = ${fog.kind === 'table' ? fogFormula(fog.mode, fog.w ? 'prism_fog.x' : 'gl_FragCoord.z') : 'clamp(prism_fog.x, 0.0, 1.0)'};`,
@@ -872,6 +900,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (p.vp) g.uniform4f(p.vp, viewport.x, viewport.y, viewport.width, viewport.height);
     if (p.zr) g.uniform2f(p.zr, ...zRange());
     if (p.aref) g.uniform1f(p.aref, (rs.get(RS.ALPHAREF) & 255) / 255);
+    if (p.fc) { const v = new Float32Array(32); for (let k = 0; k < 8; k++) { const c = (tss[k].get(TSS.CONSTANT) ?? 0) >>> 0; v.set([((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255, (c >>> 24) / 255], 4 * k); } g.uniform4fv(p.fc, v); }
     if (p.tf) { const f = rs.get(RS.TEXTUREFACTOR) >>> 0; g.uniform4f(p.tf, ((f >> 16) & 255) / 255, ((f >> 8) & 255) / 255, (f & 255) / 255, (f >>> 24) / 255); }
     if (p.ff) ffUniforms(p, vsObj);
     if (p.pts) g.uniform4f(p.pts, fbits(rs.get(RS.POINTSIZE) ?? 0x3f800000), fbits(rs.get(RS.POINTSIZE_MIN) ?? 0x3f800000), Math.min(fbits(rs.get(RS.POINTSIZE_MAX) ?? 0x42800000), 64), viewport.height);
