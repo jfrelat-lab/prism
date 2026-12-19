@@ -1355,7 +1355,11 @@ export class FunctionEmitter {
        */
       const seen = new Set();
       const named = type.fields.filter((f) => {
-        if (!f.name || f.width === 0) return false;
+        if (f.width === 0) return false;
+        // An ANONYMOUS struct or union member takes its item positionally, as #staticList has it: it
+        // has no name to be designated by, that is all. Dropping it left D3DMATRIX's `{{{ ... }}}`
+        // (a union of an anonymous struct and float m[4][4]) all zeros in a local.
+        if (!f.name && !(f.bits === undefined && T.isRecord(f.type))) return false;
         if (type.k === 'struct' && f.bits === undefined) {
           if (seen.has(f.offset)) return false;
           seen.add(f.offset);

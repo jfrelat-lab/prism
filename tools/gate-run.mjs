@@ -3349,6 +3349,36 @@ int main(void)
 }
 `);
 
+/*
+ * A LOCAL initialised through anonymous members. The automatic-storage walk dropped every unnamed
+ * member, so D3DMATRIX's `{{{ ... }}}` (a union of an anonymous struct of sixteen floats and float
+ * m[4][4]) left the whole matrix zero -- and Wine's test_pointsize drew its points nowhere. A file-scope
+ * object took the other path and was right, which is why the static twin is here as the control.
+ */
+C('local-anonymous-members', `#include <stdio.h>
+typedef struct M { union { struct { float _11, _12, _13, _14, _21, _22, _23, _24, _31, _32, _33, _34, _41, _42, _43, _44; }; float m[4][4]; }; } M;
+struct S1 { int x, y; };
+struct V { int a, b; union { int c, d; }; struct S1 s; };
+struct W { int a; struct { int p, q; }; int z; };
+struct B { unsigned u:3, v:3; union { short h; char ch[2]; }; int tail; };
+static void show(const char *what, const M *x) { int i; printf("%s:", what); for (i = 0; i < 16; i++) printf(" %g", (&x->_11)[i]); printf("\\n"); }
+int main(void)
+{
+    M local = {{{ 2.0f / 640.0f, 0.0f, 0.0f, 0.0f, 0.0f, -2.0f / 480.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, -1.0f, 1.0f, 0.0f, 1.0f }}};
+    static M stat = {{{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }}};
+    M flat = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    struct V v = {1, 2, 3, {4, 5}}, e = {1, 2, 3, 4, 5};
+    struct W w = {1, 2, 3, 4}, wb = {1, {2, 3}, 4}, wd = {.q = 9, .z = 8};
+    struct B b = {5, 6, {7}, 8};
+    show("local", &local); show("static", &stat); show("flat", &flat);
+    printf("m[3][0] %g m[1][1] %g\\n", local.m[3][0], local.m[1][1]);
+    printf("v %d %d %d %d %d %d / e %d %d %d %d %d\\n", v.a, v.b, v.c, v.d, v.s.x, v.s.y, e.a, e.b, e.c, e.s.x, e.s.y);
+    printf("w %d %d %d %d / wb %d %d %d %d / wd %d %d %d %d\\n", w.a, w.p, w.q, w.z, wb.a, wb.p, wb.q, wb.z, wd.a, wd.p, wd.q, wd.z);
+    printf("b %u %u %d %d\\n", b.u, b.v, b.h, b.tail);
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);
