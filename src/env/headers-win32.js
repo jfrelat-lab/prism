@@ -713,6 +713,7 @@ typedef int (*PROC)(void);
 #define S_FALSE       ((HRESULT)1)
 #define E_FAIL        ((HRESULT)0x80004005L)
 #define E_NOINTERFACE ((HRESULT)0x80004002L)
+#define E_NOTIMPL ((HRESULT)0x80004001L)
 #define E_OUTOFMEMORY ((HRESULT)0x8007000EL)
 #define E_INVALIDARG  ((HRESULT)0x80070057L)
 #define SUCCEEDED(hr) ((HRESULT)(hr) >= 0)
@@ -784,6 +785,16 @@ typedef IUnknown *LPUNKNOWN;
 #define THIS                     void *This
 typedef struct IUnknown IUnknown;
 typedef IUnknown *LPUNKNOWN;
+/* unknwn.h's C form of IUnknown, for a C program that builds its own object (Wine's device.c) */
+typedef struct IUnknownVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(IUnknown *This, REFIID riid, void **ppvObject);
+    ULONG (STDMETHODCALLTYPE *AddRef)(IUnknown *This);
+    ULONG (STDMETHODCALLTYPE *Release)(IUnknown *This);
+} IUnknownVtbl;
+struct IUnknown { const IUnknownVtbl *lpVtbl; };
+#define IUnknown_QueryInterface(p, a, b) (p)->lpVtbl->QueryInterface(p, a, b)
+#define IUnknown_AddRef(p) (p)->lpVtbl->AddRef(p)
+#define IUnknown_Release(p) (p)->lpVtbl->Release(p)
 #endif
 
 /* ---- the small structs the platform units name. */
@@ -2698,6 +2709,158 @@ void  WINAPI OutputDebugString(LPCSTR text);
 DWORD WINAPI timeBeginPeriod(UINT period);
 DWORD WINAPI timeEndPeriod(UINT period);
 
+/*
+ * ---- What Wine 8.0's d3d9 conformance tests name beyond the rest (include/wine/test.h's runner, the tests'
+ * own helpers); declarations as Wine's include/winnt.h, winbase.h, winuser.h and windef.h have them.
+ */
+#ifdef __WINESRC__
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#endif
+#define ARRAYSIZE(x) (sizeof(x) / sizeof((x)[0]))
+/* windef.h's, in C and C++ alike, unless the program says NOMINMAX */
+#ifndef NOMINMAX
+#ifndef max
+#define max(a,b) (((a) > (b)) ? (a) : (b))
+#endif
+#ifndef min
+#define min(a,b) (((a) < (b)) ? (a) : (b))
+#endif
+#endif
+#define EXCEPTION_MAXIMUM_PARAMETERS 15
+typedef struct _EXCEPTION_RECORD {
+    DWORD ExceptionCode;
+    DWORD ExceptionFlags;
+    struct _EXCEPTION_RECORD *ExceptionRecord;
+    PVOID ExceptionAddress;
+    DWORD NumberParameters;
+    ULONG_PTR ExceptionInformation[EXCEPTION_MAXIMUM_PARAMETERS];
+} EXCEPTION_RECORD, *PEXCEPTION_RECORD;
+typedef struct _EXCEPTION_POINTERS { PEXCEPTION_RECORD ExceptionRecord; PVOID ContextRecord; } EXCEPTION_POINTERS, *PEXCEPTION_POINTERS;
+#define EXCEPTION_EXECUTE_HANDLER 1
+#define EXCEPTION_CONTINUE_SEARCH 0
+#define EXCEPTION_CONTINUE_EXECUTION (-1)
+#define ENABLE_PROCESSED_OUTPUT 0x0001
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+HMODULE WINAPI GetModuleHandleA(LPCSTR);
+HANDLE WINAPI CreateMutexA(LPSECURITY_ATTRIBUTES, BOOL, LPCSTR);
+HANDLE WINAPI CreateEventA(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCSTR);
+DWORD WINAPI GetEnvironmentVariableA(LPCSTR, LPSTR, DWORD);
+BOOL WINAPI PtInRect(const RECT *, POINT);
+#define WAIT_ABANDONED 0x00000080
+#define TLS_OUT_OF_INDEXES ((DWORD)0xFFFFFFFF)
+DWORD WINAPI TlsAlloc(void);
+LPVOID WINAPI TlsGetValue(DWORD);
+BOOL WINAPI TlsSetValue(DWORD, LPVOID);
+BOOL WINAPI TlsFree(DWORD);
+BOOL WINAPI ReleaseMutex(HANDLE);
+LONG WINAPI InterlockedIncrement(LONG volatile *);
+LONG WINAPI InterlockedDecrement(LONG volatile *);
+LONG WINAPI InterlockedExchange(LONG volatile *, LONG);
+LONG WINAPI InterlockedCompareExchange(LONG volatile *, LONG, LONG);
+BOOL WINAPI GetExitCodeProcess(HANDLE, LPDWORD);
+/* msvcrt's io.h has it; the C library's io.h is DJGPP's */
+intptr_t __cdecl _get_osfhandle(int fd);
+/* wingdi.h's DEVMODEW, the wide display mode */
+#define CCHDEVICENAME 32
+#define CCHFORMNAME 32
+typedef struct _POINTL { LONG x, y; } POINTL, *PPOINTL;
+typedef struct _devicemodeW {
+    WCHAR dmDeviceName[CCHDEVICENAME];
+    WORD dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    DWORD dmFields;
+    union {
+        struct { short dmOrientation, dmPaperSize, dmPaperLength, dmPaperWidth, dmScale, dmCopies, dmDefaultSource, dmPrintQuality; };
+        struct { POINTL dmPosition; DWORD dmDisplayOrientation; DWORD dmDisplayFixedOutput; };
+    };
+    short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    WCHAR dmFormName[CCHFORMNAME];
+    WORD dmLogPixels;
+    DWORD dmBitsPerPel, dmPelsWidth, dmPelsHeight;
+    union { DWORD dmDisplayFlags; DWORD dmNup; };
+    DWORD dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2,
+          dmPanningWidth, dmPanningHeight;
+} DEVMODEW, *PDEVMODEW, *LPDEVMODEW;
+#define DM_POSITION 0x00000020L
+#define DM_DISPLAYORIENTATION 0x00000080L
+#define DM_DISPLAYFREQUENCY 0x00400000L
+BOOL WINAPI EnumDisplaySettingsW(LPCWSTR, DWORD, LPDEVMODEW);
+BOOL WINAPI EnumDisplaySettingsExW(LPCWSTR, DWORD, LPDEVMODEW, DWORD);
+LONG WINAPI ChangeDisplaySettingsExW(LPCWSTR, LPDEVMODEW, HWND, DWORD, LPVOID);
+/* wingdi.h's DEVMODEA: DEVMODEW's layout in CHARs (PRISM's DEVMODE above names the first fields only) */
+typedef struct _devicemodeA {
+    CHAR dmDeviceName[CCHDEVICENAME];
+    WORD dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+    DWORD dmFields;
+    union {
+        struct { short dmOrientation, dmPaperSize, dmPaperLength, dmPaperWidth, dmScale, dmCopies, dmDefaultSource, dmPrintQuality; };
+        struct { POINTL dmPosition; DWORD dmDisplayOrientation; DWORD dmDisplayFixedOutput; };
+    };
+    short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    CHAR dmFormName[CCHFORMNAME];
+    WORD dmLogPixels;
+    DWORD dmBitsPerPel, dmPelsWidth, dmPelsHeight;
+    union { DWORD dmDisplayFlags; DWORD dmNup; };
+    DWORD dmDisplayFrequency, dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2,
+          dmPanningWidth, dmPanningHeight;
+} DEVMODEA, *PDEVMODEA, *LPDEVMODEA;
+typedef struct { DWORD cb; CHAR DeviceName[32]; CHAR DeviceString[128]; DWORD StateFlags; CHAR DeviceID[128]; CHAR DeviceKey[128]; } DISPLAY_DEVICEA, *PDISPLAY_DEVICEA, *LPDISPLAY_DEVICEA;
+typedef struct { DWORD cb; WCHAR DeviceName[32]; WCHAR DeviceString[128]; DWORD StateFlags; WCHAR DeviceID[128]; WCHAR DeviceKey[128]; } DISPLAY_DEVICEW, *PDISPLAY_DEVICEW, *LPDISPLAY_DEVICEW;
+typedef struct { BITMAP dsBm; BITMAPINFOHEADER dsBmih; DWORD dsBitfields[3]; HANDLE dshSection; DWORD dsOffset; } DIBSECTION, *PDIBSECTION, *LPDIBSECTION;
+typedef struct tagCURSORINFO { DWORD cbSize; DWORD flags; HCURSOR hCursor; POINT ptScreenPos; } CURSORINFO, *PCURSORINFO, *LPCURSORINFO;
+typedef struct tagMONITORINFOEXA { DWORD cbSize; RECT rcMonitor; RECT rcWork; DWORD dwFlags; CHAR szDevice[CCHDEVICENAME]; } MONITORINFOEXA, *LPMONITORINFOEXA;
+typedef struct tagMONITORINFOEXW { DWORD cbSize; RECT rcMonitor; RECT rcWork; DWORD dwFlags; WCHAR szDevice[CCHDEVICENAME]; } MONITORINFOEXW, *LPMONITORINFOEXW;
+typedef struct tagWINDOWPOS { HWND hwnd; HWND hwndInsertAfter; INT x, y, cx, cy; UINT flags; } WINDOWPOS, *PWINDOWPOS, *LPWINDOWPOS;
+BOOL WINAPI GetMonitorInfoA(HMONITOR, LPMONITORINFO);
+BOOL WINAPI GetMonitorInfoW(HMONITOR, LPMONITORINFO);
+DWORD WINAPI GetCurrentThreadId(void);
+#define WM_WINDOWPOSCHANGING 0x0046
+#define WM_IME_NOTIFY 0x0282
+#define WS_MINIMIZE 0x20000000L
+#define WS_MAXIMIZE 0x01000000L
+#define WS_EX_OVERLAPPEDWINDOW (WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE)
+#define SC_RESTORE 0xf120
+#define BI_BITFIELDS 3
+#define CDS_NORESET 0x10000000
+#define CDS_RESET 0x40000000
+#define CURSOR_SHOWING 0x00000001
+#define CURSOR_SUPPRESSED 0x00000002
+#define DISPLAY_DEVICE_ATTACHED_TO_DESKTOP 0x00000001
+#define DMDO_180 2
+#define EDS_ROTATEDMODE 0x00000004
+#define ENUM_REGISTRY_SETTINGS ((DWORD) -2)
+#define MONITORINFOF_PRIMARY 0x00000001
+#define OBJ_BITMAP 7
+#define OBJ_MEMDC 10
+#define SEM_NOGPFAULTERRORBOX 0x0002
+#define SM_CXVIRTUALSCREEN 78
+#define SM_CYVIRTUALSCREEN 79
+#define SM_XVIRTUALSCREEN 76
+#define SM_YVIRTUALSCREEN 77
+#define WHITENESS 0xff0062
+LONG WINAPI ChangeDisplaySettingsExA(LPCSTR,LPDEVMODEA,HWND,DWORD,LPVOID);
+LONG WINAPI ChangeDisplaySettingsW(LPDEVMODEW,DWORD);
+BOOL WINAPI EnumDisplayDevicesA(LPCSTR,DWORD,LPDISPLAY_DEVICEA,DWORD);
+BOOL WINAPI EnumDisplayDevicesW(LPCWSTR,DWORD,LPDISPLAY_DEVICEW,DWORD);
+BOOL WINAPI EnumDisplaySettingsA(LPCSTR,DWORD,LPDEVMODEA);
+BOOL WINAPI EqualRect(const RECT*,const RECT*);
+BOOL WINAPI GetClipCursor(LPRECT);
+BOOL WINAPI GetConsoleMode(HANDLE,DWORD *);
+HGDIOBJ WINAPI GetCurrentObject(HDC,UINT);
+BOOL WINAPI GetCursorInfo(PCURSORINFO);
+HWND WINAPI GetFocus(void);
+INT WINAPI GetObjectA(HGDIOBJ,INT,LPVOID);
+DWORD WINAPI GetObjectType(HGDIOBJ);
+DWORD WINAPI GetProcessId(HANDLE);
+LONG WINAPI GetWindowLongA(HWND,INT);
+LONG_PTR WINAPI GetWindowLongPtrA(HWND,INT);
+LONG WINAPI GetWindowLongW(HWND,INT);
+BOOL WINAPI PeekMessageA(LPMSG,HWND,UINT,UINT,UINT);
+LRESULT WINAPI SendMessageA(HWND,UINT,WPARAM,LPARAM);
+BOOL WINAPI SetConsoleMode(HANDLE,DWORD);
+LONG WINAPI SetWindowLongA(HWND,INT,LONG);
+LONG_PTR WINAPI SetWindowLongPtrA(HWND,INT,LONG_PTR);
+BOOL WINAPI UnregisterClassA(LPCSTR,HINSTANCE);
+
 #endif
 
 /* windows.h has always pulled in the multimedia header, and dsound.h relies on that: it names
@@ -2725,6 +2888,22 @@ DWORD WINAPI timeEndPeriod(UINT period);
    * Measured before merging: winsock2.h declares 88 names and covers every one of the narrow
    * entry's except a single macro, kept below. So this is now one key.
    */
+  // Windows' headers by area, which <windows.h> gathers: a program naming one gets them all.
+  'windef.h': '#include <windows.h>\n',
+  'winbase.h': '#include <windows.h>\n',
+  'winnt.h': '#include <windows.h>\n',
+  'winuser.h': '#include <windows.h>\n',
+  'wingdi.h': '#include <windows.h>\n',
+  'guiddef.h': '#include <windows.h>\n',
+  /* initguid.h turns every later DEFINE_GUID into the GUID's definition (guiddef.h under INITGUID). */
+  'initguid.h': `#include <windows.h>
+#define INITGUID
+#undef DEFINE_GUID
+#define DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) \\
+    const GUID name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
+`,
+  /* msvcrt's excpt.h: what an exception filter returns. */
+  'excpt.h': '#include <windows.h>\n',
   'winsock.h': `#include <winsock2.h>
 /* Winsock 1.1's blocking hooks, which WinSock 2 retired; Hexen II's net_wins.c calls both. */
 int WINAPI WSACancelBlockingCall(void);

@@ -46,7 +46,7 @@ export function comDeclarations(ifaces) {
       const { fn, params } = parse(m), args = params ? params.split(',').map((_, k) => `, ${String.fromCharCode(97 + k)}`).join('') : '';
       return `#define ${name}_${fn}(p${args}) (p)->lpVtbl->${fn}(p${args})`;
     });
-    return `#ifdef __cplusplus\nstruct ${name} : public ${base}\n{\n${cxx.join('\n')}\n};\n#else\nstruct ${name}Vtbl\n{\n${c.join('\n')}\n};\nstruct ${name} { struct ${name}Vtbl *lpVtbl; };\n${calls.join('\n')}\n#endif`;
+    return `#ifdef __cplusplus\nstruct ${name} : public ${base}\n{\n${cxx.join('\n')}\n};\n#else\ntypedef struct ${name}Vtbl ${name}Vtbl;\nstruct ${name}Vtbl\n{\n${c.join('\n')}\n};\nstruct ${name} { struct ${name}Vtbl *lpVtbl; };\n${calls.join('\n')}\n#endif`;
   });
   return `${typedefs.join('\n')}\n${bodies.join('\n\n')}`;
 }
