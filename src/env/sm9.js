@@ -119,7 +119,8 @@ export function translateBytecode(tokens, { samplerDims = {} } = {}) {
   const varyingOut = (usage, index) => {
     if (usage === 'position') return output('prism_pos', { semantic: 'POSITION', index: 0 }, null);
     if (usage === 'psize') return output('prism_psize', null, '  gl_PointSize = prism_psize.x;');
-    if (usage === 'fog') return output('prism_fog', null, '');
+    // oFog: a varying of its own, which the fixed function's pixel stage reads (its x) when no pixel shader does
+    if (usage === 'fog') return output('prism_fog_r', { semantic: 'FOG', index: 0, name: 'prism_fog' }, '  prism_fog = prism_fog_r;', 'out vec4 prism_fog;');
     if (usage !== 'texcoord' && usage !== 'color') fail(`${profile}: a vertex shader output of usage ${usage}`);
     const name = `prism_${usage === 'color' ? 'col' : 't'}${index}`;
     // vs_1_x and vs_2_x colours reach the pixel shader clamped to [0, 1]

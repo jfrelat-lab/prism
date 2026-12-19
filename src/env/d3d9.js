@@ -377,24 +377,48 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${what}: ${g.getShaderInfoLog(sh)}\n${src}`);
     return sh;
   };
+  /*
+   * Fog after a pixel shader. Below ps_3_0 the fixed function's fog still blends the shader's colour towards
+   * FOGCOLOR. Its factor, as fog_with_shader_test measures it: table fog from the pixel's depth whatever the shaders;
+   * else, under a vertex shader, the shader's oFog (0 -- fully fogged -- when it writes none); else the fixed-function
+   * vertex stage's own factor. Returns what the pixel stage computes, and whether it reads the prism_fog varying.
+   */
+  function shaderFog(vsObj, psObj) {
+    if (psObj.ffp || /^ps_3/.test(psObj.profile ?? '')) return null;
+    const fog = fogInfo(!vsObj);
+    if (!fog) return null;
+    if (fog.kind === 'table') {
+      const w = vsObj?.ffp && fog.w;
+      return { expr: fogFormula(fog.mode, w ? 'prism_fog.x' : 'gl_FragCoord.z'), varying: w };
+    }
+    return { expr: 'clamp(prism_fog.x, 0.0, 1.0)', varying: true };
+  }
+  function fogged(glsl, sf) {
+    if (glsl.split('void main() {').length !== 2) fail('fog after a pixel shader without one main()');
+    const decl = ['uniform vec4 prism_fog_p, prism_fog_c;', ...(sf.varying ? ['in vec4 prism_fog;'] : []), 'void prism_fgmain() {'].join('\n');
+    return `${glsl.replace('void main() {', decl)}\nvoid main() { prism_fgmain(); float f = ${sf.expr}; prism_o0.rgb = mix(prism_fog_c.rgb, prism_o0.rgb, f); }\n`;
+  }
   const programs = new Map();
   function program(vsObj, psObj, L) {
     const psA = adaptations(psObj.samplers, 0), vsA = vsObj ? adaptations(vsObj.samplers, 16) : [];
     const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.mu ? 'U' : ''}${x.mv ? 'V' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
     // the alpha test, which WebGL lacks: the pixel shader discards what D3DRS_ALPHAFUNC rejects (see alphaTested)
     const at = rs.get(RS.ALPHATESTENABLE) && psObj.outputs.some((o) => o.semantic === 'COLOR' && o.index === 0) ? rs.get(RS.ALPHAFUNC) : 0;
-    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}`;
+    const sf = shaderFog(vsObj, psObj);
+    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}`;
+    // what the vertex stage must hand over: the pixel shader's inputs, and the fog factor when the fog after it reads one
+    const psIn = sf?.varying && !psObj.inputs.some((i) => i.name === 'prism_fog') ? [...psObj.inputs, { semantic: 'FOG', index: 0, name: 'prism_fog' }] : psObj.inputs;
     let p = programs.get(key);
     if (p) return p;
     let vsrc;
     if (vsObj) {
       // the vertex shader's register file apart from the pixel shader's; what the pixel shader reads and it does not write, zero
-      const missing = psObj.inputs.filter((i) => !vsObj.outputs.some((o) => o.name === i.name));
+      const missing = psIn.filter((i) => !vsObj.outputs.some((o) => o.name === i.name));
       vsrc = vsObj.glsl.replace(/\bprism_([cib])\b/g, 'prism_v$1').replace(/\bprism_s(\d+)\b/g, 'prism_vs$1')
         .replace('void main() {', [...missing.map((i) => `out vec4 ${i.name};`), 'void main() {', ...missing.map((i) => `  ${i.name} = vec4(0.0);`)].join('\n'));
     } else {
       if (!L.E.some((e) => e.usage === 'positiont')) fail(`FVF 0x${fvf.toString(16)} without a vertex shader: the fixed function's transform is not supported yet`);
-      const reads = psObj.inputs;
+      const reads = psIn;
       const attr = (r) => (r.semantic === 'FOG' ? 'prism_a_color1' : `prism_a_${r.semantic === 'COLOR' ? 'color' : 'texcoord'}${r.index}`);
       vsrc = ['#version 300 es', 'precision highp float;', 'in vec4 prism_a_positiont0;', ...[...new Set(reads.map(attr))].map((a) => `in vec4 ${a};`),
         'uniform vec4 u_vp;', 'uniform vec2 u_zr;', ...reads.map((r) => `out vec4 ${r.name};`),
@@ -412,7 +436,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const prog = g.createProgram();
     if (vsA.length) vsrc = adapt(vsrc, 'vs', vsA);
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
-    const fsrc = psA.length || at ? alphaTested(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl, at) : null;
+    const fsrc = psA.length || at || sf ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl), at) : null;
     g.attachShader(prog, fsrc ? compile(g.FRAGMENT_SHADER, fsrc, 'pixel shader with its sampler reads adapted or its alpha tested') : psObj.sh);
     // attributes by semantic: prism_a_<usage><index>, matched to the vertex elements at each draw
     const attrs = [...vsrc.matchAll(/^in vec4 prism_a_([a-z]+?)(\d+);$/gm)].map((m, loc) => ({ loc, usage: m[1], index: +m[2] }));
