@@ -103,8 +103,9 @@ for (const line of log) {
   const ws = words(line);
   const o = ws[ws.indexOf('-o') + 1], src = ws.filter((x) => /\.c$/.test(x)).pop().replace(/^\.\//, '');
   const defines = {};
+  const std = ws.filter((x) => x.startsWith('-std=')).pop()?.slice(5);
   for (const x of ws) if (x.startsWith('-D')) { const [k, ...v] = x.slice(2).split('='); defines[k] = v.length ? v.join('=') : '1'; }
-  compiled.set(o, { src, defines });
+  compiled.set(o, { src, defines, std });
 }
 const ar = words(log.find((l) => /^ar rcs libpython/.test(l))).slice(3);
 const link = words(log.find((l) => /^gcc\s.*-o python\.exe /.test(l)));
@@ -114,8 +115,12 @@ const generated = new Set(['Modules/config.c']);
 const units = objects.map((o) => {
   const c = compiled.get(o);
   if (!c) throw new Error(`no compile line for ${o}`);
-  return { file: `${generated.has(c.src) ? GEN : SRC}/${c.src}`, defines: c.defines };
+  return { file: `${generated.has(c.src) ? GEN : SRC}/${c.src}`, defines: c.defines, std: c.std };
 });
+// The C standard of the build (-std=c11 on every line): one for the target, or the build is not one PRISM describes.
+const stds = new Set(units.map((u) => u.std));
+if (stds.size !== 1) throw new Error(`the compile lines name ${stds.size} C standards: ${[...stds].join(', ')}`);
+const [std] = stds;
 const include = [GEN, `${GEN}/Python`, `${SRC}/Include/internal`, SRC, `${SRC}/Include`];
 const common = Object.fromEntries(Object.entries(units[0].defines).filter(([k, v]) => units.every((u) => u.defines[k] === v)));
 const unitDefines = {};
@@ -137,7 +142,7 @@ const target = {
   unitDefines,
   env: ['stdio', 'getopt', 'tz', 'environ', 'fnmatch', 'pthread'],
   host: 'console',
-  compile: { memory: 256, longDouble: 64 },
+  compile: { memory: 256, longDouble: 64, ...(std ? { std } : {}) },
 };
 const files = new Map([['targets/cpython3.json', `${JSON.stringify(target, null, 1)}\n`]]);
 let pyconfig = readFileSync(join(WORK, 'src/pyconfig.h'), 'utf8');

@@ -407,6 +407,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     floatToInt: c.floatToInt,
     // ...and the order its code evaluates a call's arguments in, which C leaves unspecified. 'rtl'
     // is Watcom's (see backend/emit.js #callArgs); absent is left to right.
+    // ...and the C standard it was compiled for (compile.std, or its gcc's default: src/toolchain.js).
+    std: c.std,
     argOrder: c.argOrder,
     // ...and which side of an assignment it designated first (see backend/emit.js #assign).
     assignOrder: c.assignOrder,

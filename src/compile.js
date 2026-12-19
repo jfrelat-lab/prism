@@ -1098,12 +1098,12 @@ function unitTokens(pp, source, file, cxx) {
   return new Preprocessor({}).run(c, file);
 }
 
-export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx } = {}) {
+export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   const pp = new Preprocessor({
     ppSizeof,
-    defines: mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, signedChar), ...longDoubleDefines(longDouble) }), defines),
+    defines: mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, signedChar), ...longDoubleDefines(longDouble), ...(unitLanguage(file, cxx) === 'c++' ? {} : stdDefines(std)) }), defines),
     resolve: resolve ?? builtinHeaderResolver(),
   });
   const tokens = unitTokens(pp, source, file, cxx);
@@ -1281,7 +1281,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // moduleExports: module name -> the names it makes visible to the main module. See `visible` below.
@@ -1334,7 +1334,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       ppSizeof,
       lenientPaste,
       fileLabel,
-      defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, u.signedChar ?? signedChar), ...longDoubleDefines(u.longDouble ?? longDouble) }),
+      defines: mergeDefines(mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, u.signedChar ?? signedChar), ...longDoubleDefines(u.longDouble ?? longDouble), ...(unitLanguage(u.file, cxx) === 'c++' ? {} : stdDefines(std)) }),
         defines), u.defines ?? {}),
       resolve: resolver,
       tokenCache,
@@ -2106,6 +2106,24 @@ function staticInit(mod, addr, type, init, ctx) {
  * so CHAR_MIN and CHAR_MAX follow compile.signedChar instead of being a second copy of the answer.
  */
 /** What gcc's -mlong-double-64 changes in the predefined macros PRISM sets: the size, nothing else. */
+/**
+ * compile.std: the C standard the program was compiled for, as gcc's -std names it -- a target's own
+ * -std, or the default of its gcc (src/toolchain.js). Absent is gnu89, the default of gcc up to 4.9,
+ * whose version PRISM's __GNUC__ gives: no __STDC_VERSION__. A strict standard (c89, c99...) also
+ * defines __STRICT_ANSI__ and drops the `i386` macro, as gcc does. Measured by tools/oracle/stdc.sh in
+ * every prism-gcc image (goldens/stdc-gcc.json) and held to gcc by tools/gate-stdc.mjs.
+ */
+const STDC_VERSIONS = { 89: null, 90: null, 99: '199901L', 11: '201112L', 17: '201710L', 18: '201710L' };
+export function stdDefines(std) {
+  if (std === undefined || std === null) return {};
+  const m = /^(c|gnu|iso9899:)(89|90|99|11|17|18)$/.exec(String(std));
+  if (!m) throw new Error(`compile.std ${JSON.stringify(std)} is not a C standard PRISM knows (c89, gnu89, c99, gnu99, c11, gnu11, c17, gnu17)`);
+  const out = {};
+  if (STDC_VERSIONS[m[2]]) out.__STDC_VERSION__ = STDC_VERSIONS[m[2]];
+  if (m[1] !== 'gnu') { out.__STRICT_ANSI__ = '1'; out.i386 = null; }
+  return out;
+}
+
 export function longDoubleDefines(longDouble) {
   return longDouble === 64 ? { __SIZEOF_LONG_DOUBLE__: '8' } : {};
 }

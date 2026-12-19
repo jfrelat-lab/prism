@@ -560,6 +560,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       longDouble: program.compile?.longDouble,
       floatToInt: program.compile?.floatToInt,
       // The orders C leaves open, as the program's own compiler chose them (src/toolchain.js).
+      std: toolchainCompile(program.env, program.compile ?? {}).std,
       argOrder: toolchainCompile(program.env, program.compile ?? {}).argOrder,
       assignOrder: toolchainCompile(program.env, program.compile ?? {}).assignOrder,
       compoundOrder: toolchainCompile(program.env, program.compile ?? {}).compoundOrder,

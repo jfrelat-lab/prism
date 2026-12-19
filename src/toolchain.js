@@ -54,6 +54,17 @@ export const GCC_ORDERS = {
   '12': { measured: '12 (bookworm)', c: RTL_MODERN, 'c++': RTL_MODERN },
 };
 
+/*
+ * The C standard each gcc compiles by default, transcribed from goldens/stdc-gcc.json: tools/oracle/stdc.sh's
+ * __STDC_VERSION__ in every prism-gcc image (tools/oracle/gcc-images.sh). gnu89 up to 4.9 (no __STDC_VERSION__),
+ * gnu11 in 6, gnu17 from 8. tools/gate-stdc.mjs holds each row to its gcc's line. A target's own compile.std
+ * (its build's -std, as CPython's c11) wins over it.
+ */
+export const GCC_STD = {
+  '2.7': 'gnu89', '2.95': 'gnu89', '3.3': 'gnu89', '4.1': 'gnu89', '4.3': 'gnu89', '4.4': 'gnu89', '4.7': 'gnu89',
+  '4.9': 'gnu89', '6': 'gnu11', '8': 'gnu17', '10': 'gnu17', '12': 'gnu17',
+};
+
 /** The GCC_ORDERS key for a version string: "2.7.2.3" -> "2.7", "4.9.2" -> "4.9", "12.2" -> "12". */
 export function gccSeries(version) {
   const m = /^(\d+)(?:\.(\d+))?/.exec(String(version));
@@ -69,7 +80,8 @@ export function gccOrders(version, lang = 'c') {
       `(measured: ${Object.keys(GCC_ORDERS).join(', ')}); give argOrder/assignOrder/compoundOrder instead, ` +
       "or add the series to tools/gate-evalorder.mjs's matrix");
   }
-  return { ...row[lang] };
+  // The C standard is a C unit's: a C++ unit's own (compile.cxx.std) is not this.
+  return lang === 'c' ? { ...row[lang], std: GCC_STD[gccSeries(version)] } : { ...row[lang] };
 }
 
 /**

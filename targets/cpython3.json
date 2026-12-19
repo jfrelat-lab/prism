@@ -847,6 +847,7 @@
  "host": "console",
  "compile": {
   "memory": 256,
-  "longDouble": 64
+  "longDouble": 64,
+  "std": "c11"
  }
 }
