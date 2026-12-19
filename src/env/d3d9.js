@@ -613,7 +613,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       'void main() {', '  vec4 p = prism_ff_proj * (prism_ff_view * (prism_ff_world * vec4(prism_a_position0.xyz, 1.0)));',
       '  gl_Position = vec4(p.xy * prism_posFix.xy + prism_posFix.zw * p.w, p.z * 2.0 - p.w, p.w);',
       ...body, ...texcoordBody(tcs, has('normal')), '}', ''].join('\n');
-    o = { kind: 'vertex', ffp: true, lights: on, glsl, samplers: [], outputs: outs, inputs: [] };
+    o = { kind: 'vertex', ffp: true, glsl, samplers: [], outputs: outs, inputs: [] };
     ffCache.set(`v${sig}`, o);
     return o;
   }
@@ -684,9 +684,12 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (p.ff.tm) { const m = new Float32Array(128); for (let k = 0; k < 8; k++) m.set(transform(16 + k), k * 16); g.uniformMatrix4fv(p.ff.tm, false, m); }
     if (p.ff.mat) g.uniform4fv(p.ff.mat, [...material.diffuse, ...material.ambient, ...material.specular, ...material.emissive, material.power, 0, 0, 0]);
     if (p.ff.ambient) { const a = rs.get(RS.AMBIENT) >>> 0; g.uniform4f(p.ff.ambient, ((a >> 16) & 255) / 255, ((a >> 8) & 255) / 255, (a & 255) / 255, (a >>> 24) / 255); }
-    if (p.ff.light && vsObj.lights.length) {
-      const v = new Float32Array(vsObj.lights.length * 32);
-      vsObj.lights.forEach((l, i) => v.set([l.type, l.range ?? 0, l.falloff ?? 0, 0, ...l.diffuse, ...l.specular, ...l.ambient, ...l.position, 1, ...l.direction, 0,
+    // the lights enabled now, in the order the shader was made for: its cache key holds their types, not their
+    // values or indices, and SetLight replaces a light's values (test_specular_lighting's ranges)
+    const lit = [...lightOn].sort((a, b) => a - b).slice(0, 8).map((i) => lights.get(i));
+    if (p.ff.light && lit.length) {
+      const v = new Float32Array(lit.length * 32);
+      lit.forEach((l, i) => v.set([l.type, l.range ?? 0, l.falloff ?? 0, 0, ...l.diffuse, ...l.specular, ...l.ambient, ...l.position, 1, ...l.direction, 0,
         ...l.attenuation, 0, Math.cos((l.theta ?? 0) / 2), Math.cos((l.phi ?? 0) / 2), 0, 0], i * 32));
       g.uniform4fv(p.ff.light, v);
     }

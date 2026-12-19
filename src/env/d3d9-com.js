@@ -833,6 +833,8 @@ export function d3d9Com(G, host) {
     // for anything else, then to the model.
     ColorFill: (self, s, pRect, argb) => {
       const r = surfOf(s), rr = rect(pRect); if (!r) return D3DERR_INVALIDCALL;
+      // Windows fills only the default pool, never a depth surface, and of a texture only a render target's level
+      if ((r.pool ?? 0) !== 0 || (r.usage & USAGE_DEPTHSTENCIL) || (r.tex && !(r.usage & USAGE_RENDERTARGET))) return D3DERR_INVALIDCALL;
       if ((r.usage & USAGE_RENDERTARGET) && r.surf && !headless()) {
         const d = D(self);
         if (d.colorFill) return d.colorFill(r.surf, rr, argb >>> 0) || S_OK;
