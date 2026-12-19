@@ -106,8 +106,11 @@ function caps() {
   return b;
 }
 
-/** IDirect3D9, on a WebGL2 context; `onPresent()` after each Present. */
-export function createD3D9({ gl: g, onPresent = () => {} }) {
+/**
+ * IDirect3D9, on a WebGL2 context; `onPresent()` after each Present. `census(message)`, when given (d3d9host.js's census
+ * mode), takes a shader the translators refuse: it is made all the same, broken, and a draw with it fails by name.
+ */
+export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
   const floatRT = !!g.getExtension('EXT_color_buffer_float');
   g.getExtension('OES_texture_float_linear');
   const d3d = {
@@ -116,7 +119,8 @@ export function createD3D9({ gl: g, onPresent = () => {} }) {
     getDeviceCaps: caps,
     checkDeviceType: () => OK,
     checkDeviceFormat: (adapterFmt, usage, rtype, fmt) => {
-      if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) ? OK : D3DERR_NOTAVAILABLE;
+      // depth formats as surfaces (D3DRTYPE_SURFACE 1) only: a depth texture (shadow maps, INTZ) is not made here
+      if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
       const f = FMT[fmt];
       if (!f) return D3DERR_NOTAVAILABLE;
       if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
@@ -124,12 +128,12 @@ export function createD3D9({ gl: g, onPresent = () => {} }) {
     },
     checkDepthStencilMatch: () => OK,
     checkDeviceMultiSampleType: (a, b, c, d, type) => (type === 0 ? OK : D3DERR_NOTAVAILABLE),
-    createDevice: (p) => createDevice(g, p, { floatRT, onPresent }),
+    createDevice: (p) => createDevice(g, p, { floatRT, onPresent, census }),
   };
   return d3d;
 }
 
-function createDevice(g, params, { floatRT, onPresent }) {
+function createDevice(g, params, { floatRT, onPresent, census }) {
   const objects = new Map();
   let nextHandle = 1;
   const add = (o) => { const h = nextHandle++; objects.set(h, o); return h; };
@@ -255,6 +259,14 @@ function createDevice(g, params, { floatRT, onPresent }) {
     if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${profile}${h ? ` ${h.entry}` : ''}: ${g.getShaderInfoLog(sh)}\n${t.glsl}`);
     // ps_1_x declares no sampler kinds: a tex reads whatever is bound, so the shader is translated again per kinds
     return { kind: type, sh, ...t, ...(v && v.stage === 'ps' && v.major < 2 ? { ps1: Array.from(tokens), variants: new Map() } : {}) };
+  }
+  function shaderOrBroken(tokens, type) {
+    if (!census) return makeShader(tokens, type);
+    try { return makeShader(tokens, type); } catch (e) {
+      if (!/^(d3d9|sm9|hlsl): /.test(e?.message ?? '')) throw e;
+      census(e.message.split('\n')[0]);
+      return { kind: type, broken: e.message.split('\n')[0] };
+    }
   }
   function ps1Variant(o) {
     const dims = {};
@@ -715,6 +727,7 @@ function createDevice(g, params, { floatRT, onPresent }) {
     const pre = L.E.some((e) => e.usage === 'positiont');
     // Fog is the fixed function's (fogInfo): with a pixel shader set it is not applied yet -- that needs the vertex
     // shader's oFog after a ps_1_x/2_x one -- as before, since .kkrieger's fogged materials draw with shaders.
+    for (const [hd, kind] of [[ps, 'pixel'], [pre ? 0 : vs, 'vertex']]) if (hd && get(hd, kind).broken) fail(`a draw with a ${kind} shader not made: ${get(hd, kind).broken}`);
     const psObj = ps ? (((o) => (o.ps1 ? ps1Variant(o) : o))(get(ps, 'pixel'))) : ffPixel(pre), vsObj = pre ? null : vs ? get(vs, 'vertex') : ffVertex(L);
     applyState();
     // WebGL refuses a draw with a bound target the pixel shader writes nothing to; D3D leaves that target as it was
@@ -899,8 +912,8 @@ function createDevice(g, params, { floatRT, onPresent }) {
     getScissorRect: () => scissor.slice(),
 
     // shaders
-    createVertexShader: (tokens) => add(makeShader(tokens, 'vertex')),
-    createPixelShader: (tokens) => add(makeShader(tokens, 'pixel')),
+    createVertexShader: (tokens) => add(shaderOrBroken(tokens, 'vertex')),
+    createPixelShader: (tokens) => add(shaderOrBroken(tokens, 'pixel')),
     setVertexShader: (h) => { vs = h; return OK; },
     setPixelShader: (h) => { if (h) get(h, 'pixel'); ps = h; return OK; },
     getVertexShader: () => vs,
