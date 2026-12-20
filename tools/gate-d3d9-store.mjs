@@ -118,7 +118,7 @@ const CONTROLS = [
   ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
   ['READONLY ignored', 'if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;\n    const t = rec.tex,', 'if (!lk) return S_OK;\n    const t = rec.tex,'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
-  ['the store made again at each lock', 'if (!rec.mem) { rec.pitch', '{ rec.pitch'],
+  ['the store made again at each lock', '    if (rec.mem) return rec.mem;\n', ''],
   ['a handed-out texture level not counted on its texture', 'if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; }', 'if (ob) { ob.ref++; }'],
   ['a bound object destroyed at its last Release', 'if (ob.bound > 0) { ob.dead = true; return 0; }', ''],
   ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],

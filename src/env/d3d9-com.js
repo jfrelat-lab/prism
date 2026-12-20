@@ -45,7 +45,7 @@ const TSS_STAGE0 = [[1, 4], [4, 2]], TSS_TEXCOORDINDEX = 11;
 // Every sampler, the vertex texture samplers included: ADDRESSU/V/W WRAP, MAGFILTER/MINFILTER POINT, MAXANISOTROPY 1.
 const SS_DEFAULTS = [[1, 1], [2, 1], [3, 1], [5, 1], [6, 1], [10, 1]];
 const SAMPLERS = [...Array(16).keys(), 257, 258, 259, 260];
-const LOCK_READONLY = 0x10, LOCK_NO_DIRTY_UPDATE = 0x8000, USAGE_DYNAMIC = 0x200, POOL_MANAGED = 1;
+const USAGE_AUTOGENMIPMAP = 0x400, LOCK_READONLY = 0x10, LOCK_NO_DIRTY_UPDATE = 0x8000, USAGE_DYNAMIC = 0x200, POOL_MANAGED = 1;
 const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
@@ -59,7 +59,8 @@ function halfBits(v) {
   return sign | (r + (rest > 0x1000 || (rest === 0x1000 && (r & 1)) ? 1 : 0));
 }
 const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
-// A vertex or index buffer in D3DPOOL_SYSTEMMEM can be drawn from (test_sysmem_draw); only a SCRATCH one cannot.
+// A vertex or index buffer, or a texture, in D3DPOOL_SYSTEMMEM can be drawn from (test_sysmem_draw, test_mipmap_upload);
+// only a SCRATCH one cannot.
 const hostedBuffer = (pool) => pool !== 3;
 
 // ---- the vtables ------------------------------------------------------------------------------------
@@ -337,8 +338,16 @@ export function d3d9Com(G, host) {
    * surface: its bytes when it has been locked (or filled, or read back), and how the model knows it -- `push`
    * hands a rectangle of it over, `pull` reads a render target's pixels back into it.
    */
+  // A texture's levels share one block, each after the one before and face after face, as Windows lays them
+  // out: test_mipmap_upload locks level 0 and writes every level through it.
   const store = (rec) => {
-    if (!rec.mem) { rec.pitch = rec.w * bpp(rec.format); rec.mem = zeroed(rec.pitch * rec.h); }
+    if (rec.mem) return rec.mem;
+    const t = rec.tex;
+    if (t?.levels && !t.block) {
+      t.block = zeroed(t.levels.reduce((n, r) => n + r.w * bpp(r.format) * r.h, 0));
+      let at = t.block;
+      for (const r of t.levels) { r.pitch = r.w * bpp(r.format); r.mem = at; at += r.pitch * r.h; }
+    } else { rec.pitch = rec.w * bpp(rec.format); rec.mem = zeroed(rec.pitch * rec.h); }
     return rec.mem;
   };
   const pull = (rec) => {
@@ -382,6 +391,9 @@ export function d3d9Com(G, host) {
     if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;
     const t = rec.tex, noDirty = (lk.flags & LOCK_NO_DIRTY_UPDATE) && !(t?.usage & USAGE_DYNAMIC);
     if (t && !noDirty) markDirty(t, lk.r && clip(rec, lk.r).map((v) => v << (rec.level ?? 0)));
+    // a managed or system-memory texture is the program's bytes, read at the next draw: a lock may have written
+    // past its level into the next ones (test_mipmap_upload), which only the whole block shows
+    if (t && !noDirty && (t.pool === POOL_MANAGED || t.pool === 2)) t.unsent = true;
     if (rec.onUnlock) rec.onUnlock(rec);
     if (noDirty && t?.pool === POOL_MANAGED) return S_OK;
     push(rec, lk.r && clip(rec, lk.r));
@@ -501,6 +513,7 @@ export function d3d9Com(G, host) {
     if (ob.back && ob.additional) unknown.Release(ob.back);
     if (ob.holdsDevice) unknown.Release(ob.devPtr);
     if (ob.h && ob.dev) ob.dev.release(ob.h);
+    if (ob.block) { free(ob.block); ob.block = 0; for (const rec of ob.levels ?? []) rec.mem = 0; }
     for (const rec of ob.levels ?? []) freeStore(rec);
     freeStore(ob.rec); if (ob.mem && ob.ownsMem) free(ob.mem);
     for (const s of ob.surfaces ?? []) if (s) { objs.delete(s >>> 0); free(s); }
@@ -616,6 +629,11 @@ export function d3d9Com(G, host) {
   // the locked range goes to the model before the draw, as Unlock would send it.
   const mapped = (self) => {
     const d = o(self);
+    for (const tp of d.tex) {
+      const t = tp ? o(tp) : null;
+      // an AUTOGENMIPMAP texture's lower levels are made from level 0, not from its memory
+      if (t?.unsent) { t.unsent = false; for (const rec of t.levels ?? []) if (rec.mem && !(rec.level && t.usage & USAGE_AUTOGENMIPMAP)) push(rec, null); }
+    }
     for (const b of [...d.streams.map((x) => x?.[0]), d.ib]) {
       const r = b ? o(b) : null, lk = r?.lock;
       if (lk && lk.n && !(lk.flags & LOCK_READONLY) && r.h) r.dev.bufferWrite(r.h, lk.off, G.copyIn(r.mem + lk.off, lk.n));
@@ -751,13 +769,13 @@ export function d3d9Com(G, host) {
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
-      const p = res(self, 'IDirect3DTexture9', hosted(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
+      const p = res(self, 'IDirect3DTexture9', hostedBuffer(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
       makeLevels(o(p), w, hh, 1);
       outPtr(pp, p); return S_OK;
     },
     CreateCubeTexture: (self, edge, levels, usage, fmt, pool, pp) => {
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
-      const p = res(self, 'IDirect3DCubeTexture9', hosted(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
+      const p = res(self, 'IDirect3DCubeTexture9', hostedBuffer(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
       makeLevels(o(p), edge, edge, 6);
       outPtr(pp, p); return S_OK;
     },
@@ -994,8 +1012,9 @@ export function d3d9Com(G, host) {
     SetNPatchMode: () => S_OK, GetNPatchMode: () => 0,
     DrawPrimitive: (self, type, start, n) => { mapped(self); return D(self).drawPrimitive(type, start, n) || S_OK; },
     DrawIndexedPrimitive: (self, ...a) => { mapped(self); return D(self).drawIndexedPrimitive(...a) || S_OK; },
-    DrawPrimitiveUP: (self, type, n, p, stride) => { const [v, st] = packed(self, p, VERTS[type](n), stride); return D(self).drawPrimitiveUP(type, n, v, st) || S_OK; },
+    DrawPrimitiveUP: (self, type, n, p, stride) => { mapped(self); const [v, st] = packed(self, p, VERTS[type](n), stride); return D(self).drawPrimitiveUP(type, n, v, st) || S_OK; },
     DrawIndexedPrimitiveUP: (self, type, minIndex, numVerts, n, pIdx, ifmt, pV, stride) => {
+      mapped(self);
       const [v, st] = packed(self, pV, minIndex + numVerts, stride);
       return D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
     },
