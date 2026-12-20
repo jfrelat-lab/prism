@@ -3819,6 +3819,10 @@ void main() {
     return r.buf;
   }
   const put = (k, v, send) => { if (applied[k] !== v) { applied[k] = v; send(); } };
+  // The fixed function's uniforms go only to its own program. Sent while a GLSL program is bound they
+  // would be lost yet counted as applied, and the fixed program, bound again, would keep stale values.
+  let glslBound = false;
+  const putU = (k, v, send) => { if (glslBound) delete applied[k]; else put(k, v, send); };
   function apply(st, tnlKey = null) {
     // The program first: a GLSL program's (its uniforms, and the depth range's flip, which its vertex
     // stage applies too) or the fixed function's, which keeps its own uniforms from before.
@@ -3827,7 +3831,8 @@ void main() {
     const key = st.glsl ? `${st.program},${st.range},${st.cull},${st.xf ? st.xf.id : ''}` : tnlKey ?? (st.multi ? 'fixed-multi' : 'fixed');
     put('program', key, () => {
       const flip = st.range.split(',').map(Number).reduce((dn, df) => (dn > df ? 1 : 0));
-      if (!programs.use(st.glsl, flip, st.xf)) {
+      glslBound = programs.use(st.glsl, flip, st.xf);
+      if (!glslBound) {
         const rec = recFor(key);
         if (rec.U !== U) { U = rec.U; for (const k of FIXED_UNIFORMS) delete applied[k]; }
         curRec = rec;
@@ -3866,17 +3871,17 @@ void main() {
       }
     }
     if (st.multi) applyUnits(st.multi);
-    put('textured', st.tex >= 0 || st.cube >= 0, () => g.uniform1i(U.textured, st.tex >= 0 || st.cube >= 0 ? 1 : 0));
-    put('base', st.base, () => g.uniform1i(U.base, BASES[st.base] ?? 0));
-    put('env', st.env, () => g.uniform1i(U.env, ENVS[st.env] ?? 0));
+    putU('textured', st.tex >= 0 || st.cube >= 0, () => g.uniform1i(U.textured, st.tex >= 0 || st.cube >= 0 ? 1 : 0));
+    putU('base', st.base, () => g.uniform1i(U.base, BASES[st.base] ?? 0));
+    putU('env', st.env, () => g.uniform1i(U.env, ENVS[st.env] ?? 0));
     sendBlend(st);
-    put('stipple', st.stipple, () => {
+    putU('stipple', st.stipple, () => {
       g.uniform1i(U.stipOn, st.stipple ? 1 : 0);
       if (st.stipple) g.uniform1uiv(U.stip, Uint32Array.from(st.stipple.split(','), Number));
     });
-    put('alpha', st.alpha, () => { if (st.alpha) { const [f, r] = st.alpha.split(','); g.uniform1i(U.alphaFn, f - 0x200); g.uniform1f(U.alphaRef, +r); } else g.uniform1i(U.alphaFn, -1); });
+    putU('alpha', st.alpha, () => { if (st.alpha) { const [f, r] = st.alpha.split(','); g.uniform1i(U.alphaFn, f - 0x200); g.uniform1f(U.alphaRef, +r); } else g.uniform1i(U.alphaFn, -1); });
     sendDepth(st); sendRange(st); sendScissor(st);
-    put('fog', st.fog, () => {
+    putU('fog', st.fog, () => {
       if (st.fog) {
         const [m, d, s0, e0, r, gg, b, a] = st.fog.split(',').map(Number);
         g.uniform1i(U.fogMode, m === 0x2601 ? 1 : m === 0x0800 ? 2 : 3); g.uniform1f(U.fogDensity, d); g.uniform1f(U.fogStart, s0); g.uniform1f(U.fogEnd, e0); g.uniform4f(U.fogColour, r, gg, b, a);

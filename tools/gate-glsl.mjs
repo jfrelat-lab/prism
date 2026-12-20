@@ -148,6 +148,11 @@ const cases = [
   // of it unless gl.js clips it first. Retrospection draws its backgrounds so.
   { name: 'the fixed function: a rectangle far outside the clip volume covers the window',
     src: null, identity: true, raw: false, rect: [-1e8, -1e8, 1e8, 1e8], want: () => [1, 1, 1, 1] },
+  // A GLSL program fills the window, then glUseProgram(0) and a 16x16 glBitmap at (16, 16) in white: the
+  // fixed function's uniforms, sent while the program was bound, must reach the fixed program again
+  // (Bunker Era 2021 draws its help text so, after its GLSL passes; it drew nothing).
+  { name: 'the fixed function after a GLSL program: a glBitmap drawn after glUseProgram(0)', src: 'void main(){gl_FragColor=vec4(0,0,1,1);}', raw: false, bitmap: true,
+    want: (x, y) => (x >= 16 && x < 32 && y >= 16 && y < 32 ? [1, 1, 1, 1] : [0, 0, 1, 1]) },
   // No shader: three texture units as Neverball's shadow sets them, on 1x1 textures so that every pixel
   // is the same arithmetic. Unit 0 GL_COMBINE MODULATE, the previous colour by one minus its alpha
   // (64); unit 1 INTERPOLATE between previous and primary by its alpha (128); unit 2 a texel MODULATE.
@@ -161,7 +166,7 @@ const cases = [
 // The page: gl.js on a flat memory, as PRISM's runtime gives it, each case drawn and read back.
 const page = `<!doctype html><pre id=o>running</pre><script type=module>
 import { installGL } from '/src/env/gl.js';
-const CASES = ${JSON.stringify(cases.map(({ name, src, vs, colour, uniforms, rect, normal, translate, cull, tex3d, identity, multitex }) => ({ name, src, vs, colour, uniforms, rect, normal, translate, cull, tex3d, identity, multitex })))};
+const CASES = ${JSON.stringify(cases.map(({ name, src, vs, colour, uniforms, rect, normal, translate, cull, tex3d, identity, multitex, bitmap }) => ({ name, src, vs, colour, uniforms, rect, normal, translate, bitmap, cull, tex3d, identity, multitex })))};
 const out = {};
 const raw = (src) => { const c = new OffscreenCanvas(4, 4).getContext('webgl2'), s = c.createShader(c.FRAGMENT_SHADER); c.shaderSource(s, src); c.compileShader(s); return !!c.getShaderParameter(s, c.COMPILE_STATUS); };
 for (const k of CASES) {
@@ -210,6 +215,10 @@ for (const k of CASES) {
     for (const [n, v] of k.uniforms || []) G.glUniform1f(G.glGetUniformLocation(pr, put(n)), v);
     const c = k.colour || [255, 255, 255, 255], cp = heap; heap += 4; u8.set(c, cp); G.glColor4ubv(cp);
     G.glRecti(...(k.rect || [0, 0, ${W}, ${H}]));
+    if (k.bitmap) {
+      const bits = heap; heap += 64; u8.fill(0xff, bits, bits + 64);   // rows of 4 bytes: GL_UNPACK_ALIGNMENT 4
+      G.glUseProgram(0); G.glColor3f(1, 1, 1); G.glRasterPos2i(16, 16); G.glBitmap(16, 16, 0, 0, 16, 0, bits);
+    }
     out[k.name] = { pixels: Array.from(gl.readPixels()), raw: k.src && raw(k.src) };
   } catch (e) { out[k.name] = { error: String(e.message || e) }; }
 }
