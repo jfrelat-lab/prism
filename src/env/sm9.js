@@ -111,7 +111,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   // ---- registers ----
   const temps = new Set(), inputs = [], outputs = [], ins_ = [], outs = [], locals = new Map(), helpers = new Set();
   const samplers = new Map(), texRegs = new Set();
-  let usesC = false, usesI = false, usesB = false, usesP = false, usesA0 = false, usesAL = false, usesDepth = false;
+  let usesBump = false, usesC = false, usesI = false, usesB = false, usesP = false, usesA0 = false, usesAL = false, usesDepth = false;
   const input = (name, decl, entry) => { if (!inputs.some((x) => x.name === name)) { inputs.push(entry); ins_.push(decl); } return name; };
   const varyingIn = (usage, index) => {
     if (usage !== 'texcoord' && usage !== 'color') fail(`${profile}: a pixel shader input of usage ${usage}`);
@@ -290,6 +290,25 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
         write(`texture(prism_s${n}, ${tc}.${xy}${projected[n] ? ` / ${tc}.w` : ''})`);
         break;
       }
+      /*
+       * texbem tN, tM: sampler N at coordinate set N moved by stage N's BUMPENVMAT times tM's (du, dv);
+       * texbeml then scales the colour by tM.b * LSCALE + LOFFSET. The matrices are the fixed function's
+       * uniforms (d3d9.js), u += m00 du + m10 dv, v += m01 du + m11 dv. bem (ps_1_4) is the move alone.
+       */
+      case 'texbem': case 'texbeml': {
+        const n = dst.num, dim = samplerDims[n] ?? '2D', m = `prism_ff_bump[${n}]`, b = s(0), tc = varyingIn('texcoord', n);
+        if (dim !== '2D') fail(`${profile}: ${op} on a ${dim} texture`);
+        samplers.set(n, dim); usesBump = true;
+        const at = `(${projected[n] ? `${tc}.xy / ${tc}.w` : `${tc}.xy`} + vec2(${m}.x * (${b}).x + ${m}.z * (${b}).y, ${m}.y * (${b}).x + ${m}.w * (${b}).y))`;
+        write(op === 'texbem' ? `texture(prism_s${n}, ${at})`
+          : `texture(prism_s${n}, ${at}) * vec4(vec3(clamp((${b}).z * prism_ff_lum[${n}].x + prism_ff_lum[${n}].y, 0.0, 1.0)), 1.0)`);
+        break;
+      }
+      case 'bem': {
+        const m = `prism_ff_bump[${dst.num}]`, a = s(0), b = s(1); usesBump = true;
+        write(`vec4((${a}).xy + vec2(${m}.x * (${b}).x + ${m}.z * (${b}).y, ${m}.y * (${b}).x + ${m}.w * (${b}).y), 0.0, 0.0)`);
+        break;
+      }
       case 'texcoord': if (ps14) { write(s(0)); break; }                           // texcrd rN, t<m>
         write(`vec4(clamp(${varyingIn('texcoord', dst.num)}.xyz, 0.0, 1.0), 1.0)`); break;
       case 'texkill': {
@@ -346,7 +365,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   const N = stage === 'vs' ? 256 : major >= 3 ? 224 : 32;
   const decls = [
     '#version 300 es', 'precision highp float;', 'precision highp int;', 'precision highp sampler3D;', 'precision highp samplerCube;',
-    ...(usesC ? [`uniform vec4 prism_c[${N}];`] : []), ...(intConsts ? [intConsts] : []), ...(boolConsts ? [boolConsts] : []),
+    ...(usesC ? [`uniform vec4 prism_c[${N}];`] : []), ...(usesBump ? ['uniform vec4 prism_ff_bump[8], prism_ff_lum[8];'] : []), ...(intConsts ? [intConsts] : []), ...(boolConsts ? [boolConsts] : []),
     ...[...samplers].map(([n, dim]) => `uniform highp sampler${dim} prism_s${n};`),
     ...(stage === 'vs' ? ['uniform vec4 prism_posFix;'] : []),
     ...ins_, ...outs,
