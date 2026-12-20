@@ -2614,6 +2614,20 @@ int main(void) {
 }
 `);
 
+// The x87 control word as Wine's d3d9 tests (device.c set_fpu_cw, get_fpu_cw) set and read it. Each value is set
+// before it is read: at entry the word is Visual C++'s 0x27f in PRISM, Linux's 0x37f under gcc.
+C('gcc-asm-x87-control-word', `
+#include <stdio.h>
+static void set_cw(unsigned short cw) { __asm__ volatile ("fnclex"); __asm__ volatile ("fldcw %0" : : "m" (cw)); }
+static unsigned short get_cw(void) { unsigned short cw = 0; __asm__ volatile ("fnstcw %0" : "=m" (cw)); return cw; }
+int main(void) {
+	set_cw(0xf60); printf("%#x\\n", get_cw());
+	set_cw(0x7f); printf("%#x\\n", get_cw());
+	set_cw(0x37f); printf("%#x\\n", get_cw());
+	return 0;
+}
+`);
+
 // ...and as PHP does: a size computed with its overflow (zend_multiply.h), the atomics of any width, and the libc
 // calls it found missing.
 C('gcc-asm-safe-address', `

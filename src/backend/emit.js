@@ -2216,6 +2216,7 @@ export class FunctionEmitter {
         }
         if (this.#gccAsmEqual(text, outputs, inputs)) return;
         if (this.#gccAsmMoves(text, [...outputs, ...inputs])) return;
+        if (this.#gccAsmX87Control(text, outputs, inputs)) return;
         return unsup('inline assembly');
       }
     }
@@ -2265,6 +2266,33 @@ export class FunctionEmitter {
     this.#declareTmp(t);
     this.out.push(`${t}=1;for(let _a=${p},_b=_a+${delta}>>>0,_e=_a+${n};_a<_e;_a++,_b++)if(M.u8[_a]!==M.u8[_b]){${t}=0;break;}`);
     this.#storeAt(ret, t, this.ty.INT);
+    return true;
+  }
+
+  /*
+   * The x87 control word, as Wine's d3d9 tests set and read it: `fnclex`, `fldcw %0` with an "m" input, `fnstcw %0`
+   * with an "=m" output. The word is the one Visual C++'s inline assembly uses (M.x86.f.cw, src/asm/msvc-rt.js):
+   * its precision field rounds double arithmetic only under compile.x87Precision. fnclex clears the status word's
+   * exception flags. A template with anything else is not this.
+   */
+  #gccAsmX87Control(text, outputs, inputs) {
+    const lines = text.replace(/\\[nt]/g, '\n').split(/[;\n]/).map((x) => x.trim()).filter(Boolean);
+    const bare = (c) => String(c ?? '').replace(/^L?"|"$/g, '');
+    const ops = [...outputs, ...inputs], plan = [];
+    for (const l of lines) {
+      if (l === 'fnclex') { plan.push({ op: 'clex' }); continue; }
+      const m = /^(fldcw|fnstcw)\s+%(\d+)$/.exec(l), op = m && ops[+m[2]];
+      if (!op || !/m/.test(bare(op.constraint))) return false;
+      const isOut = +m[2] < outputs.length;
+      if ((m[1] === 'fnstcw') !== isOut) return false;
+      plan.push({ op: m[1], operand: op });
+    }
+    if (!plan.length) return false;
+    for (const p of plan) {
+      if (p.op === 'clex') this.out.push('M.x86.f.sw&=0x7f00;');
+      else if (p.op === 'fldcw') { const v = this.#rval(p.operand.expr); this.out.push(`M.x86.f.cw=(${coerce(this.ty, v.js, v.type, this.ty.INT)})&0xffff;`); }
+      else this.#storeAt(this.#lvalPlace(p.operand.expr), 'M.x86.f.cw', this.ty.INT);
+    }
     return true;
   }
 
