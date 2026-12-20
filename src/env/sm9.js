@@ -113,8 +113,20 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   const samplers = new Map(), texRegs = new Set();
   let usesBump = false, usesC = false, usesI = false, usesB = false, usesP = false, usesA0 = false, usesAL = false, usesDepth = false;
   const input = (name, decl, entry) => { if (!inputs.some((x) => x.name === name)) { inputs.push(entry); ins_.push(decl); } return name; };
+  /*
+   * A varying of another usage (vs_3_0 / ps_3_0: blendweight, normal, tangent, depth...) is prism_<usage><index> on both
+   * sides, and a pretransformed vertex hands the element of that usage over as it is (pretransformed_varying_test).
+   * fog is prism_fog, the varying the fixed function's fog reads too.
+   */
+  const NO_VARYING = new Set(['position', 'positiont', 'psize', 'tessfactor']);
+  const otherVarying = (usage, index) => (usage === 'fog' ? { name: 'prism_fog', semantic: 'FOG', index: 0 }
+    : { name: `prism_${usage}${index}`, semantic: usage.toUpperCase(), index, usage });
   const varyingIn = (usage, index) => {
-    if (usage !== 'texcoord' && usage !== 'color') fail(`${profile}: a pixel shader input of usage ${usage}`);
+    if (usage !== 'texcoord' && usage !== 'color') {
+      if (NO_VARYING.has(usage)) fail(`${profile}: a pixel shader input of usage ${usage}`);
+      const v = otherVarying(usage, index);
+      return input(v.name, `in vec4 ${v.name};`, v);
+    }
     const name = `prism_${usage === 'color' ? 'col' : 't'}${index}`;
     return input(name, `in vec4 ${name};`, { semantic: usage === 'color' ? 'COLOR' : 'TEXCOORD', index, name });
   };
@@ -128,7 +140,11 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
     if (usage === 'psize') return output('prism_psize', null, '  gl_PointSize = prism_psize.x;');
     // oFog: a varying of its own, which the fixed function's pixel stage reads (its x) when no pixel shader does
     if (usage === 'fog') return output('prism_fog_r', { semantic: 'FOG', index: 0, name: 'prism_fog' }, '  prism_fog = prism_fog_r;', 'out vec4 prism_fog;');
-    if (usage !== 'texcoord' && usage !== 'color') fail(`${profile}: a vertex shader output of usage ${usage}`);
+    if (usage !== 'texcoord' && usage !== 'color') {
+      if (NO_VARYING.has(usage)) fail(`${profile}: a vertex shader output of usage ${usage}`);
+      const v = otherVarying(usage, index);
+      return output(`${v.name}_r`, v, `  ${v.name} = ${v.name}_r;`, `out vec4 ${v.name};`);
+    }
     const name = `prism_${usage === 'color' ? 'col' : 't'}${index}`;
     // vs_1_x and vs_2_x colours reach the pixel shader clamped to [0, 1]
     return output(`${name}_r`, { semantic: usage === 'color' ? 'COLOR' : 'TEXCOORD', index, name },

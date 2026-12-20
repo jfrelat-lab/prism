@@ -509,7 +509,11 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     } else {
       if (!L.E.some((e) => e.usage === 'positiont')) fail(`FVF 0x${fvf.toString(16)} without a vertex shader: the fixed function's transform is not supported yet`);
       const reads = psIn;
-      const attr = (r) => (r.semantic === 'FOG' ? 'prism_a_color1' : `prism_a_${r.semantic === 'COLOR' ? 'color' : 'texcoord'}${r.index}`);
+      // a pixel shader's input of another usage reads the element of that usage; fog reads a FOG element when the
+      // declaration has one, else the specular colour's alpha
+      const fogEl = L.E.some((e) => e.usage === 'fog' && e.index === 0) && psObj.inputs.some((i) => i.name === 'prism_fog');
+      const attr = (r) => (r.usage ? `prism_a_${r.usage}${r.index}` : r.semantic === 'FOG' ? (fogEl ? 'prism_a_fog0' : 'prism_a_color1')
+        : `prism_a_${r.semantic === 'COLOR' ? 'color' : 'texcoord'}${r.index}`);
       vsrc = ['#version 300 es', 'precision highp float;', 'in vec4 prism_a_positiont0;', ...[...new Set(reads.map(attr))].map((a) => `in vec4 ${a};`),
         'uniform vec4 u_vp;', 'uniform vec2 u_zr;', ...reads.map((r) => `out vec4 ${r.name};`),
         'void main() {',
@@ -520,7 +524,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         '  float z = (p.z - u_zr.x) / max(u_zr.y - u_zr.x, 1e-9) * 2.0 - 1.0;',
         '  gl_Position = vec4(ndc * w, z * w, w);',
         // the fog factor of a pretransformed vertex is its specular colour's alpha
-        ...reads.map((r) => `  ${r.name} = ${r.semantic === 'FOG' ? `vec4(${attr(r)}.a)` : attr(r)};`),
+        ...reads.map((r) => `  ${r.name} = ${r.semantic === 'FOG' && !fogEl ? `vec4(${attr(r)}.a)` : attr(r)};`),
         '}', ''].join('\n');
     }
     const prog = g.createProgram();
