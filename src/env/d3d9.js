@@ -183,7 +183,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
   // D3D9 draws into a render target smaller than the depth buffer through the depth buffer's top-left
   // corner; WebGL wants attachments of one size. A depth surface met with a smaller target answers with
-  // a renderbuffer of that size, its own: what is drawn through one size is not seen through another.
+  // a renderbuffer of that size, a working copy of the full one's corner (bindTarget keeps the two in step).
   function depthFor(d, w, h) {
     if (d.w === w && d.h === h) return d.depth;
     // D3D9 wants the depth buffer at least as large; with a smaller one what a draw does is undefined (Wine's ds_size_test:
@@ -203,7 +203,33 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   // Framebuffers, one per (colour surfaces, depth surface). WebGL 2 wants every attachment the same size, D3D9 does
   // not (Wine's visual test sets a 1x1 and a 1x2 target): a colour target whose size is not render target 0's is left
   // out of the framebuffer (fbApart): a Clear clears it on its own, a draw does not reach it.
-  const fbos = new Map(), fbBufs = new Map(), fbApart = new Map();
+  const fbos = new Map(), fbBufs = new Map(), fbApart = new Map(), fbDepth = new Map();
+  /*
+   * One depth buffer, several sizes (depth_buffer_test): the full renderbuffer is the surface's contents
+   * and at most one smaller copy is out at a time. Binding a framebuffer whose depth is another one puts
+   * the copy's corner back into the full buffer, then fills the new copy from it. Rows are D3D's, top
+   * first, so the top-left corner is GL's (0, 0, w, h).
+   */
+  let depthOut = null;                       // { d, rb, w, h }: the smaller copy now holding the corner
+  const blitFbs = [null, null];
+  function blitDepth(from, to, w, h) {
+    if (!blitFbs[0]) { blitFbs[0] = g.createFramebuffer(); blitFbs[1] = g.createFramebuffer(); }
+    const scissorOn = g.isEnabled(g.SCISSOR_TEST);
+    g.bindFramebuffer(g.READ_FRAMEBUFFER, blitFbs[0]); g.framebufferRenderbuffer(g.READ_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, from);
+    g.bindFramebuffer(g.DRAW_FRAMEBUFFER, blitFbs[1]); g.framebufferRenderbuffer(g.DRAW_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, to);
+    g.disable(g.SCISSOR_TEST);
+    g.blitFramebuffer(0, 0, w, h, 0, 0, w, h, g.DEPTH_BUFFER_BIT | g.STENCIL_BUFFER_BIT, g.NEAREST);
+    if (scissorOn) g.enable(g.SCISSOR_TEST);
+  }
+  function depthIn() { if (depthOut) { blitDepth(depthOut.rb, depthOut.d.depth, depthOut.w, depthOut.h); depthOut = null; } }
+  function bindTarget(fb) {
+    const z = fbDepth.get(fb);
+    if (z && depthOut?.rb !== z.rb) {
+      depthIn();
+      if (z.rb !== z.d.depth) { blitDepth(z.d.depth, z.rb, z.w, z.h); depthOut = z; }
+    }
+    g.bindFramebuffer(g.FRAMEBUFFER, fb);
+  }
   function framebuffer() {
     const key = `${rt.join(',')}/${depthSurface}`;
     let fb = fbos.get(key);
@@ -221,8 +247,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.drawBuffers(bufs);
       fbBufs.set(fb, bufs); fbApart.set(fb, apart);
       const first = rt.find(Boolean);
-      const drb = depthSurface && first ? depthFor(get(depthSurface, 'surface'), get(first, 'surface').w, get(first, 'surface').h) : null;
-      if (drb) g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, drb);
+      const fw = first ? get(first, 'surface').w : 0, fh = first ? get(first, 'surface').h : 0;
+      const drb = depthSurface && first ? depthFor(get(depthSurface, 'surface'), fw, fh) : null;
+      if (drb) { g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, drb); fbDepth.set(fb, { d: get(depthSurface, 'surface'), rb: drb, w: fw, h: fh }); }
       const st = g.checkFramebufferStatus(g.FRAMEBUFFER);
       if (st !== g.FRAMEBUFFER_COMPLETE) fail(`render target incomplete (0x${st.toString(16)})`);
       fbos.set(key, fb);
@@ -793,7 +820,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   // both 0) is [MinZ, MinZ + 0.001], which Wine's test_viewport expects of Windows. WebGL refuses near > far besides.
   const zRange = () => [viewport.minZ, viewport.maxZ > viewport.minZ ? viewport.maxZ : viewport.minZ + 0.001];
   function applyState() {
-    g.bindFramebuffer(g.FRAMEBUFFER, framebuffer());
+    bindTarget(framebuffer());
     g.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
     g.depthRange(...zRange());
     if (rs.get(RS.SCISSORTESTENABLE)) { g.enable(g.SCISSOR_TEST); g.scissor(scissor[0], scissor[1], scissor[2] - scissor[0], scissor[3] - scissor[1]); } else g.disable(g.SCISSOR_TEST);
@@ -1055,7 +1082,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     },
     clear: (rects, flags, argb, z, stencil) => {
       const fb = framebuffer();
-      g.bindFramebuffer(g.FRAMEBUFFER, fb);
+      bindTarget(fb);
       g.drawBuffers(fbBufs.get(fb));                         // a draw may have narrowed them
       g.enable(g.SCISSOR_TEST);
       g.colorMask(true, true, true, true); g.depthMask(true); g.stencilMask(0xff);
@@ -1098,6 +1125,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       resizeTexture(backTex, w, h);
       if (autoDepth) {
         const d = get(autoDepth, 'surface');
+        if (depthOut?.d === d) depthOut = null;
         g.deleteRenderbuffer(d.depth); for (const rb of d.sized.values()) g.deleteRenderbuffer(rb);
         objects.set(autoDepth, makeDepth(w, h));
       }
@@ -1246,6 +1274,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     getSurfaceDesc: (h) => { const s = get(h, 'surface'); return { width: s.w, height: s.h, format: s.format ?? 75 }; },
     // StretchRect between two depth surfaces of one size, whole (the only one D3D9 allows): depth and stencil copied
     depthBlit: (src, dst) => {
+      depthIn();
       const a = get(src, 'surface'), b = get(dst, 'surface'), fa = g.createFramebuffer(), fb = g.createFramebuffer();
       g.bindFramebuffer(g.READ_FRAMEBUFFER, fa); g.framebufferRenderbuffer(g.READ_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, a.depth);
       g.bindFramebuffer(g.DRAW_FRAMEBUFFER, fb); g.framebufferRenderbuffer(g.DRAW_FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.RENDERBUFFER, b.depth);
@@ -1295,7 +1324,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       if (!o) return OK;
       if (o.kind === 'texture') { g.deleteTexture(o.tex); for (const s of o.faces.flat()) objects.delete(s); }
       else if ((o.kind === 'vertex' || o.kind === 'pixel') && o.sh) { g.deleteShader(o.sh); for (const x of o.variants?.values() ?? []) g.deleteShader(x.sh); }
-      else if (o.kind === 'surface' && o.depth) { g.deleteRenderbuffer(o.depth); for (const rb of o.sized.values()) g.deleteRenderbuffer(rb); }
+      else if (o.kind === 'surface' && o.depth) { if (depthOut?.d === o) depthOut = null; g.deleteRenderbuffer(o.depth); for (const rb of o.sized.values()) g.deleteRenderbuffer(rb); }
       objects.delete(h);
       for (const [k, fb] of fbos) if (k.split(/[,/]/).includes(String(h))) { g.deleteFramebuffer(fb); fbos.delete(k); }
       return OK;
