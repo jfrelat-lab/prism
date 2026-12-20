@@ -556,7 +556,10 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const eff = count >= 1 && count <= 4 ? count : n;
       const t = xf ? `(prism_ff_tm[${k}] * ${vin})` : vin;
       const w = proj && eff >= 2 ? `${t}.${'xyzw'[eff - 1]}` : '1.0';
-      out.push(`  prism_t${k} = vec4(${t}.xy, ${xf && eff < 3 ? '0.0' : `${t}.z`}, ${w});`);
+      // Untransformed, a set of fewer than three components reaches the pixel stage with z = 0, as wined3d's
+      // glTexCoord2f gives it: the (s, t, 1, 0) rule is the matrix's input only (ps_1_4's texcrd reads t0.z, cnd_test).
+      const z = xf ? (eff < 3 ? '0.0' : `${t}.z`) : gen || n >= 3 ? `${t}.z` : '0.0';
+      out.push(`  prism_t${k} = vec4(${t}.xy, ${z}, ${w});`);
     }
     return out;
   }
