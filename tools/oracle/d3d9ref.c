@@ -1,7 +1,7 @@
 /* d3d9ref.c -- the Direct3D 9 reference for src/env/d3d9.js: Wine's d3d9 (wined3d on Mesa llvmpipe),
  * run in the oracle container under Xvfb by tools/gate-hlsl.mjs --capture-wine.
  *
- *   d3d9ref [-dll d3d9.dll] [-dump] [-tex] [-border AARRGGBB] [-first first.asm | -mrt first.asm] [-vs vs.asm] ps.asm out.rgba w h [c0.x ... (ps constants)]
+ *   d3d9ref [-dll d3d9.dll] [-dump] [-tex] [-bem] [-border AARRGGBB] [-first first.asm | -mrt first.asm] [-vs vs.asm] ps.asm out.rgba w h [c0.x ... (ps constants)]
  *
  * Draws what gate-hlsl draws, through the real API: a full-screen quad of pretransformed vertices
  * on a w x h X8R8G8B8 back buffer. -tex binds a 2x2 A8R8G8B8 texture (red, green / blue, white, its
@@ -60,7 +60,7 @@ static IDirect3DVertexShader9 *vshader(const char *path) {
 }
 
 int main(int argc, char **argv) {
-  int a = 1, tex = 0, w, h, nc = 0, x, y;
+  int a = 1, tex = 0, bem = 0, w, h, nc = 0, x, y;
   const char *first = NULL, *vsfile = NULL, *dll = NULL;
   unsigned border = 0;
   int useBorder = 0, mrt = 0;
@@ -74,6 +74,7 @@ int main(int argc, char **argv) {
 
   for (; a < argc && argv[a][0] == '-'; a++) {
     if (!strcmp(argv[a], "-tex")) tex = 1;
+    else if (!strcmp(argv[a], "-bem")) tex = bem = 1;
     else if (!strcmp(argv[a], "-dump")) dump = 1;
     else if (!strcmp(argv[a], "-dll") && a + 1 < argc) dll = argv[++a];
     else if (!strcmp(argv[a], "-first") && a + 1 < argc) first = argv[++a];
@@ -120,6 +121,13 @@ int main(int argc, char **argv) {
     for (y = 0; y < 2; y++) memcpy((unsigned char *)lr.pBits + y * lr.Pitch, t + y * 8, 8);
     CHECK(IDirect3DTexture9_UnlockRect(tx, 0));
     CHECK(IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)tx));
+    if (bem) {
+      /* -bem: the texture on stage 1 too, and stage 1's bump matrix (texbem t1, t0 reads it) */
+      static const float m[4] = { 0.25f, -0.125f, 0.125f, 0.25f };
+      DWORD k;
+      CHECK(IDirect3DDevice9_SetTexture(dev, 1, (IDirect3DBaseTexture9 *)tx));
+      for (k = 0; k < 4; k++) CHECK(IDirect3DDevice9_SetTextureStageState(dev, 1, D3DTSS_BUMPENVMAT00 + k, *(const DWORD *)&m[k]));
+    }
   }
   if (first && mrt) {
     IDirect3DTexture9 *t0, *t1, *t2;

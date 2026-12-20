@@ -64,11 +64,36 @@ function ps11Cases() {
     { name: 'ps_1_1: tex on the 2x2 texture times v0, texkill on coordinate set 1, a t register overwritten', texture: true,
       vs: vs.replace('mad oT0, v0.xyxy, c0.x, c0.y', 'mad oT0, v0.xyxy, c1.x, c1.y').replace('mov oPos', 'def c1, 0.4, 0.55, 0, 0\nmov oPos'),
       ps: ps1('def c0, 0.5, 0.5, 0.5, 0.5', 'tex t0', 'texkill t1', 'mul t0, t0, v0', 'add r0, t0, c0') },
+    // texbem t1, t0: t0 is the 2x2 texture's texel, (r, g) moving set 1 through stage 1's matrix (-bem). Pixel centres
+    // are whole clip coordinates, so sets 0 and 1 are 0.13 + k / 10, and no moved coordinate lands on a texel edge
+    // (0.55 put one on v = 0.5, where Wine and DXVK round apart)
+    { name: 'ps_1_1: texbem -- stage 1 sampled at coordinate set 1 moved by the bump matrix times t0', bem: true,
+      vs: vs.replace('mad oT0, v0.xyxy, c0.x, c0.y', 'mad oT0, v0.xyxy, c1.x, c1.y\nmad oT1, v0.xyxy, c1.x, c1.y').replace('mad oT1, v0.yxyx, c0.z, c0.w', '')
+        .replace('mov oPos', 'def c1, 0.4, 0.53, 0, 0\nmov oPos'),
+      ps: ps1('def c0, 0.5, 0.5, 0.5, 0.5', 'tex t0', 'texbem t1, t0', 'mad r0, t1, c0, c0') },
     { name: 'ps_1_1: a def above one', vs,
       ps: ps1('def c0, 0.25, 0.25, 0.25, 0.25', 'def c2, 2, 2, 2, 2', 'texcoord t0', 'mul r1, t0, c2', 'mul r0, r1, c0') },
     { name: 'ps_1_1: constants above one and below minus one set through SetPixelShaderConstantF', vs,
       consts: [0.25, 0.25, 0.25, 0.25, 0, 0, 0, 0, 2, -2, 0.5, 2],
       ps: ps1('texcoord t0', 'mul r1, t0, c2', 'mad r0, r1, c0, c0') },
+  ];
+}
+
+// ps_1_4: t<n> read only through texld and texcrd, `phase` between dependent reads, cnd comparing each component.
+function ps14Cases() {
+  const vs = ['vs_1_1', 'dcl_position v0', 'def c0, 0.5, 0.5, 1.5, -0.25', 'def c1, 0.4, 0.55, 0, 0', 'mov oPos, v0', 'mad oT0, v0.xyxy, c1.x, c1.y',
+    'mad oT1, v0.yxyx, c0.x, c0.y', 'mad oD0, v0.yxxy, c0.x, c0.y', ''].join('\n');
+  const ps = (...l) => ['ps_1_4', ...l, ''].join('\n');
+  return [
+    { name: 'ps_1_4: texld from t0 and texcrd of t1 in phase 1, arithmetic with v0', vs, texture: true,
+      ps: ps('def c0, 0.5, 0.5, 0.5, 0.5', 'texld r0, t0', 'texcrd r1.rgb, t1', 'mul r0, r0, v0', 'mad r0.rgb, r1, c0, r0') },
+    { name: 'ps_1_4: a dependent read -- texcrd, then texld from r1 in phase 2', vs, texture: true,
+      ps: ps('def c0, 0.4, 0.55, 0, 0', 'texcrd r1.rgb, t1', 'mad r1.rgb, r1, c0.x, c0.y', 'phase', 'texld r0, r1', 'mul r0, r0, v0') },
+    // t1 is k / 8 at the pixel centres (whole clip coordinates), so 0.03 is added: the threshold 0.5 itself is where
+    // implementations part
+    { name: 'ps_1_4: cnd compares each component against 0.5', vs,
+      ps: ps('def c0, 0, 0, 0, 1', 'def c1, 1, 0.75, 0.25, 1', 'def c2, 0.03, 0.03, 0.03, 0', 'texcrd r0.rgb, t1', 'add r0.rgb, r0, c2', 'mov r0.a, c0.a',
+        'cnd r0, r0, c1, c0') },
   ];
 }
 
@@ -137,6 +162,7 @@ const cases = [
     ps: ps3('dcl_texcoord v0', 'def c0, 0.5, 0, 0, 0', 'mov oC0, v0'),
     consts: [...Array(16).fill(0), 0.1, 0, 0, 0, 0, 0.2, 0, 0, 0, 0, 0.3, 0, 0, 0, 0, 0, 0, 0.15, 0, 0] },
   ...ps11Cases(),
+  ...ps14Cases(),
   { notDxvk: 'reads x for rcp\'s unswizzled source, where wined3d and the vs_1_x documentation read w',
     name: 'vs_1_1: oPos, oT0, oT1 and a diffuse colour above one (clamped before the pixel shader), m4x3, expp and logp as vectors, an unswizzled rcp',
     vs: ['vs_1_1', 'dcl_position v0', 'def c0, 0.5, 0.25, 2, 1', 'def c1, 0.3, 0.1, 0.2, 0.1', 'def c2, 0.1, 0.4, 0.1, 0.2', 'def c3, 0.2, 0.1, 0.3, 0.3',
@@ -166,7 +192,7 @@ if (process.argv.includes('--capture-wine')) {
     const ps = `a${i}.asm`, vs = `a${i}-vs.asm`;
     writeFileSync(join(dir, ps), k.ps);
     if (k.vs) writeFileSync(join(dir, vs), k.vs);
-    const flags = `-dump ${k.texture ? '-tex ' : ''}${k.vs ? `-vs ${vs} ` : ''}`;
+    const flags = `-dump ${k.bem ? '-bem ' : k.texture ? '-tex ' : ''}${k.vs ? `-vs ${vs} ` : ''}`;
     // through `| cat`: with its output straight on docker exec's pipe, wine returns 0 and the program writes nothing (measured)
     const run = (prefix, dll, out) => sh(`cd /work/wine && rm -f ${out} && WINEPREFIX=${prefix} DISPLAY=:7 WINEDEBUG=-all WINEDLLOVERRIDES=mscoree,mshtml= wine ./d3d9ref.exe ${dll}${flags}${ps} ${out} ${N} ${N} ${(k.consts ?? []).join(' ')} 2>&1 | cat`, { timeout: 600000 });
     const r = run('/root/.wine', '', `a${i}.rgb`);
@@ -190,7 +216,7 @@ const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')).cases;
 const page = `<!doctype html><canvas id="c" width="${N}" height="${N}"></canvas><pre id="o"></pre>
 <script type="module">
 import { createD3D9 } from '/src/env/d3d9.js';
-const cases = ${JSON.stringify(cases.map((k) => ({ name: k.name, texture: !!k.texture, consts: k.consts, ps: golden[k.name]?.ps, vs: golden[k.name]?.vs })))};
+const cases = ${JSON.stringify(cases.map((k) => ({ name: k.name, texture: !!k.texture || !!k.bem, bem: !!k.bem, consts: k.consts, ps: golden[k.name]?.ps, vs: golden[k.name]?.vs })))};
 const out = {};
 const gl = document.getElementById('c').getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
 const d3d = createD3D9({ gl });
@@ -205,7 +231,9 @@ for (const k of cases) {
     dev.beginScene();
     dev.clear(null, 1, 0xffff00ff, 1, 0);
     if (k.consts) { dev.setPixelShaderConstantF(0, new Float32Array(k.consts)); dev.setVertexShaderConstantF(0, new Float32Array(k.consts)); }
-    if (k.texture) { const t = dev.createTexture(2, 2, 1, 0, 21); dev.textureWrite(t, 0, null, new Uint8Array(tex), 8); dev.setTexture(0, t); }
+    if (k.texture) { const t = dev.createTexture(2, 2, 1, 0, 21); dev.textureWrite(t, 0, null, new Uint8Array(tex), 8); dev.setTexture(0, t);
+      // -bem: the texture on stage 1 too, and stage 1's bump matrix, as d3d9ref sets them
+      if (k.bem) { dev.setTexture(1, t); new Float32Array([0.25, -0.125, 0.125, 0.25]).forEach((v, j) => dev.setTextureStageState(1, 7 + j, new Uint32Array(new Float32Array([v]).buffer)[0])); } }
     dev.setPixelShader(dev.createPixelShader(new Uint32Array(k.ps)));
     if (k.vs) { dev.setVertexShader(dev.createVertexShader(new Uint32Array(k.vs))); dev.setFVF(2); dev.drawPrimitiveUP(5, 2, clip, 12); dev.setVertexShader(0); }
     else { dev.setFVF(0x104); dev.drawPrimitiveUP(5, 2, quad, 24); }
