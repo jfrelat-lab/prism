@@ -59,6 +59,8 @@ function halfBits(v) {
   return sign | (r + (rest > 0x1000 || (rest === 0x1000 && (r & 1)) ? 1 : 0));
 }
 const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
+// A vertex or index buffer in D3DPOOL_SYSTEMMEM can be drawn from (test_sysmem_draw); only a SCRATCH one cannot.
+const hostedBuffer = (pool) => pool !== 3;
 
 // ---- the vtables ------------------------------------------------------------------------------------
 // Each method's name and the signature of its arguments after `this` (a digit: that many 32-bit words;
@@ -610,6 +612,15 @@ export function d3d9Com(G, host) {
     UnlockRect: (self) => unlockRect(o(self).rec),
     GetDC: (self, p) => { outPtr(p, 0); return D3DERR_INVALIDCALL; }, ReleaseDC: () => D3DERR_INVALIDCALL,
   };
+  // A draw from a buffer still locked sees what was written through the lock so far (test_draw_mapped_buffer):
+  // the locked range goes to the model before the draw, as Unlock would send it.
+  const mapped = (self) => {
+    const d = o(self);
+    for (const b of [...d.streams.map((x) => x?.[0]), d.ib]) {
+      const r = b ? o(b) : null, lk = r?.lock;
+      if (lk && lk.n && !(lk.flags & LOCK_READONLY) && r.h) r.dev.bufferWrite(r.h, lk.off, G.copyIn(r.mem + lk.off, lk.n));
+    }
+  };
   const buffer = {
     Lock: (self, off, size, pp, flags) => {
       const b = o(self);
@@ -755,8 +766,8 @@ export function d3d9Com(G, host) {
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
     },
-    CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hosted(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
-    CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hosted(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
+    CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hostedBuffer(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
+    CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hostedBuffer(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
     CreateRenderTarget: (self, w, hh, fmt, ms, q, lockable, pp) => {
       const surf = D(self).createRenderTarget(w, hh, fmt, ms, q, lockable);
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self) } })); return S_OK;
@@ -981,8 +992,8 @@ export function d3d9Com(G, host) {
     GetScissorRect: (self, p) => { const r = o(self).scissor ?? [0, 0, 0, 0]; G.copyOut(p, new Uint8Array(Int32Array.from(r).buffer)); return S_OK; },
     SetSoftwareVertexProcessing: () => S_OK, GetSoftwareVertexProcessing: () => 0,
     SetNPatchMode: () => S_OK, GetNPatchMode: () => 0,
-    DrawPrimitive: (self, type, start, n) => D(self).drawPrimitive(type, start, n) || S_OK,
-    DrawIndexedPrimitive: (self, ...a) => D(self).drawIndexedPrimitive(...a) || S_OK,
+    DrawPrimitive: (self, type, start, n) => { mapped(self); return D(self).drawPrimitive(type, start, n) || S_OK; },
+    DrawIndexedPrimitive: (self, ...a) => { mapped(self); return D(self).drawIndexedPrimitive(...a) || S_OK; },
     DrawPrimitiveUP: (self, type, n, p, stride) => { const [v, st] = packed(self, p, VERTS[type](n), stride); return D(self).drawPrimitiveUP(type, n, v, st) || S_OK; },
     DrawIndexedPrimitiveUP: (self, type, minIndex, numVerts, n, pIdx, ifmt, pV, stride) => {
       const [v, st] = packed(self, pV, minIndex + numVerts, stride);
