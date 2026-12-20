@@ -1,4 +1,4 @@
-// sm9.js — Direct3D 9 shader bytecode (vs_1_1 to vs_3_0, ps_1_1 to ps_1_3, ps_2_0 to ps_3_0) to GLSL ES 3.00, for
+// sm9.js — Direct3D 9 shader bytecode (vs_1_1 to vs_3_0, ps_1_1 to ps_1_4, ps_2_0 to ps_3_0) to GLSL ES 3.00, for
 // src/env/d3d9.js: the tokens fxc or D3DXAssembleShader produced, as a program hands them to
 // CreateVertexShader / CreatePixelShader. The result has hlsl.js's shape and conventions, so either
 // stage can meet the other's: { glsl, samplers, inputs, outputs }, the float register file
@@ -30,7 +30,7 @@ const OP = {
   86: 'texm3x3', 87: 'texdepth', 89: 'bem', 0xfffd: 'phase',
 };
 // instructions without a destination parameter
-const NO_DST = new Set(['nop', 'call', 'callnz', 'loop', 'ret', 'endloop', 'label', 'rep', 'endrep', 'if', 'ifc', 'else', 'endif', 'break', 'breakc', 'breakp']);
+const NO_DST = new Set(['nop', 'phase', 'call', 'callnz', 'loop', 'ret', 'endloop', 'label', 'rep', 'endrep', 'if', 'ifc', 'else', 'endif', 'break', 'breakc', 'breakp']);
 // register types (D3DSHADER_PARAM_REGISTER_TYPE)
 const R = { TEMP: 0, INPUT: 1, CONST: 2, ADDR: 3, TEXTURE: 3, RASTOUT: 4, ATTROUT: 5, OUTPUT: 6, CONSTINT: 7, COLOROUT: 8, DEPTHOUT: 9,
   SAMPLER: 10, CONSTBOOL: 14, LOOP: 15, MISCTYPE: 17, LABEL: 18, PREDICATE: 19 };
@@ -64,7 +64,14 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   // ps_1_1 to ps_1_3: t<n> are registers a tex or texcoord fills from texture coordinate set n (and the
   // program may then overwrite), r0 is the colour out, and a result may be scaled (_x2, _x4, _d2).
   const ps1 = stage === 'ps' && major < 2;
-  if (ps1 && (major !== 1 || minor > 3)) fail(`${profile} is not supported yet (ps_1_1 to ps_1_3, ps_2_0 and later)`);
+  /*
+   * ps_1_4 is its own model: t<n> are read-only coordinate sets, `texld rN, src` reads sampler N at a t or
+   * r register (its _dz and _dw modifiers project), `texcrd rN, tM` copies a set unclamped, and `phase`
+   * splits the shader in two -- registers keep their values across it here, as in wined3d. r0 is still the
+   * colour out. The texture stages' PROJECTED flag does not apply: only the modifiers project.
+   */
+  const ps14 = ps1 && minor === 4;
+  if (ps1 && (major !== 1 || minor > 4)) fail(`${profile} is not supported yet (ps_1_1 to ps_1_4, ps_2_0 and later)`);
   if (major > 3) fail(`${profile}`);
 
   // ---- decode: { op, ctl, pred, p: [param tokens] } ----
@@ -141,7 +148,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
       case R.CONST: return constAt(n);
       case 3:                                                                       // vs: a0; ps: t<n>, a texture coordinate
         if (stage === 'vs') { usesA0 = true; return write ? 'prism_a0' : 'vec4(prism_a0)'; }
-        if (ps1) { texRegs.add(n); return `prism_tr${n}`; }
+        if (ps1 && !ps14) { texRegs.add(n); return `prism_tr${n}`; }
         return varyingIn('texcoord', n);
       case R.RASTOUT: return varyingOut(['position', 'fog', 'psize'][n], 0);
       case R.ATTROUT: return varyingOut('color', n);
@@ -190,7 +197,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   const mainBody = body;
   for (const x of ins) {
     const { op, p } = x;
-    if (op === 'dcl' || op === 'def' || op === 'defi' || op === 'defb' || op === 'nop') continue;
+    if (op === 'dcl' || op === 'def' || op === 'defi' || op === 'defb' || op === 'nop' || op === 'phase') continue;
     let k = 0, dst = null, pred = null;
     if (!NO_DST.has(op)) {
       const t = p[0];
@@ -259,7 +266,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
       case 'sincos': write(`vec4(cos(${scalar(S[0])}), sin(${scalar(S[0])}), 0.0, 0.0)`); break;
       case 'cmp': helpers.add('cmp'); write(`prism_cmp(${s(0)}, ${s(1)}, ${s(2)})`); break;
       // ps_1_1 to ps_1_3: a co-issued cnd does not compare, it takes src1 (wined3d; DXVK 1.10.3 compares)
-      case 'cnd': if (ps1 && x.coissue) { write(s(1)); break; } helpers.add('cnd'); write(`prism_cnd(${s(0)}, ${s(1)}, ${s(2)})`); break;
+      case 'cnd': if (ps1 && !ps14 && x.coissue) { write(s(1)); break; } helpers.add('cnd'); write(`prism_cnd(${s(0)}, ${s(1)}, ${s(2)})`); break;
       case 'dp2add': write(`vec4(dot((${s(0)}).xy, (${s(1)}).xy) + ${scalar(S[2])})`); break;
       case 'dsx': write(`dFdx(${s(0)})`); break;
       case 'dsy': write(`dFdy(${s(0)})`); break;                                   // D3D's rows are kept, so +y is down in both
@@ -278,16 +285,25 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
       case 'tex': {                                                                 // ps_1_x: t<n> = sampler n at coordinate set n
         const n = dst.num, dim = samplerDims[n] ?? '2D';
         samplers.set(n, dim);
+        if (ps14) { write(`texture(prism_s${n}, (${s(0)}).${dim === '2D' ? 'xy' : 'xyz'})`); break; }   // texld rN, t<m> or r<m>
         const tc = varyingIn('texcoord', n), xy = dim === '2D' ? 'xy' : 'xyz';
         write(`texture(prism_s${n}, ${tc}.${xy}${projected[n] ? ` / ${tc}.w` : ''})`);
         break;
       }
-      case 'texcoord': write(`vec4(clamp(${varyingIn('texcoord', dst.num)}.xyz, 0.0, 1.0), 1.0)`); break;
+      case 'texcoord': if (ps14) { write(s(0)); break; }                           // texcrd rN, t<m>
+        write(`vec4(clamp(${varyingIn('texcoord', dst.num)}.xyz, 0.0, 1.0), 1.0)`); break;
       case 'texkill': {
         // ps_1_x tests coordinate set n itself, not what t<n> holds
-        const name = ps1 ? varyingIn('texcoord', dst.num) : reg(dst.type, dst.num, false);
+        const name = ps1 && !ps14 ? varyingIn('texcoord', dst.num) : reg(dst.type, dst.num, false);
         const m = [0, 1, 2, 3].filter((c) => dst.mask & (1 << c)).map((c) => SW[c]).join('') || 'xyz';
         line(`if (any(lessThan(${name}.${m}, ${m.length === 1 ? '0.0' : `vec${m.length}(0.0)`}))) discard;`);
+        break;
+      }
+      // ps_1_4's texdepth r5: the depth is r5.r / r5.g, 1.0 where g is 0 (wined3d)
+      case 'texdepth': {
+        const r = reg(dst.type, dst.num, false);
+        usesDepth = true; output('prism_depth', null, '  gl_FragDepth = prism_depth.x;');
+        line(`prism_depth.x = ${r}.y == 0.0 ? 1.0 : clamp(${r}.x / ${r}.y, 0.0, 1.0);`);
         break;
       }
       case 'setp': { usesP = true; const m = [0, 1, 2, 3].filter((c) => dst.mask & (1 << c)).map((c) => SW[c]).join(''); line(`prism_p.${m} = ${CMP[x.ctl][1]}(${s(0)}, ${s(1)}).${m};`); break; }
