@@ -1018,7 +1018,40 @@ export function d3d9Com(G, host) {
       const [v, st] = packed(self, pV, minIndex + numVerts, stride);
       return D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
     },
-    ProcessVertices: () => D3DERR_INVALIDCALL,
+    /*
+     * ProcessVertices, the fixed function's transform on the CPU: vertices of the current FVF from stream 0, their
+     * position times WORLD x VIEW x PROJECTION, divided by w and mapped to the viewport, written as XYZRHW into the
+     * destination buffer at DestIndex. The diffuse and specular colours and the texture coordinate sets both
+     * formats have are copied, unless D3DPV_DONOTCOPYDATA. Not done: lighting, a vertex declaration or a vertex
+     * shader as the source, clipping flags.
+     */
+    ProcessVertices: (self, srcStart, dstIndex, n, pDest, a5, a6) => {
+      const d = o(self), flags = d.v8 ? a5 : a6, fvf = d.fvf, b = pDest ? o(pDest) : null, s0 = d.streams[0];
+      if (!fvf || (fvf & 0x400e) !== 2 || !b || (b.fvf & 0x400e) !== 4 || !s0?.[0]) return D3DERR_INVALIDCALL;
+      const sb = o(s0[0]), ss = s0[2] || fvfSize(fvf), ds = fvfSize(b.fvf);
+      if ((dstIndex + n) * ds > b.length || s0[1] + (srcStart + n) * ss > sb.length) return D3DERR_INVALIDCALL;
+      sb.mem ||= zeroed(sb.length); b.mem ||= zeroed(b.length);
+      const X = (k) => d.transforms.get(k) || IDENTITY;
+      const mul = (A, B) => Float32Array.from({ length: 16 }, (_, i) => [0, 1, 2, 3].reduce((t, k) => t + A[(i & ~3) + k] * B[4 * k + (i & 3)], 0));
+      const M = mul(mul(X(256), X(2)), X(3)), vp = d.vp;
+      const src = G.copyIn(sb.mem + s0[1] + srcStart * ss, n * ss), out = G.copyIn(b.mem + dstIndex * ds, n * ds).slice();
+      const sv = new DataView(src.buffer, src.byteOffset, src.length), dv = new DataView(out.buffer);
+      const sp = new Map(fvfParts(fvf).map(([nm, sz, off]) => [nm, [sz, off]])), dp = fvfParts(b.fvf);
+      for (let v = 0; v < n; v++) {
+        const at = v * ss, to = v * ds, p = [0, 1, 2].map((k) => sv.getFloat32(at + 4 * k, true));
+        const c = [0, 1, 2, 3].map((j) => p[0] * M[j] + p[1] * M[4 + j] + p[2] * M[8 + j] + M[12 + j]), rhw = 1 / c[3];
+        [vp.x + (1 + c[0] * rhw) * vp.width / 2, vp.y + (1 - c[1] * rhw) * vp.height / 2, vp.minZ + c[2] * rhw * (vp.maxZ - vp.minZ), rhw]
+          .forEach((x, k) => dv.setFloat32(to + 4 * k, x, true));
+        if (flags & 1) continue;                                                        // D3DPV_DONOTCOPYDATA
+        for (const [nm, sz, off] of dp) {
+          const from = sp.get(nm);
+          if (from && nm !== 'pos4') out.set(src.subarray(at + from[1], at + from[1] + Math.min(sz, from[0])), to + off);
+        }
+      }
+      G.copyOut(b.mem + dstIndex * ds, out);
+      if (b.h) b.dev.bufferWrite(b.h, dstIndex * ds, out);
+      return S_OK;
+    },
     // D3DVERTEXELEMENT9s to D3DDECL_END (stream 0xFF).
     CreateVertexDeclaration: (self, p, pp) => {
       let n = 0; while (n < 64 && G.get16(p + 8 * n) !== 0xff) n++;
