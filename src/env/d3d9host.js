@@ -41,6 +41,8 @@ export function installD3D9(M, { gl = null, canvas = null, onPresent = () => {},
       return typeof r === 'number' && Number.isInteger(r) ? r | 0 : r;
     }),
     made: (dev) => { state.dev = dev; },
+    // the x87 control word of src/asm/msvc-rt.js, which a program's fldcw and fnstcw reach
+    fpuSetup: () => { M.x86.f.cw = 0x7f; },
     presented: () => { state.presents++; },
     onUnlocked: onUnlocked ?? undefined,
   });

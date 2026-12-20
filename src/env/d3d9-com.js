@@ -63,6 +63,39 @@ const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYST
 // only a SCRATCH one cannot.
 const hostedBuffer = (pool) => pool !== 3;
 
+/*
+ * The declaration an FVF stands for, as the runtime builds it (device.c's fvf_to_decl_tests): position, blend weights,
+ * blend indices, normal, point size, diffuse, specular, texture coordinates, packed in that order. The last beta is
+ * the blend indices when LASTBETA_UBYTE4 or LASTBETA_D3DCOLOR is set, or with XYZB5; XYZB2 with LASTBETA_D3DCOLOR has
+ * a D3DCOLOR weight and UBYTE4 indices.
+ */
+function declOfFvf(fvf) {
+  const FLOAT = [0, 0, 1, 2, 3], SIZE = [4, 8, 12, 16, 4, 4], els = [], pos = fvf & 0x400e, B = fvf & 0xe, color = fvf & 0x8000;
+  let at = 0;
+  const add = (type, usage, usageIndex = 0) => { els.push({ offset: at, type, usage, usageIndex }); at += SIZE[type]; };
+  if (pos) add(pos === 4 || pos === 0x4002 ? 3 : 2, pos === 4 ? 9 : 0);
+  if (B > 4) {
+    const idx = (fvf & 0x1000) || color || B === 0xe, n = (B - 4) / 2 - (idx ? 1 : 0), b2c = B === 8 && color;
+    if (n > 0) add(b2c ? 4 : FLOAT[n], 1);
+    if (idx) add((fvf & 0x1000) || b2c ? 5 : color ? 4 : 0, 2);
+  }
+  if (fvf & 0x10) add(2, 3);
+  if (fvf & 0x20) add(0, 4);
+  if (fvf & 0x40) add(4, 10, 0);
+  if (fvf & 0x80) add(4, 10, 1);
+  for (let i = 0; i < ((fvf >> 8) & 0xf); i++) add([1, 2, 3, 0][(fvf >> (16 + 2 * i)) & 3], 5, i);
+  return els;
+}
+/** The FVF GetFVF answers after SetVertexDeclaration: XYZ or XYZRHW from a position element, else 0. */
+function fvfOfDecl(bytes) {
+  for (let i = 0; 8 * i + 8 <= bytes.length && bytes[8 * i] !== 0xff; i++) {
+    const [type, , usage, index] = bytes.subarray(8 * i + 4, 8 * i + 8);
+    if (index === 0 && usage === 0 && type === 2) return 2;
+    if (index === 0 && usage === 9 && type === 3) return 4;
+  }
+  return 0;
+}
+
 // ---- the vtables ------------------------------------------------------------------------------------
 // Each method's name and the signature of its arguments after `this` (a digit: that many 32-bit words;
 // otherwise letters, f a float by value): MIRAGE's stubs decode the stack by them.
@@ -627,6 +660,12 @@ export function d3d9Com(G, host) {
   };
   // A draw from a buffer still locked sees what was written through the lock so far (test_draw_mapped_buffer):
   // the locked range goes to the model before the draw, as Unlock would send it.
+  const undeclared = (self) => { const d = o(self); return !d.decl && !d.fvf; };
+  const unsetUP = (self, indices) => {
+    const d = o(self);
+    rebind(self, d.streams[0]?.[0], 0); d.streams[0] = undefined; D(self).setStreamSource(0, 0, 0, 0);
+    if (indices) { rebind(self, d.ib, 0); d.ib = 0; D(self).setIndices(0); }
+  };
   const mapped = (self) => {
     const d = o(self);
     for (const tp of d.tex) {
@@ -693,6 +732,8 @@ export function d3d9Com(G, host) {
       if (!w || !hh) { const s = host.windowSize?.() ?? { w: 1280, h: 720 }; w = s.w; hh = s.h; G.set32(pp, w); G.set32(pp + 4, hh); }
       const params = { width: w, height: hh, backBufferFormat: r(2) || 22, backBufferCount: r(3) || 1, autoDepthStencilFormat: r(9) ? r(10) : 0, windowed, presentInterval: r(13) };
       host.onDevice?.(params, ptr.read(pp + ppAt(7)) || hwnd);
+      // without D3DCREATE_FPU_PRESERVE the runtime sets the x87 to single precision, exceptions masked (0x7f)
+      if (!(flags & 2)) host.fpuSetup?.();
       const dev = model().createDevice(params);
       host.made?.(dev);
       const p = make('IDirect3DDevice9', { dev, d3d: self, params, pp: G.copyIn(pp, ppSize), created: [ad, type, hwnd, flags], v8,
@@ -1010,13 +1051,32 @@ export function d3d9Com(G, host) {
     GetScissorRect: (self, p) => { const r = o(self).scissor ?? [0, 0, 0, 0]; G.copyOut(p, new Uint8Array(Int32Array.from(r).buffer)); return S_OK; },
     SetSoftwareVertexProcessing: () => S_OK, GetSoftwareVertexProcessing: () => 0,
     SetNPatchMode: () => S_OK, GetNPatchMode: () => 0,
-    DrawPrimitive: (self, type, start, n) => { mapped(self); return D(self).drawPrimitive(type, start, n) || S_OK; },
-    DrawIndexedPrimitive: (self, ...a) => { mapped(self); return D(self).drawIndexedPrimitive(...a) || S_OK; },
-    DrawPrimitiveUP: (self, type, n, p, stride) => { mapped(self); const [v, st] = packed(self, p, VERTS[type](n), stride); return D(self).drawPrimitiveUP(type, n, v, st) || S_OK; },
+    /*
+     * What the runtime refuses before drawing (device.c test_draw_primitive): any draw without a declaration or an
+     * FVF, an indexed one without indices, a UP one of no primitives or of stride 0. A UP draw leaves stream 0 unset
+     * (and the indices, for the indexed one), as the device itself does it: a state block being recorded does not
+     * see it.
+     */
+    DrawPrimitive: (self, type, start, n) => {
+      if (undeclared(self)) return D3DERR_INVALIDCALL;
+      mapped(self); return D(self).drawPrimitive(type, start, n) || S_OK;
+    },
+    DrawIndexedPrimitive: (self, ...a) => {
+      if (undeclared(self) || !o(self).ib) return D3DERR_INVALIDCALL;
+      mapped(self); return D(self).drawIndexedPrimitive(...a) || S_OK;
+    },
+    DrawPrimitiveUP: (self, type, n, p, stride) => {
+      if (undeclared(self) || !n || !stride) return D3DERR_INVALIDCALL;
+      mapped(self); const [v, st] = packed(self, p, VERTS[type](n), stride);
+      const r = D(self).drawPrimitiveUP(type, n, v, st) || S_OK;
+      unsetUP(self, false); return r;
+    },
     DrawIndexedPrimitiveUP: (self, type, minIndex, numVerts, n, pIdx, ifmt, pV, stride) => {
+      if (undeclared(self) || !n || !stride) return D3DERR_INVALIDCALL;
       mapped(self);
       const [v, st] = packed(self, pV, minIndex + numVerts, stride);
-      return D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
+      const r = D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
+      unsetUP(self, true); return r;
     },
     /*
      * ProcessVertices, the fixed function's transform on the CPU: vertices of the current FVF from stream 0, their
@@ -1058,12 +1118,36 @@ export function d3d9Com(G, host) {
       const bytes = G.copyIn(p, 8 * (n + 1)), dv = new DataView(bytes.buffer);
       const els = Array.from({ length: n }, (_, i) => ({ stream: dv.getUint16(8 * i, true), offset: dv.getUint16(8 * i + 2, true), type: bytes[8 * i + 4],
         method: bytes[8 * i + 5], usage: bytes[8 * i + 6], usageIndex: bytes[8 * i + 7] }));
+      if (els.some((e) => e.type === 17)) { outPtr(pp, 0); return E_FAIL; }               // D3DDECLTYPE_UNUSED before the end
       outPtr(pp, res(self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes })); return S_OK;
     },
-    SetVertexDeclaration: (self, d) => { const ob = o(self); rebind(self, ob.decl, d); ob.decl = d; ob.fvf = 0; return D(self).setVertexDeclaration(h(d)) || S_OK; },
-    GetVertexDeclaration: (self, pp) => { outPtr(pp, addRef(o(self).decl ?? 0)); return S_OK; },
-    SetFVF: (self, fvf) => { const ob = o(self); rebind(self, ob.decl, 0); ob.fvf = fvf >>> 0; ob.decl = 0; return D(self).setFVF(fvf >>> 0) || S_OK; },
-    GetFVF: (self, p) => { G.set32(p, o(self).fvf ?? 0); return S_OK; },
+    /*
+     * The runtime converts between the two. After SetFVF, GetVertexDeclaration answers a declaration made from the FVF
+     * (one per FVF, kept by the device; SetFVF(0) changes nothing); after SetVertexDeclaration, GetFVF answers the declaration's FVF, which
+     * Windows gives only for a position element (device.c's decl_to_fvf_tests), 0 otherwise. Neither changes what draws.
+     */
+    SetVertexDeclaration: (self, d) => {
+      const ob = o(self); rebind(self, ob.decl, d); ob.decl = d; ob.fvf = 0; ob.fvfDecl = 0; ob.declFvf = d ? fvfOfDecl(o(d).bytes) : 0;
+      return D(self).setVertexDeclaration(h(d)) || S_OK;
+    },
+    GetVertexDeclaration: (self, pp) => { const ob = o(self); outPtr(pp, addRef(ob.decl || ob.fvfDecl || 0)); return S_OK; },
+    SetFVF: (self, fvf) => {
+      const ob = o(self); fvf >>>= 0;
+      if (!fvf) return S_OK;                                                            // no FVF: nothing changes
+      rebind(self, ob.decl, 0); ob.fvf = fvf; ob.decl = 0; ob.declFvf = 0;
+      ob.fvfDecls ||= new Map();
+      if (fvf && !ob.fvfDecls.has(fvf)) {
+        const els = declOfFvf(fvf), bytes = new Uint8Array(8 * (els.length + 1)), dv = new DataView(bytes.buffer);
+        els.forEach((e, i) => { dv.setUint16(8 * i, 0, true); dv.setUint16(8 * i + 2, e.offset, true); bytes.set([e.type, 0, e.usage, e.usageIndex], 8 * i + 4); });
+        bytes.set([0xff, 0, 0, 0, 17, 0, 0, 0], 8 * els.length);                      // D3DDECL_END()
+        // the device's: what the program counts is only what GetVertexDeclaration gave it (implicit: kept at 0)
+        const d = res(self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els.map((e) => ({ stream: 0, method: 0, ...e }))), { bytes, implicit: true });
+        o(d).ref = 0; ob.fvfDecls.set(fvf, d);
+      }
+      ob.fvfDecl = ob.fvfDecls.get(fvf);
+      return D(self).setFVF(fvf) || S_OK;
+    },
+    GetFVF: (self, p) => { const ob = o(self); G.set32(p, ob.fvf || ob.declFvf || 0); return S_OK; },
     CreateVertexShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
     CreatePixelShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
     SetVertexShader: (self, s) => { rebind(self, o(self).vs, s); o(self).vs = s; return D(self).setVertexShader(h(s)) || S_OK; },
