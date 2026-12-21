@@ -23,6 +23,7 @@
 // stores, the device's own record of its states for the Get methods.
 
 import { d3dxMath, d3dxVectorMath } from './d3dx-math.js';
+import { blockOf, sizeChecked } from './d3d9-blocks.js';
 
 export const S_OK = 0;
 const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
@@ -206,6 +207,22 @@ export const sigOf = (s) => 'p' + (/^\d+$/.test(s) ? 'u'.repeat(+s) : s);
 const BPP = { 20: 3, 21: 4, 22: 4, 23: 2, 24: 2, 25: 2, 26: 2, 28: 1, 31: 4, 32: 4, 33: 4, 34: 4, 35: 4, 36: 8, 41: 1, 50: 1, 51: 2,
   60: 2, 63: 4, 64: 4, 67: 4, 70: 2, 71: 4, 75: 4, 77: 4, 80: 2, 81: 2, 101: 2, 102: 4, 110: 8, 111: 2, 112: 4, 113: 8, 114: 4, 115: 8, 116: 16 };
 export const bpp = (format) => BPP[format] || 4;
+// A level of a block format (DXTn, ATI1/2, YUY2/UYVY) is rows of blocks: its pitch is a row of them, a rectangle in it
+// starts at the block that holds its corner.
+// ATI1/ATI2's broken pitch is a byte a texel (d3d9-blocks.js): their rows of blocks are four rows apart.
+const broken = (format) => !!blockOf(format)?.[4];
+const pitchOf = (format, w) => { const b = blockOf(format); return b && !b[4] ? Math.ceil(w / b[1]) * b[3] : w * (b ? 1 : bpp(format)); };
+const rowsOf = (format, h) => { const b = blockOf(format); return b && !b[4] ? Math.ceil(h / b[2]) : h; };
+const offsetOf = (format, pitch, x, y) => { const b = blockOf(format); return b && !b[4] ? Math.floor(y / b[2]) * pitch + Math.floor(x / b[1]) * b[3] : y * pitch + x * (b ? 1 : bpp(format)); };
+// the distance between two rows of blocks, as the model's decoder takes it
+const blockPitch = (format, pitch) => (broken(format) ? 4 * pitch : pitch);
+// [l, t, r, b) inside a w x h level, not empty, its edges on blocks (or the level's own edge)
+const fits = (format, w, h, [l, t, r, b]) => {
+  const [, bw, bh] = blockOf(format) ?? [0, 1, 1];
+  return l >= 0 && t >= 0 && l < r && t < b && r <= w && b <= h && !(l % bw) && !(t % bh) && (!(r % bw) || r === w) && (!(b % bh) || b === h);
+};
+// D3DERR_INVALIDCALL for a DXTn resource whose top level is not whole blocks (test_surface_blocks, test_volume_blocks)
+const badSize = (format, w, h) => sizeChecked(format) && (w % 4 || h % 4);
 const IDENTITY = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
 // Behind a state block's recorder: every renderer call answers 0 and does nothing.
 const NO_RENDERER = new Proxy({}, { get: () => () => 0 });
@@ -379,10 +396,11 @@ export function d3d9Com(G, host) {
     if (rec.mem) return rec.mem;
     const t = rec.tex;
     if (t?.levels && !t.block) {
-      t.block = zeroed(t.levels.reduce((n, r) => n + r.w * bpp(r.format) * r.h, 0));
+      t.block = zeroed(t.levels.reduce((n, r) => n + pitchOf(r.format, r.w) * rowsOf(r.format, r.h), 0) + 16 * t.faces);
+      // ...each cube face on 16 bytes (test_miptree_layout)
       let at = t.block;
-      for (const r of t.levels) { r.pitch = r.w * bpp(r.format); r.mem = at; at += r.pitch * r.h; }
-    } else { rec.pitch = rec.w * bpp(rec.format); rec.mem = zeroed(rec.pitch * rec.h); }
+      for (const r of t.levels) { if (r.face > 0 && r.level === 0) at = t.block + ((at - t.block + 15) & ~15); r.pitch = pitchOf(r.format, r.w); r.mem = at; at += r.pitch * rowsOf(r.format, r.h); }
+    } else { rec.pitch = pitchOf(rec.format, rec.w); rec.mem = zeroed(rec.pitch * rowsOf(rec.format, rec.h)); }
     return rec.mem;
   };
   const pull = (rec) => {
@@ -396,19 +414,24 @@ export function d3d9Com(G, host) {
   const push = (rec, r) => {
     const rt = !!(rec.usage & USAGE_RENDERTARGET);
     if (rt ? !rec.surf || headless() || !rec.dev?.surfaceWrite : !rec.tex || !rec.tex.h) return;
+    if (blockOf(rec.format)) r = null;                                    // a block level goes whole: it is decoded so
     const [x0, y0, x1, y1] = r ?? [0, 0, rec.w, rec.h], b = bpp(rec.format);
     if (x1 <= x0 || y1 <= y0) return;
-    const bytes = G.copyIn(rec.mem + y0 * rec.pitch + x0 * b, (y1 - y0 - 1) * rec.pitch + (x1 - x0) * b);
+    const bytes = r ? G.copyIn(rec.mem + y0 * rec.pitch + x0 * b, (y1 - y0 - 1) * rec.pitch + (x1 - x0) * b) : G.copyIn(rec.mem, rec.pitch * rowsOf(rec.format, rec.h));
     if (rt) { rec.dev.surfaceWrite(rec.surf, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, rec.pitch); return; }
-    rec.tex.dev.textureWrite(rec.tex.h, rec.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, rec.pitch, Math.max(rec.face, 0));
+    rec.tex.dev.textureWrite(rec.tex.h, rec.level, r ? { left: x0, top: y0, right: x1, bottom: y1 } : null, bytes, blockPitch(rec.format, rec.pitch), Math.max(rec.face, 0));
   };
   // D3DLOCKED_RECT: Pitch, then pBits (at the pointer's alignment).
+  // A rectangle a default-pool block level cannot take (off its blocks, outside it, empty) is refused; every other
+  // pool takes any rectangle, as Windows XP did (test_surface_blocks, test_lockrect_invalid).
   const lockRect = (rec, pLocked, pRect, flags) => {
+    const r = rect(pRect);
+    if (r && blockOf(rec.format) && !(rec.pool ?? 0) && !fits(rec.format, rec.w, rec.h, r)) return D3DERR_INVALIDCALL;
     pull(rec);
-    const at = store(rec), r = rect(pRect);
+    const at = store(rec);
     rec.locked = { r, flags: flags >>> 0 };
     G.set32(pLocked, rec.pitch);
-    ptr.write(pLocked + PS, at + (r ? r[1] * rec.pitch + r[0] * bpp(rec.format) : 0));
+    ptr.write(pLocked + PS, at + (r ? offsetOf(rec.format, rec.pitch, r[0], r[1]) : 0));
     return S_OK;
   };
   /*
@@ -461,7 +484,29 @@ export function d3d9Com(G, host) {
     dv.setUint32(0, c >>> 0, true);
     return new Uint8Array(buf, 0, Math.min(4, bpp(format)));
   };
+  // a block of one colour: both BC1 end points the colour (BC2/BC3 opaque, BC4/BC5 its red and green), YUV its Y U V.
+  // Windows' drivers each fill blocks their own way (color_fill_test reads none of them back).
+  const fillBlock = (kind, c) => {
+    const R = (c >>> 16) & 255, Gc = (c >>> 8) & 255, B = c & 255, A = c >>> 24;
+    const w = ((R >> 3) << 11) | ((Gc >> 2) << 5) | (B >> 3), bc1 = [w & 255, w >> 8, w & 255, w >> 8, 0, 0, 0, 0];
+    if (kind === 'bc1') return bc1;
+    if (kind === 'bc2') return [...Array(8).fill(255), ...bc1];
+    if (kind === 'bc3') return [A, A, 0, 0, 0, 0, 0, 0, ...bc1];
+    if (kind === 'bc4') return [R, R, 0, 0, 0, 0, 0, 0];
+    if (kind === 'bc5') return [Gc, Gc, 0, 0, 0, 0, 0, 0, R, R, 0, 0, 0, 0, 0, 0];
+    const Y = Math.round(0.299 * R + 0.587 * Gc + 0.114 * B), U = Math.round(128 + 0.564 * (B - Y)), V = Math.round(128 + 0.713 * (R - Y));
+    const cl = (v) => Math.max(0, Math.min(255, v));
+    return kind === 'yuy2' ? [Y, cl(U), Y, cl(V)] : [cl(U), Y, cl(V), Y];
+  };
   const fillRect = (rec, r, c) => {
+    const k = blockOf(rec.format);
+    if (k) {
+      const [x0, y0, x1, y1] = r ?? [0, 0, rec.w, rec.h], at = store(rec), one = fillBlock(k[0], c >>> 0);
+      const n = Math.ceil((x1 - x0) / k[1]), row = new Uint8Array(n * k[3]);
+      for (let i = 0; i < n; i++) row.set(one, i * k[3]);
+      for (let y = 0; y < rowsOf(rec.format, y1 - y0); y++) G.copyOut(at + offsetOf(rec.format, rec.pitch, x0, y0) + y * rec.pitch, row);
+      return;
+    }
     const [x0, y0, x1, y1] = clip(rec, r ?? [0, 0, rec.w, rec.h]), b = bpp(rec.format), at = store(rec);
     if (x1 <= x0 || y1 <= y0) return;
     const row = new Uint8Array((x1 - x0) * b), texel = fillTexel(rec.format, c);
@@ -470,6 +515,7 @@ export function d3d9Com(G, host) {
   };
   // A rectangle between two stores of one pixel size, nearest-sampled when the sizes differ.
   const copyRect = (s, sr, d, dr) => {
+    if (blockOf(s.format) || blockOf(d.format)) return copyBlocks(s, sr, d, dr);
     const b = bpp(s.format);
     if (bpp(d.format) !== b) return D3DERR_INVALIDCALL;
     const [sx0, sy0, sx1, sy1] = sr ?? [0, 0, s.w, s.h], [dx0, dy0, dx1, dy1] = dr ?? [0, 0, d.w, d.h];
@@ -481,6 +527,15 @@ export function d3d9Com(G, host) {
       for (let x = 0; x < dw; x++) { const sx = sx0 + Math.floor(x * sw / dw); out.set(line.subarray(sx * b, sx * b + b), x * b); }
       G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * b, out);
     }
+    return S_OK;
+  };
+  // Between two levels of one block format: rectangles of one size, on blocks, copied a row of blocks at a time.
+  const copyBlocks = (s, sr, d, dr) => {
+    const a = sr ?? [0, 0, s.w, s.h], z = dr ?? [0, 0, d.w, d.h];
+    if (s.format !== d.format || !fits(s.format, s.w, s.h, a) || !fits(d.format, d.w, d.h, z) || a[2] - a[0] !== z[2] - z[0] || a[3] - a[1] !== z[3] - z[1]) return D3DERR_INVALIDCALL;
+    const f = s.format, src = store(s) + offsetOf(f, s.pitch, a[0], a[1]), dst = store(d) + offsetOf(f, d.pitch, z[0], z[1]);
+    const len = pitchOf(f, a[2] - a[0]), rows = rowsOf(f, a[3] - a[1]);
+    for (let y = 0; y < rows; y++) G.copyOut(dst + y * d.pitch, G.copyIn(src + y * s.pitch, len));
     return S_OK;
   };
   const surfDesc = (p, rec) => u32(p, [rec.format, rec.type ?? 1, rec.usage || 0, rec.pool || 0, 0, 0, rec.w, rec.h]);
@@ -677,19 +732,21 @@ export function d3d9Com(G, host) {
     // D3DLOCKED_BOX: RowPitch, SlicePitch, pBits
     LockBox: (self, l, pBox, pB, flags) => {
       const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
-      const b = bpp(v.format), rp = vdim(v.w, l) * b, sp = rp * vdim(v.hh, l);
+      const f = v.format, W = vdim(v.w, l), H = vdim(v.hh, l), rp = pitchOf(f, W), sp = rp * rowsOf(f, H);
+      const box = pB ? Array.from(r32s(pB, 6)) : null;                       // Left, Top, Right, Bottom, Front, Back
+      // a volume refuses a box outside it, empty, or off its blocks, whatever its pool (test_volume_blocks)
+      if (box && !(fits(f, W, H, box.slice(0, 4)) && box[4] < box[5] && box[5] <= vdim(v.d, l))) return D3DERR_INVALIDCALL;
       v.mems ??= []; v.mems[l] ||= zeroed(sp * vdim(v.d, l));
-      const box = pB ? r32s(pB, 6) : null;                                   // Left, Top, Right, Bottom, Front, Back
       v.lockedBox = { l, flags: flags >>> 0 };
       G.set32(pBox, rp); G.set32(pBox + 4, sp);
-      ptr.write(pBox + 8, v.mems[l] + (box ? box[4] * sp + box[1] * rp + box[0] * b : 0));
+      ptr.write(pBox + 8, v.mems[l] + (box ? box[4] * sp + offsetOf(f, rp, box[0], box[1]) : 0));
       return S_OK;
     },
     UnlockBox: (self, l) => {
       const v = o(self), lk = v.lockedBox; v.lockedBox = null;
       if (!lk || (lk.flags & LOCK_READONLY) || !v.h || !v.mems?.[l]) return S_OK;
-      const rp = vdim(v.w, l) * bpp(v.format), sp = rp * vdim(v.hh, l);
-      v.dev.volumeWrite(v.h, l, G.copyIn(v.mems[l], sp * vdim(v.d, l)), rp, sp);
+      const rp = pitchOf(v.format, vdim(v.w, l)), sp = rp * rowsOf(v.format, vdim(v.hh, l));
+      v.dev.volumeWrite(v.h, l, G.copyIn(v.mems[l], sp * vdim(v.d, l)), blockPitch(v.format, rp), sp);
       return S_OK;
     },
     AddDirtyBox: () => S_OK,
@@ -886,18 +943,22 @@ export function d3d9Com(G, host) {
     GetBackBuffer: (self, sw, i, type, pp) => { outPtr(pp, addRef(o(self).back)); return S_OK; },
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
+      if (badSize(fmt, w, hh)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
       const p = res(self, 'IDirect3DTexture9', hostedBuffer(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
       makeLevels(o(p), w, hh, 1);
       outPtr(pp, p); return S_OK;
     },
     CreateCubeTexture: (self, edge, levels, usage, fmt, pool, pp) => {
+      if (badSize(fmt, edge, edge)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
       const p = res(self, 'IDirect3DCubeTexture9', hostedBuffer(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
       makeLevels(o(p), edge, edge, 6);
       outPtr(pp, p); return S_OK;
     },
     CreateVolumeTexture: (self, w, hh, d, levels, usage, fmt, pool, pp) => {
+      // ...and a format the model does not take as a volume (ATI1/ATI2: only AMD's drivers do)
+      if (badSize(fmt, w, hh) || (blockOf(fmt) && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
@@ -913,7 +974,7 @@ export function d3d9Com(G, host) {
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self) } })); return S_OK;
     },
     // A surface in system memory: a store and nothing on the model (GetRenderTargetData reads back into it).
-    CreateOffscreenPlainSurface: (self, w, hh, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DSurface9', 0, { rec: { w, h: hh, format: fmt, usage: 0, pool } })); return S_OK; },
+    CreateOffscreenPlainSurface: (self, w, hh, fmt, pool, pp) => { if (badSize(fmt, w, hh)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DSurface9', 0, { rec: { w, h: hh, format: fmt, usage: 0, pool } })); return S_OK; },
     UpdateSurface: (self, s, pSr, d, pDp) => {
       const a = surfOf(s), b = surfOf(d); if (!a || !b) return D3DERR_INVALIDCALL;
       const sr = rect(pSr), dx = pDp ? G.gets32(pDp) : 0, dy = pDp ? G.gets32(pDp + 4) : 0;
@@ -933,8 +994,8 @@ export function d3d9Com(G, host) {
       if (s?.d && t?.d) {                                                   // volume textures: whole levels of slices
         for (let k = 0; k + skip < s.nLevels && k < t.nLevels; k++) {
           const m = s.mems?.[k + skip]; if (!m || !t.h) continue;
-          const rp = vdim(t.w, k) * bpp(t.format), sp = rp * vdim(t.hh, k);
-          t.dev.volumeWrite(t.h, k, G.copyIn(m, sp * vdim(t.d, k)), rp, sp);
+          const rp = pitchOf(t.format, vdim(t.w, k)), sp = rp * rowsOf(t.format, vdim(t.hh, k));
+          t.dev.volumeWrite(t.h, k, G.copyIn(m, sp * vdim(t.d, k)), blockPitch(t.format, rp), sp);
         }
         return S_OK;
       }
@@ -992,6 +1053,7 @@ export function d3d9Com(G, host) {
       const r = surfOf(s), rr = rect(pRect); if (!r) return D3DERR_INVALIDCALL;
       // Windows fills only the default pool, never a depth surface, and of a texture only a render target's level
       if ((r.pool ?? 0) !== 0 || (r.usage & USAGE_DEPTHSTENCIL) || (r.tex && !(r.usage & USAGE_RENDERTARGET))) return D3DERR_INVALIDCALL;
+      if (blockOf(r.format) && rr && !fits(r.format, r.w, r.h, rr)) return D3DERR_INVALIDCALL;
       if ((r.usage & USAGE_RENDERTARGET) && r.surf && !headless()) {
         const d = D(self);
         if (d.colorFill) return d.colorFill(r.surf, rr, argb >>> 0) || S_OK;

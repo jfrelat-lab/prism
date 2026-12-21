@@ -23,6 +23,7 @@
 // in Direct3D 11 as this one is in Direct3D 9.
 import { translateHLSL, blobHLSL, hlslConstants } from './hlsl.js';
 import { translateBytecode, bytecodeVersion } from './sm9.js';
+import { BLOCK_FORMATS, decodeBlocks } from './d3d9-blocks.js';
 
 const OK = 0, D3DERR_NOTAVAILABLE = 0x8876086a | 0, D3DERR_INVALIDCALL = 0x8876086c | 0;
 const fail = (msg) => { throw new Error(`d3d9: ${msg}`); };
@@ -45,6 +46,9 @@ const FMT = {
   63: ['RGBA8_SNORM', 'RGBA', 'BYTE', 4, 'snorm'],        // Q8W8V8U8
   60: ['RG8_SNORM', 'RG', 'BYTE', 2, 'snorm'],            // V8U8
 };
+// DXTn, ATI1/2, YUY2/UYVY: decoded to RGBA8 as they are written (d3d9-blocks.js)
+for (const [format, [kind]] of Object.entries(BLOCK_FORMATS)) FMT[format] = ['RGBA8', 'RGBA', 'UNSIGNED_BYTE', 4, kind];
+const blocked = (f) => !!f && !['bgra', 'bgrx', 'rgba', 'a8', 'copy', 'l8', 'snorm'].includes(f[4]);
 // a float as IEEE half bits (round to nearest even), for reading an F16 target back
 const f32h = new Float32Array(1), u32h = new Uint32Array(f32h.buffer), f32b1 = new Float32Array(1), u32b1 = new Uint32Array(f32b1.buffer);
 function half(v) {
@@ -129,6 +133,8 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
       const f = FMT[fmt];
       if (!f) return D3DERR_NOTAVAILABLE;
       if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
+      // blocks are written, never drawn into; ATI1/ATI2 volumes are AMD's alone (test_volume_blocks)
+      if (blocked(f) && ((usage & USAGE_RENDERTARGET) || (rtype === 4 && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
       return OK;
     },
     checkDepthStencilMatch: () => OK,
@@ -152,6 +158,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const f = FMT[format] ?? fail(`texture format ${format}`);
     if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) fail('a float render target without EXT_color_buffer_float');
     if (dim === '3D' && (usage & USAGE_RENDERTARGET)) fail('a volume render target is not supported yet');
+    if (blocked(f) && (usage & USAGE_RENDERTARGET)) fail(`a render target in block format ${format}`);
     const big = Math.max(w, h, d), n = levels || 1 + Math.floor(Math.log2(big));
     const tex = g.createTexture(), target = TARGET[dim];
     g.bindTexture(g[target], tex);
@@ -310,6 +317,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // into a 2048x2048 GameMaker texture page, through MIRAGE's d3d11.dll)
     const [x0, y0, x1, y1] = rect ? [rect.left, rect.top, rect.right, rect.bottom] : [0, 0, s.w, s.h];
     if (x0 < 0 || y0 < 0 || x1 > s.w || y1 > s.h || x1 <= x0 || y1 <= y0) fail(`texture write of [${x0}, ${y0}, ${x1}, ${y1}) into a ${s.w}x${s.h} level`);
+    if (blocked(t.f) && (/^bc/.test(t.f[4]) ? x0 % 4 || y0 % 4 : x0 % 2)) fail(`a block-format write at (${x0}, ${y0}), not on a block`);
     g.bindTexture(g[t.target], t.tex);
     g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
     g.texSubImage2D(t.dim === 'Cube' ? g.TEXTURE_CUBE_MAP_POSITIVE_X + face : g.TEXTURE_2D, level, x0, y0, x1 - x0, y1 - y0, g[t.f[1]], g[t.f[2]], texels(t.f, bytes, x1 - x0, y1 - y0, pitch));
@@ -1050,7 +1058,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
 
   // ---- texel uploads: D3D's bytes as GL's ----
+  // a region of a block format starts on a block: its bytes are the rows of blocks that cover it
   function texels(f, bytes, w, h, pitch) {
+    if (blocked(f)) return decodeBlocks(f[4], bytes, w, h, pitch);
     const bpp = f[3], row = w * bpp;
     const out = f[4] === 'copy' ? (f[2] === 'FLOAT' ? new Float32Array(w * h * bpp / 4) : new Uint16Array(w * h * bpp / 2)) : f[4] === 'snorm' ? new Int8Array(w * h * bpp) : new Uint8Array(w * h * bpp);
     const dst = new Uint8Array(out.buffer);

@@ -124,7 +124,8 @@ const CONTROLS = [
   ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => (ob.base === 'IDirect3DSurface9' || ob.base === 'IDirect3DVolume9') && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
 ];
 const dir = mkdtempSync(join(tmpdir(), 'd3d9store-'));
-const text = readFileSync(MODULE, 'utf8').replace("from './d3dx-math.js'", `from '${pathToFileURL(join(ROOT, 'src/env/d3dx-math.js')).href}'`);
+// the mutated copy lives elsewhere: its sibling imports are made absolute
+const text = readFileSync(MODULE, 'utf8').replace(/from '\.\/([\w-]+\.js)'/g, (_, f) => `from '${pathToFileURL(join(ROOT, 'src/env', f)).href}'`);
 for (const [i, [what, from, to]] of CONTROLS.entries()) {
   if (text.split(from).length !== 2) { report(false, `control "${what}": its text is not in the module once`); continue; }
   const f = join(dir, `${i}.mjs`);
