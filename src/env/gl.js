@@ -4253,7 +4253,7 @@ void main() {
       for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
       uploads.forEach((bytes, i) => { g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[i] ??= g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, bytes, g.STREAM_DRAW); });
       for (const a of attribs) {
-        g.bindBuffer(g.ARRAY_BUFFER, arbBuffers[a.range]);
+        g.bindBuffer(g.ARRAY_BUFFER, a.resident ? resident(a.resident) : arbBuffers[a.range]);
         g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
       }
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);

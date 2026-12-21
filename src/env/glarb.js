@@ -270,6 +270,23 @@ export function makeArbPrograms(ctx) {
   }
 
   /*
+   * The texture each 2D sampler names by its unit (glUniform1i), whatever unit glActiveTexture left
+   * current: Craft's block shader reads unit 0 (its atlas) and unit 2 (the sky, for its fog), its text
+   * shader unit 1 or 3. Each goes to WebGL at 8 + its unit, as an ARB program's do.
+   */
+  function samplerTextures(program) {
+    const textures = [];
+    for (const name of program.samplers ?? []) {
+      const u = program.values.get(name)?.values?.[0] ?? 0;
+      if (u < 0 || u >= s.units.length) continue;
+      const id = u ? s.units[u].bound : s.bound, t = id ? s.textures.get(id) : null;
+      if (t && t.dirty && !t.gpuOwned) { ctx.upload(id, t); t.dirty = false; }
+      textures.push({ name, unit: u, id: t ? id : 0, params: t ? [t.min, t.mag, t.wrapS, t.wrapT] : null });
+    }
+    return textures;
+  }
+
+  /*
    * A draw under a GLSL program whose vertex shader is a core one (glsl.js `generic`): each attribute it
    * declares fed from the generic array at its location, or that array's current value when it is off,
    * and drawn by WebGL with the program and gl.js's raster state, as draw() does for an ARB pair.
@@ -303,6 +320,24 @@ export function makeArbPrograms(ctx) {
     // reads gl_VertexID, which is the index itself (GL 3.3, 11.1.3.9).
     if (program.vertexId) lo = 0;
     const consts = [], spans = [];
+    /*
+     * Every enabled array in a buffer object: WebGL points at the buffers' copies on the GPU (as draw() does for
+     * an ARB pair) with the indices as they are, instead of the span copied up again at each draw -- Craft's
+     * 441 chunks are each a buffer drawn every frame.
+     */
+    const on = program.attributes.map(({ loc }) => ({ loc, a: st.attribs[loc] }));
+    if (on.some(({ a }) => a.on) && on.every(({ a }) => !a.on || (a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255))) {
+      const attribs = [];
+      for (const { loc, a } of on) {
+        if (!a.on) consts.push({ loc, value: a.value });
+        else attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } });
+      }
+      const indices = hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
+      webgl.drawGeneric(ctx.gpuState(), [], attribs, consts, indices, samplerTextures(program), prim);
+      if (prim === 'triangles') s.stats.triangles += tri.length / 3;
+      s.stats.gpuDraws++;
+      return;
+    }
     for (const { loc } of program.attributes) {
       const a = st.attribs[loc];
       if (!a.on) { consts.push({ loc, value: a.value }); continue; }
@@ -323,20 +358,7 @@ export function makeArbPrograms(ctx) {
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
     for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
-    /*
-     * The texture each 2D sampler names by its unit (glUniform1i), whatever unit glActiveTexture left
-     * current: Craft's block shader reads unit 0 (its atlas) and unit 2 (the sky, for its fog), its text
-     * shader unit 1 or 3. Each goes to WebGL at 8 + its unit, as an ARB program's do.
-     */
-    const textures = [];
-    for (const name of program.samplers ?? []) {
-      const u = program.values.get(name)?.values?.[0] ?? 0;
-      if (u < 0 || u >= s.units.length) continue;
-      const id = u ? s.units[u].bound : s.bound, t = id ? s.textures.get(id) : null;
-      if (t && t.dirty && !t.gpuOwned) { ctx.upload(id, t); t.dirty = false; }
-      textures.push({ name, unit: u, id: t ? id : 0, params: t ? [t.min, t.mag, t.wrapS, t.wrapT] : null });
-    }
-    webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices, textures, prim);
+    webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices, samplerTextures(program), prim);
     if (prim === 'triangles') s.stats.triangles += tri.length / 3;
     s.stats.gpuDraws++;
   }
