@@ -647,6 +647,31 @@ export function d3d9Com(G, host) {
   const freeStore = (rec) => { if (rec?.mem) { free(rec.mem); rec.mem = 0; } };
 
   // The DWORDs of a shader's function: the version token to the end token, comments stepped over.
+  // What Windows refuses before translating (test_unsupported_shaders): the other kind's bytecode, a version past
+  // 3.0, and a constant register past the version's count -- float c: 256 in a vertex shader (8192 on a device
+  // made for software or mixed vertex processing), 8/32/224 in a
+  // pixel shader 1.x/2.x/3.0; integer i and boolean b: 16, none in ps_2_0 or 1.x. def/defi/defb's values are
+  // skipped (a float's bits read as a register), and comments.
+  const badShader = (t, pixel, swvp) => {
+    const kind = t[0] >>> 16, major = (t[0] >>> 8) & 0xff, minor = t[0] & 0xff;
+    if (kind !== (pixel ? 0xffff : 0xfffe) || major > 3) return true;
+    const nF = pixel ? (major < 2 ? 8 : major === 2 ? 32 : 224) : swvp ? 8192 : 256, nIB = pixel && (major < 2 || (major === 2 && !minor)) ? 0 : 16;
+    for (let i = 1; i < t.length; i++) {
+      const tok = t[i];
+      if (!(tok & 0x80000000)) {
+        const op = tok & 0xffff;
+        if (op === 0xfffe) i += tok >>> 16;
+        else if (op === 0x51 || op === 0x30) i += 5;              // def, defi: a register and four values
+        else if (op === 0x2f) i += 2;                             // defb: a register and a BOOL
+        continue;
+      }
+      const type = ((tok >>> 28) & 7) | ((tok >>> 8) & 0x18), index = tok & 0x7ff;
+      const c = type === 2 ? index : type >= 11 && type <= 13 ? 2048 * (type - 10) + index : -1;   // CONST2-4: c2048 on
+      if (c >= nF) return true;
+      if ((type === 7 || type === 14) && index >= nIB) return true;
+    }
+    return false;
+  };
   const shaderTokens = (p) => {
     const out = [G.get32(p)], major = (out[0] >>> 8) & 0xff;
     for (let i = 1; i < 1 << 20;) {
@@ -1488,8 +1513,8 @@ export function d3d9Com(G, host) {
       return D(self).setFVF(fvf) || S_OK;
     },
     GetFVF: (self, p) => { const ob = o(self); G.set32(p, ob.fvf || ob.declFvf || 0); return S_OK; },
-    CreateVertexShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
-    CreatePixelShader: (self, p, pp) => { const t = shaderTokens(p); outPtr(pp, res(self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
+    CreateVertexShader: (self, p, pp) => { const t = shaderTokens(p); if (badShader(t, false, !!((o(self).created?.[3] ?? 0) & 0xa0))) return D3DERR_INVALIDCALL; outPtr(pp, res(self, 'IDirect3DVertexShader9', D(self).createVertexShader(t), { tokens: t })); return S_OK; },
+    CreatePixelShader: (self, p, pp) => { const t = shaderTokens(p); if (badShader(t, true)) return D3DERR_INVALIDCALL; outPtr(pp, res(self, 'IDirect3DPixelShader9', D(self).createPixelShader(t), { tokens: t })); return S_OK; },
     SetVertexShader: (self, s) => { rebind(self, o(self).vs, s); o(self).vs = s; return D(self).setVertexShader(h(s)) || S_OK; },
     GetVertexShader: (self, pp) => { outPtr(pp, addRef(o(self).vs ?? 0)); return S_OK; },
     SetPixelShader: (self, s) => { rebind(self, o(self).ps, s); o(self).ps = s; return D(self).setPixelShader(h(s)) || S_OK; },
@@ -1602,6 +1627,13 @@ export function d3d9Com(G, host) {
     SetVertexDeclaration: () => [keyOf('vdecl')], SetFVF: () => [keyOf('vdecl')], SetVertexShader: () => [keyOf('vs')], SetPixelShader: () => [keyOf('ps')],
   };
   for (const [kind, [, name]] of Object.entries(CONSTS)) RECORDS[`Set${name}`] = (start, p, n) => Array.from({ length: n }, (_, k) => keyOf(kind, start + k));
+  // A shared handle (pSharedHandle, each Create*'s last argument) is Direct3D 9Ex's: Direct3D 9 refuses one with
+  // E_NOTIMPL and makes nothing (test_shared_handle). Direct3D 8's calls have no such argument.
+  for (const [name, n] of Object.entries({ CreateTexture: 8, CreateVolumeTexture: 9, CreateCubeTexture: 7, CreateVertexBuffer: 6,
+    CreateIndexBuffer: 6, CreateRenderTarget: 8, CreateDepthStencilSurface: 8, CreateOffscreenPlainSurface: 6 })) {
+    const create = device[name];
+    device[name] = (self, ...a) => (a.length >= n && a[n - 1] ? E_NOTIMPL : create(self, ...a));
+  }
   for (const [name, keys] of Object.entries(RECORDS)) {
     const set = device[name];
     device[name] = (self, ...a) => {
