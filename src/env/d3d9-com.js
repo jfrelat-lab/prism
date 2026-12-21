@@ -55,7 +55,8 @@ const DEPTH_FORMATS = new Set([70, 71, 75, 77, 79, 80, 82, 83]);   // D16_LOCKAB
  * pool or made dynamic, a depth-stencil texture (the adapter reports no depth format as a texture), and a block
  * format as a render target. A format the model lacks is left to the model, which records it.
  */
-const badTexture = (usage, fmt, pool) => ((usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) && (pool || (usage & USAGE_DYNAMIC)))
+// WRITEONLY is a buffer's usage: a texture with it is refused (test_lockrect_invalid)
+const badTexture = (usage, fmt, pool) => !!(usage & 8) || ((usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) && (pool || (usage & USAGE_DYNAMIC)))
   || (usage & USAGE_DEPTHSTENCIL) || DEPTH_FORMATS.has(fmt) || ((usage & USAGE_RENDERTARGET) && !!blockOf(fmt));
 // GetDC's formats: bits per pixel and, for 16 bits, the red, green and blue masks of the DIB section (test_getdc)
 const DC_FORMATS = { 20: [24, 0, 0, 0], 21: [32, 0, 0, 0], 22: [32, 0, 0, 0], 23: [16, 0xf800, 0x7e0, 0x1f], 24: [16, 0x7c00, 0x3e0, 0x1f], 25: [16, 0x7c00, 0x3e0, 0x1f] };
@@ -512,7 +513,9 @@ export function d3d9Com(G, host) {
   const dirtyRects = (t, rec, k) => (t.dirty === 'all' ? [null] : (t.dirty ?? []).map((r) => toLevel(r, k, rec)));
   const unlockRect = (rec) => {
     const lk = rec.locked; rec.locked = null;
-    if (!lk) return owner(rec).dc ? S_OK : D3DERR_INVALIDCALL;
+    // not locked: a lockable 2D texture's level unlocks all the same (test_lockrect_invalid), any other surface
+    // refuses, a level that cannot be locked included (test_resource_access)
+    if (!lk) return owner(rec).dc || (rec.tex && rec.face === -1 && lockable(rec)) ? S_OK : D3DERR_INVALIDCALL;
     if (lk.flags & LOCK_READONLY) return S_OK;
     const t = rec.tex, noDirty = (lk.flags & LOCK_NO_DIRTY_UPDATE) && !(t?.usage & USAGE_DYNAMIC);
     if (t && !noDirty) markDirty(t, lk.r && clip(rec, lk.r).map((v) => v << (rec.level ?? 0)));
@@ -820,7 +823,8 @@ export function d3d9Com(G, host) {
     GetLevelDesc: (self, l, p) => { const r = levelOf(o(self), 0, l); return r ? surfDesc(p, r) : D3DERR_INVALIDCALL; },
     GetCubeMapSurface: (self, f, l, pp) => { const r = levelOf(o(self), f, l); if (!r) return D3DERR_INVALIDCALL; outPtr(pp, levelSurface(self, r)); return S_OK; },
     LockRect: (self, f, l, pLocked, pRect, flags) => { const r = levelOf(o(self), f, l); return r ? lockRect(r, pLocked, pRect, flags) : D3DERR_INVALIDCALL; },
-    UnlockRect: (self, f, l) => { const r = levelOf(o(self), f, l); return r ? unlockRect(r) : D3DERR_INVALIDCALL; },
+    // through the cube texture, a face not locked unlocks all the same; through its surface it does not
+    UnlockRect: (self, f, l) => { const r = levelOf(o(self), f, l); return !r ? D3DERR_INVALIDCALL : r.locked ? unlockRect(r) : S_OK; },
     AddDirtyRect: (self, f, pRect) => addDirtyRect(o(self), f, pRect),
   };
   // Volume textures: a level's slices one after the other, to the model whole at the unlock.
@@ -1289,6 +1293,7 @@ export function d3d9Com(G, host) {
     // the documentation and wined3d's multiply_matrix have it: the new matrix is pMatrix x the state's.
     SetTransform: (self, st2, p) => { const m = Float32Array.from(floats(p, 16)); o(self).transforms.set(st2, m); return D(self).setTransform(st2, m) || S_OK; },
     GetTransform: (self, st2, p) => { G.copyOut(p, new Uint8Array((o(self).transforms.get(st2) || IDENTITY).slice().buffer)); return S_OK; },
+    // it goes to the device's own transforms even while a state block records (test_multiply_transform)
     MultiplyTransform: (self, st2, p) => {
       const a = floats(p, 16), b = o(self).transforms.get(st2) || IDENTITY, m = new Float32Array(16);
       for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) m[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j];
@@ -1591,7 +1596,7 @@ export function d3d9Com(G, host) {
   // What each setter writes, as slot keys: a recorder notes them.
   const RECORDS = {
     SetRenderState: (s) => [keyOf('rs', s)], SetTextureStageState: (st, t) => [keyOf('tss', st * 64 + t)], SetSamplerState: (sm, t) => [keyOf('ss', sm * 64 + t)],
-    SetTransform: (t) => [keyOf('xf', t)], MultiplyTransform: (t) => [keyOf('xf', t)], SetLight: (i) => [keyOf('light', i)], LightEnable: (i) => [keyOf('lighton', i)],
+    SetTransform: (t) => [keyOf('xf', t)], SetLight: (i) => [keyOf('light', i)], LightEnable: (i) => [keyOf('lighton', i)],
     SetMaterial: () => [keyOf('material')], SetViewport: () => [keyOf('vp')], SetClipPlane: (i) => [keyOf('clip', i)], SetScissorRect: () => [keyOf('scissor')],
     SetTexture: (i) => [keyOf('tex', i)], SetStreamSource: (i) => [keyOf('stream', i)], SetStreamSourceFreq: (i) => [keyOf('freq', i)], SetIndices: () => [keyOf('ib')],
     SetVertexDeclaration: () => [keyOf('vdecl')], SetFVF: () => [keyOf('vdecl')], SetVertexShader: () => [keyOf('vs')], SetPixelShader: () => [keyOf('ps')],
