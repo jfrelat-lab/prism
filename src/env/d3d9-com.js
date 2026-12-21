@@ -369,6 +369,7 @@ export function hlslBlob(profile, entry, source) {
  *   alloc(n), free(p)                      memory the objects and stores live in (G.malloc, G.free)
  *   ptr: { size, read(p), write(p, v) }   a pointer in a structure (4 bytes, G's get32/set32)
  *   windowSize() -> { w, h }               a windowed device's size when the program asks for 0 (1280x720)
+ *   desktop() -> { w, h } | null           the display mode's size: the desktop user32 reports (else the model's)
  *   onDevice(params, hwnd)                 a device is being made (MIRAGE: the window the picture goes to)
  *   made(dev)                              the model's device, once made
  *   present() -> undefined | value         before a Present: a value is returned at once (MIRAGE's wait), else it presents
@@ -383,6 +384,10 @@ export function d3d9Com(G, host) {
   const alloc = host.alloc ?? ((n) => G.malloc(n)), freeRaw = host.free ?? ((p) => G.free(p));
   // what zeroed() moved up to a 16-byte boundary, by the pointer it handed out
   const bases = new Map();
+  // a full-screen device changes the display's mode until it is released or Reset windowed: { dev, w, h }. Kept
+  // here, not set in user32: MIRAGE's ChangeDisplaySettings(NULL) does not put the registry's mode back.
+  let fullMode = null;
+  const setMode = (dev, w, h) => { fullMode = dev ? { dev, w, h } : null; };
   const free = (p) => { const b = bases.get(p); if (b !== undefined) bases.delete(p); freeRaw(b ?? p); };
   const ptr = host.ptr ?? { size: 4, read: (p) => G.get32(p), write: (p, v) => G.set32(p, v) };
   const PS = ptr.size;
@@ -729,6 +734,7 @@ export function d3d9Com(G, host) {
         if (ob.ds && !o(ob.ds)?.implicit) { rebind(self, ob.ds, 0); ob.ds = 0; }
         for (const sf of [ob.back, ob.ds]) if (sf && o(sf)) freeStore(o(sf).rec);   // made again at a later lock or read
         if (ob.d3d && !ob.d3dGone) { ob.d3dGone = true; unknown.Release(ob.d3d); }   // its IDirect3D9's reference
+        if (fullMode?.dev === self) setMode(0);
       }
       if (ob.implicit || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; if (dev) unknown.Release(dev); return 0; }
       if (ob.bound > 0) ob.dead = true; else destroy(self);
@@ -1020,7 +1026,10 @@ export function d3d9Com(G, host) {
     },
     GetAdapterModeCount: (self, ad, fmt) => (fmt === 22 ? 1 : 0),
     EnumAdapterModes: (self, ad, fmt, i, p) => (i || fmt !== 22 ? D3DERR_INVALIDCALL : d3d9.GetAdapterDisplayMode(self, ad, p)),
-    GetAdapterDisplayMode: (self, ad, p) => { const m = model().getAdapterDisplayMode(); return u32(p, [m.width, m.height, m.refresh, m.format]); },
+    GetAdapterDisplayMode: (self, ad, p) => {
+      const m = model().getAdapterDisplayMode(), d = fullMode ?? host.desktop?.();
+      return u32(p, [d?.w || m.width, d?.h || m.height, m.refresh, m.format]);
+    },
     CheckDeviceType: (self, ...a) => model().checkDeviceType(...a),
     // what Windows answers before asking the driver (test_check_device_format): no adapter format, or a buffer as
     // the resource type, is INVALIDCALL; an adapter format that is not a display format (X8R8G8B8, R5G6B5,
@@ -1067,6 +1076,7 @@ export function d3d9Com(G, host) {
       const pv = new DataView(ob.pp.buffer, ob.pp.byteOffset);
       if (!ptr.read(pp + ppAt(7))) pv.setUint32(ppAt(7), hwnd, true);
       if (!v8 && !r(3)) pv.setUint32(ppAt(3), 1, true);
+      if (!windowed) setMode(p, w, hh);
       addRef(self);
       outPtr(ppDev, p); return S_OK;
     },
@@ -1098,7 +1108,8 @@ export function d3d9Com(G, host) {
     },
     GetDirect3D: (self, pp) => { outPtr(pp, addRef(o(self).d3d)); return S_OK; },
     GetDeviceCaps: (self, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
-    GetDisplayMode: (self, sw, p) => { const q = o(self).params; return u32(p, [q.width, q.height, 60, 22]); },
+    // the display's mode: the desktop's, or what a full-screen device set (test_get_display_mode)
+    GetDisplayMode: (self, sw, p) => d3d9.GetAdapterDisplayMode(0, 0, p),
     GetCreationParameters: (self, p) => { const [a, t, w, f] = o(self).created; G.set32(p, a); G.set32(p + 4, t); ptr.write(p + 8, w); G.set32(p + 8 + PS, f); return S_OK; },
     SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0, SetDialogBoxMode: () => S_OK,
     // An additional swap chain: a back buffer of its own, a render target the program can draw into; its
@@ -1136,6 +1147,7 @@ export function d3d9Com(G, host) {
         if (!r(3)) new DataView(ob.pp.buffer).setUint32(ppAt(3), 1, true);
       }
       q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q });
+      if (r(8)) { if (fullMode?.dev === self) setMode(0); } else setMode(self, q.width, q.height);
       const back = surfOf(o(self).back); back.w = q.width; back.h = q.height; freeStore(back);
       return S_OK;
     },
@@ -1633,6 +1645,12 @@ export function d3d9Com(G, host) {
     CreateIndexBuffer: 6, CreateRenderTarget: 8, CreateDepthStencilSurface: 8, CreateOffscreenPlainSurface: 6 })) {
     const create = device[name];
     device[name] = (self, ...a) => (a.length >= n && a[n - 1] ? E_NOTIMPL : create(self, ...a));
+  }
+  // D3DFMT_UNKNOWN: every creation refuses it and clears the out pointer (test_format_unknown); [format, out] indices.
+  for (const [name, [f, out]] of Object.entries({ CreateTexture: [4, 6], CreateVolumeTexture: [5, 7], CreateCubeTexture: [3, 5],
+    CreateRenderTarget: [2, 6], CreateDepthStencilSurface: [2, 6], CreateOffscreenPlainSurface: [2, 4] })) {
+    const create = device[name];
+    device[name] = (self, ...a) => { if (a[f]) return create(self, ...a); outPtr(a[out], 0); return D3DERR_INVALIDCALL; };
   }
   for (const [name, keys] of Object.entries(RECORDS)) {
     const set = device[name];

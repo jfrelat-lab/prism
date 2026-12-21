@@ -15,7 +15,7 @@
 #include <string.h>
 
 IDirect3D9 *prism_d3d9_create(UINT version);
-void prism_d3d9_gdi(void *get, void *release);
+void prism_d3d9_gdi(void *get, void *release, void *metrics);
 
 /*
  * IDirect3DSurface9::GetDC's device context, made with GDI's public calls so that any GDI serves (win32-gui.c's, or
@@ -67,10 +67,13 @@ void prism_surface_dc_release(HDC dc)
     }
 }
 
+/* The desktop's display mode, as user32 has it (MIRAGE's under --win32): GetSystemMetrics' screen width (0), height (1). */
+static int prism_display(int which) { return GetSystemMetrics(which ? SM_CYSCREEN : SM_CXSCREEN); }
+
 IDirect3D9 *WINAPI Direct3DCreate9(UINT version)
 {
     if (version != D3D_SDK_VERSION) return 0;
-    prism_d3d9_gdi((void *)prism_surface_dc, (void *)prism_surface_dc_release);
+    prism_d3d9_gdi((void *)prism_surface_dc, (void *)prism_surface_dc_release, (void *)prism_display);
     return prism_d3d9_create(version);
 }
 

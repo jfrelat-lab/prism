@@ -48,14 +48,15 @@ export function installD3D9(M, { gl = null, canvas = null, onPresent = () => {},
     // a surface's DC, from the C functions src/env/d3d9.c hands over (win32-gui.c's GDI, or 0 without it)
     getDC: (bits, w, h, pitch, bpp, r, g, b) => (state.gdi ? M.icall(state.gdi[0], [bits, w, h, pitch, bpp, r, g, b]) >>> 0 : 0),
     releaseDC: (dc) => { if (state.gdi) M.icall(state.gdi[1], [dc]); },
+    desktop: () => (state.gdi?.[2] ? { w: M.icall(state.gdi[2], [0]) | 0, h: M.icall(state.gdi[2], [1]) | 0 } : null),
   });
   state.com = com;
   M.rt.prism_d3d9_create = () => com.create9();
-  M.rt.prism_d3d9_gdi = (get, release) => { state.gdi = get ? [get, release] : null; };
+  M.rt.prism_d3d9_gdi = (get, release, metrics) => { state.gdi = get ? [get, release, metrics] : null; };
   M.d3d9 = state;
   return state;
 }
 
 export function d3d9Builtins(T) {
-  return { prism_d3d9_create: { ret: T.ptr(T.VOID), params: [T.INT] }, prism_d3d9_gdi: { ret: T.VOID, params: [T.ptr(T.VOID), T.ptr(T.VOID)] } };
+  return { prism_d3d9_create: { ret: T.ptr(T.VOID), params: [T.INT] }, prism_d3d9_gdi: { ret: T.VOID, params: [T.ptr(T.VOID), T.ptr(T.VOID), T.ptr(T.VOID)] } };
 }
