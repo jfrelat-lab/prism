@@ -15,10 +15,63 @@
 #include <string.h>
 
 IDirect3D9 *prism_d3d9_create(UINT version);
+void prism_d3d9_gdi(void *get, void *release);
+
+/*
+ * IDirect3DSurface9::GetDC's device context, made with GDI's public calls so that any GDI serves (win32-gui.c's, or
+ * MIRAGE's under --win32): a memory DC holding a DIB section of the surface's format, 16-bit ones with their masks,
+ * the surface's rows copied in at GetDC and back out at ReleaseDC. The DIB is bottom-up: GetObject then reports the
+ * positive height Windows does (test_getdc).
+ */
+static struct { HDC dc; HBITMAP bitmap, old; unsigned char *dib, *bits; int h, pitch, row, dpitch; } prism_surface_dcs[16];
+
+static void surface_dc_copy(int i, int out)
+{
+    int y;
+    for (y = 0; y < prism_surface_dcs[i].h; y++) {
+        unsigned char *s = prism_surface_dcs[i].bits + y * prism_surface_dcs[i].pitch;
+        unsigned char *d = prism_surface_dcs[i].dib + (prism_surface_dcs[i].h - 1 - y) * prism_surface_dcs[i].dpitch;
+        if (out) memcpy(s, d, (size_t)prism_surface_dcs[i].row); else memcpy(d, s, (size_t)prism_surface_dcs[i].row);
+    }
+}
+HDC prism_surface_dc(void *bits, int w, int h, int pitch, int bpp, DWORD r, DWORD g, DWORD b)
+{
+    struct { BITMAPINFOHEADER h; DWORD masks[3]; } bi;
+    void *dib = 0;
+    int i;
+    for (i = 0; i < 16 && prism_surface_dcs[i].dc; i++) {}
+    if (i == 16) return 0;
+    memset(&bi, 0, sizeof bi);
+    bi.h.biSize = sizeof bi.h; bi.h.biWidth = w; bi.h.biHeight = h; bi.h.biPlanes = 1; bi.h.biBitCount = (WORD)bpp;
+    bi.h.biCompression = bpp == 16 ? BI_BITFIELDS : BI_RGB;
+    bi.masks[0] = r; bi.masks[1] = g; bi.masks[2] = b;
+    prism_surface_dcs[i].bitmap = CreateDIBSection(0, (BITMAPINFO *)&bi, DIB_RGB_COLORS, &dib, 0, 0);
+    if (!prism_surface_dcs[i].bitmap || !dib) return 0;
+    prism_surface_dcs[i].dc = CreateCompatibleDC(0);
+    if (!prism_surface_dcs[i].dc) { DeleteObject(prism_surface_dcs[i].bitmap); return 0; }
+    prism_surface_dcs[i].old = SelectObject(prism_surface_dcs[i].dc, prism_surface_dcs[i].bitmap);
+    prism_surface_dcs[i].dib = dib; prism_surface_dcs[i].bits = bits; prism_surface_dcs[i].h = h; prism_surface_dcs[i].pitch = pitch;
+    prism_surface_dcs[i].row = w * bpp / 8; prism_surface_dcs[i].dpitch = ((w * bpp + 31) >> 3) & ~3;
+    surface_dc_copy(i, 0);
+    return prism_surface_dcs[i].dc;
+}
+void prism_surface_dc_release(HDC dc)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (prism_surface_dcs[i].dc == dc && dc) {
+        surface_dc_copy(i, 1);
+        SelectObject(dc, prism_surface_dcs[i].old);
+        DeleteDC(dc);
+        DeleteObject(prism_surface_dcs[i].bitmap);
+        memset(&prism_surface_dcs[i], 0, sizeof prism_surface_dcs[i]);
+    }
+}
 
 IDirect3D9 *WINAPI Direct3DCreate9(UINT version)
 {
-    return version == D3D_SDK_VERSION ? prism_d3d9_create(version) : 0;
+    if (version != D3D_SDK_VERSION) return 0;
+    prism_d3d9_gdi((void *)prism_surface_dc, (void *)prism_surface_dc_release);
+    return prism_d3d9_create(version);
 }
 
 /* No image codec here: LoadBitmapCore's own "no picture" path runs. */

@@ -1156,6 +1156,7 @@ int   prism_dib_width = 0;
 int   prism_dib_height = 0;
 int   prism_dib_pitch = 0;
 int   prism_dib_topdown = 0;
+DWORD prism_dib_compression = 0, prism_dib_masks[3];   /* for GetObject's DIBSECTION (win32-gui.c) */
 int   prism_dib_frames = 0;
 unsigned char prism_dib_palette[256 * 3];
 int   prism_dib_palgen = 0;
@@ -1203,6 +1204,8 @@ HBITMAP WINAPI CreateDIBSection(HDC dc, LPBITMAPINFO bmi, UINT usage,
     h = (int)bmi->bmiHeader.biHeight;
     bpp = (int)bmi->bmiHeader.biBitCount;
     prism_dib_topdown = h < 0;
+    prism_dib_compression = bmi->bmiHeader.biCompression;
+    memcpy(prism_dib_masks, bmi->bmiHeader.biCompression == BI_BITFIELDS ? (const DWORD *)bmi->bmiColors : (const DWORD[3]){0, 0, 0}, sizeof prism_dib_masks);
     if (h < 0) h = -h;
     if (w <= 0 || h <= 0) return 0;
     prism_dib_pitch = ((w * bpp + 31) / 32) * 4;

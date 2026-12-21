@@ -57,6 +57,8 @@ const DEPTH_FORMATS = new Set([70, 71, 75, 77, 79, 80, 82, 83]);   // D16_LOCKAB
  */
 const badTexture = (usage, fmt, pool) => ((usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) && (pool || (usage & USAGE_DYNAMIC)))
   || (usage & USAGE_DEPTHSTENCIL) || DEPTH_FORMATS.has(fmt) || ((usage & USAGE_RENDERTARGET) && !!blockOf(fmt));
+// GetDC's formats: bits per pixel and, for 16 bits, the red, green and blue masks of the DIB section (test_getdc)
+const DC_FORMATS = { 20: [24, 0, 0, 0], 21: [32, 0, 0, 0], 22: [32, 0, 0, 0], 23: [16, 0xf800, 0x7e0, 0x1f], 24: [16, 0x7c00, 0x3e0, 0x1f], 25: [16, 0x7c00, 0x3e0, 0x1f] };
 const badBuffer = (usage, pool) => pool === 3 || !!(usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
@@ -435,6 +437,13 @@ export function d3d9Com(G, host) {
   // pool takes any rectangle, as Windows XP did (test_surface_blocks, test_lockrect_invalid).
   // A default-pool surface locks only when made for it: dynamic, a lockable render target or depth format, a lockable
   // back buffer, a plain surface; block formats lock in every pool (test_resource_access, test_surface_blocks).
+  /*
+   * A DC takes its surface's texture (or the surface alone): while one is out no level of it locks or gives another
+   * DC, and an UnlockRect of any of its levels succeeds and does nothing -- the DC counts as a map of the texture
+   * (test_getdc). A level locked keeps its texture from giving a DC.
+   */
+  const owner = (rec) => rec.tex ?? rec;
+  const taken = (rec) => { const t = owner(rec); return !!t.dc || (rec.tex ? t.levels.some((l) => l.locked) : !!rec.locked); };
   const lockable = (rec) => {
     if (rec.lockable !== undefined) return rec.lockable;
     const t = rec.tex;
@@ -442,7 +451,7 @@ export function d3d9Com(G, host) {
   };
   const lockRect = (rec, pLocked, pRect, flags) => {
     const r = rect(pRect);
-    if (!lockable(rec)) return D3DERR_INVALIDCALL;
+    if (!lockable(rec) || rec.locked || owner(rec).dc) return D3DERR_INVALIDCALL;
     if (r && blockOf(rec.format) && !(rec.pool ?? 0) && !fits(rec.format, rec.w, rec.h, r)) return D3DERR_INVALIDCALL;
     pull(rec);
     const at = store(rec);
@@ -463,7 +472,7 @@ export function d3d9Com(G, host) {
   const dirtyRects = (t, rec, k) => (t.dirty === 'all' ? [null] : (t.dirty ?? []).map((r) => toLevel(r, k, rec)));
   const unlockRect = (rec) => {
     const lk = rec.locked; rec.locked = null;
-    if (!lk) return D3DERR_INVALIDCALL;
+    if (!lk) return owner(rec).dc ? S_OK : D3DERR_INVALIDCALL;
     if (lk.flags & LOCK_READONLY) return S_OK;
     const t = rec.tex, noDirty = (lk.flags & LOCK_NO_DIRTY_UPDATE) && !(t?.usage & USAGE_DYNAMIC);
     if (t && !noDirty) markDirty(t, lk.r && clip(rec, lk.r).map((v) => v << (rec.level ?? 0)));
@@ -801,7 +810,24 @@ export function d3d9Com(G, host) {
     GetDesc: (self, p) => surfDesc(p, o(self).rec),
     LockRect: (self, pLocked, pRect, flags) => lockRect(o(self).rec, pLocked, pRect, flags),
     UnlockRect: (self) => unlockRect(o(self).rec),
-    GetDC: (self, p) => { outPtr(p, 0); return D3DERR_INVALIDCALL; }, ReleaseDC: () => D3DERR_INVALIDCALL,
+    // GetDC: a memory DC over the surface's bytes, from the host's GDI, for the formats GDI draws; any other leaves
+    // the out-pointer as it was (test_getdc), as does a surface that does not lock (test_lockable_backbuffer).
+    // ReleaseDC is an unlock of the whole surface.
+    GetDC: (self, p) => {
+      const rec = o(self).rec, f = DC_FORMATS[rec.format];
+      if (!f || !lockable(rec) || taken(rec) || !host.getDC) return D3DERR_INVALIDCALL;
+      pull(rec);
+      const dc = host.getDC(store(rec), rec.w, rec.h, rec.pitch, ...f);
+      if (!dc) return D3DERR_INVALIDCALL;
+      owner(rec).dc = { dc, rec }; outPtr(p, dc); return S_OK;
+    },
+    ReleaseDC: (self, dc) => {
+      const rec = o(self).rec, t = owner(rec);
+      if (!t.dc || t.dc.rec !== rec || t.dc.dc !== dc >>> 0) return D3DERR_INVALIDCALL;
+      host.releaseDC?.(t.dc.dc); t.dc = null;
+      rec.locked = { r: null, flags: 0 };
+      return unlockRect(rec);
+    },
   };
   // A draw from a buffer still locked sees what was written through the lock so far (test_draw_mapped_buffer):
   // the locked range goes to the model before the draw, as Unlock would send it.

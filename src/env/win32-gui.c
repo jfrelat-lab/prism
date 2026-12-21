@@ -374,6 +374,8 @@ typedef struct {
     char face[32];
     int resolved;
     prism_ttf *tt;
+    int dib;                        /* a DIB section: GetObject reports its DIBSECTION */
+    DWORD compression, masks[3];
 } prism_gobj;
 static prism_gobj prism_gobjs[256];
 static int prism_gobj_seq;
@@ -397,13 +399,16 @@ static prism_gobj *gobj_of(HGDIOBJ h)
     return 0;
 }
 
-/* A DIB section, from win32.c's CreateDIBSection: its pixels are the program's own memory. */
+/* A DIB section, from win32.c's CreateDIBSection: its pixels are the program's own memory; its compression and
+   masks are the BITMAPINFO's, as win32.c kept them. */
+extern DWORD prism_dib_compression, prism_dib_masks[3];
 void prism_gdi_dib(HBITMAP h, void *bits, int w, int ht, int pitch, int bpp, int topdown)
 {
     prism_gobj *o = gobj_new(GOBJ_BITMAP);
     if (!o) return;
     o->h = (HGDIOBJ)h;
     o->bm.bits = (unsigned char *)bits; o->bm.w = w; o->bm.h = ht; o->bm.pitch = pitch; o->bm.bpp = bpp; o->bm.topdown = topdown;
+    o->dib = 1; o->compression = prism_dib_compression; memcpy(o->masks, prism_dib_masks, sizeof o->masks);
 }
 
 typedef struct { HDC h; HGDIOBJ bitmap, font; COLORREF fg, bk; int bkmode; } prism_mdc;
@@ -618,6 +623,50 @@ HGDIOBJ WINAPI SelectObject(HDC dc, HGDIOBJ obj)
         if (m) { old = m->font; m->font = obj; } else { old = prism_wdc_font; prism_wdc_font = obj; }
     } else if (m && ((o && o->kind == GOBJ_BITMAP) || obj == PRISM_STOCK_BITMAP)) { old = m->bitmap; m->bitmap = obj; }
     return old;
+}
+/* What a handle is, and what a memory DC has selected (Direct3D 9's surface DCs are asked both: test_getdc). */
+DWORD WINAPI GetObjectType(HGDIOBJ h)
+{
+    prism_gobj *o;
+    if (mdc_of((HDC)h)) return OBJ_MEMDC;
+    if (h == PRISM_STOCK_BITMAP) return OBJ_BITMAP;
+    if (h == PRISM_STOCK_FONT) return OBJ_FONT;
+    if (PRISM_IS_BRUSH(h)) return OBJ_BRUSH;
+    o = gobj_of(h);
+    return !o ? 0 : o->kind == GOBJ_BITMAP ? OBJ_BITMAP : OBJ_FONT;
+}
+HGDIOBJ WINAPI GetCurrentObject(HDC dc, UINT type)
+{
+    prism_mdc *m = mdc_of(dc);
+    if (type == OBJ_BITMAP) return m ? m->bitmap : 0;
+    if (type == OBJ_FONT) return dc_font(dc);
+    if (type == OBJ_BRUSH) return (HGDIOBJ)prism_brush;
+    return 0;
+}
+/*
+ * A bitmap's BITMAP, or a DIB section's DIBSECTION when the buffer holds one. Its row width is DWORD-aligned, and
+ * the header's height is the bitmap's, positive, whichever way its rows run (Windows and Wine, test_getdc).
+ */
+int WINAPI GetObjectA(HGDIOBJ h, int size, LPVOID out)
+{
+    prism_gobj *o = gobj_of(h);
+    DIBSECTION d;
+    int n;
+    if (!o || o->kind != GOBJ_BITMAP) return 0;
+    memset(&d, 0, sizeof d);
+    d.dsBm.bmWidth = o->bm.w; d.dsBm.bmHeight = o->bm.h; d.dsBm.bmWidthBytes = ((o->bm.w * o->bm.bpp + 31) >> 3) & ~3;
+    d.dsBm.bmPlanes = 1; d.dsBm.bmBitsPixel = (WORD)o->bm.bpp; d.dsBm.bmBits = o->dib ? o->bm.bits : 0;
+    n = sizeof(BITMAP);
+    if (o->dib && size >= (int)sizeof(DIBSECTION)) {
+        d.dsBmih.biSize = sizeof(BITMAPINFOHEADER); d.dsBmih.biWidth = o->bm.w; d.dsBmih.biHeight = o->bm.h;
+        d.dsBmih.biPlanes = 1; d.dsBmih.biBitCount = (WORD)o->bm.bpp; d.dsBmih.biCompression = o->compression;
+        memcpy(d.dsBitfields, o->masks, sizeof o->masks);
+        n = sizeof(DIBSECTION);
+    }
+    if (!out) return n;
+    if (size < n) return 0;
+    memcpy(out, &d, (size_t)n);
+    return n;
 }
 /* GetDeviceCaps lives in win32.c, which already answers for the screen. */
 int WINAPI SetMapMode(HDC dc, int mode) { (void)dc; (void)mode; return 1; }
