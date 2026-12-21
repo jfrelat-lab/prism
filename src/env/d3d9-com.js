@@ -23,7 +23,7 @@
 // stores, the device's own record of its states for the Get methods.
 
 import { d3dxMath, d3dxVectorMath } from './d3dx-math.js';
-import { blockOf, sizeChecked } from './d3d9-blocks.js';
+import { blockOf, sizeChecked, decodeBlocks } from './d3d9-blocks.js';
 
 export const S_OK = 0;
 const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
@@ -59,6 +59,9 @@ const badTexture = (usage, fmt, pool) => ((usage & (USAGE_RENDERTARGET | USAGE_D
   || (usage & USAGE_DEPTHSTENCIL) || DEPTH_FORMATS.has(fmt) || ((usage & USAGE_RENDERTARGET) && !!blockOf(fmt));
 // GetDC's formats: bits per pixel and, for 16 bits, the red, green and blue masks of the DIB section (test_getdc)
 const DC_FORMATS = { 20: [24, 0, 0, 0], 21: [32, 0, 0, 0], 22: [32, 0, 0, 0], 23: [16, 0xf800, 0x7e0, 0x1f], 24: [16, 0x7c00, 0x3e0, 0x1f], 25: [16, 0x7c00, 0x3e0, 0x1f] };
+// An AUTOGENMIPMAP texture shows the program one level, its others the model's to make: it takes 0 or 1 levels and
+// no SYSTEMMEM pool (test_mipmap_gen). Volumes do not generate.
+const badAutogen = (usage, levels, pool) => !!(usage & USAGE_AUTOGENMIPMAP) && (levels > 1 || pool === 2);
 const badBuffer = (usage, pool) => pool === 3 || !!(usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
@@ -570,6 +573,25 @@ export function d3d9Com(G, host) {
     }
     return S_OK;
   };
+  // StretchRect is where a YUY2/UYVY surface becomes RGB (yuv_color_test, yuv_layout_test): decoded as the model
+  // decodes a YUV texture, point-sampled into an 8-bit-per-channel destination.
+  const yuvOf = (r) => /^(yuy2|uyvy)$/.test(blockOf(r.format)?.[0] ?? '');
+  const copyYuv = (s, sr, d, dr) => {
+    if (bpp(d.format) !== 4) return D3DERR_INVALIDCALL;
+    const [sx0, sy0, sx1, sy1] = sr ?? [0, 0, s.w, s.h], [dx0, dy0, dx1, dy1] = dr ?? [0, 0, d.w, d.h];
+    const x0 = sx0 & ~1, w = sx1 - x0, sw = sx1 - sx0, sh = sy1 - sy0, dw = dx1 - dx0, dh = dy1 - dy0;
+    const rgba = decodeBlocks(blockOf(s.format)[0], G.copyIn(store(s) + sy0 * s.pitch + x0 * 2, sh * s.pitch), w, sh, s.pitch);
+    const dst = store(d), out = new Uint8Array(dw * 4);
+    for (let y = 0; y < dh; y++) {
+      const sy = Math.floor(y * sh / dh);
+      for (let x = 0; x < dw; x++) {
+        const k = (sy * w + (sx0 - x0) + Math.floor(x * sw / dw)) * 4;
+        out[4 * x] = rgba[k + 2]; out[4 * x + 1] = rgba[k + 1]; out[4 * x + 2] = rgba[k]; out[4 * x + 3] = 255;   // B, G, R, A
+      }
+      G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * 4, out);
+    }
+    return S_OK;
+  };
   // Between two levels of one block format: rectangles of one size, on blocks, copied a row of blocks at a time.
   const copyBlocks = (s, sr, d, dr) => {
     const a = sr ?? [0, 0, s.w, s.h], z = dr ?? [0, 0, d.w, d.h];
@@ -717,7 +739,9 @@ export function d3d9Com(G, host) {
       return old;
     },
     GetLOD: (self) => o(self).lod ?? 0, GetLevelCount: (self) => o(self).nLevels,
-    SetAutoGenFilterType: () => S_OK, GetAutoGenFilterType: () => 2, GenerateMipSubLevels: () => {},
+    // the filter is the program's to choose and read back, LINEAR at first; NONE is no filter at all
+    SetAutoGenFilterType: (self, f) => { if (!f) return D3DERR_INVALIDCALL; o(self).genFilter = f; return S_OK; },
+    GetAutoGenFilterType: (self) => o(self).genFilter ?? 2, GenerateMipSubLevels: () => {},
   };
 
   // A texture: its levels' records (a cube's face by face, face-major), each knowing its container.
@@ -1043,15 +1067,17 @@ export function d3d9Com(G, host) {
     GetBackBuffer: (self, sw, i, type, pp) => { outPtr(pp, addRef(o(self).back)); return S_OK; },
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
-      if (badSize(fmt, w, hh) || badTexture(usage, fmt, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || badTexture(usage, fmt, pool) || badAutogen(usage, levels, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
+      if (usage & USAGE_AUTOGENMIPMAP) n = 1;
       const p = res(self, 'IDirect3DTexture9', hostedBuffer(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
       makeLevels(o(p), w, hh, 1);
       outPtr(pp, p); return S_OK;
     },
     CreateCubeTexture: (self, edge, levels, usage, fmt, pool, pp) => {
-      if (badSize(fmt, edge, edge) || badTexture(usage, fmt, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, edge, edge) || badTexture(usage, fmt, pool) || badAutogen(usage, levels, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
+      if (usage & USAGE_AUTOGENMIPMAP) n = 1;
       const p = res(self, 'IDirect3DCubeTexture9', hostedBuffer(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
       makeLevels(o(p), edge, edge, 6);
       outPtr(pp, p); return S_OK;
@@ -1060,7 +1086,7 @@ export function d3d9Com(G, host) {
       // ...and a format the model does not take as a volume outside the scratch pool (ATI1/ATI2: only AMD's drivers
       // do), or a volume
       // render target or depth stencil (test_resource_access)
-      if (badSize(fmt, w, hh) || !d || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || !d || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL | USAGE_AUTOGENMIPMAP)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
@@ -1149,7 +1175,7 @@ export function d3d9Com(G, host) {
       if (plain(b) && (!plain(a) || size(sr, a) !== size(dr, b))) return D3DERR_INVALIDCALL;
       if ((a.usage & USAGE_RENDERTARGET) && (b.usage & USAGE_RENDERTARGET) && a.surf && b.surf && !headless()) return D(self).stretchRect(a.surf, rect(pSr), b.surf, rect(pDr), filter) || S_OK;
       pull(a);
-      const hr = copyRect(a, rect(pSr), b, rect(pDr));
+      const hr = yuvOf(a) && !blockOf(b.format) ? copyYuv(a, rect(pSr), b, rect(pDr)) : copyRect(a, rect(pSr), b, rect(pDr));
       push(b, rect(pDr) && clip(b, rect(pDr)));
       return hr;
     },

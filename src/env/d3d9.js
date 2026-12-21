@@ -25,6 +25,7 @@ import { translateHLSL, blobHLSL, hlslConstants } from './hlsl.js';
 import { translateBytecode, bytecodeVersion } from './sm9.js';
 import { BLOCK_FORMATS, decodeBlocks } from './d3d9-blocks.js';
 
+const D3DOK_NOAUTOGEN = 0x0876086f, USAGE_DYNAMIC = 0x200;
 const OK = 0, D3DERR_NOTAVAILABLE = 0x8876086a | 0, D3DERR_INVALIDCALL = 0x8876086c | 0;
 const fail = (msg) => { throw new Error(`d3d9: ${msg}`); };
 
@@ -135,8 +136,10 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
       if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
       // blocks are written, never drawn into; ATI1/ATI2 are textures only: as a volume they are AMD's alone
       // (test_volume_blocks), as a plain surface Windows makes them in the scratch pool only (test_resource_access)
+      // mipmaps are generated where WebGL can (generateMipmap): never from a block format, nor for a DYNAMIC texture
+      if ((usage & USAGE_AUTOGENMIPMAP) && (usage & USAGE_DYNAMIC)) return D3DERR_NOTAVAILABLE;
       if (blocked(f) && ((usage & USAGE_RENDERTARGET) || ((rtype === 4 || rtype === 1) && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
-      return OK;
+      return blocked(f) && (usage & USAGE_AUTOGENMIPMAP) ? D3DOK_NOAUTOGEN : OK;
     },
     checkDepthStencilMatch: () => OK,
     checkDeviceMultiSampleType: (a, b, c, d, type) => (type === 0 ? OK : D3DERR_NOTAVAILABLE),
@@ -160,10 +163,13 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) fail('a float render target without EXT_color_buffer_float');
     if (dim === '3D' && (usage & USAGE_RENDERTARGET)) fail('a volume render target is not supported yet');
     if (blocked(f) && (usage & USAGE_RENDERTARGET)) fail(`a render target in block format ${format}`);
-    const big = Math.max(w, h, d), n = levels || 1 + Math.floor(Math.log2(big));
+    // AUTOGENMIPMAP keeps the whole chain for generateMipmap, which a block format cannot have: that is
+    // D3DOK_NOAUTOGEN's texture, one level and nothing generated
+    const gen = !!(usage & USAGE_AUTOGENMIPMAP) && !blocked(f);
+    const big = Math.max(w, h, d), n = (usage & USAGE_AUTOGENMIPMAP) && !gen ? 1 : levels || 1 + Math.floor(Math.log2(big));
     const tex = g.createTexture(), target = TARGET[dim];
     g.bindTexture(g[target], tex);
-    const storage = (usage & USAGE_AUTOGENMIPMAP) ? 1 + Math.floor(Math.log2(big)) : n;
+    const storage = gen ? 1 + Math.floor(Math.log2(big)) : n;
     if (dim === '3D') g.texStorage3D(g.TEXTURE_3D, storage, g[f[0]], w, h, d);
     else g.texStorage2D(g[target], storage, g[f[0]], w, h);
     const t = { kind: 'texture', dim, target, tex, w, h, d, levels: n, usage, format, f, surfaces: [], faces: [] };
