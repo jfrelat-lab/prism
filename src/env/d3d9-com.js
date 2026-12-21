@@ -39,7 +39,7 @@ const SPD_IUNKNOWN = 1;
  * reads 0xbaadcafe in Wine, 0 in DXVK. Wine's are kept: its tests pass on Windows.
  */
 const RS_DEFAULTS = [[8, 0x3], [9, 0x2], [14, 0x1], [16, 0x1], [19, 0x2], [20, 0x1], [22, 0x3], [23, 0x4], [25, 0x8], [37, 0x3f800000], [38, 0x3f800000], [53, 0x1], [54, 0x1], [55, 0x1], [56, 0x8], [58, 0xffffffff], [59, 0xffffffff], [60, 0xffffffff], [136, 0x1], [137, 0x1], [141, 0x1], [142, 0x1], [145, 0x1], [146, 0x2], [154, 0x3f800000], [155, 0x3f800000], [158, 0x3f800000], [161, 0x1], [162, 0xffffffff], [165, 0xbaadcafe], [168, 0xf], [171, 0x1], [172, 0x3], [173, 0x1], [178, 0x3f800000], [179, 0x3f800000], [182, 0x3f800000], [186, 0x1], [187, 0x1], [188, 0x1], [189, 0x8], [190, 0xf], [191, 0xf], [192, 0xf], [193, 0xffffffff], [207, 0x2], [208, 0x1], [209, 0x1]];
-const RS_ZENABLE = 7, RS_POINTSIZE_MAX = 166, CAPS_MAXPOINTSIZE = 176;
+const RS_ZENABLE = 7, RS_POINTSIZE_MAX = 166, CAPS_MAXPOINTSIZE = 176, CAPS_MAXUSERCLIPPLANES = 164;
 // Every stage: COLOROP DISABLE, COLORARG1 TEXTURE, COLORARG2 CURRENT, ALPHAOP DISABLE, ALPHAARG1 TEXTURE,
 // ALPHAARG2 CURRENT, COLORARG0/ALPHAARG0/RESULTARG CURRENT; stage 0's ops MODULATE and SELECTARG1; TEXCOORDINDEX the stage.
 const TSS_DEFAULTS = [[1, 1], [2, 2], [3, 1], [4, 1], [5, 2], [6, 1], [26, 1], [27, 1], [28, 1]];
@@ -310,6 +310,7 @@ export function recordD3D9() {
   cv.setUint32(0, 1, true);                                               // D3DDEVTYPE_HAL
   cv.setUint32(88, 8192, true); cv.setUint32(92, 8192, true);            // MaxTextureWidth, MaxTextureHeight
   cv.setUint32(148, 8, true); cv.setUint32(152, 8, true);                // MaxTextureBlendStages, MaxSimultaneousTextures
+  cv.setUint32(CAPS_MAXUSERCLIPPLANES, 6, true);                         // MaxUserClipPlanes, as d3d9.js
   cv.setUint32(188, 16, true); cv.setUint32(192, 255, true);             // MaxStreams, MaxStreamStride
   cv.setUint32(196, 0xfffe0300, true); cv.setUint32(200, 256, true);     // VertexShaderVersion 3.0, MaxVertexShaderConst
   cv.setUint32(204, 0xffff0300, true);                                   // PixelShaderVersion 3.0
@@ -927,6 +928,7 @@ export function d3d9Com(G, host) {
     },
   };
   const surfOf = (p) => o(p)?.rec;
+  const clipIndex = (self, i) => (o(self).v8 ? i : Math.min(i >>> 0, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXUSERCLIPPLANES, true) - 1));
   const res = (self, iface, hd, props) => make(iface, { h: hd, dev: D(self), devPtr: self, ...props });
   const regs = (ob, kind, n) => (ob.consts[kind] ??= new Uint8Array(n));
   /*
@@ -1181,8 +1183,9 @@ export function d3d9Com(G, host) {
       return D(self).setMaterial?.({ diffuse: [...f.slice(0, 4)], ambient: [...f.slice(4, 8)], specular: [...f.slice(8, 12)], emissive: [...f.slice(12, 16)], power: f[16] }) || S_OK;
     },
     GetMaterial: (self, p) => { G.copyOut(p, o(self).material || new Uint8Array(68)); return S_OK; },
-    SetClipPlane: (self, i, p) => { (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); D(self).setClipPlane?.(i, floats(p, 4)); return S_OK; },
-    GetClipPlane: (self, i, p) => { G.copyOut(p, o(self).clip?.get(i) ?? new Uint8Array(16)); return S_OK; },
+    // Direct3D 9 takes a plane past MaxUserClipPlanes as the last one, setting and getting (test_clip_planes_limits)
+    SetClipPlane: (self, i, p) => { i = clipIndex(self, i); (o(self).clip ??= new Map()).set(i, G.copyIn(p, 16)); D(self).setClipPlane?.(i, floats(p, 4)); return S_OK; },
+    GetClipPlane: (self, i, p) => { G.copyOut(p, o(self).clip?.get(clipIndex(self, i)) ?? new Uint8Array(16)); return S_OK; },
     // On a Direct3D 8 device a viewport beyond the render target is refused, the one SetRenderTarget set kept
     // (D3DERR_INVALIDCALL): GameMaker 8 sets its 640x480 port while drawing into a 320x240 surface, and the
     // room was drawn twice its size, its corner in the middle. Direct3D 9 takes it as given. Both measured
