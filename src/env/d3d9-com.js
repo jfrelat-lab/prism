@@ -1068,11 +1068,16 @@ export function d3d9Com(G, host) {
     CreateAdditionalSwapChain: (self, p, pp) => {
       if (!p || !pp) return D3DERR_INVALIDCALL;
       const q = o(self).params, r = (k) => G.get32(p + ppAt(k)), w = r(0) || q.width, hh = r(1) || q.height;
+      // a fullscreen swap chain, or any on a fullscreen device, is refused (test_swapchain)
+      const devPP = new DataView(o(self).pp.buffer, o(self).pp.byteOffset);
+      if (!r(8) || !devPP.getUint32(ppAt(8), true)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (!r(3)) G.set32(p + ppAt(3), 1);                                   // written back, as Windows does
       const fmt = r(2) || q.backBufferFormat, sp = zeroed(PS);
       const hr = device.CreateRenderTarget(self, w, hh, fmt, 0, 0, 0, sp);
       if (hr) { free(sp); outPtr(pp, 0); return hr; }
       const back = ptr.read(sp); free(sp);
       const pb = G.copyIn(p, ppSize), dv = new DataView(pb.buffer, pb.byteOffset); dv.setUint32(0, w, true); dv.setUint32(4, hh, true); dv.setUint32(8, fmt, true);
+      if (!ptr.read(p + ppAt(7))) dv.setUint32(ppAt(7), devPP.getUint32(ppAt(7), true), true);   // NULL: the device's window
       // its back buffer is the swap chain's own, as the device's is the device's: at 0, holding nothing, freed with it
       const sw = make('IDirect3DSwapChain9', { devPtr: self, additional: true, back, pp: pb });
       Object.assign(o(back), { implicit: true, ref: 0, swap: sw }); o(self).ref--;
@@ -1103,7 +1108,11 @@ export function d3d9Com(G, host) {
       host.presented?.();
       return S_OK;
     },
-    GetBackBuffer: (self, sw, i, type, pp) => { outPtr(pp, addRef(o(self).back)); return S_OK; },
+    GetBackBuffer: (self, sw, i, type, pp) => {
+      const count = new DataView(o(self).pp.buffer, o(self).pp.byteOffset).getUint32(ppAt(3), true) || 1;
+      if (sw || i >>> 0 >= count) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      outPtr(pp, addRef(o(self).back)); return S_OK;
+    },
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
       if (badSize(fmt, w, hh) || badTexture(usage, fmt, pool) || badAutogen(usage, levels, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
@@ -1606,7 +1615,13 @@ export function d3d9Com(G, host) {
 
   const swapChain = {
     Present: (self, a, b, c, d) => (o(self).additional ? S_OK : device.Present(o(self).devPtr, a, b, c, d)),
-    GetBackBuffer: (self, i, type, pp) => (o(self).additional ? (outPtr(pp, addRef(o(self).back)), S_OK) : device.GetBackBuffer(o(self).devPtr, 0, i, type, pp)),
+    // an index past BackBufferCount is refused, the out pointer left as it was; its buffers are one surface here
+    GetBackBuffer: (self, i, type, pp) => {
+      const ob = o(self);
+      if (!ob.additional) return pp ? device.GetBackBuffer(ob.devPtr, 0, i, type, pp) : D3DERR_INVALIDCALL;
+      if (!pp || i >>> 0 >= new DataView(ob.pp.buffer, ob.pp.byteOffset).getUint32(ppAt(3), true)) return D3DERR_INVALIDCALL;
+      outPtr(pp, addRef(ob.back)); return S_OK;
+    },
     GetFrontBufferData: (self, s) => device.GetFrontBufferData(o(self).devPtr, 0, s),
     GetRasterStatus: (self, p) => device.GetRasterStatus(o(self).devPtr, 0, p),
     GetDisplayMode: (self, p) => device.GetDisplayMode(o(self).devPtr, 0, p),
