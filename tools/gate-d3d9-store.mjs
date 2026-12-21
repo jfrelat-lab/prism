@@ -106,18 +106,31 @@ async function run(modUrl) {
   got.boundAlive = releases() === 0;
   call(dev, 'SetTexture', 0, 0);
   got.texFreed = releases() === 1;
+  // StretchRect between two formats converts: R5G6B5 red, green, blue and grey to X8R8G8B8 (a 5- or 6-bit channel
+  // widened by repeating its top bits), and back to R5G6B5 as it was
+  const plain = (fmt) => { call(dev, 'CreateOffscreenPlainSurface', 4, 1, fmt, 0, out, 0); return G.get32(out); };
+  const lock = (sf) => { call(sf, 'LockRect', r, 0, 0); return G.get32(r + 4); };
+  const s565 = plain(23), s888 = plain(22), back = plain(23);
+  G.copyOut(lock(s565), new Uint8Array(Uint16Array.of(0xf800, 0x07e0, 0x001f, 0x8410).buffer)); call(s565, 'UnlockRect');
+  call(dev, 'StretchRect', s565, 0, s888, 0, 0);
+  const p888 = lock(s888); got.convert = [0, 1, 2, 3].map((i) => (G.get32(p888 + 4 * i) >>> 0).toString(16)).join(' '); call(s888, 'UnlockRect');
+  call(dev, 'StretchRect', s888, 0, back, 0, 0);
+  const pb = lock(back); got.convertBack = [0, 1, 2, 3].map((i) => (G.get8(pb + 2 * i) | (G.get8(pb + 2 * i + 1) << 8)).toString(16)).join(' '); call(back, 'UnlockRect');
   return got;
 }
 
-const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', levelCount: true, boundKept: true, boundAlive: true, texFreed: true };
+const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', levelCount: true, boundKept: true, boundAlive: true, texFreed: true,
+  convert: 'ffff0000 ff00ff00 ff0000ff ff848284', convertBack: 'f800 7e0 1f 8410' };
 const wrong = (got) => Object.keys(WANT).filter((k) => got[k] !== WANT[k]).map((k) => `${k} ${got[k]}`);
 let bad = 0;
 const report = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++; };
 
 const w0 = wrong(await run(pathToFileURL(MODULE).href));
-report(w0.length === 0, `one copy, the locked rect and range only, nothing after a READONLY lock; a device Release keeps its bound texture, which outlives its last Release until unbound${w0.length ? ' -- ' + w0.join(', ') : ''}`);
+report(w0.length === 0, `one copy, the locked rect and range only, nothing after a READONLY lock; a device Release keeps its bound texture, which outlives its last Release until unbound; StretchRect converts R5G6B5 <-> X8R8G8B8${w0.length ? ' -- ' + w0.join(', ') : ''}`);
 
 const CONTROLS = [
+  ['R5G6B5 written with red and blue swapped', 'put16(b, i, ((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3))', 'put16(b, i, ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3))'],
+  ['a 5-bit channel widened by a shift alone', 'const x5 = (v) => (v << 3) | (v >> 2)', 'const x5 = (v) => (v << 3)'],
   ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
   ['READONLY ignored', 'if (lk.flags & LOCK_READONLY) return S_OK;\n    const t = rec.tex,', 'const t = rec.tex,'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],

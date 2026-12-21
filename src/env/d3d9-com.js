@@ -62,6 +62,22 @@ const DC_FORMATS = { 20: [24, 0, 0, 0], 21: [32, 0, 0, 0], 22: [32, 0, 0, 0], 23
 // An AUTOGENMIPMAP texture shows the program one level, its others the model's to make: it takes 0 or 1 levels and
 // no SYSTEMMEM pool (test_mipmap_gen). Volumes do not generate.
 const badAutogen = (usage, levels, pool) => !!(usage & USAGE_AUTOGENMIPMAP) && (levels > 1 || pool === 2);
+// RGB formats as [read(bytes, at, rgba), write(bytes, at, rgba)], little-endian as D3D lays them out
+const u16 = (b, i) => b[i] | (b[i + 1] << 8), put16 = (b, i, v) => { b[i] = v & 255; b[i + 1] = v >> 8; };
+const x5 = (v) => (v << 3) | (v >> 2), x6 = (v) => (v << 2) | (v >> 4), x4 = (v) => v * 17;
+const RGB_FORMATS = {
+  20: [(b, i, p) => { p[0] = b[i + 2]; p[1] = b[i + 1]; p[2] = b[i]; p[3] = 255; }, (b, i, p) => { b[i] = p[2]; b[i + 1] = p[1]; b[i + 2] = p[0]; }],
+  21: [(b, i, p) => { p[0] = b[i + 2]; p[1] = b[i + 1]; p[2] = b[i]; p[3] = b[i + 3]; }, (b, i, p) => { b[i] = p[2]; b[i + 1] = p[1]; b[i + 2] = p[0]; b[i + 3] = p[3]; }],
+  22: [(b, i, p) => { p[0] = b[i + 2]; p[1] = b[i + 1]; p[2] = b[i]; p[3] = 255; }, (b, i, p) => { b[i] = p[2]; b[i + 1] = p[1]; b[i + 2] = p[0]; b[i + 3] = 255; }],
+  23: [(b, i, p) => { const v = u16(b, i); p[0] = x5(v >> 11); p[1] = x6((v >> 5) & 63); p[2] = x5(v & 31); p[3] = 255; },
+    (b, i, p) => put16(b, i, ((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3))],
+  24: [(b, i, p) => { const v = u16(b, i); p[0] = x5((v >> 10) & 31); p[1] = x5((v >> 5) & 31); p[2] = x5(v & 31); p[3] = 255; },
+    (b, i, p) => put16(b, i, 0x8000 | ((p[0] >> 3) << 10) | ((p[1] >> 3) << 5) | (p[2] >> 3))],
+  25: [(b, i, p) => { const v = u16(b, i); p[0] = x5((v >> 10) & 31); p[1] = x5((v >> 5) & 31); p[2] = x5(v & 31); p[3] = v & 0x8000 ? 255 : 0; },
+    (b, i, p) => put16(b, i, (p[3] >= 128 ? 0x8000 : 0) | ((p[0] >> 3) << 10) | ((p[1] >> 3) << 5) | (p[2] >> 3))],
+  26: [(b, i, p) => { const v = u16(b, i); p[0] = x4((v >> 8) & 15); p[1] = x4((v >> 4) & 15); p[2] = x4(v & 15); p[3] = x4(v >> 12); },
+    (b, i, p) => put16(b, i, ((p[3] >> 4) << 12) | ((p[0] >> 4) << 8) | ((p[1] >> 4) << 4) | (p[2] >> 4))],
+};
 const badBuffer = (usage, pool) => pool === 3 || !!(usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
@@ -567,6 +583,7 @@ export function d3d9Com(G, host) {
   // A rectangle between two stores of one pixel size, nearest-sampled when the sizes differ.
   const copyRect = (s, sr, d, dr) => {
     if (blockOf(s.format) || blockOf(d.format)) return copyBlocks(s, sr, d, dr);
+    if (s.format !== d.format && RGB_FORMATS[s.format] && RGB_FORMATS[d.format]) return convertRect(s, sr, d, dr);
     const b = bpp(s.format);
     if (bpp(d.format) !== b) return D3DERR_INVALIDCALL;
     const [sx0, sy0, sx1, sy1] = sr ?? [0, 0, s.w, s.h], [dx0, dy0, dx1, dy1] = dr ?? [0, 0, d.w, d.h];
@@ -577,6 +594,21 @@ export function d3d9Com(G, host) {
       const line = G.copyIn(src + sy * s.pitch, s.pitch), out = new Uint8Array(dw * b);
       for (let x = 0; x < dw; x++) { const sx = sx0 + Math.floor(x * sw / dw); out.set(line.subarray(sx * b, sx * b + b), x * b); }
       G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * b, out);
+    }
+    return S_OK;
+  };
+  // Between two RGB formats a copy converts, as StretchRect does on Windows (test_stretch_rect: R5G6B5 <-> X8R8G8B8):
+  // each pixel read to 8-bit R, G, B, A, then written, a channel of n bits from its top n bits; a format without
+  // alpha reads as opaque.
+  const convertRect = (s, sr, d, dr) => {
+    const [rd] = RGB_FORMATS[s.format], [, wr] = RGB_FORMATS[d.format], sb = bpp(s.format), db = bpp(d.format);
+    const [sx0, sy0, sx1, sy1] = sr ?? [0, 0, s.w, s.h], [dx0, dy0, dx1, dy1] = dr ?? [0, 0, d.w, d.h];
+    const sw = sx1 - sx0, sh = sy1 - sy0, dw = dx1 - dx0, dh = dy1 - dy0, src = store(s), dst = store(d);
+    const px = [0, 0, 0, 0];
+    for (let y = 0; y < dh; y++) {
+      const line = G.copyIn(src + (sy0 + Math.floor(y * sh / dh)) * s.pitch, s.pitch), out = new Uint8Array(dw * db);
+      for (let x = 0; x < dw; x++) { rd(line, (sx0 + Math.floor(x * sw / dw)) * sb, px); wr(out, x * db, px); }
+      G.copyOut(dst + (dy0 + y) * d.pitch + dx0 * db, out);
     }
     return S_OK;
   };
