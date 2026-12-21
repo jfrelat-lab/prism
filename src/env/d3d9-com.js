@@ -993,9 +993,18 @@ export function d3d9Com(G, host) {
     EnumAdapterModes: (self, ad, fmt, i, p) => (i || fmt !== 22 ? D3DERR_INVALIDCALL : d3d9.GetAdapterDisplayMode(self, ad, p)),
     GetAdapterDisplayMode: (self, ad, p) => { const m = model().getAdapterDisplayMode(); return u32(p, [m.width, m.height, m.refresh, m.format]); },
     CheckDeviceType: (self, ...a) => model().checkDeviceType(...a),
-    CheckDeviceFormat: (self, ad, type, afmt, usage, rtype, fmt) => model().checkDeviceFormat(afmt, usage, rtype, fmt),
+    // what Windows answers before asking the driver (test_check_device_format): no adapter format, or a buffer as
+    // the resource type, is INVALIDCALL; an adapter format that is not a display format (X8R8G8B8, R5G6B5,
+    // X1R5G5B5, A2R10G10B10) is not available, nor SRGBWRITE on a surface that is not a render target
+    CheckDeviceFormat: (self, ad, type, afmt, usage, rtype, fmt) => {
+      if (!afmt || rtype === 6 || rtype === 7) return D3DERR_INVALIDCALL;
+      if (![22, 23, 24, 35].includes(afmt) || ((usage & 0x40000) && rtype === 1 && !(usage & USAGE_RENDERTARGET))) return D3DERR_NOTAVAILABLE;
+      return model().checkDeviceFormat(afmt, usage, rtype, fmt);
+    },
     CheckDeviceMultiSampleType: (self, ad, type, fmt, win, ms, pQ) => { if (pQ) G.set32(pQ, 1); return ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE; },
-    CheckDepthStencilMatch: () => S_OK, CheckDeviceFormatConversion: () => S_OK,
+    // a depth format the device does not make matches nothing
+    CheckDepthStencilMatch: (self, ad, type, afmt, rtfmt, dsfmt) => (model().checkDeviceFormat(afmt, USAGE_DEPTHSTENCIL, 1, dsfmt) ? D3DERR_NOTAVAILABLE : S_OK),
+    CheckDeviceFormatConversion: () => S_OK,
     GetDeviceCaps: (self, ad, type, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
     GetAdapterMonitor: () => 1,
     // D3DPRESENT_PARAMETERS: a windowed device's zero size is its window's client area, written back.
@@ -1497,7 +1506,8 @@ export function d3d9Com(G, host) {
     GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },
     DrawRectPatch: () => D3DERR_INVALIDCALL, DrawTriPatch: () => D3DERR_INVALIDCALL, DeletePatch: () => S_OK,
     // Queries: an event is done as soon as it is asked; others are not here.
-    CreateQuery: (self, type, pp) => { if (type !== 8) { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; } if (pp) outPtr(pp, make('IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
+    // a type it does not make leaves the out pointer as it was (test_query_support)
+    CreateQuery: (self, type, pp) => { if (type !== 8) return D3DERR_NOTAVAILABLE; if (pp) outPtr(pp, make('IDirect3DQuery9', { type, devPtr: self })); return S_OK; },
   };
   /*
    * STATE BLOCKS. A block is a map of slots, `kind:index` -> value. A slot is read off a device (or off a
