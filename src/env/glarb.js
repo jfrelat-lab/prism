@@ -279,7 +279,22 @@ export function makeArbPrograms(ctx) {
     if (!webgl) throw new Error('gl: GLSL programs are drawn by the WebGL rasteriser only');
     const el = new Uint32Array(count);
     for (let i = 0; i < count; i++) el[i] = indexAt(i);
-    const tri = ctx.triangleIndices(mode, el, false);
+    /*
+     * Points and lines are WebGL's own, whose vertices the program's shader places: GL_LINES as they are,
+     * a strip or a loop as its segments, one pixel wide (WebGL2 has no wider line; glLineWidth is kept and
+     * not applied). Craft's crosshair and its block outline are GL_LINES.
+     */
+    let prim = 'triangles', tri;
+    if (mode >= 0 && mode <= 3) {
+      prim = mode === 0 ? 'points' : 'lines';
+      tri = [];
+      if (mode === 0) tri = Array.from(el);
+      else if (mode === 1) for (let i = 0; i + 1 < count; i += 2) tri.push(el[i], el[i + 1]);
+      else {
+        for (let i = 0; i + 1 < count; i++) tri.push(el[i], el[i + 1]);
+        if (mode === 2 && count > 2) tri.push(el[count - 1], el[0]);
+      }
+    } else tri = ctx.triangleIndices(mode, el, false);
     if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under a GLSL program is not implemented`);
     if (!tri.length) return;
     let lo = Infinity, hi = -1;
@@ -308,8 +323,22 @@ export function makeArbPrograms(ctx) {
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
     for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
-    webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices);
-    s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+    /*
+     * The texture each 2D sampler names by its unit (glUniform1i), whatever unit glActiveTexture left
+     * current: Craft's block shader reads unit 0 (its atlas) and unit 2 (the sky, for its fog), its text
+     * shader unit 1 or 3. Each goes to WebGL at 8 + its unit, as an ARB program's do.
+     */
+    const textures = [];
+    for (const name of program.samplers ?? []) {
+      const u = program.values.get(name)?.values?.[0] ?? 0;
+      if (u < 0 || u >= s.units.length) continue;
+      const id = u ? s.units[u].bound : s.bound, t = id ? s.textures.get(id) : null;
+      if (t && t.dirty && !t.gpuOwned) { ctx.upload(id, t); t.dirty = false; }
+      textures.push({ name, unit: u, id: t ? id : 0, params: t ? [t.min, t.mag, t.wrapS, t.wrapT] : null });
+    }
+    webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices, textures, prim);
+    if (prim === 'triangles') s.stats.triangles += tri.length / 3;
+    s.stats.gpuDraws++;
   }
 
   return { api, active, draw, drawGeneric, state: st, vertexArray: () => vao,

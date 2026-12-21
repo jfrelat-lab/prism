@@ -1936,9 +1936,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       min: textured ? t.min : 0, mag: textured ? t.mag : 0, wrapS: textured ? t.wrapS : 0, wrapT: textured ? t.wrapT : 0,
       multi,
       tex3: textured3 ? s.bound3D : -1, params3: textured3 ? `${t3.min},${t3.mag},${t3.wrapS},${t3.wrapT},${t3.wrapR}` : '',
-      // WebGL has no logical operations: refused by name rather than drawn as a copy
-      logic: s.caps.has(0x0bf2) && s.logicOp !== 0x1503 ? (() => { throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`); })() : '',
-      blend: s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
+      // WebGL has no logical operations: refused by name rather than drawn as a copy -- but GL_INVERT under a GLSL
+      // program, which is (1 - destination) blended over a fragment stage that writes 1 (glsl.js use): Craft's crosshair
+      logic: !s.caps.has(0x0bf2) || s.logicOp === 0x1503 ? '' : s.logicOp === 0x150a && glsl.current() ? 'invert'
+        : (() => { throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`); })(),
+      // ...the logical operation replacing blending while it is on (GL 1.1, 4.1.7)
+      blend: s.caps.has(0x0bf2) && s.logicOp === 0x150a && glsl.current() ? '775,0,773,0'
+        : s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
       alpha: s.caps.has(CAP.ALPHA_TEST) ? `${s.alphaFunc},${s.alphaRef}` : '',
       depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
@@ -3828,10 +3832,10 @@ void main() {
     // stage applies too) or the fixed function's, which keeps its own uniforms from before.
     // The fixed path's key never changes ('fixed', as `applied` starts and as readDepth leaves it), so a
     // program that uses no GLSL sends WebGL exactly what it sent before GLSL existed (gate-webgl-stream).
-    const key = st.glsl ? `${st.program},${st.range},${st.cull},${st.xf ? st.xf.id : ''}` : tnlKey ?? (st.multi ? 'fixed-multi' : 'fixed');
+    const key = st.glsl ? `${st.program},${st.range},${st.cull},${st.xf ? st.xf.id : ''}${st.logic ? `,${st.logic}` : ''}` : tnlKey ?? (st.multi ? 'fixed-multi' : 'fixed');
     put('program', key, () => {
       const flip = st.range.split(',').map(Number).reduce((dn, df) => (dn > df ? 1 : 0));
-      glslBound = programs.use(st.glsl, flip, st.xf);
+      glslBound = programs.use(st.glsl, flip, st.xf, st.logic === 'invert');
       if (!glslBound) {
         const rec = recFor(key);
         if (rec.U !== U) { U = rec.U; for (const k of FIXED_UNIFORMS) delete applied[k]; }
@@ -4222,9 +4226,28 @@ void main() {
      * program as apply() sets them for any GLSL draw -- its uniforms, the bound texture on unit 0 -- then
      * the arrays' bytes in a vertex array object of its own, as drawProgram does.
      */
-    drawGeneric(st, uploads, attribs, consts, indices) {
+    drawGeneric(st, uploads, attribs, consts, indices, textures = [], prim = 'triangles') {
       flush();
       apply(st);
+      // Each sampler's texture at WebGL unit 8 + its GL unit (glarb.js drawGeneric), the sampler pointed there.
+      const gp = st.logic === 'invert' ? st.glsl?.gpuInvert : st.glsl?.gpu;
+      for (const t of gp ? textures : []) {
+        const unit = 8 + t.unit, tx = t.id ? gpuTex.get(t.id) : null;
+        g.activeTexture(g.TEXTURE0 + unit);
+        g.bindTexture(g.TEXTURE_2D, tx ?? null);
+        if (tx && t.params) {
+          const [mn, mg, ws, wt] = t.params, pk = `${mn},${mg},${ws},${wt}`;
+          if (texParams.get(t.id) !== pk) {
+            texParams.set(t.id, pk);
+            g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, FILT[mn]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, FILT[mg]);
+            g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, WRAP[ws]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, WRAP[wt]);
+          }
+        }
+        if (!gp.loc.has(t.name)) gp.loc.set(t.name, g.getUniformLocation(gp.p, t.name));
+        const l = gp.loc.get(t.name);
+        if (l) g.uniform1i(l, unit);
+      }
+      if (gp && textures.length) { g.activeTexture(g.TEXTURE0); delete applied.program; }
       genVao ??= g.createVertexArray();
       g.bindVertexArray(genVao);
       for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
@@ -4236,7 +4259,7 @@ void main() {
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
       g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, arbIndexBuffer ??= g.createBuffer());
       g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
-      g.drawElements(g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+      g.drawElements(prim === 'lines' ? g.LINES : prim === 'points' ? g.POINTS : g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
       g.bindVertexArray(null);
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
@@ -4549,6 +4572,21 @@ export function glBuiltins(T) {
     glVertexAttrib4fARB: f(V, U, F, F, F, F), glVertexAttrib4fvARB: f(V, U, P),
     glGenBuffersARB: f(V, I, P), glBindBufferARB: f(V, U, U), glBufferDataARB: f(V, U, I, P, U), glBufferSubDataARB: f(V, U, I, I, P),
     glDeleteBuffersARB: f(V, I, P), glIsBufferARB: f(U, U), glActiveTextureARB: f(V, U), glClientActiveTextureARB: f(V, U),
+    // GL 1.5's buffers and GL 2.0's shaders by their core names, as glext.h declares them (GLEW's programs call them so).
+    glBindBuffer: f(V, U, U), glDeleteBuffers: f(V, I, P), glGenBuffers: f(V, I, P), glIsBuffer: f(T.UCHAR, U),
+    glBufferData: f(V, U, I, P, U), glBufferSubData: f(V, U, I, I, P),
+    glAttachShader: f(V, U, U), glBindAttribLocation: f(V, U, U, P), glCompileShader: f(V, U), glCreateProgram: f(U), glCreateShader: f(U, U),
+    glDeleteProgram: f(V, U), glDeleteShader: f(V, U), glDetachShader: f(V, U, U),
+    glDisableVertexAttribArray: f(V, U), glEnableVertexAttribArray: f(V, U), glGetAttribLocation: f(I, U, P),
+    glGetProgramiv: f(V, U, U, P), glGetProgramInfoLog: f(V, U, I, P, P), glGetShaderiv: f(V, U, U, P), glGetShaderInfoLog: f(V, U, I, P, P),
+    glGetShaderSource: f(V, U, I, P, P), glGetUniformLocation: f(I, U, P), glIsProgram: f(T.UCHAR, U), glIsShader: f(T.UCHAR, U),
+    glLinkProgram: f(V, U), glShaderSource: f(V, U, I, P, P), glUseProgram: f(V, U), glValidateProgram: f(V, U),
+    glUniform1f: f(V, I, F), glUniform2f: f(V, I, F, F), glUniform3f: f(V, I, F, F, F), glUniform4f: f(V, I, F, F, F, F),
+    glUniform1i: f(V, I, I), glUniform2i: f(V, I, I, I), glUniform3i: f(V, I, I, I, I), glUniform4i: f(V, I, I, I, I, I),
+    glUniform1fv: f(V, I, I, P), glUniform2fv: f(V, I, I, P), glUniform3fv: f(V, I, I, P), glUniform4fv: f(V, I, I, P),
+    glUniform1iv: f(V, I, I, P), glUniform2iv: f(V, I, I, P), glUniform3iv: f(V, I, I, P), glUniform4iv: f(V, I, I, P),
+    glUniformMatrix3fv: f(V, I, I, U, P), glUniformMatrix4fv: f(V, I, I, U, P),
+    glVertexAttribPointer: f(V, U, I, U, U, I, P),
     glPointParameterfARB: f(V, U, F), glPointParameterfvARB: f(V, U, P),
     glDeleteTextures: f(V, I, P), glGenTextures: f(V, I, P), glGetError: f(U),
     glRenderMode: f(I, U), glSelectBuffer: f(V, I, P), glFeedbackBuffer: f(V, I, U, P),

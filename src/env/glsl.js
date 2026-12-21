@@ -572,7 +572,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
       const o = programOf(p);
       o.fragment = o.shaders.find((x) => x.type === FRAGMENT_SHADER) || null;
       o.vertex = o.shaders.find((x) => x.type === VERTEX_SHADER) || null;
-      o.gpu = null; o.values = new Map(); version++;
+      o.gpu = null; o.gpuInvert = null; o.values = new Map(); version++;
       /*
        * The vertex shader's own attributes, each given its location now, as a linker does (OpenGL 3.0,
        * 2.20.3): `layout(location)` first, then glBindAttribLocation, then the lowest free, in the order
@@ -593,6 +593,8 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
       o.vertexId = !!o.vertex && /\bgl_VertexID\b/.test(o.vertex.source);
       // The built-in matrices either stage reads: gl.js sends them with every draw that uses the program.
       o.matrices = [...new Set([o.fragment, o.vertex].flatMap((x) => (x && x.es ? x.es.matrices : [])))];
+      // Its 2D samplers by name: a generic program's draw binds the texture of the unit each one names (glarb.js drawGeneric).
+      o.samplers = [...new Set([o.fragment, o.vertex].flatMap((x) => Object.entries(x?.es?.uniforms ?? {}).filter(([, t]) => t === 'sampler2D').map(([n]) => n)))];
     },
     glBindAttribLocation: (p, loc, name) => { programOf(p).bindings.set(cstr(name), loc); },
     glGetAttribLocation: (p, name) => {
@@ -689,6 +691,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
  * stage and its translated fragment shader, with gl.js's vertex layout), then made current with its
  * uniforms. `use(program)` returns false for the fixed function, true once the program is current.
  */
+const INVERT_FRAGMENT = '#version 300 es\nprecision highp float;\nout vec4 prism_one;\nvoid main() { prism_one = vec4(1.0); }\n';
 export function makeGLSLWebGL(g, layout, shader) {
   const UNIFORM = {
     f1: (l, v) => g.uniform1fv(l, v), f2: (l, v) => g.uniform2fv(l, v), f3: (l, v) => g.uniform3fv(l, v), f4: (l, v) => g.uniform4fv(l, v),
@@ -697,21 +700,27 @@ export function makeGLSLWebGL(g, layout, shader) {
     m4t: (l, v) => g.uniformMatrix4fv(l, false, transpose(v, 4)), m3t: (l, v) => g.uniformMatrix3fv(l, false, transpose(v, 3)),
   };
   return {
-    /** Make `program` current with its uniforms and `matrices` (name -> values); false for the fixed function. */
-    use(program, zFlip, matrices) {
+    /*
+     * Make `program` current with its uniforms and `matrices` (name -> values); false for the fixed function.
+     * `invert`: GL_COLOR_LOGIC_OP with GL_INVERT, which WebGL has not -- the same vertex stage with a
+     * fragment stage that writes 1, blended as (1 - destination) + 0 (gl.js gpuState): every channel the
+     * destination's complement, whatever the program's colour, as the logical operation gives it.
+     */
+    use(program, zFlip, matrices, invert = false) {
       if (!program) return false;
-      if (!program.gpu) {
+      const slot = invert ? 'gpuInvert' : 'gpu';
+      if (!program[slot]) {
         if (!program.fragment || !program.fragment.es) throw new Error('gl: GLSL: a program without a compiled fragment shader');
         const p = g.createProgram();
         g.attachShader(p, shader(g.VERTEX_SHADER, program.vertex ? program.vertex.es.source : FIXED_VERTEX));
-        g.attachShader(p, shader(g.FRAGMENT_SHADER, program.fragment.es.source));
+        g.attachShader(p, shader(g.FRAGMENT_SHADER, invert ? INVERT_FRAGMENT : program.fragment.es.source));
         if (program.attributes?.length) for (const a of program.attributes) g.bindAttribLocation(p, a.loc, a.name);
         else (program.vertex ? VERTEX_ATTRIBUTES : layout).forEach((n, i) => g.bindAttribLocation(p, i, n));
         g.linkProgram(p);
         if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(`gl: GLSL: link: ${g.getProgramInfoLog(p)}`);
-        program.gpu = { p, zFlip: g.getUniformLocation(p, 'zFlip'), loc: new Map() };
+        program[slot] = { p, zFlip: g.getUniformLocation(p, 'zFlip'), loc: new Map() };
       }
-      const gp = program.gpu;
+      const gp = program[slot];
       g.useProgram(gp.p);
       g.uniform1i(gp.zFlip, zFlip);
       for (const m of program.matrices || []) {
