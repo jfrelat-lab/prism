@@ -312,6 +312,7 @@ export function recordD3D9() {
   cv.setUint32(88, 8192, true); cv.setUint32(92, 8192, true);            // MaxTextureWidth, MaxTextureHeight
   cv.setUint32(148, 8, true); cv.setUint32(152, 8, true);                // MaxTextureBlendStages, MaxSimultaneousTextures
   cv.setUint32(CAPS_MAXUSERCLIPPLANES, 6, true);                         // MaxUserClipPlanes, as d3d9.js
+  cv.setUint32(20, 0x80000001, true);                                    // PresentationIntervals ONE|IMMEDIATE, as d3d9.js
   cv.setUint32(188, 16, true); cv.setUint32(192, 255, true);             // MaxStreams, MaxStreamStride
   cv.setUint32(196, 0xfffe0300, true); cv.setUint32(200, 256, true);     // VertexShaderVersion 3.0, MaxVertexShaderConst
   cv.setUint32(204, 0xffff0300, true);                                   // PixelShaderVersion 3.0
@@ -910,6 +911,16 @@ export function d3d9Com(G, host) {
   // on x64 -- then six more UINTs.
   const ppAt = (k) => (PS === 4 || k < 7 ? 4 * k : k === 7 ? 32 : 40 + 4 * (k - 8));
   const ppSize = PS === 4 ? 56 : 64;
+  // What Direct3D 9 refuses in D3DPRESENT_PARAMETERS (test_swapchain_parameters): a swap effect other than
+  // DISCARD, FLIP and COPY (the 9Ex ones included), more than 3 back buffers or more than 1 with COPY, and a
+  // presentation interval that is neither DEFAULT nor one of the caps' PresentationIntervals bits.
+  const CAPS_PRESENTINTERVALS = 20;
+  const badParams = (r) => {
+    const swap = r(6), count = r(3), iv = r(13) >>> 0;
+    const caps = new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_PRESENTINTERVALS, true);
+    const ivOk = iv === 0 || ([1, 2, 4, 8, 0x80000000].includes(iv) && (caps & iv) >>> 0 === iv);
+    return swap < 1 || swap > 3 || count > 3 || (swap === 3 && count > 1) || !ivOk;
+  };
   const d3d9 = {
     RegisterSoftwareDevice: () => D3DERR_NOTAVAILABLE, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (self, ad, fl, p) => {
@@ -927,6 +938,7 @@ export function d3d9Com(G, host) {
     // D3DPRESENT_PARAMETERS: a windowed device's zero size is its window's client area, written back.
     CreateDevice: (self, ad, type, hwnd, flags, pp, ppDev, v8 = false) => {
       const r = (k) => G.get32(pp + ppAt(k)), windowed = !!r(8);
+      if (!v8 && badParams(r)) { outPtr(ppDev, 0); return D3DERR_INVALIDCALL; }
       let w = r(0), hh = r(1);
       if (!w || !hh) { const s = host.windowSize?.() ?? { w: 1280, h: 720 }; w = s.w; hh = s.h; G.set32(pp, w); G.set32(pp + 4, hh); }
       const params = { width: w, height: hh, backBufferFormat: r(2) || 22, backBufferCount: r(3) || 1, autoDepthStencilFormat: r(9) ? r(10) : 0, windowed, presentInterval: r(13) };
@@ -950,6 +962,10 @@ export function d3d9Com(G, host) {
       if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev, lockable: params.autoDepthStencilFormat === 70 || params.autoDepthStencilFormat === 82 } });
       ob.rt[0] = ob.back;
       ob.vp = { x: 0, y: 0, width: w, height: hh, minZ: 0, maxZ: 1 };
+      // a NULL hDeviceWindow is the focus window, and a BackBufferCount of 0 is 1, as GetPresentParameters reports them
+      const pv = new DataView(ob.pp.buffer, ob.pp.byteOffset);
+      if (!ptr.read(pp + ppAt(7))) pv.setUint32(ppAt(7), hwnd, true);
+      if (!v8 && !r(3)) pv.setUint32(ppAt(3), 1, true);
       addRef(self);
       outPtr(ppDev, p); return S_OK;
     },
@@ -1005,7 +1021,14 @@ export function d3d9Com(G, host) {
     // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
     GetSwapChain: (self, i, pp) => { if (i) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(swapOf(self))); return S_OK; },
     Reset: (self, pp) => {
-      const r = (k) => G.get32(pp + ppAt(k)), q = o(self).params;
+      const r = (k) => G.get32(pp + ppAt(k)), q = o(self).params, ob = o(self);
+      if (!ob.v8) {
+        if (badParams(r)) return D3DERR_INVALIDCALL;
+        const keep = ptr.read(pp + ppAt(7)) ? 0 : ob.pp.slice(ppAt(7), ppAt(7) + PS);   // NULL keeps the window
+        ob.pp = G.copyIn(pp, ppSize).slice();
+        if (keep) ob.pp.set(keep, ppAt(7));
+        if (!r(3)) new DataView(ob.pp.buffer).setUint32(ppAt(3), 1, true);
+      }
       q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q });
       const back = surfOf(o(self).back); back.w = q.width; back.h = q.height; freeStore(back);
       return S_OK;

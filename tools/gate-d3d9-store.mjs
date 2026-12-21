@@ -48,7 +48,7 @@ async function run(modUrl) {
   const got = {};
 
   const d3d = com.create9(32);
-  G.fill(pp, 64, 0); G.set32(pp, 640); G.set32(pp + 4, 480); G.set32(pp + 32, 1);      // 640x480, windowed
+  G.fill(pp, 64, 0); G.set32(pp, 640); G.set32(pp + 4, 480); G.set32(pp + 24, 1); G.set32(pp + 32, 1);      // 640x480, DISCARD, windowed
   call(d3d, 'CreateDevice', 0, 1, 0, 0x40, pp, out);
   const dev = G.get32(out);
   call(dev, 'CreateTexture', 64, 64, 1, 0, 21, 1, out, 0);
