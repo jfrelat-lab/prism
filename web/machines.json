@@ -72,6 +72,7 @@
         { "program": "opentyrian", "file": "opentyrian", "date": "Aug 15  2026" },
         { "program": "sdlpop", "file": "prince", "date": "Jan  9  2022" },
         { "program": "neverball", "name": "Neverball", "file": "neverball", "date": "Apr 15  2014" },
+        { "program": "craft", "name": "Craft", "file": "craft", "date": "Feb 24  2021" },
         { "program": "imgui", "name": "Dear ImGui", "file": "example_sdl2_opengl2", "date": "Nov 26  2026" },
         { "program": "imgui", "variant": "gl3", "name": "Dear ImGui GL3", "file": "example_sdl2_opengl3", "date": "Nov 30  2026" },
         { "program": "gears", "file": "gears", "date": "Sep 30  2026" },

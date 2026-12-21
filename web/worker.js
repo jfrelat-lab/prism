@@ -1494,6 +1494,26 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       };
     }
 
+  } else if (platform === 'glfw') {
+    /*
+     * A GLFW 3 PROGRAM ON PRISM'S GL (src/env/glfw.js): its own loop swaps, then polls. The frame is
+     * published at every glfwSwapBuffers; the poll reads the page's keyboard queue and pointer, which
+     * GLFW_CURSOR_DISABLED asks the page to capture. glfwGetTime is real time.
+     */
+    const publishGlfw = glPublisher('GLFW OpenGL', prog);
+    const backend = options.gl === 'soft' || typeof OffscreenCanvas === 'undefined' ? 'soft' : 'webgl';
+    const env = buildEnv(prog.M, program.env ?? [], {
+      stdio: { files, readChar: () => keyboard.read() },
+      gl: { backend, onLost: glLost },
+      glfw: {
+        keyboard, mouse,
+        stop: () => Atomics.load(ctrl, SLOT.STOP) !== 0,
+        onSwap: (_n, gl) => { publishGlfw(gl); reader.endFrame(); pace(); },
+      },
+    });
+    if (!env.glfw) throw new Error("host 'glfw' needs the gl and glfw environments. Name them in the target's env list.");
+    bindLateBuiltins(prog);
+
   } else if (platform === 'glut') {
     /*
      * A GLUT PROGRAM ON PRISM'S GL (src/env/gl.js, glut.js). The picture is gl.js's framebuffer,

@@ -59,6 +59,7 @@ import { installVgaFont } from './vgafont.js';
 import { installWsock } from './wsock.js';
 import { installGL, glBuiltins } from './gl.js';
 import { installGlut, glutBuiltins } from './glut.js';
+import { installGlfw, glfwBuiltins } from './glfw.js';
 import { GLUT_C } from './glut-c.js';
 import { GLU_C } from './glu-c.js';
 import { installGlu, gluBuiltins } from './glu.js';
@@ -272,6 +273,11 @@ export const ENV = {
   gl: { install: (M, _c, o) => installGL(M, o), headers: GL_HEADERS, builtins: glBuiltins(T) },
   // GLUT's shapes are GLUT 3.7's own C (glut-c.js), drawn through gl and glu as its library draws them.
   glut: { needs: ['gl', 'glu'], install: (M, _c, o) => installGlut(M, o), vars: GLUT_C, builtins: glutBuiltins(T) },
+  /*
+   * GLFW 3's window, input and clock on that GL (src/env/glfw.js). No header: GLFW's own <GLFW/glfw3.h>
+   * is the program's, from the copy its source bundles (Craft's deps/glfw/include).
+   */
+  glfw: { needs: ['gl'], install: (M, _c, o) => installGlfw(M, o), builtins: glfwBuiltins(T) },
   // GLU over that GL (src/env/glu.js): the projection helper, quadric spheres, mipmap building.
   /*
    * The tessellator is GLU 9's libtess as C (glu-c.js), compiled only into a program that calls it and

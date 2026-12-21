@@ -1,0 +1,53 @@
+{
+  "name": "craft",
+  "title": "CRAFT (Michael Fogleman, 2013-2021: C on GLFW 3, GLEW and OpenGL 2 shaders, SQLite, lodepng, tinycthread)",
+  "dir": "corpus/Craft",
+  "fetch": "curl -sL https://github.com/fogleman/Craft/archive/d6888a6e1e54340358ce25b1220f410541360b6b.tar.gz | tar -xz -C corpus, renamed corpus/Craft (the default branch's head on 2026-12-21; the HEAD archive then had sha256 56ebbe16...ac1f). MIT, data included: textures/ and shaders/ are read from the directory it runs in",
+  "_build": "CMakeLists.txt's executable: src/*.c and deps/{lodepng,noise,sqlite,tinycthread}, -std=c99, no NDEBUG (no build type). Its bundled GLFW 3.1.2 is not compiled: its window system is the glfw environment (src/env/glfw.js), with deps/glfw/include on the path for the program's own <GLFW/glfw3.h>. deps/glew is not compiled either and its include directory is left off the path: <GL/glew.h> is PRISM's (src/env/glew-h.js), GLEW's interface over a GL that needs no loading. -lcurl is src/env/curl.c (no network: Craft's login and online mode fail as libcurl does there; it plays offline). Its 4 chunk workers and its database thread are tinycthread over pthread. long double is double, as for PHP's SQLite: the amalgamation's printf (et_getdigit) is the only user.",
+  "units": {
+    "list": [
+      "src/auth.c",
+      "src/client.c",
+      "src/cube.c",
+      "src/db.c",
+      "src/item.c",
+      "src/main.c",
+      "src/map.c",
+      "src/matrix.c",
+      "src/ring.c",
+      "src/sign.c",
+      "src/util.c",
+      "src/world.c",
+      "deps/lodepng/lodepng.c",
+      "deps/noise/noise.c",
+      "deps/sqlite/sqlite3.c",
+      "deps/tinycthread/tinycthread.c"
+    ]
+  },
+  "generated": ["src/env/curl.c"],
+  "include": [
+    "deps/glfw/include",
+    "deps/lodepng",
+    "deps/noise",
+    "deps/sqlite",
+    "deps/tinycthread"
+  ],
+  "defines": {
+    "__linux__": "1"
+  },
+  "env": {
+    "stdio": {},
+    "tz": {},
+    "environ": {},
+    "pthread": {},
+    "gl": {},
+    "glfw": {}
+  },
+  "host": "glfw",
+  "compile": {
+    "std": "c99",
+    "longDouble": 64,
+    "memory": 256,
+    "collect": true
+  }
+}

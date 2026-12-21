@@ -1110,6 +1110,7 @@ int errno;
 #define ENETUNREACH     101
 #define ECONNABORTED    103
 #define ECONNRESET      104
+#define ENOTCONN        107
 #define ECONNREFUSED    111
 #define EALREADY        114
 #define EINPROGRESS     115
@@ -3689,6 +3690,10 @@ int setlogmask(int mask);
   'netdb.h': `
 #ifndef _PRISM_NETDB_H
 #define _PRISM_NETDB_H
+/* glibc's <netdb.h> brings <netinet/in.h> (and through it <sys/socket.h>): Craft's client.c includes
+   netdb.h alone and fills a struct sockaddr_in. */
+#include <sys/socket.h>
+#include <netinet/in.h>
 struct hostent { char *h_name; char **h_aliases; int h_addrtype; int h_length; char **h_addr_list; };
 /* The pre-4.2BSD name for the first address, kept by glibc for backward compatibility. */
 #define h_addr h_addr_list[0]
@@ -4081,7 +4086,7 @@ typedef enum {
   CURLE_BAD_FUNCTION_ARGUMENT = 43
 } CURLcode;
 typedef enum {
-  CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_ERRORBUFFER = 10010, CURLOPT_HTTPHEADER = 10023,
+  CURLOPT_WRITEDATA = 10001, CURLOPT_URL = 10002, CURLOPT_ERRORBUFFER = 10010, CURLOPT_POSTFIELDS = 10015, CURLOPT_HTTPHEADER = 10023,
   CURLOPT_HTTPPOST = 10024, CURLOPT_INTERFACE = 10062, CURLOPT_CAINFO = 10065, CURLOPT_MIMEPOST = 10269,
   CURLOPT_WRITEFUNCTION = 20011, CURLOPT_FAILONERROR = 45
 } CURLoption;
