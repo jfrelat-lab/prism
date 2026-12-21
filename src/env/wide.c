@@ -18,6 +18,10 @@
 #include <wctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 size_t wcslen(const wchar_t *s)
 {
@@ -169,4 +173,39 @@ long wcstol(const wchar_t *s, wchar_t **end, int base)
     if (end) *end = (wchar_t *)(any ? p : s);
     if (over) { errno = ERANGE; return neg ? LONG_MIN : LONG_MAX; }
     return neg ? (long)(0 - v) : (long)v;
+}
+
+/*
+ * swscanf: the wide string and format narrowed to the one-byte C locale, then vsscanf. A character
+ * beyond 255 has no narrow form, and the call refuses it (EOF) rather than matching a stand-in.
+ * So are %s, %c and %[: narrowed, they would store chars where the caller gave wchar_ts.
+ */
+static char *narrowed(const wchar_t *w)
+{
+    size_t n = wcslen(w), i;
+    char *c = malloc(n + 1);
+    if (!c) return NULL;
+    for (i = 0; i <= n; i++) {
+        if ((unsigned long)w[i] > 255) { free(c); return NULL; }
+        c[i] = (char)w[i];
+    }
+    return c;
+}
+
+int swscanf(const wchar_t *s, const wchar_t *fmt, ...)
+{
+    char *ns = narrowed(s), *nf = narrowed(fmt);
+    int r = EOF;
+    va_list ap;
+    const char *f;
+    for (f = nf; f && *f; f++) {
+        if (*f != '%') continue;
+        if (f[1] == '%') { f++; continue; }
+        while (*++f && strchr("*0123456789hlLjzt", *f)) {}
+        if (*f == 's' || *f == 'c' || *f == '[') { free(ns); free(nf); return EOF; }
+        if (!*f) break;
+    }
+    if (ns && nf) { va_start(ap, fmt); r = vsscanf(ns, nf, ap); va_end(ap); }
+    free(ns); free(nf);
+    return r;
 }

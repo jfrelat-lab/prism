@@ -292,7 +292,9 @@ void *WINAPI GetProcAddress(HMODULE mod, const char *name)
 
 HMODULE WINAPI LoadLibrary(const char *name) { return LoadLibraryA(name); }
 HMODULE WINAPI LoadLibraryW(const wchar_t *name) { (void)name; return (HMODULE)0; }
-HMODULE WINAPI GetModuleHandleA(const char *name) { (void)name; return (HMODULE)0; }
+/* The modules above are part of the program, loaded from its start: GetModuleHandle finds them as LoadLibrary does
+ * (Wine's d3d9 test takes GetModuleHandleA("d3d9.dll") to GetProcAddress). NULL, the program's own image, has no handle. */
+HMODULE WINAPI GetModuleHandleA(const char *name) { return name ? LoadLibraryA(name) : (HMODULE)0; }
 BOOL WINAPI FreeLibrary(HMODULE mod) { (void)mod; return 1; }
 UINT WINAPI GetSystemDirectoryA(char *buf, UINT n)
 {
@@ -329,6 +331,36 @@ LPWSTR WINAPI GetCommandLineW(void)
         prism_cmdline_w[i] = (unsigned char)s[i];
     prism_cmdline_w[i] = 0;
     return prism_cmdline_w;
+}
+
+/* IUnknown's IID, which <windows.h> declares (unknwn.h's {00000000-0000-0000-C000-000000000046}) */
+const GUID IID_IUnknown = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+
+/*
+ * kernel32's string functions. A NULL string has length 0 (lstrlen catches the fault on Windows);
+ * lstrcpyn copies at most n - 1 characters and always terminates when n > 0.
+ */
+int WINAPI lstrlen(LPCSTR s) { return s ? (int)strlen(s) : 0; }
+LPSTR WINAPI lstrcpy(LPSTR d, LPCSTR s) { return strcpy(d, s); }
+LPSTR WINAPI lstrcat(LPSTR d, LPCSTR s) { return strcat(d, s); }
+LPSTR WINAPI lstrcpyn(LPSTR d, LPCSTR s, int n)
+{
+    int i;
+    if (n <= 0) return d;
+    for (i = 0; i < n - 1 && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    return d;
+}
+int WINAPI lstrlenW(LPCWSTR s) { int n = 0; if (s) while (s[n]) n++; return n; }
+LPWSTR WINAPI lstrcpyW(LPWSTR d, LPCWSTR s) { int i = 0; do d[i] = s[i]; while (s[i++]); return d; }
+LPWSTR WINAPI lstrcatW(LPWSTR d, LPCWSTR s) { lstrcpyW(d + lstrlenW(d), s); return d; }
+LPWSTR WINAPI lstrcpynW(LPWSTR d, LPCWSTR s, int n)
+{
+    int i;
+    if (n <= 0) return d;
+    for (i = 0; i < n - 1 && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    return d;
 }
 
 DWORD WINAPI GetEnvironmentVariable(LPCSTR name, LPSTR buf, DWORD n)

@@ -2745,6 +2745,19 @@ HMODULE WINAPI GetModuleHandleA(LPCSTR);
 HANDLE WINAPI CreateMutexA(LPSECURITY_ATTRIBUTES, BOOL, LPCSTR);
 #define CreateEventA CreateEvent
 #define GetEnvironmentVariableA GetEnvironmentVariable
+/* kernel32's string functions (src/env/win32-app.c) */
+int WINAPI lstrlen(LPCSTR s);
+LPSTR WINAPI lstrcpy(LPSTR d, LPCSTR s);
+LPSTR WINAPI lstrcat(LPSTR d, LPCSTR s);
+LPSTR WINAPI lstrcpyn(LPSTR d, LPCSTR s, int n);
+int WINAPI lstrlenW(LPCWSTR s);
+LPWSTR WINAPI lstrcpyW(LPWSTR d, LPCWSTR s);
+LPWSTR WINAPI lstrcatW(LPWSTR d, LPCWSTR s);
+LPWSTR WINAPI lstrcpynW(LPWSTR d, LPCWSTR s, int n);
+#define lstrlenA lstrlen
+#define lstrcpyA lstrcpy
+#define lstrcatA lstrcat
+#define lstrcpynA lstrcpyn
 BOOL WINAPI PtInRect(const RECT *, POINT);
 #define WAIT_ABANDONED 0x00000080
 #define TLS_OUT_OF_INDEXES ((DWORD)0xFFFFFFFF)

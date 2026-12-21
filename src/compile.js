@@ -146,6 +146,7 @@ export const BUILTINS = new Map(Object.entries({
   vprintf: { ret: I, params: [P, P] },
   vfprintf: { ret: I, params: [P, P, P] },
   vsprintf: { ret: I, params: [P, P, P] },
+  vsscanf: { ret: I, params: [P, P, P] },
   vsnprintf: { ret: I, params: [P, U, P, P] },
 
   // Files. ISO C, so every program gets them — they used to live inside MAME's platform shim, which

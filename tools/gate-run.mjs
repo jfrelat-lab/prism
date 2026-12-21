@@ -2972,6 +2972,23 @@ int main(void) {
 }
 `, { prismUnits: ['src/env/wide.c'] });
 
+// swscanf over numbers and literal text, as Wine's d3d9 test reads a display's number out of its device name; vsscanf
+// beneath it. A conversion past the text answers the matches made so far, an empty text EOF.
+C('swscanf-numbers', `
+#include <stdio.h>
+#include <wchar.h>
+int main(void) {
+  unsigned int u = 0; int d = 0, e = 0; long l = 0; double f = 0;
+  int n1 = swscanf(L"\\\\\\\\.\\\\DISPLAY12", L"\\\\\\\\.\\\\DISPLAY%u", &u);
+  int n2 = swscanf(L"  -42 7 x", L"%d %ld %d", &d, &l, &e);
+  int n3 = swscanf(L"3.25", L"%lf", &f);
+  int n4 = swscanf(L"", L"%d", &d);
+  int n5 = swscanf(L"\\\\\\\\.\\\\MONITOR3", L"\\\\\\\\.\\\\DISPLAY%u", &u);
+  printf("%d %u | %d %d %ld | %d %g | %d | %d %u\\n", n1, u, n2, d, l, n3, f, n4, n5, u);
+  return 0;
+}
+`, { prismUnits: ['src/env/wide.c'] });
+
 /*
  * <assert.h>'s static_assert as glibc 2.36 decides it (__USE_ISOC11): absent under gcc -std=gnu89 alone,
  * present once _GNU_SOURCE (CPython's pyconfig.h) or _ISOC11_SOURCE asks. Both sides held to gcc.

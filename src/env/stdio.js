@@ -879,6 +879,12 @@ export function installStdio(M, {
       return scanFormat(M, () => { const c = u8()[p]; if (!c) return -1; p++; return c; }, () => { p--; }, fmtPtr, args ?? []);
     },
     scanf: (fmtPtr, args) => scanFormat(M, readChar, () => {}, fmtPtr, args ?? []),
+    // scanFormat indexes its pointers: they are read off the va_list as far as an index asks
+    vsscanf: (sPtr, fmtPtr, ap) => {
+      const va = vaReader(M, ap), got = [];
+      const args = new Proxy(got, { get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) while (t.length <= +k) t.push(va.ptr()); return t[k]; } });
+      return api.sscanf(sPtr, fmtPtr, args);
+    },
   };
 
   /*

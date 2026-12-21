@@ -131,6 +131,7 @@ wchar_t *wcschr(const wchar_t *s, wchar_t c);
 wchar_t *wcsrchr(const wchar_t *s, wchar_t c);
 wchar_t *wcstok(wchar_t *s, const wchar_t *delim, wchar_t **save);
 long wcstol(const wchar_t *s, wchar_t **end, int base);
+int swscanf(const wchar_t *s, const wchar_t *fmt, ...);
 wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n);
@@ -222,6 +223,7 @@ int putc(int c, FILE *stream);
 int vprintf(const char *fmt, char *ap);
 int vfprintf(FILE *stream, const char *fmt, char *ap);
 int vsprintf(char *dst, const char *fmt, char *ap);
+int vsscanf(const char *s, const char *fmt, char *ap);
 int vsnprintf(char *dst, size_t n, const char *fmt, char *ap);
 int vasprintf(char **out, const char *fmt, char *ap);
 int asprintf(char **out, const char *fmt, ...);
@@ -3099,7 +3101,7 @@ const KEYSYMDEF = `
 const CXX_C = (h, names = []) => `#include <${h}>\n#ifdef __cplusplus\nnamespace std {\n${names.map((n) => `#ifndef ${n}\nusing ::${n};\n#endif\n`).join('')}}\n#endif\n`;
 const CXX_NAMES = {
   'stddef.h': 'ptrdiff_t size_t',
-  'stdio.h': 'FILE fpos_t size_t clearerr fclose feof ferror fflush fgetc fgetpos fgets fopen fprintf fputc fputs fread freopen fscanf fseek fsetpos ftell fwrite getc getchar gets perror printf putc putchar puts remove rename rewind scanf setbuf setvbuf sprintf sscanf tmpfile tmpnam ungetc vfprintf vprintf vsprintf',
+  'stdio.h': 'FILE fpos_t size_t clearerr fclose feof ferror fflush fgetc fgetpos fgets fopen fprintf fputc fputs fread freopen fscanf fseek fsetpos ftell fwrite getc getchar gets perror printf putc putchar puts remove rename rewind scanf setbuf setvbuf sprintf sscanf vsscanf tmpfile tmpnam ungetc vfprintf vprintf vsprintf',
   'stdlib.h': 'div_t ldiv_t size_t abort abs atexit atof atoi atol bsearch calloc div exit free getenv labs ldiv malloc mblen mbstowcs mbtowc qsort rand realloc srand strtod strtol strtoul system wcstombs wctomb',
   'string.h': 'size_t memchr memcmp memcpy memmove memset strcat strchr strcmp strcoll strcpy strcspn strerror strlen strncat strncmp strncpy strpbrk strrchr strspn strstr strtok strxfrm',
   'math.h': 'acos asin atan atan2 ceil cos cosh exp fabs floor fmod frexp ldexp log log10 modf pow sin sinh sqrt tan tanh',
@@ -3109,7 +3111,7 @@ const CXX_NAMES = {
   'setjmp.h': 'jmp_buf longjmp',
   'stdarg.h': 'va_list',
   // what PRISM's wchar.h, wctype.h and locale.h declare of C95's and C90's lists, no more
-  'wchar.h': 'mbstate_t wint_t size_t wcslen wcscpy wcscat wcsncpy wcscmp wcsncmp mbrtowc wcrtomb mbrlen mbsinit btowc wctob wcsxfrm wcschr wmemcpy wmemmove wmemset wmemcmp wmemchr',
+  'wchar.h': 'mbstate_t wint_t size_t wcslen wcscpy wcscat wcsncpy wcscmp wcsncmp mbrtowc wcrtomb mbrlen mbsinit btowc wctob wcsxfrm wcschr wmemcpy wmemmove wmemset wmemcmp wmemchr swscanf',
   'wctype.h': 'wint_t iswprint iswspace',
   'locale.h': 'lconv setlocale localeconv',
   // errno is a variable here, not glibc's macro: STLport's <cerrno> then says using ::errno in std
