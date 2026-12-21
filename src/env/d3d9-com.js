@@ -1121,13 +1121,17 @@ export function d3d9Com(G, host) {
     // (test_updatetexture: 8x8 into 2x2 takes levels 2 and 3).
     UpdateTexture: (self, src, dst) => {
       const s = o(src), t = o(dst);
+      // from the system-memory pool into the default pool, and nothing else (test_update_texture_pool)
+      if (!s || !t || s.pool !== 2 || (t.pool ?? 0) !== 0) return D3DERR_INVALIDCALL;
       const size = (x) => Math.max(x.w ?? x.levels?.[0]?.w ?? 1, x.hh ?? x.levels?.[0]?.h ?? 1, x.d ?? 1);
       let skip = 0; for (let n = size(s ?? {}); n > size(t ?? {}); n >>= 1) skip++;
       if (s?.d && t?.d) {                                                   // volume textures: whole levels of slices
         for (let k = 0; k + skip < s.nLevels && k < t.nLevels; k++) {
           const m = s.mems?.[k + skip]; if (!m || !t.h) continue;
           const rp = pitchOf(t.format, vdim(t.w, k)), sp = rp * rowsOf(t.format, vdim(t.hh, k));
-          t.dev.volumeWrite(t.h, k, G.copyIn(m, sp * vdim(t.d, k)), blockPitch(t.format, rp), sp);
+          const bytes = G.copyIn(m, sp * vdim(t.d, k));
+          if (t.mems?.[k]) G.copyOut(t.mems[k], bytes);                     // what a later LockBox of it reads
+          t.dev.volumeWrite(t.h, k, bytes, blockPitch(t.format, rp), sp);
         }
         return S_OK;
       }
