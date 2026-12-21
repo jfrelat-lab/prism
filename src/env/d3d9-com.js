@@ -363,7 +363,10 @@ export function hlslBlob(profile, entry, source) {
  *   strict                                 a method not written here throws (MIRAGE); otherwise it answers E_NOTIMPL
  */
 export function d3d9Com(G, host) {
-  const alloc = host.alloc ?? ((n) => G.malloc(n)), free = host.free ?? ((p) => G.free(p));
+  const alloc = host.alloc ?? ((n) => G.malloc(n)), freeRaw = host.free ?? ((p) => G.free(p));
+  // what zeroed() moved up to a 16-byte boundary, by the pointer it handed out
+  const bases = new Map();
+  const free = (p) => { const b = bases.get(p); if (b !== undefined) bases.delete(p); freeRaw(b ?? p); };
   const ptr = host.ptr ?? { size: 4, read: (p) => G.get32(p), write: (p, v) => G.set32(p, v) };
   const PS = ptr.size;
   const objs = new Map();                                 // guest address -> { iface, base, ref, ... }
@@ -374,7 +377,11 @@ export function d3d9Com(G, host) {
   const NOT = (iface, n) => () => { if (host.strict) throw new Error(`d3d9: ${iface}::${n} is not implemented`); return E_NOTIMPL; };
 
   // ---- memory -------------------------------------------------------------------------------------
-  const zeroed = (n) => { const p = alloc(Math.max(n, 1)); G.fill(p, Math.max(n, 1), 0); return p; };
+  // Windows hands out a lock's memory 16-byte aligned, which SSE code relies on (test_vertex_buffer_alignment)
+  const zeroed = (n) => {
+    const m = Math.max(n, 1), b = alloc(m + 15), p = b + ((16 - (b % 16)) % 16);
+    G.fill(p, m, 0); if (p !== b) bases.set(p, b); return p;
+  };
   const u32 = (p, vals) => { G.copyOut(p, new Uint8Array(Uint32Array.from(vals, (v) => v >>> 0).buffer)); return S_OK; };
   const r32s = (p, n) => { const b = G.copyIn(p, 4 * n); return new Uint32Array(b.buffer, b.byteOffset, n); };
   const floats = (p, n) => { const b = G.copyIn(p, 4 * n); return new Float32Array(b.buffer, b.byteOffset, n); };
