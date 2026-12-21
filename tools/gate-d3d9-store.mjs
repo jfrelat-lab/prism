@@ -122,8 +122,8 @@ const CONTROLS = [
   ['READONLY ignored', 'if (lk.flags & LOCK_READONLY) return S_OK;\n    const t = rec.tex,', 'const t = rec.tex,'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
   ['the store made again at each lock', '    if (rec.mem) return rec.mem;\n', ''],
-  ['a handed-out texture level not counted on its texture', 'if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; }', 'if (ob) { ob.ref++; }'],
-  ['a bound object destroyed at its last Release', 'if (ob.bound > 0) { ob.dead = true; return 0; }', ''],
+  ['a handed-out texture level not counted on its texture', 'if (texLevel(ob)) return unknown.AddRef(ob.tex);', 'if (texLevel(ob)) return ++ob.ref;'],
+  ['a bound object destroyed at its last Release', 'if (ob.bound > 0) ob.dead = true; else destroy(self);', 'destroy(self);'],
   ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => (ob.base === 'IDirect3DSurface9' || ob.base === 'IDirect3DVolume9') && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
 ];
 const dir = mkdtempSync(join(tmpdir(), 'd3d9store-'));
@@ -133,7 +133,8 @@ for (const [i, [what, from, to]] of CONTROLS.entries()) {
   if (text.split(from).length !== 2) { report(false, `control "${what}": its text is not in the module once`); continue; }
   const f = join(dir, `${i}.mjs`);
   writeFileSync(f, text.replace(from, () => to));
-  const w = wrong(await run(pathToFileURL(f).href));
+  // a mutated layer may free an object the scenario still uses: that stop is the control turning red too
+  const w = await run(pathToFileURL(f).href).then(wrong, (e) => [`stopped: ${e.message}`]);
   report(w.length > 0, `control: ${what} -- ${w.join(', ') || 'nothing seen'}`);
 }
 rmSync(dir, { recursive: true, force: true });

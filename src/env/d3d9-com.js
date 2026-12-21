@@ -233,7 +233,8 @@ const fits = (format, w, h, [l, t, r, b]) => {
   return l >= 0 && t >= 0 && l < r && t < b && r <= w && b <= h && !(l % bw) && !(t % bh) && (!(r % bw) || r === w) && (!(b % bh) || b === h);
 };
 // D3DERR_INVALIDCALL for a DXTn resource whose top level is not whole blocks (test_surface_blocks, test_volume_blocks)
-const badSize = (format, w, h) => sizeChecked(format) && (w % 4 || h % 4);
+// an empty resource is refused (test_surface_dimensions), as is a DXTn one that is not whole blocks (test_surface_blocks)
+const badSize = (format, w, h) => !w || !h || (sizeChecked(format) && (w % 4 || h % 4));
 const IDENTITY = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
 // Behind a state block's recorder: every renderer call answers 0 and does nothing.
 const NO_RENDERER = new Proxy({}, { get: () => () => 0 });
@@ -388,14 +389,25 @@ export function d3d9Com(G, host) {
     }
     const p = zeroed(4 * PS);
     ptr.write(p, vtables.get(iface));
-    objs.set(p, { iface, base, ref: 1, ...props, v8 });
+    objs.set(p, { iface, base, ref: props.implicit ? 0 : 1, ...props, v8 });
+    if (child(o(p)) && o(p).ref > 0) o(props.devPtr).ref++;
     return p;
   };
   const o = (p) => objs.get(p >>> 0);
   const h = (p) => (p ? o(p)?.h ?? 0 : 0);
   const D = (self) => o(self).dev;
-  // as AddRef counts: a texture level's reference is its texture's as well, which its Release gives back
-  const addRef = (p) => { const ob = p && o(p); if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; } return p; };
+  // a reference handed out, as AddRef counts it
+  const addRef = (p) => { if (p && o(p)) unknown.AddRef(p); return p; };
+  /*
+   * REFERENCE COUNTS, as Wine's test_refcount observes Windows keep them:
+   *   - an object of a device holds a reference to it while its own count is above 0 (made, it holds one; its
+   *     count back to 0, it gives it back; AddRef from 0 takes it again), so the device's count is the program's
+   *     references to it plus its live objects;
+   *   - the device's own objects (back buffer, depth buffer, implicit swap chain, the declarations SetFVF makes) are
+   *     made at 0, live as long as the device, and a Release at 0 leaves them at 0;
+   *   - a texture level's count IS its texture's: its AddRef and Release are the texture's.
+   */
+  const child = (ob) => !!ob.devPtr && !texLevel(ob) && ob.base !== 'IDirect3DDevice9' && ob.base !== 'IDirect3D9';
 
   /*
    * STORES. A level record { w, h, format, usage, pool, mem, pitch } is one texture level, cube face level or
@@ -603,11 +615,18 @@ export function d3d9Com(G, host) {
     },
     // a texture level's surface counts on its texture as well (a surface's `tex` is its texture; a device's, the
     // textures it has bound: an array, which `>>> 0` reads as its one element's pointer)
-    AddRef: (self) => { const ob = o(self); if (texLevel(ob)) o(ob.tex).ref++; return ++ob.ref; },
+    AddRef: (self) => {
+      const ob = o(self);
+      if (texLevel(ob)) return unknown.AddRef(ob.tex);
+      if (ob.ref++ === 0 && child(ob)) unknown.AddRef(ob.devPtr);
+      return ob.ref;
+    },
     Release: (self) => {
       const ob = o(self); if (!ob) return 0;
-      if (texLevel(ob)) { ob.ref = Math.max(0, ob.ref - 1); unknown.Release(ob.tex); return ob.ref; }
+      if (texLevel(ob)) return unknown.Release(ob.tex);
+      if (ob.ref <= 0) return 0;
       if (--ob.ref > 0) return ob.ref;
+      const dev = child(ob) ? ob.devPtr : 0;
       // A texture's level lives as long as its texture; the device's own surfaces (its back buffer, its depth
       // buffer, as GetBackBuffer, GetRenderTarget and GetDepthStencilSurface hand them out) as long as the device:
       // GameMaker 8 releases the render target it saved and set back.
@@ -619,10 +638,11 @@ export function d3d9Com(G, host) {
         ob.rt.forEach((r, i) => { if (r !== ob.back) { rebind(self, r, 0); ob.rt[i] = i ? 0 : ob.back; } });
         if (ob.ds && !o(ob.ds)?.implicit) { rebind(self, ob.ds, 0); ob.ds = 0; }
         for (const sf of [ob.back, ob.ds]) if (sf && o(sf)) freeStore(o(sf).rec);   // made again at a later lock or read
+        if (ob.d3d && !ob.d3dGone) { ob.d3dGone = true; unknown.Release(ob.d3d); }   // its IDirect3D9's reference
       }
-      if (ob.implicit || (ob.base === 'IDirect3DSwapChain9' && !ob.additional) || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; return 0; }
-      if (ob.bound > 0) { ob.dead = true; return 0; }
-      destroy(self);
+      if (ob.implicit || ob.base === 'IDirect3DDevice9' || ob.base === 'IDirect3D9') { ob.ref = 0; if (dev) unknown.Release(dev); return 0; }
+      if (ob.bound > 0) ob.dead = true; else destroy(self);
+      if (dev) unknown.Release(dev);
       return 0;
     },
   };
@@ -630,8 +650,7 @@ export function d3d9Com(G, host) {
     const ob = o(self);
     for (const e of ob.priv?.values() ?? []) dropPrivate(e);
     ob.priv = null;
-    if (ob.back && ob.additional) unknown.Release(ob.back);
-    if (ob.holdsDevice) unknown.Release(ob.devPtr);
+    if (ob.back && ob.additional) destroy(ob.back);
     if (ob.h && ob.dev) ob.dev.release(ob.h);
     if (ob.block) { free(ob.block); ob.block = 0; for (const rec of ob.levels ?? []) rec.mem = 0; }
     for (const rec of ob.levels ?? []) freeStore(rec);
@@ -723,10 +742,8 @@ export function d3d9Com(G, host) {
     if (!t.surfaces[k]) {
       if (t.h && !rec.surf) rec.surf = rec.face < 0 ? t.dev.getSurfaceLevel(t.h, rec.level) : t.dev.getCubeMapSurface(t.h, rec.face, rec.level);
       t.surfaces[k] = make('IDirect3DSurface9', { rec, tex: self, devPtr: t.devPtr, dev: t.dev });
-      o(t.surfaces[k]).ref = 0;
     }
-    o(t.surfaces[k]).ref++; t.ref++;
-    return t.surfaces[k];
+    return addRef(t.surfaces[k]);
   };
   const texture = {
     GetLevelDesc: (self, l, p) => { const r = levelOf(o(self), 0, l); return r ? surfDesc(p, r) : D3DERR_INVALIDCALL; },
@@ -796,6 +813,8 @@ export function d3d9Com(G, host) {
     IDirect3DTexture9: [0x85c31227, 0x3de5, 0x4f00, 0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5],
     IDirect3DCubeTexture9: [0xfff32f81, 0xd953, 0x473a, 0x92, 0x23, 0x93, 0xd6, 0x52, 0xab, 0xa9, 0x3f],
     IDirect3DVolumeTexture9: [0x2518526c, 0xe789, 0x4111, 0xa7, 0xb9, 0x47, 0xef, 0x32, 0x8d, 0x13, 0xe6],
+    IDirect3DSwapChain9: [0x794950f2, 0xadfc, 0x458a, 0x90, 0x5e, 0x10, 0xa1, 0x0b, 0x0b, 0x50, 0x3b],
+    IDirect3DDevice9: [0xd0223b96, 0xbf7a, 0x43fd, 0x92, 0xbd, 0xa4, 0x3b, 0x0d, 0x82, 0xb9, 0xeb],
   };
   const isIid = (riid, name) => {
     const [d1, d2, d3, ...d4] = IIDS[name], b = G.copyIn(riid, 16), dv = new DataView(b.buffer, b.byteOffset, 16);
@@ -807,7 +826,15 @@ export function d3d9Com(G, host) {
     outPtr(pp, addRef(tex)); return S_OK;
   };
   const surface = {
-    GetContainer: (self, riid, pp) => { const s = o(self); if (!s.tex) { outPtr(pp, 0); return E_NOINTERFACE; } return container(s.tex, riid, pp); },
+    // a texture's level: its texture; the implicit back buffer: the swap chain; any other surface: its device
+    GetContainer: (self, riid, pp) => {
+      const s = o(self);
+      if (s.tex) return container(s.tex, riid, pp);
+      const d = s.devPtr && o(s.devPtr);
+      const c = !d ? 0 : s.swap ? s.swap : d.back === self && !d.v8 ? swapOf(s.devPtr) : s.devPtr;
+      if (!c || !riid || !['IUnknown', o(c).base].some((n) => IIDS[n] && isIid(riid, n))) { outPtr(pp, 0); return E_NOINTERFACE; }
+      outPtr(pp, addRef(c)); return S_OK;
+    },
     GetDesc: (self, p) => surfDesc(p, o(self).rec),
     LockRect: (self, pLocked, pRect, flags) => lockRect(o(self).rec, pLocked, pRect, flags),
     UnlockRect: (self) => unlockRect(o(self).rec),
@@ -928,6 +955,7 @@ export function d3d9Com(G, host) {
     },
   };
   const surfOf = (p) => o(p)?.rec;
+  const swapOf = (self) => (o(self).swap ??= make('IDirect3DSwapChain9', { devPtr: self, implicit: true }));
   const clipIndex = (self, i) => (o(self).v8 ? i : Math.min(i >>> 0, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXUSERCLIPPLANES, true) - 1));
   const res = (self, iface, hd, props) => make(iface, { h: hd, dev: D(self), devPtr: self, ...props });
   const regs = (ob, kind, n) => (ob.consts[kind] ??= new Uint8Array(n));
@@ -966,13 +994,16 @@ export function d3d9Com(G, host) {
       if (hr) { free(sp); outPtr(pp, 0); return hr; }
       const back = ptr.read(sp); free(sp);
       const pb = G.copyIn(p, ppSize), dv = new DataView(pb.buffer, pb.byteOffset); dv.setUint32(0, w, true); dv.setUint32(4, hh, true); dv.setUint32(8, fmt, true);
-      outPtr(pp, make('IDirect3DSwapChain9', { devPtr: addRef(self), holdsDevice: true, additional: true, back, pp: pb }));
+      // its back buffer is the swap chain's own, as the device's is the device's: at 0, holding nothing, freed with it
+      const sw = make('IDirect3DSwapChain9', { devPtr: self, additional: true, back, pp: pb });
+      Object.assign(o(back), { implicit: true, ref: 0, swap: sw }); o(self).ref--;
+      outPtr(pp, sw);
       return S_OK;
     },
     SetGammaRamp: () => {}, GetGammaRamp: (self, sw, p) => { const r = new Uint16Array(768); for (let i = 0; i < 768; i++) r[i] = (i & 255) * 257; G.copyOut(p, new Uint8Array(r.buffer)); },
     GetNumberOfSwapChains: () => 1,
     // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
-    GetSwapChain: (self, i, pp) => { if (i) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(o(self).swap ??= make('IDirect3DSwapChain9', { devPtr: self }))); return S_OK; },
+    GetSwapChain: (self, i, pp) => { if (i) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(swapOf(self))); return S_OK; },
     Reset: (self, pp) => {
       const r = (k) => G.get32(pp + ppAt(k)), q = o(self).params;
       q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q });
@@ -1006,7 +1037,7 @@ export function d3d9Com(G, host) {
       // ...and a format the model does not take as a volume outside the scratch pool (ATI1/ATI2: only AMD's drivers
       // do), or a volume
       // render target or depth stencil (test_resource_access)
-      if (badSize(fmt, w, hh) || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || !d || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
@@ -1015,12 +1046,12 @@ export function d3d9Com(G, host) {
     CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hostedBuffer(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
     CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hostedBuffer(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
     CreateRenderTarget: (self, w, hh, fmt, ms, q, lockable, pp) => {
-      if (DEPTH_FORMATS.has(fmt) || blockOf(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || DEPTH_FORMATS.has(fmt) || blockOf(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createRenderTarget(w, hh, fmt, ms, q, lockable);
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self), lockable: !!lockable } })); return S_OK;
     },
     CreateDepthStencilSurface: (self, w, hh, fmt, ms, q, discard, pp) => {
-      if (!DEPTH_FORMATS.has(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (!w || !hh || !DEPTH_FORMATS.has(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard);
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self), lockable: fmt === 70 || fmt === 82 } })); return S_OK;
     },
@@ -1208,7 +1239,7 @@ export function d3d9Com(G, host) {
     GetRenderState: (self, s, p) => { G.set32(p, o(self).rs.get(s) ?? 0); return S_OK; },
     CreateStateBlock: (self, t, pp) => {
       if (!pp || !SB_TYPES[t] || o(self).recording) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
-      const sb = make('IDirect3DStateBlock9', { devPtr: addRef(self), holdsDevice: true, slots: new Map() });
+      const sb = make('IDirect3DStateBlock9', { devPtr: self, slots: new Map() });
       for (const key of blockKeys(o(self), t)) o(sb).slots.set(key, slotGet(o(self), key));
       outPtr(pp, sb); return S_OK;
     },
@@ -1217,7 +1248,7 @@ export function d3d9Com(G, host) {
     BeginStateBlock: (self) => {
       const ob = o(self);
       if (ob.recording) return D3DERR_INVALIDCALL;
-      ob.recording = make('IDirect3DStateBlock9', { devPtr: self, dev: NO_RENDERER, rt: ob.rt, rs: new Map(), tss: new Map(), ss: new Map(), transforms: new Map(),
+      ob.recording = make('IDirect3DStateBlock9', { devPtr: self, implicit: true, dev: NO_RENDERER, rt: ob.rt, rs: new Map(), tss: new Map(), ss: new Map(), transforms: new Map(),
         lights: new Map(), clip: new Map(), freq: new Map(), tex: [], streams: [], consts: {}, keys: new Set() });
       return S_OK;
     },
@@ -1226,8 +1257,9 @@ export function d3d9Com(G, host) {
       if (!rec || !pp) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       ob.recording = 0;
       const r = o(rec), slots = new Map([...r.keys].map((key) => [key, slotGet(r, key)]));
-      for (const k of Object.keys(r)) if (!['iface', 'base', 'ref', 'v8'].includes(k)) delete r[k];
-      Object.assign(r, { devPtr: addRef(self), holdsDevice: true, slots });
+      for (const k of Object.keys(r)) if (!['iface', 'base', 'ref', 'v8', 'devPtr'].includes(k)) delete r[k];
+      // made at 0 (a recording does not count on the device), it is the program's from here (test_refcount)
+      Object.assign(r, { slots, ref: 1 }); o(self).ref++;
       outPtr(pp, rec); return S_OK;
     },
     SetClipStatus: () => S_OK, GetClipStatus: (self, p) => u32(p, [0, 0]),
@@ -1355,7 +1387,8 @@ export function d3d9Com(G, host) {
     SetPixelShaderConstantB: setConsts('psB', 4, (d, s, b) => d.setPixelShaderConstantB(s, new Uint32Array(b.buffer, b.byteOffset, b.length / 4))),
     GetVertexShaderConstantF: getConsts('vsF', 16), GetVertexShaderConstantI: getConsts('vsI', 16), GetVertexShaderConstantB: getConsts('vsB', 4),
     GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
-    SetStreamSource: (self, n, b, off, stride) => { rebind(self, o(self).streams[n]?.[0], b); o(self).streams[n] = [b, off, stride]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
+    // a stream set to NULL keeps its stride (test_refcount)
+    SetStreamSource: (self, n, b, off, stride) => { rebind(self, o(self).streams[n]?.[0], b); o(self).streams[n] = [b, off, b ? stride : o(self).streams[n]?.[2] ?? 0]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
     SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); D(self).setStreamSourceFreq?.(n, f >>> 0); return S_OK; },
     GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
