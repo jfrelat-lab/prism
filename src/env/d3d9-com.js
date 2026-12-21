@@ -26,7 +26,8 @@ import { d3dxMath, d3dxVectorMath } from './d3dx-math.js';
 
 export const S_OK = 0;
 const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
-const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866;
+const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866, D3DERR_MOREDATA = 0x88760867;
+const SPD_IUNKNOWN = 1;
 
 /*
  * A fresh device's states, as GetRenderState/GetTextureStageState/GetSamplerState read them after CreateDevice:
@@ -128,6 +129,7 @@ export const VTABLES = {
   IDirect3DTexture9: `${BASETEX} GetLevelDesc:2 GetSurfaceLevel:2 LockRect:4 UnlockRect:1 AddDirtyRect:1`,
   IDirect3DCubeTexture9: `${BASETEX} GetLevelDesc:2 GetCubeMapSurface:3 LockRect:5 UnlockRect:2 AddDirtyRect:2`,
   IDirect3DVolumeTexture9: `${BASETEX} GetLevelDesc:2 GetVolumeLevel:2 LockBox:4 UnlockBox:1 AddDirtyBox:1`,
+  IDirect3DVolume9: `${UNK} GetDevice:1 SetPrivateData:4 GetPrivateData:3 FreePrivateData:1 GetContainer:2 GetDesc:1 LockBox:3 UnlockBox:0`,
   IDirect3DSurface9: `${RES} GetContainer:2 GetDesc:1 LockRect:3 UnlockRect:0 GetDC:1 ReleaseDC:1`,
   IDirect3DSwapChain9: `${UNK} Present:5 GetFrontBufferData:1 GetBackBuffer:3 GetRasterStatus:1 GetDisplayMode:1 GetDevice:1 GetPresentParameters:1`,
   IDirect3DVertexBuffer9: `${RES} Lock:4 Unlock:0 GetDesc:1`,
@@ -509,7 +511,7 @@ export function d3d9Com(G, host) {
   };
 
   // ---- the methods ------------------------------------------------------------------------------------
-  const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;
+  const texLevel = (ob) => (ob.base === 'IDirect3DSurface9' || ob.base === 'IDirect3DVolume9') && !!ob.tex;
   const unknown = {
     // the object itself for any interface asked, as d3d9.dll answers for its own (a surface has none)
     QueryInterface: (self, riid, pp) => {
@@ -543,6 +545,8 @@ export function d3d9Com(G, host) {
   };
   function destroy(self) {
     const ob = o(self);
+    for (const e of ob.priv?.values() ?? []) dropPrivate(e);
+    ob.priv = null;
     if (ob.back && ob.additional) unknown.Release(ob.back);
     if (ob.holdsDevice) unknown.Release(ob.devPtr);
     if (ob.h && ob.dev) ob.dev.release(ob.h);
@@ -566,9 +570,41 @@ export function d3d9Com(G, host) {
     if (x && --x.bound <= 0 && x.dead && x.ref <= 0) destroy(old);
   };
   const getDevice = (self, pp) => { const d = o(self).devPtr; if (!d) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(d)); return S_OK; };
+  // Private data (SetPrivateData's): per object, by GUID; an interface stored with D3DSPD_IUNKNOWN is referenced while held.
+  const guidKey = (riid) => Array.from(G.copyIn(riid, 16), (b) => b.toString(16).padStart(2, '0')).join('');
+  const unkRef = (p, up) => {
+    if (!p) return;
+    if (o(p)) { if (up) unknown.AddRef(p); else unknown.Release(p); return; }
+    G.callThen(G.get32(G.get32(p) + (up ? PS : 2 * PS)), [p], 'i', () => {});    // a program's own object: IUnknown's slot 1 or 2
+  };
+  const dropPrivate = (e) => { if (e?.unk) unkRef(e.unk, 0); };
   const resource = {
     GetDevice: getDevice,
-    SetPrivateData: () => S_OK, GetPrivateData: () => D3DERR_NOTFOUND, FreePrivateData: () => S_OK,
+    SetPrivateData: (self, riid, data, size, flags) => {
+      const unk = flags & SPD_IUNKNOWN;
+      // an interface pointer is held as one pointer; a refused call leaves the data already under the tag
+      if (unk && size !== PS) return D3DERR_INVALIDCALL;
+      const ob = o(self), key = guidKey(riid);
+      dropPrivate(ob.priv?.get(key));
+      ob.priv ??= new Map();
+      if (unk) { unkRef(data, 1); ob.priv.set(key, { unk: data >>> 0, size }); }
+      else ob.priv.set(key, { bytes: data ? G.copyIn(data, size) : new Uint8Array(size), size });
+      return S_OK;
+    },
+    // no data under the tag leaves *pSize alone; a short buffer is told the size (D3DERR_MOREDATA) and left unwritten
+    GetPrivateData: (self, riid, data, pSize) => {
+      const e = o(self).priv?.get(guidKey(riid));
+      if (!e) return D3DERR_NOTFOUND;
+      if (!data) { G.set32(pSize, e.size); return S_OK; }
+      if (G.get32(pSize) < e.size) { G.set32(pSize, e.size); return D3DERR_MOREDATA; }
+      if (e.unk) { unkRef(e.unk, 1); ptr.write(data, e.unk); } else G.copyOut(data, e.bytes);
+      G.set32(pSize, e.size); return S_OK;
+    },
+    FreePrivateData: (self, riid) => {
+      const ob = o(self), key = guidKey(riid), e = ob.priv?.get(key);
+      if (!e) return D3DERR_NOTFOUND;
+      ob.priv.delete(key); dropPrivate(e); return S_OK;
+    },
     SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => {},
     GetType: (self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DVolumeTexture9: 4, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
     // a managed texture's most detailed level (the previous one returned); other pools keep 0
@@ -630,7 +666,14 @@ export function d3d9Com(G, host) {
       const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
       return u32(p, [v.format, 4, v.usage, v.pool, vdim(v.w, l), vdim(v.hh, l), vdim(v.d, l)]);
     },
-    GetVolumeLevel: (self, l, pp) => { outPtr(pp, 0); return D3DERR_NOTAVAILABLE; },
+    // a level's volume object, made once and kept with its texture, as a texture level's surface is
+    GetVolumeLevel: (self, l, pp) => {
+      const v = o(self); if (l >= v.nLevels) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      v.surfaces ??= [];
+      if (!v.surfaces[l]) { v.surfaces[l] = make('IDirect3DVolume9', { tex: self, level: l, devPtr: v.devPtr, dev: v.dev }); o(v.surfaces[l]).ref = 0; }
+      o(v.surfaces[l]).ref++; v.ref++;
+      outPtr(pp, v.surfaces[l]); return S_OK;
+    },
     // D3DLOCKED_BOX: RowPitch, SlicePitch, pBits
     LockBox: (self, l, pBox, pB, flags) => {
       const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
@@ -651,8 +694,35 @@ export function d3d9Com(G, host) {
     },
     AddDirtyBox: () => S_OK,
   };
+  const volumeLevel = {
+    GetContainer: (self, riid, pp) => container(o(self).tex, riid, pp),
+    // D3DVOLUME_DESC: Format, Type (D3DRTYPE_VOLUME), Usage, Pool, Width, Height, Depth
+    GetDesc: (self, p) => { const t = o(o(self).tex), l = o(self).level; return u32(p, [t.format, 2, t.usage, t.pool, vdim(t.w, l), vdim(t.hh, l), vdim(t.d, l)]); },
+    LockBox: (self, pBox, pB, flags) => volume.LockBox(o(self).tex, o(self).level, pBox, pB, flags),
+    UnlockBox: (self) => volume.UnlockBox(o(self).tex, o(self).level),
+  };
+  /*
+   * A texture level's container: the texture, through the interfaces a texture of its kind has (IUnknown,
+   * IDirect3DResource9, IDirect3DBaseTexture9, its own); any other IID is E_NOINTERFACE.
+   */
+  const IIDS = {
+    IUnknown: [0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46], IDirect3DResource9: [0x05eec05d, 0x8f7d, 0x4362, 0xb9, 0x99, 0xd1, 0xba, 0xf3, 0x57, 0xc7, 0x04],
+    IDirect3DBaseTexture9: [0x580ca87e, 0x1d3c, 0x4d54, 0x99, 0x1d, 0xb7, 0xd3, 0xe3, 0xc2, 0x98, 0xce],
+    IDirect3DTexture9: [0x85c31227, 0x3de5, 0x4f00, 0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5],
+    IDirect3DCubeTexture9: [0xfff32f81, 0xd953, 0x473a, 0x92, 0x23, 0x93, 0xd6, 0x52, 0xab, 0xa9, 0x3f],
+    IDirect3DVolumeTexture9: [0x2518526c, 0xe789, 0x4111, 0xa7, 0xb9, 0x47, 0xef, 0x32, 0x8d, 0x13, 0xe6],
+  };
+  const isIid = (riid, name) => {
+    const [d1, d2, d3, ...d4] = IIDS[name], b = G.copyIn(riid, 16), dv = new DataView(b.buffer, b.byteOffset, 16);
+    return dv.getUint32(0, true) === d1 >>> 0 && dv.getUint16(4, true) === d2 && dv.getUint16(6, true) === d3 && d4.every((x, i) => b[8 + i] === x);
+  };
+  const container = (tex, riid, pp) => {
+    const ok = riid && ['IUnknown', 'IDirect3DResource9', 'IDirect3DBaseTexture9', o(tex).base].some((n) => IIDS[n] && isIid(riid, n));
+    if (!ok) { outPtr(pp, 0); return E_NOINTERFACE; }
+    outPtr(pp, addRef(tex)); return S_OK;
+  };
   const surface = {
-    GetContainer: (self, riid, pp) => { const s = o(self); if (!s.tex) { outPtr(pp, 0); return E_NOINTERFACE; } outPtr(pp, addRef(s.tex)); return S_OK; },
+    GetContainer: (self, riid, pp) => { const s = o(self); if (!s.tex) { outPtr(pp, 0); return E_NOINTERFACE; } return container(s.tex, riid, pp); },
     GetDesc: (self, p) => surfDesc(p, o(self).rec),
     LockRect: (self, pLocked, pRect, flags) => lockRect(o(self).rec, pLocked, pRect, flags),
     UnlockRect: (self) => unlockRect(o(self).rec),
@@ -758,7 +828,14 @@ export function d3d9Com(G, host) {
   const surfOf = (p) => o(p)?.rec;
   const res = (self, iface, hd, props) => make(iface, { h: hd, dev: D(self), devPtr: self, ...props });
   const regs = (ob, kind, n) => (ob.consts[kind] ??= new Uint8Array(n));
+  /*
+   * How many registers of each kind a hardware device has: MaxVertexShaderConst (256) float constants for vertex
+   * shaders, ps_3_0's 224 for pixel shaders, 16 integer and 16 boolean ones. A range past them, or starting below 0,
+   * is refused (device.c test_vertex_shader_constant, test_pixel_shader_constant).
+   */
+  const CONST_REGS = { vsF: 256, psF: 224, vsI: 16, psI: 16, vsB: 16, psB: 16 };
   const setConsts = (kind, size, send) => (self, start, p, n) => {
+    if ((start | 0) < 0 || (n | 0) < 0 || (start >>> 0) + (n >>> 0) > (CONST_REGS[kind] ?? 256)) return D3DERR_INVALIDCALL;
     const all = regs(o(self), kind, 256 * size), bytes = G.copyIn(p, n * size);
     if (start * size < all.length) all.set(bytes.subarray(0, Math.max(0, all.length - start * size)), start * size);
     return send(D(self), start, bytes) || S_OK;
@@ -1860,7 +1937,7 @@ export function d3d9Com(G, host) {
   };
   const IMPL = {
     IDirect3D9: d3d9, IDirect3DDevice9: device, IDirect3DTexture9: { ...resource, ...texture }, IDirect3DCubeTexture9: { ...resource, ...cube },
-    IDirect3DVolumeTexture9: { ...resource, ...volume }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
+    IDirect3DVolumeTexture9: { ...resource, ...volume }, IDirect3DVolume9: { ...resource, ...volumeLevel }, IDirect3DSwapChain9: swapChain, IDirect3DSurface9: { ...resource, ...surface },
     IDirect3DVertexBuffer9: { ...resource, ...buffer }, IDirect3DIndexBuffer9: { ...resource, ...buffer },
     IDirect3DVertexShader9: shaderObj, IDirect3DPixelShader9: shaderObj, IDirect3DVertexDeclaration9: shaderObj, IDirect3DQuery9: query,
     IDirect3DStateBlock9: stateBlock,

@@ -121,7 +121,7 @@ const CONTROLS = [
   ['the store made again at each lock', '    if (rec.mem) return rec.mem;\n', ''],
   ['a handed-out texture level not counted on its texture', 'if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; }', 'if (ob) { ob.ref++; }'],
   ['a bound object destroyed at its last Release', 'if (ob.bound > 0) { ob.dead = true; return 0; }', ''],
-  ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => ob.base === 'IDirect3DSurface9' && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
+  ['any object with a `tex` counted as a texture level', "const texLevel = (ob) => (ob.base === 'IDirect3DSurface9' || ob.base === 'IDirect3DVolume9') && !!ob.tex;", 'const texLevel = (ob) => !!ob.tex;'],
 ];
 const dir = mkdtempSync(join(tmpdir(), 'd3d9store-'));
 const text = readFileSync(MODULE, 'utf8').replace("from './d3dx-math.js'", `from '${pathToFileURL(join(ROOT, 'src/env/d3dx-math.js')).href}'`);

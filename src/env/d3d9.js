@@ -151,7 +151,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   function makeTexture(w, h, levels, usage, format, dim = '2D', d = 1) {
     const f = FMT[format] ?? fail(`texture format ${format}`);
     if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) fail('a float render target without EXT_color_buffer_float');
-    if (dim !== '2D' && (usage & USAGE_RENDERTARGET)) fail(`a ${dim === 'Cube' ? 'cube' : 'volume'} render target is not supported yet`);
+    if (dim === '3D' && (usage & USAGE_RENDERTARGET)) fail('a volume render target is not supported yet');
     const big = Math.max(w, h, d), n = levels || 1 + Math.floor(Math.log2(big));
     const tex = g.createTexture(), target = TARGET[dim];
     g.bindTexture(g[target], tex);
@@ -241,7 +241,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         if (!h) { bufs.push(g.NONE); return; }
         const s = get(h, 'surface');
         if (s0 && (s.w !== s0.w || s.h !== s0.h)) { bufs.push(g.NONE); apart.push(h); return; }
-        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0 + k, g.TEXTURE_2D, s.tex.tex, s.level);
+        // a cube face is its own attachment target; D3D9's face order (+X -X +Y -Y +Z -Z) is GL's
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0 + k, s.tex.dim === 'Cube' ? g.TEXTURE_CUBE_MAP_POSITIVE_X + s.face : g.TEXTURE_2D, s.tex.tex, s.level);
         bufs.push(g.COLOR_ATTACHMENT0 + k);
       });
       g.drawBuffers(bufs);
