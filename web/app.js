@@ -1920,7 +1920,7 @@ function finish(state) {
 let pageOptions = {};
 function applyQuery() {
   const q = new URLSearchParams(location.search);
-  pageOptions = { gl: q.get('gl'), glcheck: q.get('glcheck'), bundle: q.get('bundle'), threads: q.get('threads') };
+  pageOptions = { gl: q.get('gl'), glcheck: q.get('glcheck'), bundle: q.get('bundle'), threads: q.get('threads'), clock: q.get('clock') };
   // How a key is named to a program that names keys (src/env/scancodes.js keyNames): by position unless asked.
   let keys = q.get('keys');
   if (keys !== 'typed' && keys !== 'positions') { try { keys = localStorage.getItem('prism.keys'); } catch { keys = null; } }
@@ -1949,7 +1949,7 @@ function publishQuery() {
   q.set('program', entry().variant ? entry().file : entry().program);
   if ($('args').value.trim()) q.set('args', $('args').value.trim());
   if ($('speed').value !== '100') q.set('speed', $('speed').value);
-  for (const k of ['gl', 'glcheck', 'bundle', 'threads']) if (pageOptions[k]) q.set(k, pageOptions[k]);
+  for (const k of ['gl', 'glcheck', 'bundle', 'threads', 'clock']) if (pageOptions[k]) q.set(k, pageOptions[k]);
   if ($('keys').value === 'typed') q.set('keys', 'typed');
   if (PLAYER) q.set('player', '1');
   if (EMBED) q.set('embed', '1');

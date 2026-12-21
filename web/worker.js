@@ -186,6 +186,9 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       // ...and its frame-rate cap: quake2:gl draws at 115-120 fps unpaced where the descriptor's 30 was
       // set for the software renderer.
       fps: t.fps ?? program.fps,
+      // ...and its threads' mode when the page's ?threads= names none: Craft's chunk workers, which its
+      // render loop never waits for, run only when they truly run at once
+      threads: t.compile.threads ?? program.threads ?? null,
       // ...and which devices it asked for, so the branch below installs what the build wants
       // rather than what its host usually implies.
       env: t.env ?? [],
@@ -634,7 +637,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       image: threadImage(prog, bundle ? { module: new URL(at(`${bundleAt}.js${bundleGz ? '.gz' : ''}`), self.location.href).href } : {}),
       spawn: (init) => { self.postMessage({ type: 'thread', init }); return null; },
       // ?threads=N|auto: threads truly at once (PARALLEL MODE), the program told it has N processors
-      parallel: Math.min(32, options.threads === 'auto' ? navigator.hardwareConcurrency || 0 : Math.max(0, +options.threads || 0)),
+      parallel: ((n) => Math.min(32, n === 'auto' ? navigator.hardwareConcurrency || 0 : Math.max(0, +n || 0)))(options.threads ?? program.threads),
     };
   }
 
@@ -1507,6 +1510,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       gl: { backend, onLost: glLost },
       glfw: {
         keyboard, mouse,
+        // ?clock=still: glfwGetTime stands where glfwSetTime put it (tools/gate-craft.mjs, as its native side)
+        now: options.clock === 'still' ? () => 0 : null,
         stop: () => Atomics.load(ctrl, SLOT.STOP) !== 0,
         onSwap: (_n, gl) => { publishGlfw(gl); reader.endFrame(); pace(); },
       },

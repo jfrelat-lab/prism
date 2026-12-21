@@ -217,7 +217,7 @@ export function sharedHeap(M, H, heapTop) {
         }
         if (!addr) {
           const f = H[H_FRONT];
-          if (f + size > heapTop) throw new Trap('out of memory in malloc');
+          if (f + size > heapTop) throw new Trap(`out of memory in malloc: ${n} bytes, the heap at ${f >>> 20} MB of ${heapTop >>> 20}`);
           addr = f + 8;
           H[H_FRONT] = f + size;
         }

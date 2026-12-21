@@ -50,6 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libopenal-dev libx11-dev libxmu-dev libxi-dev \
       libxtst-dev \
       libsdl2-ttf-dev libsdl2-gfx-dev libcurl4-openssl-dev \
+      libglfw3-dev libglew-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # DXVK 1.10.3: Direct3D 9 on Vulkan, a lineage apart from wined3d; on lavapipe it is gate-d3d9-asm's second

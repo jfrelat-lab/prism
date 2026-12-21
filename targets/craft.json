@@ -47,7 +47,8 @@
   "compile": {
     "std": "c99",
     "longDouble": 64,
-    "memory": 256,
+    "memory": 1024,
+    "threads": "auto",
     "collect": true
   }
 }
