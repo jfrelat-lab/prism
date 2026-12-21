@@ -49,6 +49,15 @@ const SS_DEFAULTS = [[1, 1], [2, 1], [3, 1], [5, 1], [6, 1], [10, 1]];
 const SAMPLERS = [...Array(16).keys(), 257, 258, 259, 260];
 const USAGE_AUTOGENMIPMAP = 0x400, LOCK_READONLY = 0x10, LOCK_NO_DIRTY_UPDATE = 0x8000, USAGE_DYNAMIC = 0x200, POOL_MANAGED = 1;
 const USAGE_RENDERTARGET = 1, USAGE_DEPTHSTENCIL = 2;
+const DEPTH_FORMATS = new Set([70, 71, 75, 77, 79, 80, 82, 83]);   // D16_LOCKABLE D32 D15S1 D24S8 D24X8 D24X4S4 D16 D32F_LOCKABLE D24FS8
+/*
+ * What Windows refuses at creation (test_resource_access): a render target or depth stencil outside the default
+ * pool or made dynamic, a depth-stencil texture (the adapter reports no depth format as a texture), and a block
+ * format as a render target. A format the model lacks is left to the model, which records it.
+ */
+const badTexture = (usage, fmt, pool) => ((usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) && (pool || (usage & USAGE_DYNAMIC)))
+  || (usage & USAGE_DEPTHSTENCIL) || DEPTH_FORMATS.has(fmt) || ((usage & USAGE_RENDERTARGET) && !!blockOf(fmt));
+const badBuffer = (usage, pool) => pool === 3 || !!(usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL));
 // a float as IEEE half bits, rounded to nearest even
 const f32b = new Float32Array(1), u32b = new Uint32Array(f32b.buffer);
 function halfBits(v) {
@@ -424,8 +433,16 @@ export function d3d9Com(G, host) {
   // D3DLOCKED_RECT: Pitch, then pBits (at the pointer's alignment).
   // A rectangle a default-pool block level cannot take (off its blocks, outside it, empty) is refused; every other
   // pool takes any rectangle, as Windows XP did (test_surface_blocks, test_lockrect_invalid).
+  // A default-pool surface locks only when made for it: dynamic, a lockable render target or depth format, a lockable
+  // back buffer, a plain surface; block formats lock in every pool (test_resource_access, test_surface_blocks).
+  const lockable = (rec) => {
+    if (rec.lockable !== undefined) return rec.lockable;
+    const t = rec.tex;
+    return !t || !!t.pool || !!(t.usage & USAGE_DYNAMIC) || !!blockOf(rec.format) || !!o(t.devPtr)?.v8;
+  };
   const lockRect = (rec, pLocked, pRect, flags) => {
     const r = rect(pRect);
+    if (!lockable(rec)) return D3DERR_INVALIDCALL;
     if (r && blockOf(rec.format) && !(rec.pool ?? 0) && !fits(rec.format, rec.w, rec.h, r)) return D3DERR_INVALIDCALL;
     pull(rec);
     const at = store(rec);
@@ -446,7 +463,8 @@ export function d3d9Com(G, host) {
   const dirtyRects = (t, rec, k) => (t.dirty === 'all' ? [null] : (t.dirty ?? []).map((r) => toLevel(r, k, rec)));
   const unlockRect = (rec) => {
     const lk = rec.locked; rec.locked = null;
-    if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;
+    if (!lk) return D3DERR_INVALIDCALL;
+    if (lk.flags & LOCK_READONLY) return S_OK;
     const t = rec.tex, noDirty = (lk.flags & LOCK_NO_DIRTY_UPDATE) && !(t?.usage & USAGE_DYNAMIC);
     if (t && !noDirty) markDirty(t, lk.r && clip(rec, lk.r).map((v) => v << (rec.level ?? 0)));
     // a managed or system-memory texture is the program's bytes, read at the next draw: a lock may have written
@@ -874,8 +892,8 @@ export function d3d9Com(G, host) {
       }
       for (const sm of SAMPLERS) for (const [k, v] of SS_DEFAULTS) ob.ss.set(sm * 64 + k, v);
       // the device's own surfaces, as the model holds them
-      ob.back = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.backBufferFormat === 21 ? 21 : 22, usage: USAGE_RENDERTARGET, pool: 0, surf: dev.getBackBuffer(0, 0), dev } });
-      if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev } });
+      ob.back = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.backBufferFormat === 21 ? 21 : 22, usage: USAGE_RENDERTARGET, pool: 0, surf: dev.getBackBuffer(0, 0), dev, lockable: !!(r(11) & 1) } });
+      if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev, lockable: params.autoDepthStencilFormat === 70 || params.autoDepthStencilFormat === 82 } });
       ob.rt[0] = ob.back;
       ob.vp = { x: 0, y: 0, width: w, height: hh, minZ: 0, maxZ: 1 };
       addRef(self);
@@ -943,38 +961,44 @@ export function d3d9Com(G, host) {
     GetBackBuffer: (self, sw, i, type, pp) => { outPtr(pp, addRef(o(self).back)); return S_OK; },
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
-      if (badSize(fmt, w, hh)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || badTexture(usage, fmt, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n)) n++; }
       const p = res(self, 'IDirect3DTexture9', hostedBuffer(pool) ? D(self).createTexture(w, hh, levels, usage, fmt, pool) : 0, { w, hh, nLevels: n, usage, format: fmt, pool, faces: 1, id: ++nextId });
       makeLevels(o(p), w, hh, 1);
       outPtr(pp, p); return S_OK;
     },
     CreateCubeTexture: (self, edge, levels, usage, fmt, pool, pp) => {
-      if (badSize(fmt, edge, edge)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, edge, edge) || badTexture(usage, fmt, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while (edge >> n) n++; }
       const p = res(self, 'IDirect3DCubeTexture9', hostedBuffer(pool) ? D(self).createCubeTexture(edge, levels, usage, fmt, pool) : 0, { w: edge, hh: edge, nLevels: n, usage, format: fmt, pool, faces: 6, id: ++nextId });
       makeLevels(o(p), edge, edge, 6);
       outPtr(pp, p); return S_OK;
     },
     CreateVolumeTexture: (self, w, hh, d, levels, usage, fmt, pool, pp) => {
-      // ...and a format the model does not take as a volume (ATI1/ATI2: only AMD's drivers do)
-      if (badSize(fmt, w, hh) || (blockOf(fmt) && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      // ...and a format the model does not take as a volume outside the scratch pool (ATI1/ATI2: only AMD's drivers
+      // do), or a volume
+      // render target or depth stencil (test_resource_access)
+      if (badSize(fmt, w, hh) || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
     },
-    CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hostedBuffer(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
-    CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hostedBuffer(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
+    // a buffer is refused in the scratch pool, or as a render target or depth stencil (test_resource_access)
+    CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hostedBuffer(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
+    CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hostedBuffer(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
     CreateRenderTarget: (self, w, hh, fmt, ms, q, lockable, pp) => {
+      if (DEPTH_FORMATS.has(fmt) || blockOf(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createRenderTarget(w, hh, fmt, ms, q, lockable);
-      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self) } })); return S_OK;
+      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self), lockable: !!lockable } })); return S_OK;
     },
     CreateDepthStencilSurface: (self, w, hh, fmt, ms, q, discard, pp) => {
+      if (!DEPTH_FORMATS.has(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard);
-      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self) } })); return S_OK;
+      outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self), lockable: fmt === 70 || fmt === 82 } })); return S_OK;
     },
     // A surface in system memory: a store and nothing on the model (GetRenderTargetData reads back into it).
-    CreateOffscreenPlainSurface: (self, w, hh, fmt, pool, pp) => { if (badSize(fmt, w, hh)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DSurface9', 0, { rec: { w, h: hh, format: fmt, usage: 0, pool } })); return S_OK; },
+    // ...not managed, no depth format, and ATI1/ATI2 in the scratch pool only (test_resource_access)
+    CreateOffscreenPlainSurface: (self, w, hh, fmt, pool, pp) => { if (badSize(fmt, w, hh) || pool === POOL_MANAGED || DEPTH_FORMATS.has(fmt) || (/^bc[45]$/.test(blockOf(fmt)?.[0]) && pool !== 3)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DSurface9', 0, { rec: { w, h: hh, format: fmt, usage: 0, pool } })); return S_OK; },
     UpdateSurface: (self, s, pSr, d, pDp) => {
       const a = surfOf(s), b = surfOf(d); if (!a || !b) return D3DERR_INVALIDCALL;
       const sr = rect(pSr), dx = pDp ? G.gets32(pDp) : 0, dy = pDp ? G.gets32(pDp + 4) : 0;
@@ -1072,13 +1096,14 @@ export function d3d9Com(G, host) {
       const ob = o(self);
       if (i > 3 || (i === 0 && !s)) return D3DERR_INVALIDCALL;
       const rec = surfOf(s);
+      if (s && !(rec?.usage & USAGE_RENDERTARGET)) return D3DERR_INVALIDCALL;
       if (rec?.tex && !rec.surf && rec.tex.h) rec.surf = rec.face < 0 ? rec.tex.dev.getSurfaceLevel(rec.tex.h, rec.level) : rec.tex.dev.getCubeMapSurface(rec.tex.h, rec.face, rec.level);
       rebind(self, ob.rt[i], s); ob.rt[i] = s;
       if (i === 0) ob.vp = { x: 0, y: 0, width: rec.w, height: rec.h, minZ: 0, maxZ: 1 };
       return D(self).setRenderTarget(i, rec?.surf ?? 0) || S_OK;
     },
     GetRenderTarget: (self, i, pp) => { const s = i < 4 ? o(self).rt[i] : 0; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
-    SetDepthStencilSurface: (self, s) => { rebind(self, o(self).ds, s); o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
+    SetDepthStencilSurface: (self, s) => { if (s && !(surfOf(s)?.usage & USAGE_DEPTHSTENCIL)) return D3DERR_INVALIDCALL; rebind(self, o(self).ds, s); o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
     GetDepthStencilSurface: (self, pp) => { const s = o(self).ds; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
     BeginScene: (self) => D(self).beginScene() || S_OK,
     EndScene: (self) => D(self).endScene() || S_OK,

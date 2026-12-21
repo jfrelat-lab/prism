@@ -85,12 +85,15 @@ async function run(modUrl) {
   // a device reference taken and dropped (GetDevice, then Release) leaves the texture bound to a stage alone:
   // a device's `tex` is its bound textures, not a level's texture; releasing the texture itself does reach the model
   const releases = () => log.filter(([k]) => k === 'release').length;
-  // a texture level set as the render target, handed out by GetRenderTarget and released: the texture's count is back
-  call(tex, 'GetSurfaceLevel', 0, out);
+  // a render-target texture's level set as the render target, handed out by GetRenderTarget and released: the
+  // texture's count is back
+  call(dev, 'CreateTexture', 64, 64, 1, 1, 21, 0, out, 0);
+  const rtTex = G.get32(out);
+  call(rtTex, 'GetSurfaceLevel', 0, out);
   const level = G.get32(out);
   call(dev, 'SetRenderTarget', 0, level);
   call(dev, 'GetRenderTarget', 0, out); call(G.get32(out), 'Release');
-  got.levelCount = releases() === 0 && call(tex, 'AddRef') === 3 && call(tex, 'Release') === 2;   // the texture's and the level's
+  got.levelCount = releases() === 0 && call(rtTex, 'AddRef') === 3 && call(rtTex, 'Release') === 2;   // the texture's and the level's
   call(level, 'Release');
   call(dev, 'SetTexture', 0, tex); call(dev, 'SetTexture', 1, tex);
   try {
@@ -116,7 +119,7 @@ report(w0.length === 0, `one copy, the locked rect and range only, nothing after
 
 const CONTROLS = [
   ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
-  ['READONLY ignored', 'if (!lk || (lk.flags & LOCK_READONLY)) return S_OK;\n    const t = rec.tex,', 'if (!lk) return S_OK;\n    const t = rec.tex,'],
+  ['READONLY ignored', 'if (lk.flags & LOCK_READONLY) return S_OK;\n    const t = rec.tex,', 'const t = rec.tex,'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
   ['the store made again at each lock', '    if (rec.mem) return rec.mem;\n', ''],
   ['a handed-out texture level not counted on its texture', 'if (ob) { ob.ref++; if (texLevel(ob)) o(ob.tex).ref++; }', 'if (ob) { ob.ref++; }'],

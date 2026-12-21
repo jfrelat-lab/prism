@@ -133,8 +133,9 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
       const f = FMT[fmt];
       if (!f) return D3DERR_NOTAVAILABLE;
       if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
-      // blocks are written, never drawn into; ATI1/ATI2 volumes are AMD's alone (test_volume_blocks)
-      if (blocked(f) && ((usage & USAGE_RENDERTARGET) || (rtype === 4 && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
+      // blocks are written, never drawn into; ATI1/ATI2 are textures only: as a volume they are AMD's alone
+      // (test_volume_blocks), as a plain surface Windows makes them in the scratch pool only (test_resource_access)
+      if (blocked(f) && ((usage & USAGE_RENDERTARGET) || ((rtype === 4 || rtype === 1) && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
       return OK;
     },
     checkDepthStencilMatch: () => OK,
