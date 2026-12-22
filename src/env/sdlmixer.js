@@ -641,7 +641,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     //      own answer to a format it was built without, and a program copes with it as it would there. --------
     Mix_LoadMUS: (path) => {
       if (!hasMusic()) { setError('Unrecognized music format'); return 0; }
-      const mu = music(), why = () => setError(M.mod.cstr(mod('prism_mod_error')));
+      const mu = music(), why = () => setError(G.cstr(mod('prism_mod_error')));
       if (!mu.open) {
         if (mod('prism_mod_open', state.freq, (state.format & 0xff) === 16 ? 1 : 0, state.outChannels)) { why(); return 0; }
         mu.open = true;
