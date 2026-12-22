@@ -116,5 +116,50 @@ int main(void) {
           SDL_FreeSurface(pd);
         }
   }
+  /*
+   * SDL_SRCALPHA from birth: what SDL_CreateRGBSurface sets for a mask with alpha, and what
+   * SDL_ConvertSurface carries over -- flags, per-surface alpha, colour key, clip and pixels of the new
+   * surface, and the source's own state afterwards -- then the new surface blitted untouched.
+   */
+  {
+    static const Uint32 fm[7][5] = {
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000 },
+      { 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000 },
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+      { 16, 0x0f00, 0x00f0, 0x000f, 0xf000 },
+      { 16, 0xf800, 0x07e0, 0x001f, 0 },
+      { 24, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+      { 8, 0, 0, 0, 0 },
+    };
+    const Uint32 seen = SDL_SRCALPHA | SDL_SRCCOLORKEY;
+    int s, m;
+    for (s = 0; s < 7; s++)
+      for (d = 0; d < 6; d++)
+        for (m = 0; m < 6; m++) {        /* 0 untouched, 1 alpha 128, 2 alpha off, 3 key, 4 key asked for, 5 key + alpha */
+          SDL_Surface *ps = SDL_CreateRGBSurface(SDL_SWSURFACE, 19, 13, fm[s][0], fm[s][1], fm[s][2], fm[s][3], fm[s][4]);
+          SDL_Surface *pf = SDL_CreateRGBSurface(SDL_SWSURFACE, 19, 13, fm[d][0], fm[d][1], fm[d][2], fm[d][3], fm[d][4]);
+          SDL_Surface *c;
+          SDL_Rect clip = { 2, 1, 9, 7 };
+          Uint32 key = 0;
+          if (fm[s][0] == 8) SDL_SetColors(ps, colors, 0, 256);
+          fill(ps, 300 + s);
+          fill(pf, 400 + d);
+          if (m == 0 && d == 0) printf("create %d: flags %x alpha %d\n", s, (unsigned)(ps->flags & seen), ps->format->alpha);
+          memcpy(&key, (Uint8 *)ps->pixels + 4 * ps->pitch + 5 * ps->format->BytesPerPixel, ps->format->BytesPerPixel);
+          if (m == 1 || m == 5) SDL_SetAlpha(ps, SDL_SRCALPHA, 128);
+          if (m == 2) SDL_SetAlpha(ps, 0, 0);
+          if (m >= 3) SDL_SetColorKey(ps, SDL_SRCCOLORKEY, key);
+          ps->clip_rect = clip;
+          c = SDL_ConvertSurface(ps, pf->format, m == 4 ? SDL_SRCCOLORKEY : 0);
+          printf("convert %d->%d m%d: flags %x alpha %d key %x clip %d,%d %dx%d px %08x src %x %d %x", s, d, m,
+                 (unsigned)(c->flags & seen), c->format->alpha, (unsigned)((c->flags & SDL_SRCCOLORKEY) ? c->format->colorkey : 0),
+                 c->clip_rect.x, c->clip_rect.y, c->clip_rect.w, c->clip_rect.h, hash(c),
+                 (unsigned)(ps->flags & seen), ps->format->alpha, (unsigned)ps->format->colorkey);
+          /* not a per-surface blend: between two surfaces of one layout SDL has blitters of its own for it, refused here */
+          if (fm[d][4] || !(c->flags & SDL_SRCALPHA)) { SDL_BlitSurface(c, NULL, pf, NULL); printf(" blit %08x", hash(pf)); }
+          printf("\n");
+          SDL_FreeSurface(c); SDL_FreeSurface(pf); SDL_FreeSurface(ps);
+        }
+  }
   return 0;
 }

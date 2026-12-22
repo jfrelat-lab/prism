@@ -222,6 +222,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     G.fill(fmt, F_SIZE, 0);
     G.set8(fmt + F_BITS, depth);
     G.set8(fmt + F_BYTES, bytes);
+    G.set8(fmt + 36, 255);        // format->alpha: SDL_AllocFormat starts it opaque
     if (depth === 8) {
       // An 8-bit surface owns a palette; the program reaches its colours through format->palette.
       const colors = M.rt.malloc(256 * COLOR_SIZE);
@@ -245,6 +246,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
 
     const s = M.rt.malloc(S_SIZE);
     G.fill(s, S_SIZE, 0);
+    // A surface ASKED for with an alpha channel blends from the start (SDL_CreateRGBSurface).
+    if (depth !== 8 && masks && masks[3]) G.set32(s + S_FLAGS, SDL_SRCALPHA);
     G.set32(s + S_FORMAT, fmt);
     G.set32(s + S_W, w);
     G.set32(s + S_H, h);
@@ -318,6 +321,11 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     ? (fi.pal ? [fi.pal[4 * p], fi.pal[4 * p + 1], fi.pal[4 * p + 2]]       // read once, by a loop over pixels (withPalette)
       : [G.get8(fi.colors + 4 * p), G.get8(fi.colors + 4 * p + 1), G.get8(fi.colors + 4 * p + 2)])
     : [0, 1, 2].map((i) => (((p & fi.masks[i]) >>> fi.shifts[i]) << fi.losses[i]) & 0xff));
+  /* SDL_GetRGB's widening, which the blitters do not use: the top bits repeated below, so 565 white is 255. */
+  const getRGB = (fi, p) => (fi.bits === 8 ? toRGB(fi, p) : [0, 1, 2].map((i) => {
+    const v = ((p & fi.masks[i]) >>> fi.shifts[i]) >>> 0, loss = fi.losses[i];
+    return ((v << loss) + (v >>> (8 - 2 * loss))) & 0xff;
+  }));
   const withPalette = (fi, n) => { if (fi.bits === 8 && (n > 1024 || !G.flat)) fi.pal = G.copyIn(fi.colors, 256 * COLOR_SIZE); return fi; };
   const fromRGB = (fi, r, g, b) => {
     if (fi.bits === 8) return mapToPalette(r, g, b);
@@ -618,40 +626,37 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     // Per-surface alpha, recorded where SDL keeps it (flags, format->alpha); SDL_UpperBlit refuses to
     // blend with it rather than guess SDL's arithmetic.
     /*
-     * SDL_ConvertSurface as SDL 1.2 does it: a surface of the format's depth and masks (its shifts
-     * are derived again, as SDL_CreateRGBSurface derives them), the source copied in with its own
-     * per-surface alpha off -- so a pixel's alpha is copied when both formats have one, and opaque
-     * when only the new one does (BlitNtoNCopyAlpha, BlitNtoN) -- and the source's SDL_SRCALPHA
-     * carried over to the result.
+     * SDL_ConvertSurface as SDL 1.2.15 does it: a surface of the format's depth and masks, the source
+     * blitted in with its SDL_SRCALPHA off, then its flags carried over. Three things follow the format's
+     * alpha channel. The colour key becomes transparency: it stays on for the blit, so its pixels stay 0
+     * in the new surface, which gets no key -- unless SDL_SRCCOLORKEY was asked for. The source's
+     * per-surface alpha is not reset for the blit, so it is the alpha the new pixels get. And the
+     * new surface has SDL_SRCALPHA whatever the source had, its own per-surface alpha 0 if the source blended.
      */
-    SDL_ConvertSurface: (src, fmt, _flags) => {
+    SDL_ConvertSurface: (src, fmt, flags) => {
       if (!src || !fmt) return 0;
       const si = info(src);
       const bits = G.get8(fmt + F_BITS);
       if (bits === 8) throw new Error('SDL_ConvertSurface: a conversion TO a palette is not done here yet');
       const masks = [0, 1, 2, 3].map((i) => G.get32(fmt + F_RMASK + 4 * i));
       const out = makeSurface(si.w, si.h, bits, { masks });
-      const di = info(out);
-      withPalette(si, si.w * si.h);
-      for (let y = 0; y < si.h; y++) {
-        const from = bytesAt(si.pixels + y * si.pitch, si.w * si.bytes), to = new Uint8Array(di.w * di.bytes);
-        for (let x = 0; x < si.w; x++) {
-          const p = getPixel(from, x * si.bytes, si.bytes);
-          const [r, g, b] = toRGB(si, p);
-          const a = si.masks[3] ? (((p & si.masks[3]) >>> si.shifts[3]) << si.losses[3]) & 0xff : 255;
-          const q = (((r >> di.losses[0]) << di.shifts[0]) | ((g >> di.losses[1]) << di.shifts[1]) | ((b >> di.losses[2]) << di.shifts[2])
-            | (di.masks[3] ? (a >> di.losses[3]) << di.shifts[3] : 0)) >>> 0;
-          putPixel(to, x * di.bytes, di.bytes, q);
-        }
-        G.copyOut(di.pixels + y * di.pitch, to);
+      const was = G.get32(src), key = G.get32(si.fmt + 32), wasAlpha = G.get8(si.fmt + 36);
+      const blends = (was & SDL_SRCALPHA) !== 0;
+      const keepKey = (was & SDL_SRCCOLORKEY) !== 0 && ((flags & SDL_SRCCOLORKEY) !== 0 || !masks[3]);
+      if (keepKey) api.SDL_SetColorKey(src, 0, 0);
+      if (blends) {
+        if (masks[3]) G.set32(src, (G.get32(src) & ~SDL_SRCALPHA) >>> 0); else api.SDL_SetAlpha(src, 0, 0);
       }
-      const flags = G.get32(src);
-      if (flags & SDL_SRCALPHA) api.SDL_SetAlpha(out, SDL_SRCALPHA, G.get8(si.fmt + 36));
-      // The colour key goes over too, mapped into the new format (it was off for the copy, so the
-      // pixels themselves are opaque, as Map1toN makes them from a palette).
-      if (flags & SDL_SRCCOLORKEY) {
-        const [r, g, b] = toRGB(si, G.get32(si.fmt + 32));
-        api.SDL_SetColorKey(out, SDL_SRCCOLORKEY, (((r >> di.losses[0]) << di.shifts[0]) | ((g >> di.losses[1]) << di.shifts[1]) | ((b >> di.losses[2]) << di.shifts[2]) | di.masks[3]) >>> 0);
+      api.SDL_UpperBlit(src, 0, out, 0);
+      for (let o = 0; o < 8; o += 2) G.set16(out + S_CLIP + o, G.get16(src + S_CLIP + o));
+      if (keepKey) {
+        const [r, g, b] = getRGB(si, key);
+        api.SDL_SetColorKey(out, SDL_SRCCOLORKEY, fromRGB(info(out), r, g, b));
+        api.SDL_SetColorKey(src, SDL_SRCCOLORKEY, key);
+      }
+      if (blends) {
+        api.SDL_SetAlpha(out, SDL_SRCALPHA, masks[3] ? 0 : wasAlpha);
+        if (masks[3]) G.set32(src, (G.get32(src) | SDL_SRCALPHA) >>> 0); else api.SDL_SetAlpha(src, SDL_SRCALPHA, wasAlpha);
       }
       return out;
     },
@@ -724,7 +729,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const fi = bits === 8
         ? { bits, colors: G.get32(G.get32(fmt + F_PALETTE) + P_COLORS) }
         : { bits, masks: [0, 1, 2].map((i) => G.get32(fmt + F_RMASK + 4 * i)), shifts: [0, 1, 2].map((i) => G.get8(fmt + F_RSHIFT + i)), losses: [0, 1, 2].map((i) => G.get8(fmt + F_RLOSS + i)) };
-      const [r, g, b] = toRGB(fi, pixel >>> 0);
+      const [r, g, b] = getRGB(fi, pixel >>> 0);
       if (rp) G.set8(rp, r); if (gp) G.set8(gp, g); if (bp) G.set8(bp, b);
     },
 
@@ -768,10 +773,17 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
        * 3-3-2 pack looked up in MapNto1's table (Blit_RGB888_index8_map, BlitNto1); between two
        * surfaces that both have an alpha channel, the source's alpha copied as it is, not rescaled
        * (BlitNtoNCopyAlpha, and Blit4to4MaskAlpha when the RGB layouts agree); else the destination's
-       * alpha set opaque (BlitNtoN).
+       * alpha set to the source's per-surface one (BlitNtoN), opaque but in a SDL_ConvertSurface.
        */
       const to332 = !same && D.bits === 8 && S.bits !== 8 ? ditherTable(D) : null;
       const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];
+      const setAlpha = !same && !to332 && D.masks[3] ? ((G.get8(S.fmt + 36) >>> D.losses[3]) << D.shifts[3]) >>> 0 : 0;
+      // Blit4to4MaskAlpha ORs the alpha onto the whole source word, its unused byte included.
+      // Blit_RGB565_ARGB8888 and its three siblings: tables that spread 0..31 over 0..255 rounding down, the
+      // green's two halves apart (one in each byte of the source), and always opaque.
+      const from565 = setAlpha && !keyed && S.bytes === 2 && D.bytes === 4 && S.masks[0] === 0xf800 && S.masks[1] === 0x7e0 && S.masks[2] === 0x1f
+        && [[16, 8, 0], [0, 8, 16], [24, 16, 8], [8, 16, 24]].some((l) => l.every((at, i) => D.masks[i] === (0xff << at) >>> 0));
+      const orAlpha = setAlpha && !keyed && S.bytes === 4 && D.bytes === 4 && [0, 1, 2].every((i) => S.masks[i] === D.masks[i]);
       for (let y = 0; y < h; y++) {
         const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
         if (same && !keyed) { G.move(dRow, sRow, w * S.bytes); continue; }
@@ -780,7 +792,14 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
         for (let x = 0; x < w; x++) {
           const p = getPixel(from, fromAt + x * S.bytes, S.bytes);
           if (keyed && ((p & rgbMask) >>> 0) === key) continue;
-          if (same) { putPixel(to, toAt + x * D.bytes, D.bytes, p); continue; }
+          // (keyed) BlitNtoNKey rebuilds the word from R, G and B: the byte no mask names becomes 0.
+          if (same) { putPixel(to, toAt + x * D.bytes, D.bytes, S.bytes === 4 && !S.masks[3] ? (p & (S.masks[0] | S.masks[1] | S.masks[2])) >>> 0 : p); continue; }
+          if (from565) {
+            const g6 = (p >> 5) & 63;
+            const r = ((p >> 11) * 255 / 31) | 0, g = (((g6 >> 3) * 2040 / 63) | 0) + (g6 & 7) * 4, b = ((p & 31) * 255 / 31) | 0;
+            putPixel(to, toAt + x * D.bytes, 4, ((r << D.shifts[0]) | (g << D.shifts[1]) | (b << D.shifts[2]) | D.masks[3]) >>> 0);
+            continue;
+          }
           const [r, g, b] = toRGB(S, p);
           if (to332) { to[toAt + x] = to332[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)]; continue; }
           if (copyAlpha) {
@@ -788,7 +807,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
             putPixel(to, toAt + x * D.bytes, D.bytes, ((fromRGB(D, r, g, b) & ~D.masks[3]) | ((a >>> D.losses[3]) << D.shifts[3])) >>> 0);
             continue;
           }
-          putPixel(to, toAt + x * D.bytes, D.bytes, fromRGB(D, r, g, b));
+          putPixel(to, toAt + x * D.bytes, D.bytes, orAlpha ? (p | setAlpha) >>> 0
+            : D.masks[3] ? ((fromRGB(D, r, g, b) & ~D.masks[3]) | setAlpha) >>> 0 : fromRGB(D, r, g, b));
         }
         if (!flat) G.copyOut(dRow, to);
       }

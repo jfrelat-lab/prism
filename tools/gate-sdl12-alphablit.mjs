@@ -13,11 +13,13 @@
 // runs it on the sdl12 environment; the outputs must be identical.
 //
 // It then blits sources WITH an alpha channel (ARGB, ABGR, RGBA, 4444) under SDL_SRCALPHA -- per-pixel
-// alpha, SDL_CalculateAlphaBlit's five C blitters -- and without it (the copies that carry the alpha).
+// alpha, SDL_CalculateAlphaBlit's five C blitters -- and without it (the copies that carry the alpha);
+// and prints what SDL_CreateRGBSurface and SDL_ConvertSurface leave in a surface: flags, alpha, key, clip, pixels.
 //
 // RED CONTROLS, each a mutated sdl12.js loaded through a resolve hook in a child process: ALPHA_BLEND
 // without its +255, the palette match taking the LAST nearest colour, the colour key ignored, per-pixel
-// alpha ignored, the destination alpha overwritten, 565's opaque special case lost, alpha not copied.
+// alpha ignored, the destination alpha overwritten, 565's opaque special case lost, alpha not copied; and
+// for surfaces, the flag, the key, the alpha and SDL_GetRGB's widening. A mutant must run to its end to count.
 import { existsSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,6 +34,7 @@ if (process.argv[2] === '--child') {
   const { virtualClock } = await import('../src/env/clock.js');
   const target = { name: 'alphablit', dir: 'tests/sdl', units: { list: ['alphablit.c'] }, env: ['stdio', 'sdl12'], compile: { memory: 16 } };
   const { program } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files: {} }, sdl12: { clock: virtualClock() } } });
+  if (program.failures?.length) { console.log(JSON.stringify(program.failures)); process.exit(1); }
   process.stdout.write(program.run(['alphablit']).stdout);
   process.exit(0);
 }
@@ -61,7 +64,7 @@ const got = prism();
 const n = differ(got);
 let shown = 0;
 for (let i = 0; i < want.length && shown < 6; i++) if (want[i] !== got[i]) { shown++; console.log(`  real  ${want[i]}\n  PRISM ${got[i]}`); }
-console.log(`${n ? 'FAIL' : 'ok  '} ${want.length} blits against SDL 1.2.15's SDL_blit_A.c${n ? `: ${n} differ` : ''}`);
+console.log(`${n ? 'FAIL' : 'ok  '} ${want.length} lines against SDL 1.2.15's SDL_blit_A.c${n ? `: ${n} differ` : ''}`);
 if (n) bad++;
 
 // --- the controls.
@@ -70,7 +73,11 @@ const MUTATIONS = {
   'no +255 in ALPHA_BLEND': ['Math.imul((s - d) >>> 0, A) + 255)', 'Math.imul((s - d) >>> 0, A) + 0)'],
   'last nearest palette colour': ['if (dist < smallest) { best = k; if (dist === 0) break; smallest = dist; }', 'if (dist <= smallest) { best = k; smallest = dist; }'],
   'colour key ignored': ['if (key >= 0 && ((p & rgbMask) >>> 0) === key) continue;', ''],
-  'per-pixel alpha ignored (copied)': ['perPixel = srcAlpha && S.masks[3] !== 0;', 'perPixel = false;'],
+  'per-pixel alpha ignored (copied)': ['if (perPixel) { pixelAlphaRows(S, D, sx, sy, dx, dy, w, h); return 0; }', ''],
+  'SDL_SRCALPHA not set at creation': ['if (depth !== 8 && masks && masks[3]) G.set32(s + S_FLAGS, SDL_SRCALPHA);', ''],
+  'colour key kept by a conversion to alpha': ['((flags & SDL_SRCCOLORKEY) !== 0 || !masks[3])', 'true'],
+  'per-surface alpha not carried by a conversion': ['api.SDL_SetAlpha(out, SDL_SRCALPHA, masks[3] ? 0 : wasAlpha);', ''],
+  'SDL_GetRGB widening without the repeated bits': ['(v << loss) + (v >>> (8 - 2 * loss))', '(v << loss)'],
   'destination alpha overwritten in BlitRGBtoRGBPixelAlpha': ['putPixel(dst, at, 4, (rb | g | (d & 0xff000000)) >>> 0);', 'putPixel(dst, at, 4, (rb | g | 0xff000000) >>> 0);'],
   '565 opaque pixels blended': ['if (alpha === 31) {', 'if (alpha === 32) {'],
   'alpha not copied between alpha formats': ['const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];', 'const copyAlpha = false;'],
@@ -87,11 +94,13 @@ try {
   for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
     if (!src.includes(from)) { console.log(`FAIL control ${name}: could not place the mutation (the source changed?)`); bad++; continue; }
     writeFileSync(mutant, src.replace(from, to));
-    const m = differ(prism(hook));
-    console.log(`${m ? 'ok  ' : 'FAIL'} control ${name}: ${m ? `${m} blits differ, and this gate sees it` : 'went UNNOTICED'}`);
-    if (!m) bad++;
+    const out = prism(hook), m = differ(out);
+    // A mutant that stops before the end differs everywhere and shows nothing about the rule it breaks.
+    const ran = out.length === want.length;
+    console.log(`${m && ran ? 'ok  ' : 'FAIL'} control ${name}: ${!ran ? `did not run to its end: ${out.find((l) => /Error/.test(l)) ?? out.at(-1)}` : m ? `${m} lines differ, and this gate sees it` : 'went UNNOTICED'}`);
+    if (!m || !ran) bad++;
   }
 } finally { for (const f of [mutant, hook, loader]) rmSync(f, { force: true }); }
 
-console.log(bad ? `\n${bad} check(s) failed` : `\nper-surface and per-pixel alpha blits match SDL 1.2.15 on all ${want.length}; ${Object.keys(MUTATIONS).length} controls red`);
+console.log(bad ? `\n${bad} check(s) failed` : `\nblits, creations and conversions match SDL 1.2.15 on all ${want.length}; ${Object.keys(MUTATIONS).length} controls red`);
 process.exit(bad ? 1 : 0);
