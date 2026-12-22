@@ -9,7 +9,8 @@ import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
-import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD } from './backend/emit.js';
+import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, loadExpr } from './backend/emit.js';
+import { promoteStatics } from './backend/promote.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
 import { HEADERS } from './env/headers.js';
 import { allegroBuiltins } from './env/allegro.js';
@@ -1157,7 +1158,9 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
 
   // Pass 2: emit. Static initialisers are written straight into the image where they are constant.
   const ctx = { globals, funcs, builtins: withEnvBuiltins(extraBuiltins), safepoints, directCalls, model, signedChar, floatToInt, x87Precision };
-  const pieces = [];
+  // backend/promote.js; the image is written by the loop below, before the module runs and reads it
+  ctx.promoted = shared ? new Map() : promoteStatics(unit.decls, globals, collectAddressTaken);
+  const pieces = ctx.promoted.size ? [`var ${[...ctx.promoted].map(([addr, v]) => `${v.js}=${loadExpr(String(addr), v.type)}`).join(',')};`] : [];
   const emitted = [];
   for (const d of unit.decls) {
     if (d.n === 'vardecl' && globals.has(d.name) && d.init) {
@@ -1708,7 +1711,17 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       funcs: overlay(seen.funcs, p.funcs),
       builtins: envTable,
       pruned: p.pruned,
+      /*
+       * The unit's statics that live in JS variables (backend/promote.js): none when the memory is
+       * shared with threads, paged or windowed, or when #pragma aux routines (which read objects by
+       * address) are linked in -- memory is then the copy everyone must see.
+       */
+      promoted: shared || paged || window || auxPieces.length ? new Map() : promoteStatics(p.unit.decls, p.globals, collectAddressTaken),
     };
+    if (ctx.promoted.size) {
+      pieces.push(`var ${[...ctx.promoted].map(([addr, v]) => `${v.js}=${loadExpr(String(addr), v.type)}`).join(',')};`);
+      pieceFiles.push(p.file);
+    }
     /*
      * A unit's own declaration of a name wins over ANOTHER KIND of thing by that name elsewhere.
      * Keen Dreams' lzhuf.c has `static void update(int c)` and id_rf.c a global

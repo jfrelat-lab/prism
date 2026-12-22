@@ -295,7 +295,7 @@ export function setWindow(on) { WINDOW = !!on; }
 const WIN_GET = { getUint8: '_r8u', getInt8: '_r8s', getUint16: '_r16u', getInt16: '_r16s', getInt32: '_r32' };
 const WIN_SET = { setUint8: '_w8', setInt8: '_w8', setUint16: '_w16', setInt16: '_w16', setInt32: '_w32' };
 
-const loadExpr = (addr, t) => {
+export const loadExpr = (addr, t) => {
   const a = accessor(t);
   if (!a) unsup(`loading a ${T.typeName(t)}`);
   if (WINDOW && WIN_GET[a.get]) return `${WIN_GET[a.get]}(${addr})`;
@@ -2575,13 +2575,21 @@ export class FunctionEmitter {
     return unsup(`Borland inline assembly returning a ${T.typeName(t)} in registers`);
   }
 
+  /** A static kept in a JS variable instead of memory (promote.js), as an lvalue; or null. A struct's
+   *  first field is at the struct's own address: only a scalar name is the field's variable. */
+  #promotedAt(addr, type) {
+    const v = !T.isRecord(type) && type.k !== 'array' ? this.ctx.promoted?.get(addr) : null;
+    // `addr` for `&` on a promoted const, whose bytes in memory stay equal to the variable
+    return v ? { varJs: v.js, type, addr: String(addr) } : null;
+  }
+
   #lval(e) {
     switch (e.n) {
       case 'ident': {
         const l = this.locals.get(e.name);
         if (l) {
           if (l.kind === 'slot') return { addr: `(_fp+${l.off}|0)`, type: l.type };
-          if (l.kind === 'global') return { addr: String(l.addr), type: l.type };
+          if (l.kind === 'global') return this.#promotedAt(l.addr, l.type) ?? { addr: String(l.addr), type: l.type };
           if (l.kind === 'aggparam') return { addr: `(${l.js}|0)`, type: l.type };
           return { varJs: l.js, type: l.type };
         }
@@ -2594,12 +2602,12 @@ export class FunctionEmitter {
           const up = (this.ctx.parentScope ?? this.parent.locals).get(e.name);
           if (up) {
             if (up.kind === 'slot') return { addr: `(_up+${up.off}|0)`, type: up.type };
-            if (up.kind === 'global') return { addr: String(up.addr), type: up.type };
+            if (up.kind === 'global') return this.#promotedAt(up.addr, up.type) ?? { addr: String(up.addr), type: up.type };
             if (up.kind === 'aggparam') unsup(`the enclosing function's '${e.name}'`);
           }
         }
         const g = this.ctx.globals.get(e.name);
-        if (g) return { addr: String(g.addr), type: g.type };
+        if (g) return this.#promotedAt(g.addr, g.type) ?? { addr: String(g.addr), type: g.type };
         const f = this.ctx.funcs.get(e.name);
         if (f) { this.#noteBuiltinRef(e.name, f); return { addr: String(f.addr), type: f.type, isFunc: true }; }
         // A library function named as a VALUE rather than called: `fp = puts`, `&puts`.
@@ -2683,6 +2691,9 @@ export class FunctionEmitter {
           throw new EmitError(`'${T.typeName(rec)}' has no member '${e.field}' -- it has: ${have}`);
         }
         if (f.bits !== undefined) return { addr: recAddr, type: f.type, bitfield: f };
+        // a field of a static struct kept as one variable per field (promote.js)
+        const kept = !e.arrow && /^\d+$/.test(recAddr) ? this.#promotedAt(+recAddr + f.offset, f.type) : null;
+        if (kept) return kept;
         return { addr: `(${recAddr}+${f.offset}|0)`, type: f.type, farJs: recFar && `M.farAdd(${recFar},${f.offset})` };
       }
       case 'str': {
@@ -2918,6 +2929,7 @@ export class FunctionEmitter {
         // 7-bit unsigned field can hold. Returning the declared type made `bit.u % 61` unsigned and
         // gcc's bitfld-1.c exists precisely to catch that.
         if (l.bitfield) return { js: this.#loadBitfield(l), type: bitfieldPromoted(this.ty, l.bitfield) };
+        if (l.varJs) return { js: l.varJs, type: l.type };     // a static struct's field kept in a variable (promote.js)
         if (l.type.k === 'array') return l.farJs ? { js: l.farJs, type: this.ty.ptr(l.type.of, 'far') } : { js: l.addr, type: this.ty.ptr(l.type.of) };
         if (T.isRecord(l.type)) return { js: l.addr, type: l.type };
         return { js: loadExpr(l.addr, l.type), type: l.type };
@@ -3005,7 +3017,8 @@ export class FunctionEmitter {
   #unary(e) {
     if (e.op === '&') {
       const l = this.#lval(e.expr);
-      if (l.varJs) throw new EmitError(`internal: '&' on a variable that was not given a slot`);
+      if (l.varJs && l.addr === undefined) throw new EmitError(`internal: '&' on a variable that was not given a slot`);
+      if (l.varJs) return { js: l.addr, type: this.ty.ptr(l.type) };
       if (l.farJs) return { js: l.farJs, type: this.ty.ptr(l.type, 'far') };
       return { js: l.addr, type: this.ty.ptr(l.type) };
     }

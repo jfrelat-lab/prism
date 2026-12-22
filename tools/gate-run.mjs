@@ -18,7 +18,9 @@ const FILTER = process.argv.slice(2).find(a => !a.startsWith('--')) ?? null;
 const cases = [];
 // `prismUnits`: C files of PRISM's own library (src/env/wide.c) appended to the case for PRISM alone, as a target
 // links them; gcc's build takes the same functions from glibc.
-const C = (name, src, { prismUnits = [] } = {}) => cases.push({ name, src, prismUnits });
+// `expectJs`: a pattern PRISM's emitted JavaScript must contain, so a case written for an optimisation
+// cannot pass by the optimisation never happening.
+const C = (name, src, { prismUnits = [], expectJs = null } = {}) => cases.push({ name, src, prismUnits, expectJs });
 
 // A flexible array member filled by the initialiser. The object is then LARGER than its type says,
 // which is the whole point -- and the case that matters is the global defined right after it, which
@@ -1378,6 +1380,49 @@ int main(void) {
   return 0;
 }
 `);
+
+/*
+ * File-scope statics kept in JavaScript variables (src/backend/promote.js) next to the ones that must
+ * stay in memory: an addressed static, a struct copied whole, a const read through a pointer. Narrow
+ * types must still wrap, a block-scope `extern` and a nested function must reach the same variable,
+ * and a longjmp must not restore a static. `expectJs` makes the case fail if nothing was promoted.
+ */
+C('static-promotion', `
+#include <stdio.h>
+#include <setjmp.h>
+static int count = 7;
+static unsigned char wrap = 250;
+static short half = 32767;
+static unsigned u;
+static float f = 1.5f;
+static double d = 0.25;
+static int pinned = 3;                       /* its address is taken: memory */
+static struct { int a; char c; double x; } st = { 1, 2, 3.5 };
+static struct P { int a, b; } whole = { 4, 5 }, copy;  /* copied whole: memory */
+static const int K = 11;                     /* read through a pointer too */
+static int hidden = 5;                       /* has a second name: memory */
+extern int other __attribute__((alias("hidden")));
+static jmp_buf jb;
+static int bump(void) { extern int count; return ++count; }
+static void touch(int *p) { *p += 10; }
+static void jump(void) { count += 100; longjmp(jb, 1); }
+int main(void) {
+  int i, sum = 0;
+  const int *kp = &K;
+  for (i = 0; i < 10; i++) { wrap++; half++; u -= 3; f *= 2; d += f; st.a += i; st.c += 50; st.x *= 1.5; }
+  int nested(int k) { return count * k + st.a; }
+  sum = bump() + nested(2);
+  touch(&pinned);
+  copy = whole;
+  copy.a += whole.b;
+  if (!setjmp(jb)) jump();
+  hidden = 9;
+  touch(&other);
+  printf("%d %d\\n", hidden, other);
+  printf("%d %u %d %u %g %g %d %d %d %g %d %d %d %d\\n", count, wrap, half, u, f, d, st.a, st.c, (int)st.x, st.x, pinned, copy.a, *kp + K, sum);
+  return 0;
+}
+`, { expectJs: /\$s_\d+/ });
 
 C('control-flow', `
 #include <stdio.h>
@@ -3442,17 +3487,20 @@ for (const [n, c] of active.entries()) {
   const g = ref.get(n);
   if (!g) { fails.push({ c, why: 'no oracle output' }); continue; }
 
-  let got;
+  let got, js;
   try {
     const root = dirname(dirname(fileURLToPath(import.meta.url)));
     const src = [c.src, ...c.prismUnits.map((u) => readFileSync(join(root, u), 'utf8'))].join('\n');
-    got = compile(src, { file: `r${n}.c` }).run();
+    const prog = compile(src, { file: `r${n}.c` });
+    js = prog.src;
+    got = prog.run();
   } catch (e) {
     fails.push({ c, why: `PRISM: ${e.message.split('\n')[0]}` });
     continue;
   }
 
   // gcc's stdout arrives split on newlines and rejoined, so compare the same normalisation.
+  if (c.expectJs && !c.expectJs.test(js)) { fails.push({ c, why: `emitted JavaScript lacks ${c.expectJs}` }); continue; }
   const ourOut = got.stdout.replace(/\n$/, '');
   const refOut = g.out.replace(/\n$/, '');
   if (ourOut === refOut && got.code === g.rc) {
