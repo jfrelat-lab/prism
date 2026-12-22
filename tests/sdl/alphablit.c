@@ -8,6 +8,7 @@
  * SDL 1.2.15 by gcc and against PRISM's sdl12 environment, the outputs must be identical.
  */
 #include <stdio.h>
+#include <string.h>
 #include "SDL.h"
 
 static unsigned seed = 12345;
@@ -62,5 +63,58 @@ int main(void) {
         SDL_BlitSurface(src, &sr, dst[d], &dr);
         printf("%-7s key=%d alpha=%3d  rect %d,%d %dx%d  %08x\n", names[d], k, alphas[a], dr.x, dr.y, dr.w, dr.h, hash(dst[d]));
       }
+
+  /*
+   * Per-PIXEL alpha: sources with an alpha channel under SDL_SRCALPHA (the per-surface alpha and the
+   * colour key must not matter), onto every destination layout SDL_CalculateAlphaBlit tells apart;
+   * then the same sources copied without SDL_SRCALPHA. Some pixels are forced fully transparent and
+   * fully opaque, the two values the blitters special-case.
+   */
+  {
+    static const Uint32 sm[4][5] = {
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000 },   /* ARGB, SDL_DisplayFormatAlpha's */
+      { 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000 },   /* ABGR */
+      { 32, 0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff },   /* RGBA */
+      { 16, 0x0f00, 0x00f0, 0x000f, 0xf000 },                   /* 4444 */
+    };
+    static const Uint32 dm[7][5] = {
+      { 8, 0, 0, 0, 0 },
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000 },
+      { 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000 },
+      { 16, 0xf800, 0x07e0, 0x001f, 0 },
+      { 16, 0x001f, 0x03e0, 0x7c00, 0 },
+      { 24, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+    };
+    static const char *dn[7] = { "8-bit", "32-rgb", "32-argb", "32-abgr", "16-565", "16-b555", "24-rgb" };
+    int s, mode;
+    for (s = 0; s < 4; s++)
+      for (d = 0; d < 7; d++)
+        for (mode = 0; mode < 4; mode++) {
+          SDL_Surface *ps = SDL_CreateRGBSurface(SDL_SWSURFACE, 37, 23, sm[s][0], sm[s][1], sm[s][2], sm[s][3], sm[s][4]);
+          SDL_Surface *pd = SDL_CreateRGBSurface(SDL_SWSURFACE, 31, 29, dm[d][0], dm[d][1], dm[d][2], dm[d][3], dm[d][4]);
+          SDL_Rect sr = { 3, 2, 30, 20 }, dr = { -4, 5, 0, 0 };
+          int y;
+          if (dm[d][0] == 8) SDL_SetColors(pd, colors, 0, 256);
+          fill(ps, 99 + s);
+          fill(pd, 2000 + d);
+          for (y = 0; y < ps->h; y += 3) {         /* columns of alpha 0 and alpha max */
+            Uint8 *row = (Uint8 *)ps->pixels + y * ps->pitch;
+            int bpp = ps->format->BytesPerPixel;
+            Uint32 p0, p1;
+            memcpy(&p0, row + 5 * bpp, bpp); memcpy(&p1, row + 6 * bpp, bpp);
+            p0 &= ~sm[s][4]; p1 |= sm[s][4];
+            memcpy(row + 5 * bpp, &p0, bpp); memcpy(row + 6 * bpp, &p1, bpp);
+          }
+          SDL_SetColorKey(ps, mode == 2 ? SDL_SRCCOLORKEY : 0, mode == 2 ? *(Uint32 *)((Uint8 *)ps->pixels + 8 * ps->pitch + 4 * ps->format->BytesPerPixel) : 0);
+          if (mode == 3) SDL_SetAlpha(ps, 0, 255);
+          else SDL_SetAlpha(ps, SDL_SRCALPHA, mode == 1 ? 128 : 255);
+          SDL_BlitSurface(ps, &sr, pd, &dr);
+          printf("pixel %d -> %-7s %s  rect %d,%d %dx%d  %08x\n", s, dn[d], mode == 3 ? "copy " : mode == 2 ? "key  " : mode == 1 ? "a=128" : "a=255",
+                 dr.x, dr.y, dr.w, dr.h, hash(pd));
+          SDL_FreeSurface(ps);
+          SDL_FreeSurface(pd);
+        }
+  }
   return 0;
 }

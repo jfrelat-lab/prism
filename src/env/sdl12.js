@@ -383,6 +383,79 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (!flat) G.copyOut(dRow, dst);
     }
   };
+  /*
+   * A blit with per-PIXEL alpha (SDL_SRCALPHA on a source with an alpha channel; the per-surface alpha and
+   * the colour key are then ignored), as SDL 1.2.15's C blitters in SDL_blit_A.c do it, chosen as
+   * SDL_CalculateAlphaBlit chooses: BlitNto1PixelAlpha onto 8 bits; BlitARGBto565PixelAlpha and
+   * BlitARGBto555PixelAlpha (5-bit alpha, opaque copied, all three channels blended at once) from an
+   * 8888 source onto 16 bits; BlitRGBtoRGBPixelAlpha (>>8 with no +255, 255 copied, the destination's
+   * alpha kept) between 32-bit surfaces of one RGB layout; BlitNtoNPixelAlpha (ALPHA_BLEND where the
+   * source alpha is not 0, destination alpha kept) otherwise. Unsigned C arithmetic, kept unsigned:
+   * a negative difference leaves high bits the packing shifts as SDL's does. The MMX and AltiVec
+   * forms a build may pick instead are not these.
+   */
+  const pixelAlphaRows = (S, D, sx, sy, dx, dy, w, h) => {
+    const [sR, sG, sB, sAm] = S.masks;
+    const sA = (p) => (((p & sAm) >>> S.shifts[3]) << S.losses[3]) >>> 0;
+    let kind = 'NtoN';
+    if (D.bits === 8) kind = 'Nto1';
+    else if (D.bytes === 2 && S.bytes === 4 && sAm === 0xff000000 && sG === 0xff00
+      && ((sR === 0xff && D.masks[0] === 0x1f) || (sB === 0xff && D.masks[2] === 0x1f))) {
+      kind = D.masks[1] === 0x7e0 ? '565' : D.masks[1] === 0x3e0 ? '555' : 'NtoN';
+    } else if (D.bytes === 4 && S.bytes === 4 && sR === D.masks[0] && sG === D.masks[1] && sB === D.masks[2] && sAm === 0xff000000) kind = 'RGB';
+    const table = kind === 'Nto1' ? ditherTable(D) : null, pal = table ? G.copyIn(D.colors, 256 * COLOR_SIZE) : null;
+    const dAlpha = (p) => (((p & D.masks[3]) >>> D.shifts[3]) << D.losses[3]) >>> 0;
+    const flat = G.flat;
+    for (let y = 0; y < h; y++) {
+      const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
+      const src = flat ?? bytesAt(sRow, w * S.bytes), srcAt = flat ? sRow : 0;
+      const dst = flat ?? G.copyIn(dRow, w * D.bytes), dstAt = flat ? dRow : 0;
+      for (let x = 0; x < w; x++) {
+        const s = getPixel(src, srcAt + x * S.bytes, S.bytes), at = dstAt + x * D.bytes;
+        if (kind === 'RGB') {
+          const alpha = s >>> 24;
+          if (!alpha) continue;
+          const d = getPixel(dst, at, 4);
+          if (alpha === 255) { putPixel(dst, at, 4, ((s & 0x00ffffff) | (d & 0xff000000)) >>> 0); continue; }
+          const s1 = s & 0xff00ff, d1 = d & 0xff00ff;
+          const rb = (d1 + ((Math.imul((s1 - d1) >>> 0, alpha) >>> 0) >>> 8)) & 0xff00ff;
+          const g = (d & 0xff00) + ((Math.imul(((s & 0xff00) - (d & 0xff00)) >>> 0, alpha) >>> 0) >>> 8) & 0xff00;
+          putPixel(dst, at, 4, (rb | g | (d & 0xff000000)) >>> 0);
+        } else if (kind === '565' || kind === '555') {
+          const alpha = s >>> 27;
+          if (!alpha) continue;
+          const six = kind === '565';
+          if (alpha === 31) {
+            putPixel(dst, at, 2, six ? ((s >>> 8) & 0xf800) + ((s >>> 5) & 0x7e0) + ((s >>> 3) & 0x1f)
+              : ((s >>> 9) & 0x7c00) + ((s >>> 6) & 0x3e0) + ((s >>> 3) & 0x1f));
+            continue;
+          }
+          const m = six ? 0x07e0f81f : 0x03e07c1f;
+          const s2 = (six ? ((s & 0xfc00) << 11) + ((s >>> 8) & 0xf800) : ((s & 0xf800) << 10) + ((s >>> 9) & 0x7c00)) + ((s >>> 3) & 0x1f);
+          let d = getPixel(dst, at, 2);
+          d = ((d | (d << 16)) & m) >>> 0;
+          d = ((d + ((Math.imul((s2 - d) >>> 0, alpha) >>> 0) >>> 5)) & m) >>> 0;
+          putPixel(dst, at, 2, (d | (d >>> 16)) & 0xffff);
+        } else if (kind === 'Nto1') {
+          const [r0, g0, b0] = toRGB(S, s), A = sA(s), c = 4 * dst[at];
+          const r = blend(r0, pal[c], A) & 0xff, g = blend(g0, pal[c + 1], A) & 0xff, b = blend(b0, pal[c + 2], A) & 0xff;
+          dst[at] = table[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)];
+        } else {
+          const A = sA(s);
+          if (!A) continue;
+          const [r0, g0, b0] = toRGB(S, s), p = getPixel(dst, at, D.bytes), [dR, dG, dB] = toRGB(D, p);
+          const r = blend(r0, dR, A), g = blend(g0, dG, A), b = blend(b0, dB, A);
+          if (D.bytes === 3) {   // ASSEMBLE_RGBA's 3-byte case: a byte per channel, at its shift
+            dst[at + (D.shifts[0] >> 3)] = r; dst[at + (D.shifts[1] >> 3)] = g; dst[at + (D.shifts[2] >> 3)] = b;
+            continue;
+          }
+          putPixel(dst, at, D.bytes, (((r >>> D.losses[0]) << D.shifts[0]) | ((g >>> D.losses[1]) << D.shifts[1]) |
+            ((b >>> D.losses[2]) << D.shifts[2]) | ((dAlpha(p) >>> D.losses[3]) << D.shifts[3])) >>> 0);
+        }
+      }
+      if (!flat) G.copyOut(dRow, dst);
+    }
+  };
   /** A rectangle argument, or the whole surface when it is NULL. */
   const rectOf = (r, w, h) => (r ? [G.gets16(r), G.gets16(r + 2), G.get16(r + 4), G.get16(r + 6)] : [0, 0, w, h]);
 
@@ -663,11 +736,11 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * A colour key (SDL_SetColorKey) is applied: its pixels are left alone.
      */
     SDL_UpperBlit: (src, srcrect, dst, dstrect) => {
-      // Per-surface alpha (SDL_SetAlpha below 255) on a source without an alpha channel blends; a
-      // source WITH one under SDL_SRCALPHA is the per-pixel blitter, which is not here.
-      const alpha = (G.get32(src) & SDL_SRCALPHA) ? G.get8(G.get32(src + 4) + 36) : 255;
+      // SDL_CalculateBlit: under SDL_SRCALPHA a source WITH an alpha channel blends per pixel whatever
+      // its per-surface alpha; one without blends by that alpha when it is below 255.
       const S = info(src), D = info(dst);
-      if (alpha !== 255 && S.masks[3]) throw new Error('SDL_BlitSurface: per-pixel alpha (SDL_SRCALPHA on a surface with an alpha channel) is not blended here yet');
+      const srcAlpha = (G.get32(src) & SDL_SRCALPHA) !== 0, perPixel = srcAlpha && S.masks[3] !== 0;
+      const alpha = srcAlpha && !perPixel ? G.get8(G.get32(src + 4) + 36) : 255;
       let [sx, sy, w, h] = rectOf(srcrect, S.w, S.h);
       let [dx, dy] = dstrect ? rectOf(dstrect, 0, 0) : [0, 0];
       if (sx < 0) { w += sx; dx -= sx; sx = 0; }
@@ -688,7 +761,17 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       const key = (G.get32(G.get32(src + 4) + 32) & rgbMask) >>> 0;
       const flat = G.flat;
       if (!same) withPalette(S, w * h);
+      if (perPixel) { pixelAlphaRows(S, D, sx, sy, dx, dy, w, h); return 0; }
       if (alpha !== 255) { blendRows(S, D, sx, sy, dx, dy, w, h, alpha, keyed ? key : -1, rgbMask); return 0; }
+      /*
+       * A copy between formats, as SDL_CalculateBlitN picks it: onto 8 bits from a wider source, the
+       * 3-3-2 pack looked up in MapNto1's table (Blit_RGB888_index8_map, BlitNto1); between two
+       * surfaces that both have an alpha channel, the source's alpha copied as it is, not rescaled
+       * (BlitNtoNCopyAlpha, and Blit4to4MaskAlpha when the RGB layouts agree); else the destination's
+       * alpha set opaque (BlitNtoN).
+       */
+      const to332 = !same && D.bits === 8 && S.bits !== 8 ? ditherTable(D) : null;
+      const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];
       for (let y = 0; y < h; y++) {
         const sRow = S.pixels + (sy + y) * S.pitch + sx * S.bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * D.bytes;
         if (same && !keyed) { G.move(dRow, sRow, w * S.bytes); continue; }
@@ -699,6 +782,12 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
           if (keyed && ((p & rgbMask) >>> 0) === key) continue;
           if (same) { putPixel(to, toAt + x * D.bytes, D.bytes, p); continue; }
           const [r, g, b] = toRGB(S, p);
+          if (to332) { to[toAt + x] = to332[((r >> 5) << 5) | ((g >> 5) << 2) | (b >> 6)]; continue; }
+          if (copyAlpha) {
+            const a = (((p & S.masks[3]) >>> S.shifts[3]) << S.losses[3]) >>> 0;
+            putPixel(to, toAt + x * D.bytes, D.bytes, ((fromRGB(D, r, g, b) & ~D.masks[3]) | ((a >>> D.losses[3]) << D.shifts[3])) >>> 0);
+            continue;
+          }
           putPixel(to, toAt + x * D.bytes, D.bytes, fromRGB(D, r, g, b));
         }
         if (!flat) G.copyOut(dRow, to);
