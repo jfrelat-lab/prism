@@ -189,7 +189,7 @@ function enterBlocks(body, intType) {
         for (; inner?.n === 'label' || inner?.n === 'case' || inner?.n === 'default'; inner = inner.body) {
           if (inner.n === 'case' && value === null && !inner.sentinel && inner.lo !== undefined && inner.lo !== null) value = inner.lo;
         }
-        // the switch compares `disc|0` with `case ${Number(lo)}`: the value must be one it can meet
+        // the switch compares `disc|0` with caseKey(lo): the value must be one it can meet
         if (value === null || Number(value) !== (Number(value) | 0)) return null;
         const list = enterList([inner, ...items.slice(c + 1)]);
         if (!list) return null;
@@ -392,16 +392,23 @@ function groupByList(labels) {
 }
 
 /*
+ * A `case` constant as the emitter writes it. C converts it to the type of the promoted controlling
+ * expression; the emitted switch compares `disc|0`, so an unsigned constant of 2^31 or more is its
+ * negative twin on both sides. (A 64-bit switch is not emitted as one: see needsFlattening.)
+ */
+export const caseKey = (v) => Number(BigInt.asIntN(32, BigInt(v)));
+
+/*
  * The value a re-entry can dispatch on to land where a label among a switch's statements is: the case the
  * label's item starts with (`case BINARY_OP: ... PREDICTED_BINARY_OP:`), as the emitter writes it
- * (`case ${Number(lo)}:`). Null for any other item, which gets a case of its own with a string sentinel.
+ * (caseKey). Null for any other item, which gets a case of its own with a string sentinel.
  * A switch with a string among its cases is a chain of comparisons in V8, not a jump table: CPython 3.15's
  * 260-way dispatch spent most of its own time there.
  */
 function caseValueAt(item) {
   let x = item;
   while (x?.n === 'label') x = x.body;
-  return x?.n === 'case' && !x.sentinel && x.lo !== undefined && x.lo !== null ? Number(x.lo) : null;
+  return x?.n === 'case' && !x.sentinel && x.lo !== undefined && x.lo !== null ? caseKey(x.lo) : null;
 }
 
 function structure(body) {

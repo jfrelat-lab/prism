@@ -350,10 +350,9 @@ export function flattenGotos(body, { unsup, newTemp }) {
         collectCases(s.body, arms);
         for (const a of arms) {
           if (a.kind === 'default') continue;
-          // BigInt, because that is what the parser produces for a numeric literal and the
-          // emitter masks it with BigInt.asIntN. A plain Number threw "Cannot convert 1 to a
-          // BigInt" from inside the emitter, far from here.
-          const num = (v) => ({ n: 'num', value: BigInt(v), type: tmp.ref.type });
+          // BigInt from the parser to the emitter, which masks it with BigInt.asIntN: through a Number,
+          // a 64-bit constant lost its low digits.
+          const num = (v) => ({ n: 'num', value: v, type: tmp.ref.type });
           const test = (op, v) => ({ n: 'bin', op, a: tmp.ref, b: num(v), type: T.INT });
           if (a.hi === null || a.hi === a.lo) { jumpIf(test('==', a.lo), a.name); continue; }
           /*
@@ -406,7 +405,7 @@ export function flattenGotos(body, { unsup, newTemp }) {
     if (s.n === 'block') { for (const it of s.items) collectCases(it, arms); return; }
     if (s.n === 'case') {
       const name = fresh('case');
-      arms.push({ kind: 'case', lo: Number(s.lo), hi: s.hi === null || s.hi === undefined ? null : Number(s.hi), name, node: s });
+      arms.push({ kind: 'case', lo: BigInt(s.lo), hi: s.hi === null || s.hi === undefined ? null : BigInt(s.hi), name, node: s });
       caseName.set(s, name);
       collectCases(s.body, arms);
       return;

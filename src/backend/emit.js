@@ -23,7 +23,7 @@ import { FUNC_TAG } from '../link/module.js';
 import { argShape } from '../sema/abi.js';
 import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
-import { structureGotos } from './structure.js';
+import { structureGotos, caseKey } from './structure.js';
 import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, REGISTER_DECLS, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
@@ -2077,8 +2077,8 @@ export class FunctionEmitter {
         if (s.sentinel) { this.out.push(`case ${JSON.stringify(s.sentinel)}:`); this.#stmt(s.body, escaped); return; }
         if (s.hi !== null && s.hi !== undefined) {
           // GNU case ranges: expand, which is what gcc does too.
-          for (let v = s.lo; v <= s.hi; v++) this.out.push(`case ${Number(v)}:`);
-        } else this.out.push(`case ${Number(s.lo)}:`);
+          for (let v = s.lo; v <= s.hi; v++) this.out.push(`case ${caseKey(v)}:`);
+        } else this.out.push(`case ${caseKey(s.lo)}:`);
         this.#stmt(s.body, escaped);
         return;
       }

@@ -3344,6 +3344,25 @@ int main(void) {
 `);
 
 
+// A case constant is converted to the promoted type of the controlling expression (6.8.4.2p5): unsigned ones
+// from 2^31 up were written positive beside a discriminant in `|0`, and never met -- MAME 0.37b5 lost its
+// memory handlers that way, and Rastan its sound. 64-bit ones keep every digit through the state machine.
+C('switch-case-constants', `#include <stdio.h>
+static int a(unsigned x){ switch(x){ case 0x80000000u: return 1; case 0xfffffff0u ... 0xfffffff2u: return 4; case 3: return 2; } return 3; }
+static int n(unsigned x){ switch(x){ case -1: return 1; case -2: case -3: return 2; case 5: return 3; } return 0; }
+static int l(long long x){ switch(x){ case 0x100000001LL: return 1; case 1: return 2; case -1: return 3; case 0x7fffffffffffffffLL: case 8: return 4; } return 0; }
+static int ul(unsigned long long x){ switch(x){ case 0xffffffffffffffffULL: return 1; case 0xffffffffULL: return 2; case 0x8000000000000000ULL ... 0x8000000000000002ULL: return 3;} return 0; }
+static int t(int x){ switch(x){ case 0x80000000: return 1; case 0xffffffff: return 2; case 0x100000003LL: return 5; } return 0; }
+static int p(void *q){ switch((unsigned long)q){ case (unsigned long)-7: case (unsigned long)-6: return 1; case (unsigned long)-5: return 2;} return 0; }
+static int uc(unsigned char x){ switch(x){ case 0xff: return 1; case -1: return 2; case 256: return 3; } return 0; }
+static int g(unsigned x){ int i=0; again: switch(x){ case 0xffffffffu: i++; x=0x80000001u; goto again; case 0x80000001u: i+=10; if(i<30) goto again; return i; case 7: { case 0x90000000u: return 77; } } return i; }
+static int h(unsigned x){ int r=0; switch(x){ case 1: r=1; if(r) goto far; break; case 2: r=5; break; far: case 0xf0000000u: r+=10; break; default: r=99; } return r; }
+int main(void){ unsigned u[]={0x80000000u,0xfffffff0u,0xfffffff1u,0xfffffff2u,0xfffffff3u,3,4,5,0xffffffffu,0xfffffffeu,0xfffffffdu,0x80000001u,0x90000000u,7}; int i;
+ for(i=0;i<14;i++) printf("%d%d%d%d%d ",a(u[i]),n(u[i]),t((int)u[i]),p((void*)(long)(int)u[i]),g(u[i]));
+ long long v[]={0x100000001LL,1,-1,0x7fffffffffffffffLL,8,9,0xffffffffLL}; for(i=0;i<7;i++) printf("%d%d ",l(v[i]),ul(v[i]));
+ for(i=0;i<4;i++) printf("%d ",ul(0x8000000000000000ULL+i)); for(i=-7;i<-3;i++) printf("%d ",p((void*)(long)i)); printf("%d %d %d %d %d %d %d\\n",uc(255),uc(0),uc(1),h(1),h(2),h(0xf0000000u),h(3)); return 0; }
+`);
+
 // A scalar local whose initialiser is in braces (C89 3.5.7: "optionally enclosed in braces"). Blender's
 // Draw.c writes `PyGILState_STATE gilstate = {0};`; the slot path took it, a plain local crashed the emitter.
 C('scalar-initialiser-in-braces', `#include <stdio.h>
