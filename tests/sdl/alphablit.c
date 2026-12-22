@@ -161,5 +161,38 @@ int main(void) {
           SDL_FreeSurface(c); SDL_FreeSurface(pf); SDL_FreeSurface(ps);
         }
   }
+  /* Colours to pixels and back in every layout: channels at any shift, alpha masked, a surface's own palette. */
+  {
+    static const Uint32 fm[8][5] = {
+      { 32, 0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff },
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000 },
+      { 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0 },
+      { 24, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+      { 16, 0xf800, 0x07e0, 0x001f, 0 },
+      { 16, 0x7c00, 0x03e0, 0x001f, 0x8000 },
+      { 16, 0x0f00, 0x00f0, 0x000f, 0xf000 },
+      { 8, 0, 0, 0, 0 },
+    };
+    static const Uint8 px[6][4] = { { 0x81, 0x92, 0xa3, 0xb4 }, { 255, 255, 255, 0 }, { 0, 0, 0, 255 }, { 1, 2, 3, 4 }, { 200, 100, 50, 127 }, { 7, 248, 131, 128 } };
+    int k, c;
+    for (k = 0; k < 8; k++) {
+      SDL_Surface *t = SDL_CreateRGBSurface(SDL_SWSURFACE, 4, 4, fm[k][0], fm[k][1], fm[k][2], fm[k][3], fm[k][4]);
+      SDL_Surface *other = SDL_CreateRGBSurface(SDL_SWSURFACE, 4, 4, 8, 0, 0, 0, 0);
+      if (fm[k][0] == 8) {                 /* the palette set last is another surface's */
+        SDL_Color turned[256];
+        SDL_SetColors(t, colors, 0, 256);
+        for (c = 0; c < 256; c++) turned[c] = colors[255 - c];
+        SDL_SetColors(other, turned, 0, 256);
+      }
+      for (c = 0; c < 6; c++) {
+        Uint8 r, g, b, a, r2, g2, b2;
+        Uint32 rgb = SDL_MapRGB(t->format, px[c][0], px[c][1], px[c][2]), rgba = SDL_MapRGBA(t->format, px[c][0], px[c][1], px[c][2], px[c][3]);
+        SDL_GetRGBA(rgba, t->format, &r, &g, &b, &a);
+        SDL_GetRGB(rgb, t->format, &r2, &g2, &b2);
+        printf("map %d/%d: %08x %08x back %d,%d,%d,%d %d,%d,%d\n", k, c, (unsigned)rgb, (unsigned)rgba, r, g, b, a, r2, g2, b2);
+      }
+      SDL_FreeSurface(t); SDL_FreeSurface(other);
+    }
+  }
   return 0;
 }

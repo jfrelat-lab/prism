@@ -472,15 +472,29 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
    * calls it once per palette entry to find its own index back, so an exact hit is the common case
    * and the search only matters when it is not.
    */
-  const mapToPalette = (r, g, b) => {
+  const mapToPalette = (r, g, b, colors = 0) => {
+    const pal = colors ? G.copyIn(colors, 256 * COLOR_SIZE) : state.palette, step = colors ? COLOR_SIZE : 3;
     let best = 0, bestD = Infinity;
     for (let i = 0; i < 256; i++) {
-      const dr = state.palette[i * 3] - r, dg = state.palette[i * 3 + 1] - g,
-            db = state.palette[i * 3 + 2] - b;
+      const dr = pal[i * step] - r, dg = pal[i * step + 1] - g,
+            db = pal[i * step + 2] - b;
       const dist = dr * dr + dg * dg + db * db;
       if (dist < bestD) { bestD = dist; best = i; if (dist === 0) break; }
     }
     return best;
+  };
+
+  const formatAt = (fmt) => {
+    const at = (o, get) => [0, 1, 2, 3].map((i) => get(o, i)), palette = G.get32(fmt + F_PALETTE);
+    return { bits: G.get8(fmt + F_BITS), colors: palette ? G.get32(palette + P_COLORS) : 0,
+      masks: at(F_RMASK, (o, i) => G.get32(fmt + o + 4 * i)), shifts: at(F_RSHIFT, (o, i) => G.get8(fmt + o + i)), losses: at(F_RLOSS, (o, i) => G.get8(fmt + o + i)) };
+  };
+  /** SDL_MapRGBA; SDL_MapRGB is it with an opaque alpha. No format is the display's, 8 bits. */
+  const mapColour = (fmt, r, g, b, a) => {
+    if (!fmt) return mapToPalette(r, g, b);
+    const fi = formatAt(fmt);
+    if (fi.bits === 8) return mapToPalette(r, g, b, fi.colors);
+    return ([r, g, b].reduce((p, v, i) => p | ((v >> fi.losses[i]) << fi.shifts[i]), 0) | (((a >> fi.losses[3]) << fi.shifts[3]) & fi.masks[3])) >>> 0;
   };
 
   const pumpAudio = (buffer, bytes) => pumpMixer(M, state, buffer, bytes);
@@ -707,30 +721,22 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return 1;
     },
 
-    SDL_MapRGB: (fmt, r, g, b) => {
-      const bits = fmt ? G.get8(fmt + F_BITS) : 8;
-      if (bits === 8) return mapToPalette(r & 0xff, g & 0xff, b & 0xff);
-      // By the format's own masks: a 16-bit display is 5-6-5, not RGBA.
-      const fi = { bits, masks: [0, 1, 2, 3].map((i) => G.get32(fmt + F_RMASK + 4 * i)), shifts: [0, 1, 2].map((i) => G.get8(fmt + F_RSHIFT + i)), losses: [0, 1, 2].map((i) => G.get8(fmt + F_RLOSS + i)) };
-      return fromRGB(fi, r & 0xff, g & 0xff, b & 0xff);
-    },
-    SDL_MapRGBA: (fmt, r, g, b, a) => {
-      const bits = fmt ? G.get8(fmt + F_BITS) : 8;
-      if (bits === 8) return mapToPalette(r & 0xff, g & 0xff, b & 0xff);
-      return ((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | ((a & 0xff) << 24)) >>> 0;
-    },
+    // By the format's own palette or masks: a 16-bit display is 5-6-5, and a program's surface has any layout.
+    SDL_MapRGB: (fmt, r, g, b) => mapColour(fmt, r & 0xff, g & 0xff, b & 0xff, 0xff),
+    SDL_MapRGBA: (fmt, r, g, b, a) => mapColour(fmt, r & 0xff, g & 0xff, b & 0xff, a & 0xff),
 
     SDL_UpdateRects: (s) => { state.pump(); if (state.onPresent) state.onPresent(s || state.surface); },
     SDL_VideoModeOK: (_w, _h, bpp) => (bpp | 0) || 16,
     SDL_CreateRGBSurfaceFrom: (pixels, w, h, depth, pitch, r, g, b, a) =>
       makeSurface(w | 0, h | 0, depth | 0, { masks: [r >>> 0, g >>> 0, b >>> 0, a >>> 0], pixels, pitch: pitch | 0 }),
     SDL_GetRGB: (pixel, fmt, rp, gp, bp) => {
-      const bits = G.get8(fmt + F_BITS);
-      const fi = bits === 8
-        ? { bits, colors: G.get32(G.get32(fmt + F_PALETTE) + P_COLORS) }
-        : { bits, masks: [0, 1, 2].map((i) => G.get32(fmt + F_RMASK + 4 * i)), shifts: [0, 1, 2].map((i) => G.get8(fmt + F_RSHIFT + i)), losses: [0, 1, 2].map((i) => G.get8(fmt + F_RLOSS + i)) };
-      const [r, g, b] = getRGB(fi, pixel >>> 0);
+      const [r, g, b] = getRGB(formatAt(fmt), pixel >>> 0);
       if (rp) G.set8(rp, r); if (gp) G.set8(gp, g); if (bp) G.set8(bp, b);
+    },
+    SDL_GetRGBA: (pixel, fmt, rp, gp, bp, ap) => {
+      const fi = formatAt(fmt), loss = fi.losses[3], v = ((pixel & fi.masks[3]) >>> fi.shifts[3]) >>> 0;
+      api.SDL_GetRGB(pixel, fmt, rp, gp, bp);
+      if (ap) G.set8(ap, fi.bits === 8 || !fi.masks[3] ? 255 : ((v << loss) + (v >>> (8 - 2 * loss))) & 0xff);
     },
 
     /*
@@ -1330,6 +1336,7 @@ export function sdl12Builtins(T) {
     SDL_VideoModeOK: f(I, I, I, I, U),
     SDL_CreateRGBSurfaceFrom: f(P, P, I, I, I, I, U, U, U, U),
     SDL_GetRGB: f(V, U, P, P, P, P),
+    SDL_GetRGBA: f(V, U, P, P, P, P, P),
     SDL_UpperBlit: f(I, P, P, P, P),
     SDL_FillRect: f(I, P, P, U),
     SDL_SaveBMP_RW: f(I, P, P, I),

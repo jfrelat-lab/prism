@@ -79,6 +79,8 @@ const MUTATIONS = {
   'per-surface alpha not carried by a conversion': ['api.SDL_SetAlpha(out, SDL_SRCALPHA, masks[3] ? 0 : wasAlpha);', ''],
   'SDL_GetRGB widening without the repeated bits': ['(v << loss) + (v >>> (8 - 2 * loss))', '(v << loss)'],
   'destination alpha overwritten in BlitRGBtoRGBPixelAlpha': ['putPixel(dst, at, 4, (rb | g | (d & 0xff000000)) >>> 0);', 'putPixel(dst, at, 4, (rb | g | 0xff000000) >>> 0);'],
+  'SDL_MapRGBA in one fixed layout': ['mapColour(fmt, r & 0xff, g & 0xff, b & 0xff, a & 0xff),', '((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | ((a & 0xff) << 24)) >>> 0,'],
+  'SDL_MapRGB in the display palette': ['return mapToPalette(r, g, b, fi.colors);', 'return mapToPalette(r, g, b);'],
   '565 opaque pixels blended': ['if (alpha === 31) {', 'if (alpha === 32) {'],
   'alpha not copied between alpha formats': ['const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];', 'const copyAlpha = false;'],
 };

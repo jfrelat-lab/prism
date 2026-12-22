@@ -398,6 +398,7 @@ int SDL_VideoModeOK(int width, int height, int bpp, Uint32 flags);
 SDL_Surface *SDL_CreateRGBSurfaceFrom(void *pixels, int width, int height, int depth, int pitch,
                                       Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask);
 void SDL_GetRGB(Uint32 pixel, const SDL_PixelFormat * const fmt, Uint8 *r, Uint8 *g, Uint8 *b);
+void SDL_GetRGBA(Uint32 pixel, const SDL_PixelFormat * const fmt, Uint8 *r, Uint8 *g, Uint8 *b, Uint8 *a);
 int SDL_UpperBlit(SDL_Surface *src, SDL_Rect *srcrect, SDL_Surface *dst, SDL_Rect *dstrect);
 #define SDL_BlitSurface SDL_UpperBlit
 int SDL_FillRect(SDL_Surface *dst, SDL_Rect *dstrect, Uint32 color);
