@@ -194,5 +194,27 @@ int main(void) {
       SDL_FreeSurface(t); SDL_FreeSurface(other);
     }
   }
+  /* No red, green or blue mask: SDL_AllocFormat's own layout, alone, with an alpha mask, and over given pixels. */
+  {
+    static const int depths[4] = { 15, 16, 24, 32 };
+    static Uint32 given[19 * 13];
+    int k, how;
+    for (k = 0; k < 4; k++)
+      for (how = 0; how < 3; how++) {
+        const Uint32 am = how == 1 ? 0xff000000 : 0;
+        SDL_Surface *t = how == 2 ? SDL_CreateRGBSurfaceFrom(given, 19, 13, depths[k], 19 * 4, 0, 0, 0, 0)
+                                  : SDL_CreateRGBSurface(SDL_SWSURFACE, 19, 13, depths[k], 0, 0, 0, am);
+        SDL_Surface *u = SDL_CreateRGBSurface(SDL_SWSURFACE, 19, 13, 32, 0xff0000, 0xff00, 0xff, 0xff000000);
+        const SDL_PixelFormat *f = t->format;
+        printf("standard %d/%d: %d bytes, %x %x %x %x, shifts %d %d %d %d, losses %d %d %d %d, flags %x, map %08x %08x", depths[k], how, f->BytesPerPixel,
+               (unsigned)f->Rmask, (unsigned)f->Gmask, (unsigned)f->Bmask, (unsigned)f->Amask, f->Rshift, f->Gshift, f->Bshift, f->Ashift,
+               f->Rloss, f->Gloss, f->Bloss, f->Aloss, (unsigned)(t->flags & (SDL_SRCALPHA | SDL_SRCCOLORKEY)),
+               (unsigned)SDL_MapRGB(f, 0x81, 0x92, 0xa3), (unsigned)SDL_MapRGBA(f, 0x81, 0x92, 0xa3, 0xb4));
+        fill(t, 500 + k); fill(u, 600 + k);
+        if (how != 1) { SDL_BlitSurface(t, NULL, u, NULL); printf(" blit %08x", hash(u)); }
+        printf("\n");
+        SDL_FreeSurface(t); SDL_FreeSurface(u);
+      }
+  }
   return 0;
 }

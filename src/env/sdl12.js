@@ -210,6 +210,16 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     pointer.buttons = p.buttons;
   };
 
+  /*
+   * What SDL_AllocFormat gives a surface asked for with no red, green or blue mask: R-G-B from the top and no
+   * alpha, 5-6-5 or 5-5-5 on two bytes. Not the display's own layout (DEFAULT_MASKS), which has an alpha channel:
+   * a background made so would be transparent.
+   */
+  const standardMasks = (depth) => {
+    const n = Math.min(depth, 24), c = Math.floor(n / 3), g = c + (n % 3);
+    return [((1 << c) - 1) << (g + c), ((1 << g) - 1) << c, (1 << c) - 1, 0];
+  };
+
   /** A surface plus its format, laid out where the header says. Returns the surface's address. */
   const makeSurface = (w, h, depth, { masks = null, pixels = 0, pitch: givenPitch = 0 } = {}) => {
     const bytes = depth === 8 ? 1 : depth <= 16 ? 2 : depth === 24 ? 3 : 4;
@@ -232,7 +242,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       G.set32(pal + P_COLORS, colors);
       G.set32(fmt + F_PALETTE, pal);
     } else {
-      const m = masks && (masks[0] || masks[1] || masks[2]) ? masks : (DEFAULT_MASKS[depth] ?? DEFAULT_MASKS[32]);
+      const standard = masks && !(masks[0] || masks[1] || masks[2]);
+      const m = standard ? standardMasks(depth) : masks ?? DEFAULT_MASKS[depth] ?? DEFAULT_MASKS[32];
       // Each mask, and the shift and loss SDL derives from it: where the component sits, and how
       // many of its 8 bits the format drops.
       m.forEach((mask, i) => {
@@ -242,6 +253,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
         G.set8(fmt + F_RLOSS + i, 8 - Math.min(bits, 8));
         G.set8(fmt + F_RSHIFT + i, shift);
       });
+      if (standard) G.set8(fmt + F_RLOSS + 3, 0);   // SDL_AllocFormat leaves it at 0 there, where a mask of 0 gives 8
     }
 
     const s = M.rt.malloc(S_SIZE);
