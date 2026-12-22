@@ -24,6 +24,12 @@ export function hostNames(win32Apis, dlls = HOST_DLLS) {
   return new Set([...Object.keys(all), ...unsuffixed(all), 'CreateWindow']);
 }
 
+/*
+ * Functions with a POINT passed by value, and which argument it is. A .exe pushes its two words, and MIRAGE's
+ * signature counts them as x and y; compiled code passes the address of a copy, as it does for any struct.
+ */
+const POINTS = { PtInRect: 1, WindowFromPoint: 0, MonitorFromPoint: 0 };
+
 const ASKS = new Set(['GetMessageA', 'PeekMessageA', 'GetAsyncKeyState', 'GetKeyState', 'GetCursorPos']);
 
 /**
@@ -52,7 +58,7 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
   const sizes = new Map(), entries = new Map();
   const heapAlloc = (n) => { const p = rt.malloc(Math.max(1, n)); sizes.set(p, n); return p; };
   const heapFree = (p) => { sizes.delete(p); rt.free(p); };
-  const entry = (name) => { if (!entries.has(name)) entries.set(name, mod.bindFunc(`win32-host$${name}`, (...a) => call(name, a)).addr); return entries.get(name); };
+  const entry = (name) => { if (!entries.has(name)) entries.set(name, mod.bindFunc(`win32-host$${name}`, compiled(name)).addr); return entries.get(name); };
   let pending = null;             // the procedure of the program's to call before the API answers
   const x = {
     ...mem, lx, backend: { swapReady: () => true, swap() {} }, sleep: () => 0,
@@ -102,7 +108,9 @@ export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null
     }
   }
 
-  for (const name of Object.keys(all)) if (name !== 'mirageReturn') rt[name] = (...a) => call(name, a);
+  const pointed = (a, at) => [...a.slice(0, at), mem.r32(a[at] >>> 0), mem.r32((a[at] >>> 0) + 4), ...a.slice(at + 1)];
+  const compiled = (name) => (name in POINTS ? (...a) => call(name, pointed(a, POINTS[name])) : (...a) => call(name, a));
+  for (const name of Object.keys(all)) if (name !== 'mirageReturn') rt[name] = compiled(name);
   for (const name of unsuffixed(all)) rt[name] = rt[`${name}A`];
   rt.CreateWindow = (...a) => call('CreateWindowExA', [0, ...a]);
   return { tables, call, screen: () => screen };

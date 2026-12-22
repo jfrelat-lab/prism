@@ -148,6 +148,21 @@ for (const [name, script] of Object.entries(SCRIPTS)) {
   check(off.every((n) => n === 0), `${name}: ${script.shots.length} screens as mines.exe's`, `pixels off: ${off.join(' ')}`);
   check(new Set(want[name].map((b) => b.toString('latin1'))).size >= Math.min(4, script.shots.length), `${name}: the screens are not all one picture`);
 }
+{
+  // A struct by value, which MIRAGE takes as the words a .exe pushes: called by name and through a pointer.
+  const p = compileProgram([{ file: 'point.c', source: `#include <windows.h>
+int main(void) {
+  RECT r = { 10, 20, 30, 40 }; POINT in = { 29, 20 }, right = { 30, 20 }, above = { 29, 19 }; int i, n = 0;
+  BOOL (WINAPI *f)(const RECT *, POINT) = PtInRect;
+  for (i = 0; i < 2; i++) { n = n * 2 + !!(i ? f : PtInRect)(&r, in); n = n * 2 + !!(i ? f(&r, right) : PtInRect(&r, right)); n = n * 2 + !!(i ? f(&r, above) : PtInRect(&r, above)); }
+  return n;
+}` }], { resolve: builtinHeaderResolver({}), collect: true, memory: 16 << 20, defines: DEFINES });
+  installWin32Host(p.M, { win32Apis, guestMemory, fonts, mono: () => 0, block() {} });
+  for (const { name: n } of p.undefined) if (p.M.rt[n]) p.F[n] = p.M.rt[n];
+  bindLateBuiltins(p);
+  const { code } = p.run(['point']);
+  check(code === 0b100100, 'PtInRect: a POINT by value, inside and on the two edges, by name and by pointer', `got ${code.toString(2).padStart(6, '0')}`);
+}
 const closed = play('close', { shots: [], end: 5, mouse: click(2, 256, 35) });
 check(closed.exit === 0, 'the close box ends the program', `exit ${closed.exit}`);
 const inside = play('inside', { shots: [], end: 5, mouse: click(2, 256, 200) });
