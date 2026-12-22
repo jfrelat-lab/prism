@@ -572,7 +572,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
       const o = programOf(p);
       o.fragment = o.shaders.find((x) => x.type === FRAGMENT_SHADER) || null;
       o.vertex = o.shaders.find((x) => x.type === VERTEX_SHADER) || null;
-      o.gpu = null; o.gpuInvert = null; o.values = new Map(); version++;
+      o.gpu = null; o.gpuInvert = null; o.gpuWide = null; o.gpuWideInvert = null; o.values = new Map(); version++;
       /*
        * The vertex shader's own attributes, each given its location now, as a linker does (OpenGL 3.0,
        * 2.20.3): `layout(location)` first, then glBindAttribLocation, then the lowest free, in the order
@@ -591,6 +591,8 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
        */
       o.generic = !!o.vertex && (o.attributes.length > 0 || !COMPAT_VERTEX_IN.test(o.vertex.source));
       o.vertexId = !!o.vertex && /\bgl_VertexID\b/.test(o.vertex.source);
+      // A wide line's quads (wideLineVertex) need gl_VertexID for themselves, and a second location for each attribute.
+      o.wideVertex = o.generic && !o.vertexId && o.attributes.length && o.attributes.every((a) => a.loc < WIDE_B) && o.vertex.es ? wideLineVertex(o.vertex.es.source, o.attributes) : null;
       // The built-in matrices either stage reads: gl.js sends them with every draw that uses the program.
       o.matrices = [...new Set([o.fragment, o.vertex].flatMap((x) => (x && x.es ? x.es.matrices : [])))];
       // Its 2D samplers by name: a generic program's draw binds the texture of the unit each one names (glarb.js drawGeneric).
@@ -692,6 +694,42 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
  * uniforms. `use(program)` returns false for the fixed function, true once the program is current.
  */
 const INVERT_FRAGMENT = '#version 300 es\nprecision highp float;\nout vec4 prism_one;\nvoid main() { prism_one = vec4(1.0); }\n';
+
+/** Where a wide line's far endpoint's copy of an attribute is bound: its own location + this. */
+export const WIDE_B = 8;
+/*
+ * A translated vertex shader rewritten to draw each segment of a wide line as a quad (WebGL2 draws lines
+ * one pixel wide): an instance per segment, its 4 vertices a triangle strip. Each attribute is fed twice,
+ * the near and the far endpoint's (prism_A_x, prism_B_x), and the shader's own main runs for both, the
+ * vertex's own endpoint last so that what it hands the fragment stage is that endpoint's. The quad is
+ * the segment shifted by half the width along the minor axis of the window, as Mesa's draw module
+ * widens a line (gl.js line()): prism_lw is (width, viewport width, viewport height) in pixels.
+ */
+export function wideLineVertex(src, attributes) {
+  let out = src;
+  for (const { name, type } of attributes) {
+    const re = new RegExp(`(?:layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*)?\\bin\\s+(?:(?:lowp|mediump|highp)\\s+)?${type}\\s+${name}\\s*;`);
+    if (!re.test(out)) return null;
+    out = out.replace(re, `in ${type} prism_A_${name}; in ${type} prism_B_${name}; ${type} ${name};`);
+  }
+  const at = out.lastIndexOf('void main()');
+  if (at < 0) return null;
+  const pick = (first) => attributes.map(({ name }) => `${name} = far ? prism_${first}_${name} : prism_${first === 'A' ? 'B' : 'A'}_${name};`).join(' ');
+  return `${out.slice(0, at)}void prism_end()${out.slice(at + 'void main()'.length)}
+uniform vec3 prism_lw;
+void main() {
+  bool far = gl_VertexID >= 2;
+  ${pick('A')} prism_end(); vec4 q = gl_Position;
+  ${pick('B')} prism_end(); vec4 p = gl_Position;
+  vec4 a = far ? q : p, b = far ? p : q;
+  vec2 d = (b.xy / b.w - a.xy / a.w) * prism_lw.yz;
+  vec2 o = abs(d.x) >= abs(d.y) ? vec2(0.0, prism_lw.x / prism_lw.z) : vec2(prism_lw.x / prism_lw.y, 0.0);
+  gl_Position.xy += ((gl_VertexID & 1) == 0 ? -o : o) * p.w;
+}
+`;
+}
+/** The slot of a program where its WebGL program is kept, by what it draws (glsl.js use). */
+export const gpuSlot = (invert, wide) => (wide ? (invert ? 'gpuWideInvert' : 'gpuWide') : invert ? 'gpuInvert' : 'gpu');
 export function makeGLSLWebGL(g, layout, shader) {
   const UNIFORM = {
     f1: (l, v) => g.uniform1fv(l, v), f2: (l, v) => g.uniform2fv(l, v), f3: (l, v) => g.uniform3fv(l, v), f4: (l, v) => g.uniform4fv(l, v),
@@ -706,15 +744,16 @@ export function makeGLSLWebGL(g, layout, shader) {
      * fragment stage that writes 1, blended as (1 - destination) + 0 (gl.js gpuState): every channel the
      * destination's complement, whatever the program's colour, as the logical operation gives it.
      */
-    use(program, zFlip, matrices, invert = false) {
+    use(program, zFlip, matrices, invert = false, wide = false) {
       if (!program) return false;
-      const slot = invert ? 'gpuInvert' : 'gpu';
+      const slot = gpuSlot(invert, wide);
       if (!program[slot]) {
         if (!program.fragment || !program.fragment.es) throw new Error('gl: GLSL: a program without a compiled fragment shader');
         const p = g.createProgram();
-        g.attachShader(p, shader(g.VERTEX_SHADER, program.vertex ? program.vertex.es.source : FIXED_VERTEX));
+        g.attachShader(p, shader(g.VERTEX_SHADER, wide ? program.wideVertex : program.vertex ? program.vertex.es.source : FIXED_VERTEX));
         g.attachShader(p, shader(g.FRAGMENT_SHADER, invert ? INVERT_FRAGMENT : program.fragment.es.source));
-        if (program.attributes?.length) for (const a of program.attributes) g.bindAttribLocation(p, a.loc, a.name);
+        if (wide) for (const a of program.attributes) { g.bindAttribLocation(p, a.loc, `prism_A_${a.name}`); g.bindAttribLocation(p, a.loc + WIDE_B, `prism_B_${a.name}`); }
+        else if (program.attributes?.length) for (const a of program.attributes) g.bindAttribLocation(p, a.loc, a.name);
         else (program.vertex ? VERTEX_ATTRIBUTES : layout).forEach((n, i) => g.bindAttribLocation(p, i, n));
         g.linkProgram(p);
         if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(`gl: GLSL: link: ${g.getProgramInfoLog(p)}`);

@@ -29,7 +29,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'gl-webgl.json');
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'points', 'point-sprite', 'array-types', 'copytex', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept'];
+  'vbo', 'points', 'point-sprite', 'array-types', 'copytex', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
 const args = process.argv.slice(2);
 const CAPTURE = args.includes('--capture');
 // --cpu: vertices transformed in JavaScript, as before P15.15's vertex shader -- to compare the two.
@@ -43,6 +43,8 @@ const CONTROLS = CPU || CAPTURE ? [] : [
   ['lists-kept', 'lists joined whatever the current values', '|| !sameConsts(has, p.consts, consts)', ''],
   ['lists-kept', 'primitives joined whatever the matrix and material', '|| !sameState(p.vu, vu)', ''],
   ['lists-kept', "a deleted list's room taken with others still in it", '|| --pg.live) return;', ') return;'],
+  ['glsl-wide-lines', 'a wide line under a GLSL program drawn one pixel wide', 'width, vp[2], vp[3]', '1, vp[2], vp[3]'],
+  ['glsl-wide-lines', "a wide line's quads culled as faces", "wide: true, cull: '',", 'wide: true,'],
 ].filter(([s]) => SCENES.includes(s));
 
 const CHROME = process.env.PRISM_CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);

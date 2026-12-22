@@ -29,7 +29,7 @@
 
 import { guestOf, perSpace } from '../runtime/guest.js';
 import { GL_H } from './headers-gl.js';
-import { makeGLSL, makeGLSLWebGL } from './glsl.js';
+import { makeGLSL, makeGLSLWebGL, gpuSlot, WIDE_B } from './glsl.js';
 import { makeArbPrograms } from './glarb.js';
 
 const MODELVIEW = 0x1700, PROJECTION = 0x1701, TEXTURE_MATRIX = 0x1702;
@@ -3802,6 +3802,7 @@ void main() {
   const gpuTexCube = new Map(), arbProgs = new Map(), arbBuffers = [];
   const cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
   let arbVao = null, arbOn = 0, arbIndexBuffer = null, genVao = null;   // arbOn: the attribute arrays on in arbVao, a bit each
+  let wideVao = null; const wideBuffers = [];   // a wide line's (drawWide)
   /*
    * The program's buffer objects as WebGL buffers, for the draws that point at them as they are (glarb.js):
    * the whole storage again when glBufferData gave it new storage (`gen`), else the bytes glBufferSubData
@@ -3832,10 +3833,10 @@ void main() {
     // stage applies too) or the fixed function's, which keeps its own uniforms from before.
     // The fixed path's key never changes ('fixed', as `applied` starts and as readDepth leaves it), so a
     // program that uses no GLSL sends WebGL exactly what it sent before GLSL existed (gate-webgl-stream).
-    const key = st.glsl ? `${st.program},${st.range},${st.cull},${st.xf ? st.xf.id : ''}${st.logic ? `,${st.logic}` : ''}` : tnlKey ?? (st.multi ? 'fixed-multi' : 'fixed');
+    const key = st.glsl ? `${st.program},${st.range},${st.cull},${st.xf ? st.xf.id : ''}${st.logic ? `,${st.logic}` : ''}${st.wide ? ',wide' : ''}` : tnlKey ?? (st.multi ? 'fixed-multi' : 'fixed');
     put('program', key, () => {
       const flip = st.range.split(',').map(Number).reduce((dn, df) => (dn > df ? 1 : 0));
-      glslBound = programs.use(st.glsl, flip, st.xf, st.logic === 'invert');
+      glslBound = programs.use(st.glsl, flip, st.xf, st.logic === 'invert', !!st.wide);
       if (!glslBound) {
         const rec = recFor(key);
         if (rec.U !== U) { U = rec.U; for (const k of FIXED_UNIFORMS) delete applied[k]; }
@@ -4226,11 +4227,40 @@ void main() {
      * program as apply() sets them for any GLSL draw -- its uniforms, the bound texture on unit 0 -- then
      * the arrays' bytes in a vertex array object of its own, as drawProgram does.
      */
+    /*
+     * A wide line under a GLSL program (glarb.js drawGeneric): `segs` segments, each an instance of a
+     * 4-vertex strip that the program's wide variant (glsl.js wideLineVertex) widens to `width` pixels;
+     * each attribute's bytes are its near then its far endpoint's, `vb` apart, segment after segment.
+     * The quads are still lines: never culled, and neither the fill's polygon offset nor its stipple.
+     */
+    drawWide(st0, attribs, consts, segs, textures, width) {
+      const st = { ...st0, wide: true, cull: '', offset: '', stipple: '' };
+      this.drawGeneric(st, [], [], [], null, textures, 'wide');
+      const gp = st.glsl[gpuSlot(st.logic === 'invert', true)];
+      if (!gp.loc.has('prism_lw')) gp.loc.set('prism_lw', g.getUniformLocation(gp.p, 'prism_lw'));
+      const vp = g.getParameter(g.VIEWPORT);
+      g.uniform3f(gp.loc.get('prism_lw'), width, vp[2], vp[3]);
+      wideVao ??= g.createVertexArray();
+      g.bindVertexArray(wideVao);
+      for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);
+      attribs.forEach((a, i) => {
+        g.bindBuffer(g.ARRAY_BUFFER, wideBuffers[i] ??= g.createBuffer());
+        g.bufferData(g.ARRAY_BUFFER, a.bytes, g.STREAM_DRAW);
+        for (const [loc, off] of [[a.loc, 0], [a.loc + WIDE_B, a.vb]]) {
+          g.enableVertexAttribArray(loc); g.vertexAttribPointer(loc, a.size, a.type, a.norm, 2 * a.vb, off); g.vertexAttribDivisor(loc, 1);
+        }
+      });
+      for (const c of consts) { g.vertexAttrib4fv(c.loc, c.value); g.vertexAttrib4fv(c.loc + WIDE_B, c.value); }
+      g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, segs);
+      g.bindVertexArray(null);
+      g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
+      key = null;
+    },
     drawGeneric(st, uploads, attribs, consts, indices, textures = [], prim = 'triangles') {
       flush();
       apply(st);
       // Each sampler's texture at WebGL unit 8 + its GL unit (glarb.js drawGeneric), the sampler pointed there.
-      const gp = st.logic === 'invert' ? st.glsl?.gpuInvert : st.glsl?.gpu;
+      const gp = st.glsl?.[gpuSlot(st.logic === 'invert', !!st.wide)];
       for (const t of gp ? textures : []) {
         const unit = 8 + t.unit, tx = t.id ? gpuTex.get(t.id) : null;
         g.activeTexture(g.TEXTURE0 + unit);
@@ -4248,6 +4278,7 @@ void main() {
         if (l) g.uniform1i(l, unit);
       }
       if (gp && textures.length) { g.activeTexture(g.TEXTURE0); delete applied.program; }
+      if (prim === 'wide') return;
       genVao ??= g.createVertexArray();
       g.bindVertexArray(genVao);
       for (let i = 0; i < 16; i++) g.disableVertexAttribArray(i);

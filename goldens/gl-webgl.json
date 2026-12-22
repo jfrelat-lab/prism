@@ -46,5 +46,6 @@
   "fog-pass": 6,
   "arb-vbo": 20,
   "ffp-vbo": 17,
-  "lists-kept": 4
+  "lists-kept": 4,
+  "glsl-wide-lines": 0
 }

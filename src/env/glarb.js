@@ -298,8 +298,8 @@ export function makeArbPrograms(ctx) {
     for (let i = 0; i < count; i++) el[i] = indexAt(i);
     /*
      * Points and lines are WebGL's own, whose vertices the program's shader places: GL_LINES as they are,
-     * a strip or a loop as its segments, one pixel wide (WebGL2 has no wider line; glLineWidth is kept and
-     * not applied). Craft's crosshair and its block outline are GL_LINES.
+     * a strip or a loop as its segments; a line wider than a pixel is drawn as quads (drawWide), WebGL2
+     * having none. Craft's crosshair (4 pixels wide) and its block outline are GL_LINES.
      */
     let prim = 'triangles', tri;
     if (mode >= 0 && mode <= 3) {
@@ -319,6 +319,8 @@ export function makeArbPrograms(ctx) {
     // The indices go to WebGL less the lowest, so that only the span drawn is uploaded -- unless the shader
     // reads gl_VertexID, which is the index itself (GL 3.3, 11.1.3.9).
     if (program.vertexId) lo = 0;
+    const width = Math.round(s.lineWidth);
+    if (prim === 'lines' && width > 1 && program.wideVertex) { drawWide(webgl, program, tri, lo, hi, width); return; }
     const consts = [], spans = [];
     /*
      * Every enabled array in a buffer object: WebGL points at the buffers' copies on the GPU (as draw() does for
@@ -360,6 +362,25 @@ export function makeArbPrograms(ctx) {
     for (let i = 0; i < tri.length; i++) indices[i] = tri[i] - lo;
     webgl.drawGeneric(ctx.gpuState(), uploads, attribs, consts, indices, samplerTextures(program), prim);
     if (prim === 'triangles') s.stats.triangles += tri.length / 3;
+    s.stats.gpuDraws++;
+  }
+
+  /*
+   * The segments `tri` (index pairs) of a line `width` pixels wide under a GLSL program: each enabled
+   * array's bytes for the near then the far endpoint of every segment, gathered here, for the program's
+   * wide variant to widen on the GPU (gl.js drawWide).
+   */
+  function drawWide(webgl, program, tri, lo, hi, width) {
+    const segs = tri.length / 2, consts = [], attribs = [];
+    for (const { loc } of program.attributes) {
+      const a = st.attribs[loc];
+      if (!a.on) { consts.push({ loc, value: a.value }); continue; }
+      const len = a.size * a.n, vb = (len + 3) & ~3, base = where(a) + lo * a.step;
+      const span = G.copyIn(base, (hi - lo) * a.step + len), bytes = new Uint8Array(segs * 2 * vb);
+      for (let k = 0; k < tri.length; k++) { const at = (tri[k] - lo) * a.step; bytes.set(span.subarray(at, at + len), k * vb); }
+      attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, vb, bytes });
+    }
+    webgl.drawWide(ctx.gpuState(), attribs, consts, segs, samplerTextures(program), width);
     s.stats.gpuDraws++;
   }
 

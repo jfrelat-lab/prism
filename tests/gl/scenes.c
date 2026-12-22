@@ -145,6 +145,10 @@
  *                 once more with the colour array off (the current colour)
  *   ffp-vbo       arb-vbo's draws and buffer writes with the fixed function's arrays
  *   dot3          ARB_texture_env_dot3: DOT3_RGB and DOT3_RGBA of a texture against the primary colour
+ *   glsl-wide-lines  lines wider than a pixel under a GLSL program with attributes of its own, as Craft
+ *                 draws its crosshair: 4 wide from a buffer object, 5 wide x- and y-major diagonals from
+ *                 client arrays, a 3 wide strip by glDrawElements, a colour per endpoint; then 1 wide;
+ *                 back faces culled and the fill offset, which a line ignores whatever its width
  *
  * Every level of a mip chain is a different colour, so a wrong level choice is a wrong colour.
  */
@@ -1027,6 +1031,58 @@ static void display(void) {
     glDeleteLists(base, 4);
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "glsl-wide-lines")) {
+    static const char *vs =
+      "#version 120\n"
+      "uniform mat4 matrix;\n"
+      "attribute vec2 position;\n"
+      "attribute vec3 colour;\n"
+      "varying vec3 c;\n"
+      "void main() { c = colour; gl_Position = matrix * vec4(position, 0.0, 1.0); }\n";
+    static const char *fs =
+      "#version 120\n"
+      "varying vec3 c;\n"
+      "void main() { gl_FragColor = vec4(c, 1.0); }\n";
+    /* window coordinates: x right, y up, 320 x 240 */
+    static const GLfloat matrix[16] = { 2.0f / 320, 0, 0, 0,  0, 2.0f / 240, 0, 0,  0, 0, -1, 0,  -1, -1, 0, 1 };
+    static const GLfloat cross[] = { 150, 200, 1, 1, 1,  170, 200, 1, 1, 1,  160, 190, 1, 1, 1,  160, 210, 1, 1, 1 };
+    static const GLfloat diag[] = { 20, 20, 1, 0, 0,  140, 70, 0, 1, 0,   30, 90, 0, 0, 1,  70, 180, 1, 1, 0 };
+    static const GLfloat strip[] = { 180, 30, 1, 0, 1,  300, 60, 0, 1, 1,  250, 150, 1, 0.5f, 0,  190, 120, 0.3f, 0.3f, 1 };
+    static const GLushort order[] = { 0, 1, 2, 3, 0 };
+    static const GLfloat thin[] = { 10, 230, 1, 1, 1,  310, 220, 0, 1, 0 };
+    GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER), p = glCreateProgram(), b;
+    glShaderSource(v, 1, &vs, NULL); glCompileShader(v);
+    glShaderSource(f, 1, &fs, NULL); glCompileShader(f);
+    glAttachShader(p, v); glAttachShader(p, f); glLinkProgram(p);
+    glUseProgram(p);
+    GLint pos = glGetAttribLocation(p, "position"), col = glGetAttribLocation(p, "colour");
+    glUniformMatrix4fv(glGetUniformLocation(p, "matrix"), 1, GL_FALSE, matrix);
+    glEnableVertexAttribArray(pos); glEnableVertexAttribArray(col);
+    glEnable(GL_CULL_FACE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(0, -1000);
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    glBufferData(GL_ARRAY_BUFFER, sizeof cross, cross, GL_STATIC_DRAW);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), 0);
+    glVertexAttribPointer(col, 3, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), (const void *)(2 * sizeof (GLfloat)));
+    glLineWidth(4);
+    glDrawArrays(GL_LINES, 0, 4);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), diag);
+    glVertexAttribPointer(col, 3, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), diag + 2);
+    glLineWidth(5);
+    glDrawArrays(GL_LINES, 0, 4);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), strip);
+    glVertexAttribPointer(col, 3, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), strip + 2);
+    glLineWidth(3);
+    glDrawElements(GL_LINE_STRIP, 5, GL_UNSIGNED_SHORT, order);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), thin);
+    glVertexAttribPointer(col, 3, GL_FLOAT, GL_FALSE, 5 * sizeof (GLfloat), thin + 2);
+    glLineWidth(1);
+    glDrawArrays(GL_LINES, 0, 2);
+    glDisableVertexAttribArray(pos); glDisableVertexAttribArray(col);
+    glDisable(GL_CULL_FACE); glDisable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(0, 0);
+    glUseProgram(0);
+    glDeleteBuffers(1, &b);
   } else if (!strcmp(scene, "lists-kept")) {
     /* Lit lists drawn often enough to be kept on the GPU: what the list holds comes from there, what it
        does not hold (a colour, a normal) is the current value at each call; a list made again or deleted
