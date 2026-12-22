@@ -11,7 +11,8 @@
 // In a headless Chrome (WebGL2 on SwiftShader), as gate-hlsl.
 //
 //   node tools/gate-d3d9-ffp.mjs              SKIP when no Chrome is found (PRISM_CHROME=<path> names one)
-//   node tools/gate-d3d9-ffp.mjs --capture    draws the references again in the oracle container first
+//   node tools/gate-d3d9-ffp.mjs --capture    draws the references again in the oracle container first;
+//                                             --capture=<text>: only the scenes whose name contains it
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
@@ -32,6 +33,9 @@ const move = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
 const scale = (s) => [s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1];
 const persp = (fov, zn, zf) => { const ys = 1 / Math.tan(fov / 2); return [ys, 0, 0, 0, 0, ys, 0, 0, 0, 0, zf / (zf - zn), 1, 0, 0, -zn * zf / (zf - zn), 0]; };
 const WORLD = mul(rotY(0.3), move(0, 0, 3)), PROJ = persp(Math.PI / 3, 0.5, 10);
+// Flat triangles meet at a step of colour, and each rasteriser gives a pixel centred on an edge to its own side:
+// here every edge passes at least 0.16 pixel from every centre (SwiftShader places vertices to 1/16).
+const ASIDE = mul(mul(scale(0.867), rotY(0.054)), move(0.126, 0.141, 3));
 const light = (i, o) => ({ i, type: 3, diffuse: [0, 0, 0, 0], specular: [0, 0, 0, 0], ambient: [0, 0, 0, 0], position: [0, 0, 0], direction: [0, 0, 1], range: 0, falloff: 0, attenuation: [0, 0, 0], theta: 0, phi: 0, ...o });
 const MATERIAL = { diffuse: [0.8, 0.6, 0.4, 1], ambient: [0.5, 0.5, 0.5, 1], specular: [0.7, 0.7, 0.7, 1], emissive: [0.05, 0, 0.05, 0], power: 12 };
 const SUN = light(0, { diffuse: [0.9, 0.8, 0.7, 1], ambient: [0.1, 0.1, 0.1, 0], specular: [1, 1, 1, 1], direction: [0.3, -0.4, 1] });
@@ -65,6 +69,10 @@ const cases = [
   { name: 'pixel fog, EXP2', ...base, rs: [...base.rs, ...FOG, [35, 2], [38, fb(0.35)]], notDxvk: NOT_DXVK },
   { name: 'pretransformed vertices: fog by the specular alpha (both modes NONE)', ...base, fvf: 0xc4, rs: [...FOG], notDxvk: NOT_DXVK },
   { name: 'pretransformed vertices: pixel fog, LINEAR, from z', ...base, fvf: 0xc4, rs: [...FOG, [35, 3], [36, fb(0.2)], [37, fb(0.8)]], notDxvk: NOT_DXVK },
+  { name: 'a world that shrinks, its normals left long (D3DRS_NORMALIZENORMALS off)', ...base, world: ASIDE, rs: [...base.rs, [29, 1]],
+    notDxvk: 'between vertices whose specular is past 1, DXVK 1.10.3 and Wine are up to 28 of 255 apart (flat, the scene below, they are equal)' },
+  { name: 'D3DSHADE_FLAT: each triangle its first vertex\'s lit colour, specular apart', ...base, world: ASIDE, rs: [...base.rs, [29, 1], [9, 1]] },
+  { name: 'D3DSHADE_FLAT with the vertex\'s own colour under a texture still interpolated', ...base, world: ASIDE, fvf: 0x142, tex: true, rs: [[137, 0], [9, 1]] },
 ];
 const scene = (k) => [`fvf ${k.fvf.toString(16)}`, ...(k.tex ? ['tex'] : []), ...(k.rs ?? []).map(([s, v]) => `rs ${s} ${v}`),
   `world ${k.world.join(' ')}`, ...(k.view ? [`view ${k.view.join(' ')}`] : []), `proj ${k.proj.join(' ')}`,
@@ -72,7 +80,8 @@ const scene = (k) => [`fvf ${k.fvf.toString(16)}`, ...(k.tex ? ['tex'] : []), ..
   `material ${[...k.material.diffuse, ...k.material.ambient, ...k.material.specular, ...k.material.emissive, k.material.power].join(' ')}`].join('\n') + '\n';
 
 const GOLDEN = join(ROOT, 'goldens', 'd3d9-ffp.json');
-if (process.argv.includes('--capture')) {
+const CAPTURE = process.argv.find((a) => /^--capture(=|$)/.test(a)), only = CAPTURE?.split('=')[1] ?? '';
+if (CAPTURE) {
   const { sh, SCRATCH } = await import('./oracle.mjs');
   const dir = join(SCRATCH, 'wine');
   mkdirSync(dir, { recursive: true });
@@ -81,8 +90,9 @@ if (process.argv.includes('--capture')) {
   if (!existsSync(join(dir, 'ffpref.exe.so'))) { console.log(`ffpref did not build:\n${b.stdout}${b.stderr}`); process.exit(1); }
   sh('[ -e /tmp/.X7-lock ] || { Xvfb :7 -screen 0 640x480x24 >/dev/null 2>&1 & sleep 2; }');
   const dxvk = sh('[ -f /opt/dxvk/x32/d3d9.dll ] && cp /opt/dxvk/x32/d3d9.dll /work/wine/dxvk_d3d9.dll && echo yes').stdout.includes('yes');
-  const golden = { _note: `Each scene of tools/gate-d3d9-ffp.mjs drawn by tools/oracle/ffpref.c: the ${N}x${N} back buffer, row 0 (the top) first, R, G, B bytes; wine: Wine 8.0's d3d9, dxvk: DXVK 1.10.3's.`, cases: {} };
+  const golden = { _note: `Each scene of tools/gate-d3d9-ffp.mjs drawn by tools/oracle/ffpref.c: the ${N}x${N} back buffer, row 0 (the top) first, R, G, B bytes; wine: Wine 8.0's d3d9, dxvk: DXVK 1.10.3's.`, cases: only ? JSON.parse(readFileSync(GOLDEN, 'utf8')).cases : {} };
   for (const [i, k] of cases.entries()) {
+    if (!k.name.includes(only)) continue;
     writeFileSync(join(dir, `f${i}.txt`), scene(k));
     const run = (prefix, dll, out) => sh(`cd /work/wine && rm -f ${out} && WINEPREFIX=${prefix} DISPLAY=:7 WINEDEBUG=-all WINEDLLOVERRIDES=mscoree,mshtml= wine ./ffpref.exe ${dll}f${i}.txt ${out} ${N} ${N} 2>&1 | cat`, { timeout: 600000 });
     const rw = run('/root/.wine', '', `f${i}.rgb`);
@@ -149,6 +159,32 @@ for (const k of cases) {
     out[k.name] = rgb;
   } catch (e) { out[k.name] = { error: String(e.message || e).slice(0, 3000) }; }
 }
+/*
+ * D3DSHADE_FLAT without WEBGL_provoking_vertex (SwiftShader has none) reorders the indices of every primitive type,
+ * from vertices alone and from an index buffer, 16- and 32-bit: each triangle or line keeps its first vertex's colour.
+ */
+try {
+  const dev = d3d.createDevice({ width: ${N}, height: ${N}, backBufferFormat: 22, backBufferCount: 1, windowed: 1, presentInterval: 0 });
+  dev.setRenderState(137, 0); dev.setRenderState(22, 1); dev.setRenderState(9, 1);
+  const col = [0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xffff00ff];
+  const run = (type, prims, pts, spots, indexed) => {
+    const vb = new DataView(new ArrayBuffer((pts.length + 1) * 20)), at = indexed ? 1 : 0;   // indexed: one vertex in front that nothing names
+    pts.forEach(([x, y], i) => { const o = (i + at) * 20; vb.setFloat32(o, x, true); vb.setFloat32(o + 4, y, true); vb.setFloat32(o + 12, 1, true); vb.setUint32(o + 16, col[i], true); });
+    dev.setFVF(0x44); dev.beginScene(); dev.clear(null, 1, 0x808080, 1, 0);
+    const list = pts.map((_p, i) => i + 1), b = new Uint8Array(vb.buffer);
+    if (indexed) dev.drawIndexedPrimitiveUP(type, 0, pts.length + 1, prims, new Uint8Array((indexed === 102 ? new Uint32Array(list) : new Uint16Array(list)).buffer), indexed, b, 20);
+    else dev.drawPrimitiveUP(type, prims, b, 20);
+    dev.endScene();
+    const { bytes, pitch } = dev.surfaceRead(dev.getBackBuffer(0, 0));
+    return spots.map(([x, y]) => { const o = y * pitch + x * 4; return ((bytes[o + 2] << 16) | (bytes[o + 1] << 8) | bytes[o]).toString(16).padStart(6, '0'); }).join(' ');
+  };
+  const strip = [[2, 28], [2, 2], [16, 28], [16, 2], [30, 28]], fan = [[2, 28], [2, 2], [16, 2], [30, 14], [30, 28]];
+  const lines = [[2, 4], [28, 4], [2, 20], [28, 20]], bent = [[2, 4], [28, 4], [28, 28]];
+  out.flat = {};
+  for (const [how, ix] of [['vertices alone', 0], ['16-bit indices', 101], ['32-bit indices', 102]]) out.flat[how] = {
+    strip: run(5, 3, strip, [[4, 20], [13, 10], [20, 22]], ix), fan: run(6, 3, fan, [[5, 10], [18, 10], [26, 24]], ix),
+    lines: run(2, 2, lines, [[14, 4], [14, 20]], ix), 'line strip': run(3, 2, bent, [[14, 4], [28, 16]], ix) };
+} catch (e) { out.flat = { error: String(e.message || e) }; }
 document.getElementById('o').textContent = JSON.stringify(out);
 </script>`;
 const server = createServer((req, res) => {
@@ -180,5 +216,8 @@ for (const k of cases) {
     check(worst <= 3, `${k.name}, against ${who} (worst ${worst})`, `at (${px % N},${(px / N) | 0}): PRISM ${r.slice(px * 3, px * 3 + 3)}, ${who} ${ref.slice(px * 3, px * 3 + 3)}`);
   }
 }
+const FIRST = { strip: 'ff0000 00ff00 0000ff', fan: '00ff00 0000ff ffff00', lines: 'ff0000 0000ff', 'line strip': 'ff0000 00ff00' };
+if (res.flat.error) check(false, 'D3DSHADE_FLAT by primitive type', res.flat.error);
+else for (const [how, got] of Object.entries(res.flat)) for (const [what, want] of Object.entries(FIRST)) check(got[what] === want, `D3DSHADE_FLAT, ${what} from ${how}: the first vertex's colour`, `${got[what]}, not ${want}`);
 if (bad) { console.log(`\n${bad} failed`); process.exit(1); }
-console.log('\nevery scene agrees with Wine and DXVK (fog: with Wine)');
+console.log('\nevery scene agrees with Wine and DXVK (fog and one specular: with Wine)');

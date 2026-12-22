@@ -209,6 +209,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
   const W = params.width || g.drawingBufferWidth, H = params.height || g.drawingBufferHeight;
   const depthClamp = g.getExtension('EXT_depth_clamp'), clipExt = g.getExtension('WEBGL_clip_cull_distance');
+  const provoking = g.getExtension('WEBGL_provoking_vertex');
+  provoking?.provokingVertexWEBGL(provoking.FIRST_VERTEX_CONVENTION_WEBGL);
   const clipPlanes = new Float32Array(24);
   const backTex = makeTexture(W, H, 1, USAGE_RENDERTARGET, params.backBufferFormat === 22 ? 22 : 21);
   const backBuffer = backTex.surfaces[0];
@@ -503,6 +505,14 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       .replace(m[0], `${m[0]}\n${[0, 1, 2, 3, 4, 5].map((k) => `  gl_ClipDistance[${k}] = dot(${space}, prism_clip[${k}]);`).join('\n')}`);
   };
   const sprited = (glsl) => glsl.replace(/^in vec4 (prism_t\d+);$/gm, '#define $1 vec4(gl_PointCoord.x, 1.0 - gl_PointCoord.y, 0.0, 0.0)');
+  /*
+   * D3DSHADE_FLAT: a triangle takes the colours (diffuse and specular, whichever stage made them) of its FIRST
+   * vertex, texture coordinates and fog still interpolated. GL's `flat` reads the last one unless the context is
+   * told otherwise, once, where it is made (WEBGL_provoking_vertex); without that extension the draw goes through
+   * indices that put the first vertex last (firstLast).
+   */
+  const flatColours = (src, dir, inputs) => inputs.filter((i) => i.semantic === 'COLOR')
+    .reduce((x, i) => x.replace(new RegExp(`^${dir} vec4 ${i.name};$`, 'm'), `flat ${dir} vec4 ${i.name};`), src);
   const programs = new Map();
   function program(vsObj, psObj, L, points = false) {
     const psA = adaptations(psObj.samplers, 0), vsA = vsObj ? adaptations(vsObj.samplers, 16) : [];
@@ -511,7 +521,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const at = rs.get(RS.ALPHATESTENABLE) && psObj.outputs.some((o) => o.semantic === 'COLOR' && o.index === 0) ? rs.get(RS.ALPHAFUNC) : 0;
     const sf = shaderFog(vsObj, psObj);
     const sprite = points && !!rs.get(RS.POINTSPRITEENABLE), pt = points ? `p${sprite ? 's' : ''}${rs.get(RS.POINTSCALEENABLE) ? 'c' : ''}` : '';
-    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}`;
+    const flat = rs.get(RS.SHADEMODE) === 1 && psObj.inputs.some((i) => i.semantic === 'COLOR');
+    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}|${flat ? 'flat' : ''}`;
     // what the vertex stage must hand over: the pixel shader's inputs, and the fog factor when the fog after it reads one
     const psIn = sf?.varying && !psObj.inputs.some((i) => i.name === 'prism_fog') ? [...psObj.inputs, { semantic: 'FOG', index: 0, name: 'prism_fog' }] : psObj.inputs;
     let p = programs.get(key);
@@ -547,16 +558,18 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (vsA.length) vsrc = adapt(vsrc, 'vs', vsA);
     if (clipExt && vsObj) vsrc = clipped(vsrc, vsObj.ffp);
     if (points) vsrc = pointSized(vsrc, vsObj, L);
+    if (flat) vsrc = flatColours(vsrc, 'out', psObj.inputs);
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
-    const fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
-    g.attachShader(prog, fsrc ? compile(g.FRAGMENT_SHADER, fsrc, 'pixel shader with its sampler reads adapted or its alpha tested') : psObj.sh);
+    let fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
+    if (flat) fsrc = flatColours(fsrc ?? psObj.glsl, 'in', psObj.inputs);
+    g.attachShader(prog, fsrc ? compile(g.FRAGMENT_SHADER, fsrc, 'pixel shader with its sampler reads adapted, its alpha tested or its colours flat') : psObj.sh);
     // attributes by semantic: prism_a_<usage><index>, matched to the vertex elements at each draw
     const attrs = [...vsrc.matchAll(/^in vec4 prism_a_([a-z]+?)(\d+);$/gm)].map((m, loc) => ({ loc, usage: m[1], index: +m[2] }));
     for (const a of attrs) g.bindAttribLocation(prog, a.loc, `prism_a_${a.usage}${a.index}`);
     g.linkProgram(prog);
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
-    p = { prog, attrs, aref: at ? u('prism_aref') : null, clip: u('prism_clip'), tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: u('prism_ff_bump'), fl: u('prism_ff_lum'), c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
+    p = { prog, attrs, flat, aref: at ? u('prism_aref') : null, clip: u('prism_clip'), tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: u('prism_ff_bump'), fl: u('prism_ff_lum'), c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
       ff: vsObj?.ffp ? { world: u('prism_ff_world'), worlds: u('prism_ff_worlds'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
@@ -670,7 +683,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
             `    spot = rho > ${at(7)}.x ? 1.0 : rho <= ${at(7)}.y ? 0.0 : pow((rho - ${at(7)}.y) / (${at(7)}.x - ${at(7)}.y), ${at(0)}.z);`);
           else body.push('    spot = 1.0;');
         }
-        body.push(`    float nl = dot(N, L);`, `    amb += ${at(3)}.rgb * att * spot;`, `    dif += ${at(1)}.rgb * max(nl, 0.0) * att * spot;`);
+        // a normal left long by a world that shrinks (D3DRS_NORMALIZENORMALS off) lights no more than a full one
+        body.push(`    float nl = dot(N, L);`, `    amb += ${at(3)}.rgb * att * spot;`, `    dif += ${at(1)}.rgb * clamp(nl, 0.0, 1.0) * att * spot;`);
         if (rs.get(RS.SPECULARENABLE)) {
           // the viewer: towards the camera, at the origin, or at infinity behind it (-z: the camera looks down +z), as Wine and DXVK both have it
           body.push(`    vec3 H = normalize(L + ${rs.get(RS.LOCALVIEWER) ? 'normalize(-P)' : 'vec3(0.0, 0.0, -1.0)'});`,
@@ -948,6 +962,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   // (Photon Race 2 ends each frame with 8192 such draws.)
   const allZero = (b) => { for (let i = 0; i < b.length; i++) if (b[i]) return false; return true; };
   let maxAttrib = 0;
+  /** The primitives of a draw as a list, each with its first vertex last and its winding kept; a fan's first is its second (GL's, and wined3d's). */
+  function firstLast(type, primCount, at) {
+    const per = type < 4 ? 2 : 3, out = new Uint32Array(primCount * per);
+    for (let i = 0; i < primCount; i++) {
+      const t = type === 2 ? [2 * i, 2 * i + 1] : type === 3 ? [i, i + 1] : type === 4 ? [3 * i, 3 * i + 1, 3 * i + 2]
+        : type === 5 ? (i & 1 ? [i, i + 2, i + 1] : [i, i + 1, i + 2]) : [i + 1, i + 2, 0];
+      for (let k = 0; k < per; k++) out[i * per + k] = at(t[(k + 1) % per]);
+    }
+    return { type: per === 2 ? 2 : 4, idx: { bytes: new Uint8Array(out.buffer), fmt: 102 }, n: out.length };
+  }
   // A buffer the program fills once and draws often stays in GL; the CPU copy serves LockRect-style reads and
   // the D3DCOLOR swap, which a buffer holding colours still needs per draw.
   function makeBuffer(kind, length) {
@@ -958,9 +982,10 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   }
   // v: { bytes } or { buf, base, first }; idx: null, { bytes, fmt } or { buf, offset, fmt }
   function draw(type, primCount, stride, v, idx = null) {
+    const indexed = !!idx;
     const L = layout();
     if (L.stride !== null && L.stride !== stride) fail(`stride ${stride} for FVF 0x${fvf.toString(16)} of ${L.stride} bytes`);
-    const n = COUNT[type]?.(primCount) ?? fail(`primitive type ${type}`);
+    let n = COUNT[type]?.(primCount) ?? fail(`primitive type ${type}`);
     if (v.bytes && type >= 4 && !idx && allZero(v.bytes.subarray(0, n * stride))) return;
     // pretransformed vertices (XYZRHW) skip vertex processing, a vertex shader that is set included (elevated draws
     // its full-screen passes with its terrain's vertex shader still set)
@@ -980,6 +1005,11 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // WebGL refuses a draw with a bound target the pixel shader writes nothing to; D3D leaves that target as it was
     g.drawBuffers(fbBufs.get(framebuffer()).map((b, k) => (b !== g.NONE && psObj?.outputs.some((o) => o.semantic === 'COLOR' && o.index === k) ? b : g.NONE)));
     const p = program(vsObj, psObj, L, type === 1);
+    if (p.flat && !provoking && type > 1) {
+      const from = idx && (idx.bytes ?? idx.from), wide = idx?.fmt === 102, o = idx?.offset ?? 0;
+      const dv = from && new DataView(from.buffer, from.byteOffset, from.byteLength), first = v.first ?? 0;
+      ({ type, idx, n } = firstLast(type, primCount, !dv ? (i) => first + i : wide ? (i) => dv.getUint32(o + 4 * i, true) : (i) => dv.getUint16(o + 2 * i, true)));
+    }
     g.useProgram(p.prog);
     if (p.c) g.uniform4fv(p.c, psF);
     if (p.clip) g.uniform4fv(p.clip, clipPlanes);
@@ -1013,7 +1043,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     else { g.bindBuffer(g.ARRAY_BUFFER, v.buf); base = v.base; }
     for (let k = 0; k < maxAttrib; k++) g.disableVertexAttribArray(k);
     maxAttrib = p.attrs.length;
-    const instances = idx && (freqs[0] & INDEXEDDATA) ? Math.max(1, freqs[0] & 0x3fffffff) : 0;
+    const instances = indexed && (freqs[0] & INDEXEDDATA) ? Math.max(1, freqs[0] & 0x3fffffff) : 0;
     const divisor = (stream) => (instances && (freqs[stream] & INSTANCEDATA) ? (freqs[stream] & 0x3fffffff) || 1 : 0);
     for (const a of p.attrs) {
       const e = L.E.find((x) => x.usage === a.usage && x.index === a.index);
@@ -1238,7 +1268,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const s = streams[0], b = get(s.vb, 'vb'), ib = get(indices, 'ib');
       const fmt = indexFormat || ib.format, size = fmt === 102 ? 4 : 2;
       if (layout().colors.length) draw(type, primCount, s.stride, { bytes: b.bytes.subarray(s.offset + baseVertex * s.stride), vbase: baseVertex }, { bytes: ib.bytes.slice(startIndex * size, (startIndex + COUNT[type](primCount)) * size), fmt });
-      else draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt });
+      else draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes });
       return OK;
     },
 
