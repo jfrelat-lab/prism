@@ -31,6 +31,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { skip } from './gate-skip.mjs';
+import { gameData } from './game-data.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(ROOT, 'corpus', 'mame034', 'src');
@@ -42,7 +43,7 @@ if (process.argv[2] === '--child') {
   const { loadTarget, buildTarget } = await import('../src/target.js');
   const [, , , game, frames, ...extra] = process.argv;
   const files = {};
-  const roms = process.env.PRISM_MAME_ROMS;
+  const roms = gameData('mame');
   if (roms && existsSync(join(roms, `${game}.zip`))) files[`ROMS/${game}.zip`] = new Uint8Array(readFileSync(join(roms, `${game}.zip`)));
   // Enter, tapped: MAME shows a copyright screen and a game information screen and waits at each
   // for a key to go down and come up again. Held on alternate groups of safepoints while no frame
@@ -177,7 +178,7 @@ check(coverage(got) >= 0.95,
     'control: a reading blind to the macro-declared drivers is seen to miss them');
 }
 
-const roms = process.env.PRISM_MAME_ROMS;
+const roms = gameData('mame');
 if (roms) {
   for (const game of ['invaders', '1942']) {
     if (!existsSync(join(roms, `${game}.zip`))) { console.log(`     (${game}.zip is not in ${roms}: not run)`); continue; }
@@ -253,7 +254,7 @@ if (roms) {
     }
   }
 } else {
-  console.log('     (no PRISM_MAME_ROMS: the smoke runs are not made)');
+  console.log('     (no ROM sets at ~/games/mame, and PRISM_MAME_ROMS is not set: the smoke runs are not made)');
 }
 
 console.log(bad ? `\n${bad} check(s) failed` : '\nMAME 0.34 builds whole with its DOS layer, its ROM tables read back as the sources state them' + (roms ? ', and five games print what a native gcc build printed' : ''));

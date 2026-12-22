@@ -25,6 +25,7 @@ import { inflateZlib, decodePng, PNG_RULES } from '../src/env/png.js';
 import { pngToSurface } from '../src/env/sdl2-image.js';
 import { PIXELFORMAT } from '../src/env/sdl2-surface.js';
 import { encode, CHANNELS } from './png-encode.mjs';
+import { gameData } from './game-data.mjs';
 
 let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(64)} ${detail}`); };
@@ -143,8 +144,8 @@ for (const [name, key, value] of [
 }
 
 // ---- the game's own files, when they are here
-const data = process.env.PRISM_SDLPOP_DATA;
-if (data && existsSync(join(data, 'data'))) {
+const data = gameData('sdlpop');
+if (data) {
   let n = 0, off = 0;
   (function walk(d) {
     for (const f of readdirSync(d)) {
@@ -159,7 +160,7 @@ if (data && existsSync(join(data, 'data'))) {
     }
   })(join(data, 'data'));
   report(n > 0 && off === 0, 'SDLPoP\'s own PNG files inflate as zlib inflates them', `${n - off} of ${n}`);
-} else console.log('  --  SDLPoP\'s PNG files: not checked (PRISM_SDLPOP_DATA is not set)');
+} else console.log('  --  SDLPoP\'s PNG files: not checked (no ~/games/sdlpop, and PRISM_SDLPOP_DATA is not set)');
 
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log('\nPNG files are inflated and decoded as they were encoded.');

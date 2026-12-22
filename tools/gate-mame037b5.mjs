@@ -20,6 +20,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { skip } from './gate-skip.mjs';
+import { gameData } from './game-data.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -29,7 +30,7 @@ if (process.argv[2] === '--child') {
   const { loadTarget, buildTarget } = await import('../src/target.js');
   const [, , , game, frames] = process.argv;
   const files = {};
-  const roms = process.env.PRISM_MAME_ROMS;
+  const roms = gameData('mame');
   if (game && roms && existsSync(join(roms, `${game}.zip`))) files[`ROMS/${game}.zip`] = new Uint8Array(readFileSync(join(roms, `${game}.zip`)));
   /*
    * The keyboard, as host scan codes. The warning screen wants O then K typed, and it REDRAWS while
@@ -115,7 +116,7 @@ check(tgt.status === 0, 'targets/mame037b5.json is what the makefiles say', (tgt
 // The nine functions that are not emitted, by name: a tenth, or a different one, is a regression.
 const ASM_ONLY = ['unchained_flip', 'unchain_dword_blit', 'unchain_word_blit', 'unchain_byte_blit',
   'copyline_2x_8bpp', 'copyline_2x_16bpp', 'copyline_3x_16bpp', 'copyline_4x_16bpp', 'cpu_rdtsc'];
-const roms = process.env.PRISM_MAME_ROMS;
+const roms = gameData('mame');
 const games = roms ? ['invaders', 'rastan'].filter((g) => existsSync(join(roms, `${g}.zip`))) : [];
 const runs = games.length ? games.map((g) => [g, child(g, '2000')]) : [[null, child()]];
 const built = runs[0][1];
@@ -135,7 +136,7 @@ if (games.length) {
   const none = child('nosuchgame', '10');
   check((none.frames ?? 0) === 0, 'SMOKE control: with the ROM set withheld no frame is presented', none.error ?? '');
 } else {
-  console.log('     (no PRISM_MAME_ROMS: the smoke runs are not made)');
+  console.log('     (no ROM sets at ~/games/mame, and PRISM_MAME_ROMS is not set: the smoke runs are not made)');
 }
 console.log(failed ? `gate-mame037b5: ${failed} FAILED` : `gate-mame037b5: MAME 0.37b5 builds whole${games.length ? ` and ${games.length} games start` : ''}`);
 process.exit(failed ? 1 : 0);

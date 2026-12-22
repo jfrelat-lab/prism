@@ -51,12 +51,13 @@ import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
 import { writeIndexedPng } from './png.mjs';
 import { skip } from './gate-skip.mjs';
+import { gameData, dataMissing } from './game-data.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const opt = (n, d = null) => process.argv.find(a => a.startsWith(`--${n}=`))?.slice(n.length + 3) ?? d;
 
-const dataDir = opt('data') ?? process.env.PRISM_QUAKE_DATA ?? null;
-if (!dataDir) skip("Quake's data: a directory containing id1/", 'pass --data=<dir>, or set PRISM_QUAKE_DATA');
+const dataDir = opt('data') ?? gameData('quake');
+if (!dataDir) skip(...dataMissing('quake'));
 const FRAMES = +(opt('frames') ?? 200);
 const pngPrefix = opt('png');
 

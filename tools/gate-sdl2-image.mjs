@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
 import { PNG_RULES } from '../src/env/png.js';
 import { encode, CHANNELS } from './png-encode.mjs';
+import { gameData } from './game-data.mjs';
 import { up, sh, SCRATCH } from './oracle.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -54,8 +55,8 @@ for (const [name, ct, d] of [['pal2', 3, 2], ['pal8', 3, 8], ['grey1', 0, 1], ['
 }
 files['adam7-tiny.png'] = encode({ width: 3, height: 2, depth: 8, colorType: 6, rows: Uint8Array.from({ length: 24 }, () => rnd() & 255), interlace: true });
 
-const data = process.env.PRISM_SDLPOP_DATA;
-if (data && existsSync(join(data, 'data'))) {
+const data = gameData('sdlpop');
+if (data) {
   // One file in twenty of the game's, under flat names: every folder is sampled.
   let n = 0;
   (function walk(d) {

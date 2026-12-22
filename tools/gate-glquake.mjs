@@ -20,7 +20,7 @@
 // with its own -gamma 1, which leaves each palette entry within one level of itself (it maps p to
 // (p+1)*255/256 + 0.5, truncated); without it, 132,033 pixels are brighter than the GLX build's.
 //
-// Needs the data (PRISM_QUAKE_DATA, a directory with id1/ or ID1/) and SKIPS without it.
+// Needs the data (tools/game-data.mjs: PRISM_QUAKE_DATA or ~/games/quake) and SKIPS without it.
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, writeFileSync, cpSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,11 +28,12 @@ import { loadTarget, buildTarget } from '../src/target.js';
 import { HEADERS } from '../src/env/headers.js';
 import { up, sh, SCRATCH } from './oracle.mjs';
 import { skip } from './gate-skip.mjs';
+import { gameData, dataMissing } from './game-data.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const DATA = process.env.PRISM_QUAKE_DATA;
+const DATA = gameData('quake');
 const id1 = DATA && ['id1', 'ID1'].map((d) => join(DATA, d)).find(existsSync);
-if (!id1) skip("Quake's data: a directory containing id1/", 'set PRISM_QUAKE_DATA');
+if (!id1) skip(...dataMissing('quake'));
 const WORLD = 40, TOL = 8, MAX_OFF = 0.002;
 const ARGS = ['-nosound', '-nocdaudio', '+host_framerate', '0.05', '+con_notifytime', '0'];
 

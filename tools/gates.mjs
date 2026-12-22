@@ -10,8 +10,7 @@
 //   node tools/gates.mjs --jobs=6                six gates at a time (default: half the cores, at most 6)
 //   node tools/gates.mjs --skip=lua              all but those whose name contains a --skip value
 //                                                (gate-lua alone is about eight minutes of the run)
-//   PRISM_QUAKE_DATA=<dir with id1/> node tools/gates.mjs     let gate-pixels run
-//   PRISM_QUAKE3_DATA=<dir with baseq3/> ...                  add Quake III to gate-webgl-stream
+// Game data is found by tools/game-data.mjs: ~/games/<name>, or the variable it names.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

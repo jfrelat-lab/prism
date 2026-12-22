@@ -26,11 +26,12 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { loadTarget, buildTarget } from '../src/target.js';
 import { skip } from './gate-skip.mjs';
+import { gameData } from './game-data.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'webgl-stream.json');
 const CAPTURE = process.argv.includes('--capture');
-const Q3 = process.env.PRISM_QUAKE3_DATA;
+const Q3 = gameData('quake3');
 
 /** The WebGL state a draw or a clear depends on, as the recorded calls leave it. */
 const model = () => ({ caps: new Set(), set: {}, program: '', fb: '', vao: '', unit: 0, units: {}, params: {}, contents: {}, uniforms: {}, buffer: '', store: {},
@@ -212,6 +213,6 @@ for (const c of CASES) {
   report(got.ranges.length > 0 && reversed === 0, 'ztrick: no depth range reaches WebGL with near above far', `${got.ranges.length} ranges, ${reversed} reversed`);
   report(got.flips.includes(1) && got.flips.includes(0), 'ztrick: the shader negates z for the reversed frames only', `switch written ${JSON.stringify(got.flips)}`);
 }
-if (!Q3) console.log('  (quake3 not run: set PRISM_QUAKE3_DATA to a directory with baseq3/)');
+if (!Q3) console.log('  (quake3 not run: no baseq3/ at ~/games/quake3, and PRISM_QUAKE3_DATA is not set)');
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log(`\nthe WebGL path issues the blessed stream for ${CASES.length} programs.`);
