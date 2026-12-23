@@ -146,13 +146,13 @@ const TEX = {
   ENV_MODE: 0x2200, MODULATE: 0x2100, REPLACE: 0x1e01, DECAL: 0x2101, COMBINE: 0x8570,
 };
 /*
- * ARB_multitexture: THREE UNITS. Unit 0's state is where it always was (s.bound, s.envMode, s.texGen,
+ * ARB_multitexture: FOUR UNITS. Unit 0's state is where it always was (s.bound, s.envMode, s.texGen,
  * s.tex, s.arrays.tex, s.stacks[GL_TEXTURE], its enables in s.caps), so a program that uses one unit
- * runs the code it ran before; units 1 and 2 keep theirs in s.units[k], and every command that acts
+ * runs the code it ran before; units 1 to 3 keep theirs in s.units[k], and every command that acts
  * on "the active unit" goes there when that is not 0. A fragment then goes through each enabled unit
  * in turn, the colour one gives being the PREVIOUS the next one takes (GL 1.3, 3.8.13).
  */
-const UNITS = 3;
+const UNITS = 4;
 /*
  * The units a texture can be bound to: UNITS for the fixed function, which samples only those, and the
  * eight an ARB fragment program addresses (glarb.js; Doom 3's interaction program samples seven).
@@ -387,7 +387,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // ARB_point_parameters: the size's clamp and its attenuation with eye distance (a + b d + c d^2);
     // ARB_point_sprite's COORD_REPLACE gives each point's fragments texture coordinates across it.
     pointMin: 0, pointMax: 64, pointAtten: [1, 0, 0], coordReplace: false,
-    // ARB_multitexture: the selected server and client units; units 1 and 2 (see UNITS).
+    // ARB_multitexture: the selected server and client units; units 1 to 3 (see UNITS).
     activeUnit: 0, clientUnit: 0, units: Array.from({ length: PROGRAM_UNITS }, (_, k) => (k ? newUnit() : null)),
     boundCube: 0,                          // unit 0's GL_TEXTURE_CUBE_MAP (the others': units[k].boundCube)
     // ARB_vertex_buffer_object: a buffer is a block of the program's own memory, so an array pointer
@@ -398,7 +398,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // read framebuffer, 0 the window's (whose buffers `win` keeps while another is bound).
     fbos: new Map(), nextFbo: 1, rbs: new Map(), nextRb: 1, boundRb: 0, drawFbo: 0, readFbo: 0, win: null,
     // The current raster position (GL 1.1 2.12): its window coordinates and what a vertex there carries.
-    raster: { valid: true, x: 0, y: 0, z: 0, colour: [1, 1, 1, 1], tex: [0, 0], tex1: null, tex2: null, eyeZ: 0 },
+    raster: { valid: true, x: 0, y: 0, z: 0, colour: [1, 1, 1, 1], tex: [0, 0], tex1: null, tex2: null, tex3: null, eyeZ: 0 },
     // glRenderMode's, and the selection and feedback buffers it writes when it is not GL_RENDER.
     renderMode: RENDER,
     select: { buf: 0, size: 0, count: 0, hits: 0, names: [], hit: false, min: 1, max: 0 },
@@ -776,13 +776,14 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
     // The other units, each its own coordinate through its own generation and matrix -- only those
     // enabled: a disabled unit's coordinate reaches no fragment.
-    let tex1 = null, tex2 = null;
+    let tex1 = null, tex2 = null, tex3 = null;
     if (s.units[1].caps.has(CAP.TEXTURE_2D)) tex1 = unitCoord(s.units[1], x, y, z, w, mv, eye);
     if (s.units[2].caps.has(CAP.TEXTURE_2D)) tex2 = unitCoord(s.units[2], x, y, z, w, mv, eye);
+    if (s.units[3].caps.has(CAP.TEXTURE_2D)) tex3 = unitCoord(s.units[3], x, y, z, w, mv, eye);
     // Under a program with a vertex shader, the vertex as given is what the GPU gets (its attributes).
     // Under a vertex shader gl_MultiTexCoord0 carries r too (Paradistance passes its clock in it).
     const vs = glsl.current()?.vertex ? { o: [x, y, z, w], c: s.colour.slice(), t: [s.tex[0], s.tex[1], tr], n: s.normal.slice() } : null;
-    s.verts.push({ clip, colour, back, tex: [tu, tv], tex1, tex2, eyeZ: Math.abs(eye[2] / (eye[3] || 1)), eye, vs });
+    s.verts.push({ clip, colour, back, tex: [tu, tv], tex1, tex2, tex3, eyeZ: Math.abs(eye[2] / (eye[3] || 1)), eye, vs });
   }
   // GL_SPHERE_MAP (GL 1.1, 2.10.4): the eye-space reflection of the view direction about the normal.
   function sphereMap(mv, eye) {
@@ -888,8 +889,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * identity. One handed out is never written again: a batch still to be drawn may hold it.
    */
   const tnlWork = {
-    fl: new Int32Array(20), lPos: new Float32Array(32), lAmb: new Float32Array(32), lDif: new Float32Array(32), lSpe: new Float32Array(32), lAtt: new Float32Array(32), lSpot: new Float32Array(32),
-    clipP: new Float32Array(24), tm: new Float32Array(48), genS: new Float32Array(12), genT: new Float32Array(12), genR: new Float32Array(12), genQ: new Float32Array(12),
+    fl: new Int32Array(8 + 4 * UNITS), lPos: new Float32Array(32), lAmb: new Float32Array(32), lDif: new Float32Array(32), lSpe: new Float32Array(32), lAtt: new Float32Array(32), lSpot: new Float32Array(32),
+    clipP: new Float32Array(24), tm: new Float32Array(16 * UNITS), genS: new Float32Array(4 * UNITS), genT: new Float32Array(4 * UNITS), genR: new Float32Array(4 * UNITS), genQ: new Float32Array(4 * UNITS),
     mv: new Float32Array(16), proj: new Float32Array(16), nmat: new Float32Array(9), sceneAmb: new Float32Array(4), mF: new Float32Array(16), mB: new Float32Array(16), sh: new Float32Array(2),
   };
   const tnlKept = {};
@@ -905,7 +906,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function tnlUniforms() {
     const w = tnlWork, mv = s.stacks[MODELVIEW].at(-1), lit = s.caps.has(CAP.LIGHTING), fl = w.fl;
     fl.fill(0);
-    fl[0] = lit ? 1 : 0; fl[1] = s.caps.has(CAP.NORMALIZE) ? 1 : 0; fl[2] = lit && s.twoSide ? 1 : 0; fl[13] = lit && s.localViewer ? 1 : 0;
+    fl[0] = lit ? 1 : 0; fl[1] = s.caps.has(CAP.NORMALIZE) ? 1 : 0; fl[2] = lit && s.twoSide ? 1 : 0; fl[7] = lit && s.localViewer ? 1 : 0;
     if (lit && s.caps.has(0x0b57)) {
       const { face, mode } = s.colourMaterial;
       fl[3] = CM_MODE[mode] ?? 0; fl[4] = face === FRONT ? 1 : face === BACK ? 2 : 3;
@@ -923,8 +924,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     for (let i = 0; i < 6; i++) if (s.clipPlanes[i] && s.caps.has(CAP.CLIP_PLANE0 + i)) { fl[6] |= 1 << i; putN(w.clipP, 4 * i, s.clipPlanes[i], 4); }
     for (let k = 0; k < UNITS; k++) {
       const u = k ? s.units[k] : s, caps = u.caps, g = u.texGen;
-      fl[7 + 2 * k] = genMode(caps, g, 0); fl[8 + 2 * k] = genMode(caps, g, 1);
-      fl[14 + 2 * k] = genMode(caps, g, 2); fl[15 + 2 * k] = genMode(caps, g, 3);
+      fl[8 + 4 * k] = genMode(caps, g, 0); fl[9 + 4 * k] = genMode(caps, g, 1);
+      fl[10 + 4 * k] = genMode(caps, g, 2); fl[11 + 4 * k] = genMode(caps, g, 3);
       putN(w.genS, 4 * k, g[0].mode === 0x2400 ? g[0].eye : g[0].object, 4);
       putN(w.genT, 4 * k, g[1].mode === 0x2400 ? g[1].eye : g[1].object, 4);
       putN(w.genR, 4 * k, g[2].mode === 0x2400 ? g[2].eye : g[2].object, 4);
@@ -954,7 +955,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * inside the primitive sends what was recorded through vertex() first, under the material it had,
    * and the rest of the primitive goes that way too.
    */
-  const REC = 23;
+  const REC = 27;
   let rec = new Float32Array(REC * 1024), recN = 0, recFar = false;
   /*
    * A primitive whose coordinates reach past FAR goes through vertex() after all: the GPU clips it
@@ -978,31 +979,32 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    */
   const generates = (caps) => caps.has(0x0c60) || caps.has(0x0c61) || caps.has(0x0c62) || caps.has(0x0c63);
   const vertexWork = () => vertexPrograms || s.vertexProgramLoaded || cubeUnit0() || s.caps.has(CAP.LIGHTING) || anyUserPlane()
-    || generates(s.caps) || generates(s.units[1].caps) || generates(s.units[2].caps);
+    || generates(s.caps) || generates(s.units[1].caps) || generates(s.units[2].caps) || generates(s.units[3].caps);
   const SMALL_DRAW = 128;
   const gpuPrimitive = (mode) => !!webgl && tnl && s.renderMode === RENDER && !glsl.current() && mode >= 4 && mode <= 9 && vertexWork() && s.polyMode[0] === FILL && s.polyMode[1] === FILL;
   function recordVertex(x, y, z, w) {
     if ((recN + 1) * REC > rec.length) { const r = new Float32Array(rec.length * 2); r.set(rec); rec = r; }
     if (x > FAR || x < -FAR || y > FAR || y < -FAR || z > FAR || z < -FAR) recFar = true;
-    const o = recN++ * REC, c = s.colour, n = s.normal, t = s.tex, u1 = s.units[1].coord, u2 = s.units[2].coord;
+    const o = recN++ * REC, c = s.colour, n = s.normal, t = s.tex, u1 = s.units[1].coord, u2 = s.units[2].coord, u3 = s.units[3].coord;
     rec[o] = x; rec[o + 1] = y; rec[o + 2] = z; rec[o + 3] = w;
     rec[o + 4] = c[0]; rec[o + 5] = c[1]; rec[o + 6] = c[2]; rec[o + 7] = c[3];
     rec[o + 8] = t[0]; rec[o + 9] = t[1]; rec[o + 10] = t.length > 2 ? t[2] : 0; rec[o + 11] = 1;
     rec[o + 12] = n[0]; rec[o + 13] = n[1]; rec[o + 14] = n[2];
     rec[o + 15] = u1[0]; rec[o + 16] = u1[1]; rec[o + 17] = u1[2]; rec[o + 18] = u1[3];
     rec[o + 19] = u2[0]; rec[o + 20] = u2[1]; rec[o + 21] = u2[2]; rec[o + 22] = u2[3];
+    rec[o + 23] = u3[0]; rec[o + 24] = u3[1]; rec[o + 25] = u3[2]; rec[o + 26] = u3[3];
   }
   // The recorded vertices through vertex(), each with the current values it was given, which are put back.
   function replayRecorded() {
-    const keep = [s.colour, s.normal, s.tex, s.units[1].coord, s.units[2].coord];
+    const keep = [s.colour, s.normal, s.tex, s.units[1].coord, s.units[2].coord, s.units[3].coord];
     s.gpuPrim = false;
     for (let i = 0; i < recN; i++) {
       const o = i * REC, r = (k, m) => Array.from(rec.subarray(o + k, o + k + m));
-      s.colour = r(4, 4); s.tex = r(8, 3); s.normal = r(12, 3); s.units[1].coord = r(15, 4); s.units[2].coord = r(19, 4);
+      s.colour = r(4, 4); s.tex = r(8, 3); s.normal = r(12, 3); s.units[1].coord = r(15, 4); s.units[2].coord = r(19, 4); s.units[3].coord = r(23, 4);
       vertex(rec[o], rec[o + 1], rec[o + 2], rec[o + 3]);
     }
     recN = 0;
-    [s.colour, s.normal, s.tex, s.units[1].coord, s.units[2].coord] = keep;
+    [s.colour, s.normal, s.tex, s.units[1].coord, s.units[2].coord, s.units[3].coord] = keep;
   }
   function endGpuPrimitive(mode) {
     const flat = s.shade === FLAT, n = recN;
@@ -1066,7 +1068,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   }
   function meshVertices(mesh) {
     const { elements } = mesh, v = mesh.vertices = new Float32Array(REC * elements.length), e0 = elements[0];
-    mesh.has = 1 | (e0.c ? 2 : 0) | (e0.t ? 4 : 0) | (e0.n ? 16 : 0) | (e0.u?.[1] ? 32 : 0) | (e0.u?.[2] ? 64 : 0);
+    mesh.has = 1 | (e0.c ? 2 : 0) | (e0.t ? 4 : 0) | (e0.n ? 16 : 0) | (e0.u?.[1] ? 32 : 0) | (e0.u?.[2] ? 64 : 0) | (e0.u?.[3] ? 128 : 0);
     elements.forEach((e, i) => {
       const o = i * REC;
       for (const c of e.v) if (c > FAR || c < -FAR) mesh.far = true;
@@ -1076,6 +1078,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (e.n) putN(v, o + 12, e.n, 3);
       if (e.u?.[1]) putN(v, o + 15, e.u[1], 4);
       if (e.u?.[2]) putN(v, o + 19, e.u[2], 4);
+      if (e.u?.[3]) putN(v, o + 23, e.u[3], 4);
     });
   }
   /** Draw a list's mesh from the GPU; false when it has to be replayed. */
@@ -1086,7 +1089,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (mesh.far) return false;
     const tri = mesh.tris[flat ? 1 : 0] ??= Uint32Array.from(triangleIndices(mode, elements.map((_, i) => i), flat));
     const t0 = s.tex, u = s.units, st = gpuState();
-    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
+    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord, 7: u[3].coord };
     if (tri.length && !webgl.mesh(st, `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`, tnlCached(), s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null, mesh, tri, consts)) return false;
     s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
     s.stats.meshes = (s.stats.meshes ?? 0) + 1;
@@ -1119,7 +1122,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     let lo = Infinity, hi = -1;
     if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     const t0 = s.tex, u = s.units;
-    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
+    const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord, 7: u[3].coord };
     const st = gpuState();
     const key = `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`;
     const cull = s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null;
@@ -1160,6 +1163,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     tex: [a.tex[0] + (b.tex[0] - a.tex[0]) * t, a.tex[1] + (b.tex[1] - a.tex[1]) * t],
     tex1: a.tex1 && [a.tex1[0] + (b.tex1[0] - a.tex1[0]) * t, a.tex1[1] + (b.tex1[1] - a.tex1[1]) * t],
     tex2: a.tex2 && [a.tex2[0] + (b.tex2[0] - a.tex2[0]) * t, a.tex2[1] + (b.tex2[1] - a.tex2[1]) * t],
+    tex3: a.tex3 && [a.tex3[0] + (b.tex3[0] - a.tex3[0]) * t, a.tex3[1] + (b.tex3[1] - a.tex3[1]) * t],
     eyeZ: a.eyeZ + (b.eyeZ - a.eyeZ) * t,
     eye: a.eye && a.eye.map((v, k) => v + (b.eye[k] - v) * t),
   });
@@ -1341,7 +1345,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const u = s.units[k];
       if (!u.caps.has(CAP.TEXTURE_2D)) continue;
       const t = s.textures.get(u.bound);
-      if (t && complete(t)) out.push({ k, key: k === 1 ? 'tex1' : 'tex2', t, env: u.envMode, combine: u.combine });
+      if (t && complete(t)) out.push({ k, key: `tex${k}`, t, env: u.envMode, combine: u.combine });
     }
     return out;
   }
@@ -1793,7 +1797,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const [vx, vy, vw, vh] = s.viewport, [n, f] = s.depthRange;
     const zc = f === n ? -1 : ((at.z - n) / (f - n)) * 2 - 1;
     const corner = (x, y) => ({ clip: [((x - vx) / vw) * 2 - 1, ((y - vy) / vh) * 2 - 1, zc, 1], colour: at.colour, back: null,
-      tex: at.tex, tex1: at.tex1, tex2: at.tex2, eyeZ: at.eyeZ, eye: null });
+      tex: at.tex, tex1: at.tex1, tex2: at.tex2, tex3: at.tex3, eyeZ: at.eyeZ, eye: null });
     const p = [corner(x0, y0), corner(x1, y0), corner(x1, y1), corner(x0, y1)];
     if (webgl) { const st = noStipple(gpuState()); webgl.tri(p[0], p[1], p[2], null, st); webgl.tri(p[0], p[2], p[3], null, st); return; }
     const q = p.map(toWindow);
@@ -1850,7 +1854,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const u = Math.min(Math.max(t, 0), 1), colour = ca.map((v, i) => v + (cb[i] - v) * u), z = A.z + (B.z - A.z) * u;
       const low = width === 1 ? n : Math.ceil(bt - width / 2 - 0.5);
       const [rx0, ry0] = xMajor ? [x, low] : [low, y], [rx1, ry1] = xMajor ? [x + 1, low + width] : [low + width, y + 1];
-      if (webgl) { windowRect(rx0, ry0, rx1, ry1, { z, colour, tex: [0, 0], tex1: null, tex2: null, eyeZ: 0 }); continue; }
+      if (webgl) { windowRect(rx0, ry0, rx1, ry1, { z, colour, tex: [0, 0], tex1: null, tex2: null, tex3: null, eyeZ: 0 }); continue; }
       for (let fy = Math.max(ry0, by0); fy < Math.min(ry1, by1 + 1); fy++) for (let fx = Math.max(rx0, bx0); fx < Math.min(rx1, bx1 + 1); fx++) fragment(fy * s.width + fx, z, colour, 0);
     }
   }
@@ -1935,7 +1939,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // A GLSL program samples the bound texture whether or not GL_TEXTURE_2D is enabled.
     const cube = cubeUnit0(), tc = cube ? s.textures.get(s.boundCube) : null, cubed = !!(tc && complete(tc));
     if (cube) {
-      if (s.units[1].caps.has(CAP.TEXTURE_2D) || s.units[2].caps.has(CAP.TEXTURE_2D) || s.envMode === TEX.COMBINE) throw new Error('gl: a fixed-function cube map beside other units or GL_COMBINE is not implemented');
+      if (s.units.some((u, k) => k && k < UNITS && u.caps.has(CAP.TEXTURE_2D)) || s.envMode === TEX.COMBINE) throw new Error('gl: a fixed-function cube map beside other units or GL_COMBINE is not implemented');
       if (s.caps.has(0x0c60) || s.caps.has(0x0c61)) throw new Error('gl: texture coordinate generation on a fixed-function cube map is not implemented');
       if (cubed && tc.dirty && !tc.gpuOwned) { webgl.uploadCube(s.boundCube, tc); tc.dirty = false; }
     }
@@ -2647,12 +2651,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const inside = w > 0 && Math.abs(x) <= w && Math.abs(y) <= w && Math.abs(z) <= w
         && s.clipPlanes.every((p, i) => !p || !s.caps.has(CAP.CLIP_PLANE0 + i) || dotEye(p, v) >= 0);
       const W = toWindow(v);
-      s.raster = { valid: inside, x: W.x, y: W.y, z: W.z, w, colour: v.colour, tex: v.tex, tex1: v.tex1, tex2: v.tex2, eyeZ: v.eyeZ };
+      s.raster = { valid: inside, x: W.x, y: W.y, z: W.z, w, colour: v.colour, tex: v.tex, tex1: v.tex1, tex2: v.tex2, tex3: v.tex3, eyeZ: v.eyeZ };
       if (inside && s.renderMode === SELECT) hitAt(W.z);
     },
     glWindowPos: (c) => {
       const [n, f] = s.depthRange, z = c.length > 2 ? Math.min(Math.max(c[2], 0), 1) : 0;
-      s.raster = { valid: true, x: c[0], y: c[1], z: n + (f - n) * z, colour: s.colour.map(clamp01), tex: [s.tex[0], s.tex[1]], tex1: null, tex2: null, eyeZ: 0 };
+      s.raster = { valid: true, x: c[0], y: c[1], z: n + (f - n) * z, colour: s.colour.map(clamp01), tex: [s.tex[0], s.tex[1]], tex1: null, tex2: null, tex3: null, eyeZ: 0 };
     },
     glVertex: (c) => vertex(c[0], c[1], c.length > 2 ? c[2] : 0, c.length > 3 ? c[3] : 1),
     glColor: (c) => { s.colour = [c[0], c[1], c[2], c.length > 3 ? c[3] : 1]; },
@@ -3567,8 +3571,8 @@ void main() {
   let U = U0;                                 // the current fixed program's uniforms: prog's, or multi's
   /*
    * THE MULTITEXTURE PROGRAM, for a batch that uses a unit other than 0 or a combiner: the same
-   * pipeline with three samplers (WebGL units 0, 2 and 3 -- 1 is readDepth's) applied in turn, each
-   * unit in its classic environment or GL_COMBINE, and two more coordinates a vertex. Made the first
+   * pipeline with four samplers (WebGL units 0, 2, 3 and 4 -- 1 is readDepth's) applied in turn, each
+   * unit in its classic environment or GL_COMBINE, and three more coordinates a vertex. Made the first
    * time it is wanted and used only then, so a one-unit program sends WebGL what it always did.
    */
   let multi = null;
@@ -3576,21 +3580,21 @@ void main() {
     if (multi) return multi;
     const p = g.createProgram();
     g.attachShader(p, shader(g.VERTEX_SHADER, `#version 300 es
-in vec4 pos; in vec4 col; in vec2 tc; in float ez; in vec2 tc1; in vec2 tc2;
-out vec4 v; out vec2 uv; out float eyeZ; out vec2 uv1; out vec2 uv2;
+in vec4 pos; in vec4 col; in vec2 tc; in float ez; in vec2 tc1; in vec2 tc2; in vec2 tc3;
+out vec4 v; out vec2 uv; out float eyeZ; out vec2 uv1; out vec2 uv2; out vec2 uv3;
 uniform int zFlip;
-void main() { gl_Position = vec4(pos.xy, zFlip == 1 ? -pos.z : pos.z, pos.w); v = col; uv = tc; eyeZ = ez; uv1 = tc1; uv2 = tc2; }`));
+void main() { gl_Position = vec4(pos.xy, zFlip == 1 ? -pos.z : pos.z, pos.w); v = col; uv = tc; eyeZ = ez; uv1 = tc1; uv2 = tc2; uv3 = tc3; }`));
     g.attachShader(p, shader(g.FRAGMENT_SHADER, FS_MULTI = `#version 300 es
 precision highp float;
-in vec4 v; in vec2 uv; in float eyeZ; in vec2 uv1; in vec2 uv2; out vec4 o;
+in vec4 v; in vec2 uv; in float eyeZ; in vec2 uv1; in vec2 uv2; in vec2 uv3; out vec4 o;
 uniform int stipOn; uniform highp uint stip[32];
-uniform sampler2D tex0, tex1, tex2;
+uniform sampler2D tex0, tex1, tex2, tex3;
 // Per unit: on, base (0 RGB 1 RGBA 2 L 3 LA 4 A 5 I), environment (0 MODULATE 1 REPLACE 2 DECAL 3 COMBINE);
 // the combiner as cA (functions RGB, alpha; RGB sources 0, 1), cB (RGB source 2; alpha sources 0-2),
 // cC (RGB operands 0-2; alpha operands packed 2 bits each), its constant colour and its two scales.
-uniform int on[3], base[3], env[3];
-uniform ivec4 cA[3], cB[3], cC[3];
-uniform vec4 kc[3]; uniform vec2 sc[3];
+uniform int on[4], base[4], env[4];
+uniform ivec4 cA[4], cB[4], cC[4];
+uniform vec4 kc[4]; uniform vec2 sc[4];
 uniform int alphaFn, fogMode;
 uniform float alphaRef, fogDensity, fogStart, fogEnd;
 uniform vec4 fogColour;
@@ -3635,6 +3639,7 @@ void main() {
   if (on[0] == 1) c = unit(0, texture(tex0, uv), c, v);
   if (on[1] == 1) c = unit(1, texture(tex1, uv1), c, v);
   if (on[2] == 1) c = unit(2, texture(tex2, uv2), c, v);
+  if (on[3] == 1) c = unit(3, texture(tex3, uv3), c, v);
   if (fogMode != 0) {
     float f = fogMode == 1 ? (fogEnd - eyeZ) / (fogEnd - fogStart) : fogMode == 2 ? exp(-fogDensity * eyeZ) : exp(-pow(fogDensity * eyeZ, 2.0));
     f = clamp(f, 0.0, 1.0);
@@ -3644,14 +3649,14 @@ void main() {
   o = c;
 }`));
     ['pos', 'col', 'tc', 'ez'].forEach((n, i) => g.bindAttribLocation(p, i, n));
-    g.bindAttribLocation(p, 5, 'tc1'); g.bindAttribLocation(p, 6, 'tc2');
+    g.bindAttribLocation(p, 5, 'tc1'); g.bindAttribLocation(p, 6, 'tc2'); g.bindAttribLocation(p, 7, 'tc3');
     g.linkProgram(p);
     if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(`gl: link: ${g.getProgramInfoLog(p)}`);
     const loc = (n) => g.getUniformLocation(p, n);
     multi = { p, U: Object.fromEntries(['stipOn', 'stip', 'alphaFn', 'fogMode', 'alphaRef', 'fogDensity', 'fogStart', 'fogEnd', 'fogColour', 'zFlip'].map((n) => [n, loc(n)]).concat([['textured', null], ['base', null], ['env', null]])),
       on: loc('on'), base: loc('base'), env: loc('env'), cA: loc('cA'), cB: loc('cB'), cC: loc('cC'), kc: loc('kc'), sc: loc('sc') };
     g.useProgram(p);
-    g.uniform1i(loc('tex0'), 0); g.uniform1i(loc('tex1'), 2); g.uniform1i(loc('tex2'), 3);
+    g.uniform1i(loc('tex0'), 0); g.uniform1i(loc('tex1'), 2); g.uniform1i(loc('tex2'), 3); g.uniform1i(loc('tex3'), 4);
     return multi;
   };
   /*
@@ -3663,22 +3668,21 @@ void main() {
    * plane removes; with `flat` varyings for flat shading, the provoking vertex last.
    */
   const tnlVS = (q) => `#version 300 es
-in vec4 pos; in vec4 col; in vec4 tc0; in vec3 nrm; in vec4 tc1; in vec4 tc2;
+in vec4 pos; in vec4 col; in vec4 tc0; in vec3 nrm; in vec4 tc1; in vec4 tc2; in vec4 tc3;
 uniform mat4 mv, proj; uniform mat3 nmat;
 // fl: lighting, normalize, two sides, colour material (1 ambient and diffuse, 2 ambient, 3 diffuse, 4 specular,
-// 5 emission), its faces (1 front, 2 back, 3 both), the lights on (bits), the clip planes on (bits), then
-// each unit's generation of s and t (1 object linear, 2 sphere map, 3 eye linear), a local viewer, then each
-// unit's generation of r and q.
-uniform int fl[20];
+// 5 emission), its faces (1 front, 2 back, 3 both), the lights on (bits), the clip planes on (bits), a local
+// viewer, then each unit's generation of s, t, r and q (1 object linear, 2 sphere map, 3 eye linear).
+uniform int fl[24];
 uniform vec4 sceneAmb, mF[4], mB[4]; uniform vec2 sh;
 uniform vec4 lPos[8], lAmb[8], lDif[8], lSpe[8], lAtt[8], lSpot[8];
-uniform mat4 tm[3]; uniform vec4 genS[3], genT[3], genR[3], genQ[3], clipP[6];
+uniform mat4 tm[4]; uniform vec4 genS[4], genT[4], genR[4], genQ[4], clipP[6];
 uniform int zFlip;
 // invariant here and in an ARB_position_invariant program (arbprog.js), which computes it alike
 invariant gl_Position;
-${q}out vec4 vF; ${q}out vec4 vB; out vec3 uvp; out float eyeZ; out vec3 uvp1; out vec3 uvp2; out float clipD[6];
+${q}out vec4 vF; ${q}out vec4 vB; out vec3 uvp; out float eyeZ; out vec3 uvp1; out vec3 uvp2; out vec3 uvp3; out float clipD[6];
 vec4 lit(vec4 a, vec4 d, vec4 sp, vec4 e, float shin, vec3 n, vec3 p) {
-  vec3 c = e.rgb + sceneAmb.rgb * a.rgb, view = fl[13] == 1 ? normalize(-p) : vec3(0.0, 0.0, 1.0);
+  vec3 c = e.rgb + sceneAmb.rgb * a.rgb, view = fl[7] == 1 ? normalize(-p) : vec3(0.0, 0.0, 1.0);
   for (int i = 0; i < 8; i++) {
     if ((fl[5] & (1 << i)) == 0) continue;
     vec3 dir; float att = 1.0;
@@ -3696,7 +3700,7 @@ vec4 lit(vec4 a, vec4 d, vec4 sp, vec4 e, float shin, vec3 n, vec3 p) {
 }
 // (s, t, q) after generation and the texture matrix: q is divided out by the fragment, as a projection needs.
 vec3 coord(int k, vec4 c, vec2 sm, vec4 eye) {
-  int gs = fl[7 + 2 * k], gt = fl[8 + 2 * k], gr = fl[14 + 2 * k], gq = fl[15 + 2 * k];
+  int gs = fl[8 + 4 * k], gt = fl[9 + 4 * k], gr = fl[10 + 4 * k], gq = fl[11 + 4 * k];
   if (gs == 1) c.x = dot(genS[k], vec4(pos.xyz, 1.0)); else if (gs == 2) c.x = sm.x; else if (gs == 3) c.x = dot(genS[k], eye);
   if (gt == 1) c.y = dot(genT[k], vec4(pos.xyz, 1.0)); else if (gt == 2) c.y = sm.y; else if (gt == 3) c.y = dot(genT[k], eye);
   if (gr == 1) c.z = dot(genR[k], vec4(pos.xyz, 1.0)); else if (gr == 3) c.z = dot(genR[k], eye);
@@ -3710,7 +3714,7 @@ void main() {
   eyeZ = abs(eye.z / eye.w);
   vec3 p = eye.xyz / eye.w, en = nrm * nmat, n = fl[1] == 1 ? normalize(en) : en;
   vec2 sm = vec2(0.5);
-  if (fl[7] == 2 || fl[8] == 2 || fl[9] == 2 || fl[10] == 2 || fl[11] == 2 || fl[12] == 2) {
+  if (fl[8] == 2 || fl[9] == 2 || fl[12] == 2 || fl[13] == 2 || fl[16] == 2 || fl[17] == 2 || fl[20] == 2 || fl[21] == 2) {
     vec3 un = normalize(en), u = normalize(p), r = u - 2.0 * dot(un, u) * un;
     float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
     if (m == 0.0) m = 1.0;
@@ -3724,7 +3728,7 @@ void main() {
     vF = lit(aF, dF, sF, eF, sh.x, n, p);
     vB = fl[2] == 1 ? lit(aB, dB, sB, eB, sh.y, -n, p) : vF;
   } else { vF = clamp(col, 0.0, 1.0); vB = vF; }
-  uvp = coord(0, tc0, sm, eye); uvp1 = coord(1, tc1, sm, eye); uvp2 = coord(2, tc2, sm, eye);
+  uvp = coord(0, tc0, sm, eye); uvp1 = coord(1, tc1, sm, eye); uvp2 = coord(2, tc2, sm, eye); uvp3 = coord(3, tc3, sm, eye);
   for (int i = 0; i < 6; i++) clipD[i] = dot(clipP[i], eye);
 }`;
   // The coordinates come as (s, t, q) and are divided here, per fragment: per vertex, a projected
@@ -3732,9 +3736,9 @@ void main() {
   const tnlFS = (src, q) => {
     const multi = src.includes('in vec2 uv1;');
     return src.replace('in vec4 v; ', `${q}in vec4 vF; ${q}in vec4 vB; in float clipD[6]; `)
-      .replace('in vec2 uv;', 'in vec3 uvp;').replace('in vec2 uv1; in vec2 uv2;', 'in vec3 uvp1; in vec3 uvp2;')
+      .replace('in vec2 uv;', 'in vec3 uvp;').replace('in vec2 uv1; in vec2 uv2; in vec2 uv3;', 'in vec3 uvp1; in vec3 uvp2; in vec3 uvp3;')
       .replace('void main() {\n', 'uniform int twoSided, clipMask;\nvoid main() {\n  for (int i = 0; i < 6; i++) if ((clipMask & (1 << i)) != 0 && clipD[i] < 0.0) discard;\n  vec4 v = twoSided == 1 && !gl_FrontFacing ? vB : vF;\n'
-        + `  vec2 uv = uvp.xy / uvp.z;${multi ? ' vec2 uv1 = uvp1.xy / uvp1.z, uv2 = uvp2.xy / uvp2.z;' : ''}\n`);
+        + `  vec2 uv = uvp.xy / uvp.z;${multi ? ' vec2 uv1 = uvp1.xy / uvp1.z, uv2 = uvp2.xy / uvp2.z, uv3 = uvp3.xy / uvp3.z;' : ''}\n`);
   };
   const TNL_UNIFORMS = ['mv', 'proj', 'nmat', 'fl', 'sceneAmb', 'mF', 'mB', 'sh', 'lPos', 'lAmb', 'lDif', 'lSpe', 'lAtt', 'lSpot', 'tm', 'genS', 'genT', 'genR', 'genQ', 'clipP'];
   const tnlPrograms = new Map();
@@ -3752,7 +3756,7 @@ void main() {
     }
     g.attachShader(p, shader(g.VERTEX_SHADER, vs));
     g.attachShader(p, shader(g.FRAGMENT_SHADER, fs));
-    [['pos', 0], ['col', 1], ['tc0', 2], ['nrm', 4], ['tc1', 5], ['tc2', 6]].forEach(([nm, i]) => g.bindAttribLocation(p, i, nm));
+    [['pos', 0], ['col', 1], ['tc0', 2], ['nrm', 4], ['tc1', 5], ['tc2', 6], ['tc3', 7]].forEach(([nm, i]) => g.bindAttribLocation(p, i, nm));
     g.linkProgram(p);
     if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(`gl: link: ${g.getProgramInfoLog(p)}`);
     const loc = (nm) => g.getUniformLocation(p, nm);
@@ -3764,7 +3768,7 @@ void main() {
     rec.vs = Object.fromEntries(TNL_UNIFORMS.map((nm) => [nm, loc(nm)]));
     rec.last = {};
     g.useProgram(p);
-    if (isMulti) { g.uniform1i(loc('tex0'), 0); g.uniform1i(loc('tex1'), 2); g.uniform1i(loc('tex2'), 3); } else g.uniform1i(loc('tex'), 0);
+    if (isMulti) { g.uniform1i(loc('tex0'), 0); g.uniform1i(loc('tex1'), 2); g.uniform1i(loc('tex2'), 3); g.uniform1i(loc('tex3'), 4); } else g.uniform1i(loc('tex'), 0);
     tnlPrograms.set(key, rec);
     return rec;
   };
@@ -3786,7 +3790,7 @@ void main() {
   const gpuTex = new Map();
   const MAXV = 3 * 65536, data = new Float32Array(MAXV * 11);
   let dataM_ = null;
-  const dataMOf = () => (dataM_ ??= new Float32Array(MAXV * 15));   // a multitexture batch's vertices, made when first wanted
+  const dataMOf = () => (dataM_ ??= new Float32Array(MAXV * 17));   // a multitexture batch's vertices, made when first wanted
   // The normals, for a vertex shader's gl_Normal: their own buffer and attribute 4, bound only for a
   // batch drawn with one, so a program without one sends WebGL what it always did.
   let normalBuffer = null, normals = null;
@@ -3893,7 +3897,7 @@ void main() {
       }
     }
     if (st.tex3 >= 0) {
-      put('tex3', st.tex3, () => g.bindTexture(g.TEXTURE_3D, gpuTex3.get(st.tex3)));
+      put('tex3D', st.tex3, () => g.bindTexture(g.TEXTURE_3D, gpuTex3.get(st.tex3)));
       if (texParams3.get(st.tex3) !== st.params3) {
         texParams3.set(st.tex3, st.params3);
         const [mn, mg, ws, wt, wr] = st.params3.split(',').map(Number);
@@ -3959,7 +3963,7 @@ void main() {
   // The fixed program's zFlip is left for its next binding, which sends it (drawProgram unbinds it).
   function applyRaster(st) { sendBlend(st); sendDepth(st); sendRange(st, false); sendScissor(st); sendMask(st); sendStencil(st); sendOffset(st); }
   /*
-   * The units of a multitexture batch (gpuState's multiKey): units 1 and 2 bound on WebGL units 2 and 3
+   * The units of a multitexture batch (gpuState's multiKey): units 1 to 3 bound on WebGL units 2 to 4
    * with their filters, then every unit's uniforms. Unit 0's texture is bound above, as always.
    */
   const texParamsOn = (target, id, min, mag, ws, wt) => {
@@ -3978,8 +3982,8 @@ void main() {
       if (texParams.get(id) !== `${min},${mag},${ws},${wt}`) { g.activeTexture(g.TEXTURE0 + k + 1); texParamsOn(g.TEXTURE_2D, id, min, mag, ws, wt); g.activeTexture(g.TEXTURE0); }
     }
     put('multi', key, () => {
-      const on = [0, 0, 0], base = [0, 0, 0], env = [0, 0, 0], cA = new Int32Array(12), cB = new Int32Array(12), cC = new Int32Array(12);
-      const kc = new Float32Array(12), sc = new Float32Array(6);
+      const on = [0, 0, 0, 0], base = [0, 0, 0, 0], env = [0, 0, 0, 0], cA = new Int32Array(16), cB = new Int32Array(16), cC = new Int32Array(16);
+      const kc = new Float32Array(16), sc = new Float32Array(8);
       for (const u of units) {
         const [k, , b, e, fr, fa, s0, s1, s2, a0, a1, a2, o0, o1, o2, p0, p1, p2, scR, scA, r, gg, bb, aa] = u;
         on[k] = 1; base[k] = b; env[k] = e;
@@ -4019,7 +4023,7 @@ void main() {
     else if (culling) { g.disable(g.CULL_FACE); culling = false; }
   }
   // The batch of immediate-mode primitives (primitive()), drawn from its own buffers and vertex array object.
-  const IMM = 23, IMMV = 65536, IMMI = 3 * 65536;
+  const IMM = 27, IMMV = 65536, IMMI = 3 * 65536;
   let imm = null, immVao = null, immBuffer = null, immIndexBuffer = null, immData_ = null, immIdx_ = null;
   const immArrays = () => { immData_ ??= new Float32Array(IMMV * IMM); immIdx_ ??= new Uint32Array(IMMI); };
   /*
@@ -4029,7 +4033,7 @@ void main() {
    * taken again once nothing in it is in use.
    */
   const PAGEV = 65536, pages = [];
-  const ATTRIBS = [[0, 4, 0], [1, 4, 16], [2, 4, 32], [4, 3, 48], [5, 4, 60], [6, 4, 76]];
+  const ATTRIBS = [[0, 4, 0], [1, 4, 16], [2, 4, 32], [4, 3, 48], [5, 4, 60], [6, 4, 76], [7, 4, 92]];
   function placeMesh(mesh) {
     const nv = mesh.elements.length;
     let pg = pages.find((x) => x.used + nv <= PAGEV);
@@ -4054,7 +4058,7 @@ void main() {
       g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, immIndexBuffer);
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
     } else g.bindVertexArray(vao);
-    for (const [loc] of ATTRIBS) if (!(has & (1 << loc))) { const c = consts[loc]; g.vertexAttrib4f(loc, c[0], c[1], c[2] ?? 0, c[3] ?? 1); }
+    for (const [loc] of ATTRIBS) if (!(has & (1 << loc)) && (loc < 5 || p.st.multi)) { const c = consts[loc]; g.vertexAttrib4f(loc, c[0], c[1], c[2] ?? 0, c[3] ?? 1); }
     g.bufferData(g.ELEMENT_ARRAY_BUFFER, immIdx_.subarray(0, p.ni), g.STREAM_DRAW);
     g.drawElements(g.TRIANGLES, p.ni, g.UNSIGNED_INT, 0);
     g.bindVertexArray(null);
@@ -4084,13 +4088,14 @@ void main() {
     if (!n) return;
     apply(pending);
     if (pending.multi) {
-      g.bufferData(g.ARRAY_BUFFER, dataMOf().subarray(0, n * 15), g.STREAM_DRAW);
-      g.vertexAttribPointer(0, 4, g.FLOAT, false, 60, 0); g.vertexAttribPointer(1, 4, g.FLOAT, false, 60, 16);
-      g.vertexAttribPointer(2, 2, g.FLOAT, false, 60, 32); g.vertexAttribPointer(3, 1, g.FLOAT, false, 60, 40);
-      g.enableVertexAttribArray(5); g.vertexAttribPointer(5, 2, g.FLOAT, false, 60, 44);
-      g.enableVertexAttribArray(6); g.vertexAttribPointer(6, 2, g.FLOAT, false, 60, 52);
+      g.bufferData(g.ARRAY_BUFFER, dataMOf().subarray(0, n * 17), g.STREAM_DRAW);
+      g.vertexAttribPointer(0, 4, g.FLOAT, false, 68, 0); g.vertexAttribPointer(1, 4, g.FLOAT, false, 68, 16);
+      g.vertexAttribPointer(2, 2, g.FLOAT, false, 68, 32); g.vertexAttribPointer(3, 1, g.FLOAT, false, 68, 40);
+      g.enableVertexAttribArray(5); g.vertexAttribPointer(5, 2, g.FLOAT, false, 68, 44);
+      g.enableVertexAttribArray(6); g.vertexAttribPointer(6, 2, g.FLOAT, false, 68, 52);
+      g.enableVertexAttribArray(7); g.vertexAttribPointer(7, 2, g.FLOAT, false, 68, 60);
       g.drawArrays(mode, 0, n);
-      g.disableVertexAttribArray(5); g.disableVertexAttribArray(6);
+      g.disableVertexAttribArray(5); g.disableVertexAttribArray(6); g.disableVertexAttribArray(7);
       g.vertexAttribPointer(0, 4, g.FLOAT, false, STRIDE, 0); g.vertexAttribPointer(1, 4, g.FLOAT, false, STRIDE, 16);
       g.vertexAttribPointer(2, 3, g.FLOAT, false, STRIDE, 32); g.vertexAttribPointer(3, 1, g.FLOAT, false, STRIDE, 40);
       n = 0;
@@ -4114,9 +4119,9 @@ void main() {
       (normals ??= new Float32Array(MAXV * 3)).set(v.vs.n, n * 3); n++; return;
     }
     if (pending.multi) {
-      const dataM = dataMOf(), o = n * 15, t1 = v.tex1, t2 = v.tex2;
+      const dataM = dataMOf(), o = n * 17, t1 = v.tex1, t2 = v.tex2, t3 = v.tex3;
       dataM.set(v.clip, o); dataM.set(colour ?? v.colour, o + 4); dataM[o + 8] = v.tex[0]; dataM[o + 9] = v.tex[1]; dataM[o + 10] = v.eyeZ;
-      dataM[o + 11] = t1 ? t1[0] : 0; dataM[o + 12] = t1 ? t1[1] : 0; dataM[o + 13] = t2 ? t2[0] : 0; dataM[o + 14] = t2 ? t2[1] : 0;
+      dataM[o + 11] = t1 ? t1[0] : 0; dataM[o + 12] = t1 ? t1[1] : 0; dataM[o + 13] = t2 ? t2[0] : 0; dataM[o + 14] = t2 ? t2[1] : 0; dataM[o + 15] = t3 ? t3[0] : 0; dataM[o + 16] = t3 ? t3[1] : 0;
       n++; return;
     }
     const o = n * 11; data.set(v.clip, o); data.set(colour ?? v.colour, o + 4); data[o + 8] = v.tex[0]; data[o + 9] = v.tex[1]; data[o + 10] = v.eyeZ; n++; };
@@ -4325,7 +4330,7 @@ void main() {
       let tx = gpuTex3.get(id);
       if (!tx) { tx = g.createTexture(); gpuTex3.set(id, tx); }
       g.bindTexture(g.TEXTURE_3D, tx);
-      delete applied.tex3;
+      delete applied.tex3D;
       g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
       t.levels.forEach((L, lv) => { if (L) g.texImage3D(g.TEXTURE_3D, lv, g.RGBA, L.w, L.h, L.d, 0, g.RGBA, g.UNSIGNED_BYTE, L.data); });
       g.texParameteri(g.TEXTURE_3D, g.TEXTURE_MAX_LEVEL, t.levels.length - 1);
@@ -4350,7 +4355,12 @@ void main() {
         g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
         on.add(a.loc);
       }
-      for (const l of [1, 2, 4, 5, 6]) if (!on.has(l)) { const c = consts[l]; g.disableVertexAttribArray(l); g.vertexAttrib4f(l, c[0], c[1], c[2] ?? 0, c[3] ?? 1); }
+      for (const l of [1, 2, 4, 5, 6, 7]) {
+        if (on.has(l)) continue;
+        g.disableVertexAttribArray(l);
+        if (l > 4 && !st.multi) continue;             // units 1 to 3, whose coordinates the one-unit fragment shader never reads
+        const c = consts[l]; g.vertexAttrib4f(l, c[0], c[1], c[2] ?? 0, c[3] ?? 1);
+      }
       if (indices.first !== undefined) drawRun(indices);
       else drawIndexed(g.TRIANGLES, tnlIndexBuffer ??= g.createBuffer(), indices);
       g.bindVertexArray(null);
@@ -4498,9 +4508,9 @@ void main() {
         // A texture left bound to a unit the program samples is a FEEDBACK LOOP to WebGL when it is also
         // the attachment, and every draw fails -- even one that does not texture (the sampler is there).
         // So the units are emptied; the next textured batch binds what it samples.
-        for (const u of [0, 2, 3]) { g.activeTexture(g.TEXTURE0 + u); g.bindTexture(g.TEXTURE_2D, null); }
+        for (const u of [0, 2, 3, 4]) { g.activeTexture(g.TEXTURE0 + u); g.bindTexture(g.TEXTURE_2D, null); }
         g.activeTexture(g.TEXTURE0);
-        delete applied.tex; delete applied.tex1; delete applied.tex2;
+        delete applied.tex; delete applied.tex1; delete applied.tex2; delete applied.tex3;
       }
       g.bindFramebuffer(g.FRAMEBUFFER, cur);
       key = null;

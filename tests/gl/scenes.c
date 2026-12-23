@@ -53,6 +53,7 @@
  *
  * And what a 2009 intro does with its noise:
  *
+ *   multitex-four    four texture units, by each road a vertex takes to the picture (GL_MAX_TEXTURE_UNITS)
  *   multitex-shadow  Neverball's ball shadow on three texture units: unit 0 a shadow texture under
  *                 GL_COMBINE MODULATE (the previous colour by one minus its alpha), unit 1 a 1x2 clip
  *                 texture under INTERPOLATE (previous and primary colours by its alpha), unit 2 a checker
@@ -520,6 +521,71 @@ static void display(void) {
       glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisable(GL_TEXTURE_2D);
       glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
       glMatrixMode(GL_TEXTURE); glLoadIdentity(); glMatrixMode(GL_MODELVIEW);
+    }
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "multitex-four")) {
+    /* one quad by each road a vertex takes: immediate unlit, one end behind the eye, arrays, immediate lit, a kept list.
+       No bitmap: Mesa gives one its own coordinates instead of the raster position's (GL 1.3, 3.7) on four units */
+    static unsigned char img[4][4 * 4 * 3];
+    static const GLfloat white[4] = { 1, 1, 1, 1 }, tp[4] = { 0, 0.03f, 0, 0.004f };
+    static const GLfloat xy[4][3] = { { 0, 0, 0 }, { 80, 0, 0 }, { 80, 80, 0 }, { 0, 80, 0 } };
+    GLfloat uv[4][4][2];
+    GLuint tx[4], list;
+    int units = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    if (units < 4) return;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glGenTextures(4, tx);
+    for (int u = 0; u < 4; u++) {
+      for (int i = 0; i < 16; i++) for (int c = 0; c < 3; c++) img[u][i * 3 + c] = 255 - ((i * (3 + 2 * u) + c * (5 + u)) % 7) * 22;
+      for (int k = 0; k < 4; k++) { uv[u][k][0] = (k == 1 || k == 2) * (1 + 0.5f * u); uv[u][k][1] = (k >= 2) * (2 - 0.5f * u); }
+      glActiveTextureARB(GL_TEXTURE0 + u); glClientActiveTextureARB(GL_TEXTURE0 + u);
+      glBindTexture(GL_TEXTURE_2D, tx[u]);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 4, 0, GL_RGB, GL_UNSIGNED_BYTE, img[u]);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glEnable(GL_TEXTURE_2D);
+      glTexCoordPointer(2, GL_FLOAT, 0, uv[u]); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    }
+    /* unit 3 under a combiner of its own: the average of what comes in and its texture */
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE); glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
+    glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE); glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_PREVIOUS); glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE2_RGB, GL_CONSTANT);
+    { static const GLfloat half[4] = { 0.5f, 0.5f, 0.5f, 0.5f }; glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, half); }
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix();
+    glDisable(GL_DEPTH_TEST);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, white); glNormal3f(0, 0, 1); glColor3f(1, 0.9f, 0.8f);
+    list = glGenLists(1);
+    glVertexPointer(3, GL_FLOAT, 0, xy); glEnableClientState(GL_VERTEX_ARRAY);
+    glNewList(list, GL_COMPILE); glDrawArrays(GL_QUADS, 0, 4); glEndList();
+    for (int q = 0; q < 5; q++) {
+      int lit = q == 2 || q == 3 || q == 4;
+      glLoadIdentity(); glTranslatef(15 + (q % 3) * 100, 20 + (q / 3) * 110, 0);
+      if (lit) { glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); }
+      if (q == 1) {
+        glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glFrustum(-1, 1, -0.75, 0.75, 1, 20); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+      }
+      if (q == 2) glDrawArrays(GL_QUADS, 0, 4);
+      else if (q == 4) for (int n = 0; n < 6; n++) glCallList(list);
+      else {
+        if (q == 3) {   /* unit 3's t generated, its s as given */
+          glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_OBJECT_LINEAR); glTexGenfv(GL_T, GL_OBJECT_PLANE, tp); glEnable(GL_TEXTURE_GEN_T);
+        }
+        glBegin(GL_QUADS);
+        for (int k = 0; k < 4; k++) {
+          for (int u = 0; u < 4; u++) glMultiTexCoord2fv(GL_TEXTURE0 + u, uv[u][k]);
+          if (q == 1) glVertex3f((k == 1 || k == 2) ? 0.55f : -0.1f, k >= 2 ? 0.7f : -0.7f, k >= 2 ? -4 : 0.5f); else glVertex3fv(xy[k]);
+        }
+        glEnd();
+        glDisable(GL_TEXTURE_GEN_T);
+      }
+      if (q == 1) { glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); }
+      if (lit) { glDisable(GL_LIGHTING); glDisable(GL_LIGHT0); }
+    }
+    glDeleteLists(list, 1); glDisableClientState(GL_VERTEX_ARRAY);
+    for (int u = 3; u >= 0; u--) {
+      glActiveTextureARB(GL_TEXTURE0 + u); glClientActiveTextureARB(GL_TEXTURE0 + u);
+      glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisable(GL_TEXTURE_2D); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
     }
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();

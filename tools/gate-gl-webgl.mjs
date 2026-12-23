@@ -30,7 +30,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'gl-webgl.json');
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
+  'vbo', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
 const args = process.argv.slice(2);
 const CAPTURE = args.includes('--capture');
 // --cpu: vertices transformed in JavaScript, as before P15.15's vertex shader -- to compare the two.
@@ -48,6 +48,9 @@ const CONTROLS = CPU || CAPTURE ? [] : [
   ['copy-readback', 'a glEnd without a glBegin leaves no error', 's.error ||= 0x0502; return; }          // no glBegin', 'return; }          // no glBegin'],
   ['glsl-wide-lines', 'a wide line under a GLSL program drawn one pixel wide', 'width, vp[2], vp[3]', '1, vp[2], vp[3]'],
   ['glsl-wide-lines', "a wide line's quads culled as faces", "wide: true, cull: '',", 'wide: true,'],
+  ['multitex-four', "unit 3's coordinate lost in transformed batches", 'dataM[o + 15] = t3 ? t3[0] : 0;', 'dataM[o + 15] = 0;'],
+  ['multitex-four', "unit 3's coordinate lost in recorded primitives", 'rec[o + 23] = u3[0];', 'rec[o + 23] = 0;'],
+  ['multitex-four', "unit 3's coordinate lost in a kept list", 'if (e.u?.[3]) putN(v, o + 23, e.u[3], 4);', ''],
 ].filter(([s]) => SCENES.includes(s));
 
 const CHROME = process.env.PRISM_CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);

@@ -25,6 +25,7 @@
   "generate-mipmap": 0,
   "rect-forms": 0,
   "multitex-shadow": 0,
+  "multitex-four": 2,
   "combine": 0,
   "lights": 13,
   "fbo": 35,
