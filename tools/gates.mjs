@@ -9,7 +9,6 @@
 //   node tools/gates.mjs [substring...]          run all, or those whose name contains one of them
 //   node tools/gates.mjs --jobs=6                six gates at a time (default: half the cores, at most 6)
 //   node tools/gates.mjs --skip=lua              all but those whose name contains a --skip value
-//                                                (gate-lua alone is about eight minutes of the run)
 // Game data is found by tools/game-data.mjs: ~/games/<name>, or the variable it names.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';

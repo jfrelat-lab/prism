@@ -1,6 +1,6 @@
 // gate-lua.mjs — Lua's own test suite, as an oracle.
 //
-//   node tools/gate-lua.mjs [--only=strings,math] [--verbose]
+//   node tools/gate-lua.mjs [--only=strings,math] [--verbose] [--jobs=4]
 //
 // Lua ships thirty-three test files built on `assert()`, and every one of them prints "OK" when it
 // reaches the end. That makes them a gate of exactly the kind c-testsuite and Csmith already are,
@@ -12,6 +12,10 @@
 // depend on the order they ran in. Compiling costs about a second, which is the price of a result
 // that means something.
 //
+// Every file runs on two builds: Lua as its Linux build makes it, and Lua with its own ltests.h, which
+// brings the C test library the suite calls `T` (the C API, opcodes, userdata, table sizes, allocation
+// failures) and an allocator that checks every block. The files skip those parts without it.
+//
 // `all.lua` is excluded: it drives the others itself, and running it here would report one verdict
 // where thirty-three are available.
 
@@ -19,7 +23,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { skip } from './gate-skip.mjs';
 
 /*
@@ -55,10 +60,7 @@ const verbose = argv.includes('--verbose');
  */
 const SKIP = {
   'all.lua': 'drives the others; running it hides thirty-three verdicts behind one',
-  'cstack.lua': 'measures C-stack depth, which here is the JavaScript stack',
   'heavy.lua': 'deliberately exhausts memory; the point is the limit, not the semantics',
-  'verybig.lua': 'needs several gigabytes to say anything',
-  'big.lua': 'the same, one size down',
   'main.lua': 'drives the INTERPRETER as an external process -- it takes arg[-1] as a program name\n               and shells out to it, so what it measures is the host shell, not the language',
 };
 
@@ -105,68 +107,108 @@ const KNOWN = {
  * own switch for a non-Linux host, which steps over the non-portable blocks and reaches the hundred
  * lines after them.
  */
-const runs = files.map((f) => ({ name: f, argv: ['lua', f] }));
+const runs = files.flatMap((f) => [false, true].map((testC) => ({ name: f, testC, argv: ['lua', f] })));
 if (files.includes('files.lua')) runs.push({ name: 'files.lua _port', argv: ['lua', '-e', '_port=true', 'files.lua'] });
+// big.lua yields from its main chunk, so it runs inside a coroutine, as all.lua runs it.
+for (const run of runs) if (run.name === 'big.lua') {
+  run.argv = ['lua', '-e', "local f = coroutine.wrap(assert(loadfile('big.lua'))); assert(f() == 'b'); assert(f() == 'a')"];
+}
+// THE CONTROLS: a failed assertion and an exit code of its own must both come out as failures.
+const CONTROLS = [
+  { name: 'control: a failed assertion', argv: ['lua', '-e', 'assert(1 == 2)'] },
+  { name: 'control: a silent exit code', argv: ['lua', '-e', 'os.exit(3)'] },
+];
+runs.push(...CONTROLS);
 
-const target = loadTarget(join(ROOT, 'targets/lua.json'));
-const results = [];
-
-for (const { name: f, argv: args } of runs) {
+/** One run, in this process: its verdict and what it says for itself. */
+function judge({ name: f, argv: args, testC }) {
+  const target = loadTarget(join(ROOT, 'targets/lua.json'));
+  if (testC) target.defines = { ...target.defines, LUA_USER_H: '"ltests.h"' };
   const out = [];
   let verdict, detail = '';
   try {
     const { program } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files: { ...data } } } });
     program.M.write = (s) => out.push(s);
-    program.run(args);
+    const { code } = program.run(args);
     const text = out.join('');
     /*
      * These tests are built on `assert`, so REACHING THE END is what passing means -- the "OK" some
      * of them print is a courtesy, and several print nothing at all (bwcoercion.lua ends on a
-     * function definition; utf8.lua says "ok" in lower case). Judging on the word cost four wrong
-     * verdicts in the first run.
+     * function definition; utf8.lua says "ok" in lower case).
      *
-     * Two things do mean failure: a Lua traceback in the output, which is what a caught assertion
-     * leaves behind even when the process then exits cleanly, and an exception out of run().
-     * And a test that says it is skipping -- api.lua and code.lua need Lua's own C test library,
-     * which is not compiled here -- has neither passed nor failed.
+     * A Lua traceback in the output is a failure, even when the process then exits cleanly; so are an
+     * exit code and an exception out of run(). A test that says it is skipping a part (pt_BR's
+     * decimal point; the C test library, on the build without it) reached its end without that part.
      */
-    if (/stack traceback:/.test(text)) {
+    if (/stack traceback:/.test(text) || code) {
       verdict = 'failed';
       const at = text.trimEnd().split('\n').filter(l => /\.lua:\d+/.test(l)).pop();
-      detail = (at ?? '').trim().slice(0, 110);
+      detail = (at ?? `exit code ${code}`).trim().slice(0, 110);
+    } else if (testC && /testC not active/.test(text)) {
+      verdict = 'failed'; detail = 'built with ltests.h, and the C test library is not there';
     } else if (/skipping .*tests/i.test(text)) {
-      verdict = 'skipped';
+      verdict = 'partial';
       detail = (text.match(/>>>[^<]*<<</) ?? [''])[0].slice(0, 80);
     } else {
       verdict = 'ok';
     }
   } catch (e) {
     verdict = 'failed';
-    const text = out.join('');
     // The last thing it printed says more than the JavaScript exception: Lua's own traceback names
     // the file and line its assert was on.
-    const lines = text.trimEnd().split('\n').filter(Boolean);
-    const at = lines.reverse().find(l => /\.lua:\d+/.test(l));
+    const at = out.join('').trimEnd().split('\n').filter(Boolean).reverse().find(l => /\.lua:\d+/.test(l));
     detail = (at ?? String(e.message)).trim().slice(0, 110);
   }
   const known = KNOWN[f];
   if (known && verdict === 'failed' && detail.includes(known.at)) { verdict = 'known'; detail = `${known.at}: ${known.why}`; }
   else if (known && verdict !== 'failed') { verdict = 'failed'; detail = `expected to stop at ${known.at} and did not: delete its KNOWN entry`; }
-  results.push({ f, verdict, detail, out: out.join('') });
-  if (verbose) console.log(`${verdict.padEnd(7)} ${f}${detail ? '  ' + detail : ''}`);
+  return { verdict, detail };
 }
+
+const child = opt('child');
+if (child !== null) {
+  process.stdout.write(`\n@@${JSON.stringify(judge(runs[Number(child)]))}\n`);
+  process.exit(0);
+}
+
+/** One run in a process of its own, a few at a time: each has a 512 MB memory. */
+const inChild = (i) => new Promise((resolve) => {
+  const p = spawn(process.execPath, ['--stack-size=30000', fileURLToPath(import.meta.url), ...argv, `--child=${i}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = '', err = '';
+  p.stdout.on('data', (d) => { text += d; });
+  p.stderr.on('data', (d) => { err += d; });
+  p.on('close', (code, signal) => {
+    const line = text.split('\n').find(l => l.startsWith('@@'));
+    resolve(line ? JSON.parse(line.slice(2)) : { verdict: 'failed', detail: `no verdict (${signal ?? code}): ${err.trim().split('\n').pop()}`.slice(0, 160) });
+  });
+});
+const all = new Array(runs.length);
+let next = 0;
+const jobs = Math.max(1, Number(opt('jobs')) || Math.min(4, availableParallelism() >> 1));
+await Promise.all(Array.from({ length: jobs }, async () => {
+  while (next < runs.length) {
+    const i = next++;
+    all[i] = { ...await inChild(i), f: `${runs[i].name}${runs[i].testC ? ' +testC' : ''}` };
+    if (verbose) console.log(`${all[i].verdict.padEnd(7)} ${all[i].f}${all[i].detail ? '  ' + all[i].detail : ''}`);
+  }
+}));
+const results = all.filter((_, i) => !CONTROLS.includes(runs[i]));
+const missed = all.filter((r, i) => CONTROLS.includes(runs[i]) && (r.verdict !== 'failed' || /no verdict/.test(r.detail)));
 
 const count = (v) => results.filter(r => r.verdict === v).length;
 console.log(`\nLua ${results.length} runs: ${count('ok')} pass, ${count('failed')} fail, ` +
-  `${count('known')} known and pinned, ${count('skipped')} skipped by the test itself`);
+  `${count('known')} known and pinned, ${count('partial')} that skip a part themselves`);
 
 for (const r of results.filter(x => x.verdict !== 'ok')) {
-  console.log(`  ${r.f.padEnd(16)} ${r.verdict.padEnd(7)} ${r.detail}`);
+  console.log(`  ${r.f.padEnd(22)} ${r.verdict.padEnd(7)} ${r.detail}`);
 }
 console.log(`\nskipped by name: ${Object.keys(SKIP).join(' ')}`);
 if (Object.keys(SKIP).length && verbose) {
   for (const [f, why] of Object.entries(SKIP)) console.log(`  ${f.padEnd(16)} ${why}`);
 }
 
+for (const r of missed) console.log(`FAIL ${r.f}: went UNNOTICED (${r.verdict} ${r.detail})`);
+if (!missed.length) console.log(`${CONTROLS.length} controls red`);
+
 // A gate is red when something that used to pass stops, or a known failure moves or goes away.
-process.exit(count('failed') === 0 ? 0 : 1);
+process.exit(count('failed') === 0 && !missed.length ? 0 : 1);

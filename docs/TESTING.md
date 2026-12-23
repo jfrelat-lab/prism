@@ -7,8 +7,7 @@ The safety net. Nothing in PRISM validates its own answers: every layer is check
 
 **Ninety-four now** (seventy-seven, all green, when last counted on 2026-10-04) — run them with `node tools/gates.mjs`, which says PASS, SKIP or FAIL
 of each (see "Three verdicts" at the end of this file: the two that had been red for weeks were one
-missing its data and one sitting on six real defects). `gate-lua` alone takes about eight minutes of
-the run. This is the index of the ones that carry an external authority; the smaller seam gates
+missing its data and one sitting on six real defects). This is the index of the ones that carry an external authority; the smaller seam gates
 (`gate-accessor`, `gate-layout`, `gate-memmap`, `gate-typemodel` and the like) are named in their
 own sections. The rule that shapes the list: **no gate answers its own question.** Each column names
 something outside PRISM that could contradict it.
@@ -148,7 +147,7 @@ PRISM_REF_CACHE=0 turn them off.
 | `gate-suite.mjs` | c-testsuite, gcc torture | 213 / 219 and 1,437 of the torture corpus |
 | `csmith-diff.mjs` | Csmith + gcc `-O0`/`-O2` | unlimited random programs, zero divergence |
 | `gate-pixels.mjs` | PRISM against ITSELF on four platform layers | `x11 == dos == win == svgalib`, pixel for pixel |
-| `gate-lua.mjs` | Lua 5.4's own test suite | 27 files of `assert()`s written by someone else |
+| `gate-lua.mjs` | Lua 5.4's own test suite | 30 files of `assert()`s written by someone else, each on two builds: Lua as Linux makes it, and Lua with its own C test library (`ltests.h`); left out: `heavy.lua` (exhausts memory), and what needs a shell (`main.lua`, the popen part of `files.lua`) |
 | `gate-sound.mjs`, `gate-ports.mjs`, `gate-vgafont.mjs` | device contracts, the VGA 8x16 font | the host seams |
 | `mamediff.mjs` | a native **gcc or tcc** build of the same MAME | frame-hash equality, whole build |
 | `bench.mjs` | clang -O2, native on this host | the speed ratio, published and never justified without it |
