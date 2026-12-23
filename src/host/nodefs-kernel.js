@@ -62,7 +62,8 @@ export function nodeFsKernel({
   // Paths are BYTES: kept as latin1 strings (one character a byte), handed to fs as Buffers.
   let dir = Buffer.from(fs.realpathSync(cwd), 'utf8').toString('latin1');
   const hostPath = (p) => Buffer.from(p, 'latin1');
-  const resolve = (p) => path.resolve(dir, p);
+  // An empty name names nothing, where path.resolve gives the current directory.
+  const resolve = (p) => { if (p === '') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return path.resolve(dir, p); };
   const at = (va) => {
     const o = (va >>> 0) - base;
     if (o < 0 || o >= size) throw Object.assign(new Error('EFAULT'), { code: 'EFAULT' });

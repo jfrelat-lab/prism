@@ -188,4 +188,19 @@ static void more(void)
     k = fcntl(fd, F_DUPFD, 20); printf("dupfd %d", k); printf(" %d", fcntl(k, F_GETFD)); k = fcntl(fd, F_DUPFD_CLOEXEC, 30); printf(" %d %d\n", k, fcntl(k, F_GETFD));
 }
 
-int main(void) { maths(); strings(); files(); attributes(); calendar(); digits(); format(); more(); return 0; }
+extern char **environ;
+static void show(const char *when) { char **e; printf("%s:", when); for (e = environ; e && *e; e++) printf(" %s", *e); printf("\n"); }
+
+/* environ is the environment: what the library changes shows in it, and an array put there is what the library reads */
+static void environment(void)
+{
+    static char *other[] = { "X=9", "TZ=ABC-2", "X=10", NULL };
+    time_t zero = 0;
+    char *p;
+    show("start"); printf("%s\n", getenv("B")); p = getenv("A");
+    setenv("B", "deux", 1); setenv("B", "zwei", 0); setenv("C", "", 1); putenv("D=4=4"); show("set"); printf("%s %d\n", p, getenv("C") && !*getenv("C"));
+    unsetenv("A"); putenv("D"); show("unset"); printf("%d\n", getenv("A") == NULL);
+    environ = other; show("other"); printf("%s %d", getenv("X"), localtime(&zero)->tm_hour); setenv("Y", "1", 1); show(" and"); clearenv(); show("clear"); printf("%d %d\n", open("", O_RDONLY), errno);
+}
+
+int main(void) { environment(); maths(); strings(); files(); attributes(); calendar(); digits(); format(); more(); return 0; }

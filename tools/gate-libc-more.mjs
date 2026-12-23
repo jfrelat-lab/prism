@@ -21,10 +21,10 @@ if (process.argv[2] === '--child') {
   const { nodeFsKernel } = await import('../src/host/nodefs-kernel.js');
   const unit = (file) => ({ file, source: readFileSync(join(ROOT, file), 'utf8') });
   const main = unit('tests/libc-more.c');
-  const bytes = buildHle([{ ...main, source: `#define OWN_QUOTIENT 1\n${main.source}` }, unit('src/env/wide.c')], { name: 'libc-more', memory: 16 << 20 });
-  process.exitCode = runBundle(new Uint8Array(bytes), { kernel: nodeFsKernel({ argv: ['libc-more'], envp: [], stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }), expectPrism: prismHash?.() });
+  const bytes = buildHle([{ ...main, source: `#define OWN_QUOTIENT 1\n${main.source}` }, unit('src/env/wide.c')], { name: 'libc-more', env: ['kernel', 'environ'], memory: 16 << 20 });
+  process.exitCode = runBundle(new Uint8Array(bytes), { kernel: nodeFsKernel({ argv: ['libc-more'], envp: ['A=1', 'B=two'], stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }), expectPrism: prismHash?.() });
 } else {
-  const native = reference({ 'm.c': readFileSync(SRC) }, 'gcc -w -O0 -o m m.c -lm && ./m').stdout;
+  const native = reference({ 'm.c': readFileSync(SRC) }, 'gcc -w -O0 -o m m.c -lm && env -i A=1 B=two ./m').stdout;
   const dir = mkdtempSync(join(tmpdir(), 'libc-more-'));
   const child = (hook) => {
     const cwd = mkdtempSync(join(dir, 'run-'));
@@ -43,6 +43,7 @@ if (process.argv[2] === '--child') {
       ['UTIME_OMIT setting a time', 'src/host/nodefs-kernel.js', 'ns === 0x3ffffffe ? was / 1000 :', ''],
       ["a week in the year of its Monday", 'src/runtime/runtime.js', 'g(7) - wday + 3;', 'g(7) - wday;'],
       ['a shared mapping never written back', 'src/env/kernel.js', 'writeBack(p, m); return 0; },', 'return 0; },'],
+      ['environ left as the process began', 'src/env/kernel.js', "else writeEnviron([...list, stringOf(`${name}=${value}`)]);", ''],
       ['memmem a byte short of the end', 'src/runtime/runtime.js', 'last = h + hn - n;', 'last = h + hn - n - 1;'],
       ['a tie of remquo not to even', 'src/runtime/runtime.js', '(rest * 2 === ay && (n & 1))', '(rest * 2 === ay)'],
       ["a subnormal's exponent as stored", 'src/runtime/runtime.js', '(X64[0] === x ? 0 : 54)', '0'],

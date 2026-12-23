@@ -354,9 +354,44 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   const flushAll = () => { let r = 0; for (const s of streams.values()) if (flush(s) < 0) r = -1; return r; };
 
   // ---- the environment, the process's own: what the kernel gave it, and nothing assumed.
-  M.envTZ = () => environment.get('TZ') ?? null;
+  M.envTZ = () => readEnviron().get('TZ') ?? null;
   const environment = new Map();
   for (const e of K.envp ?? []) { const i = String(e).indexOf('='); if (i > 0) environment.set(e.slice(0, i), e.slice(i + 1)); }
+  /*
+   * `environ`, for a program built with it (the `environ` environment): the environment is then what that array holds,
+   * as in glibc, whoever wrote it -- Perl's %ENV and CPython's os.environ read it, env(1) replaces it whole.
+   */
+  const environAt = M.mod.symbols.get('environ')?.addr ?? 0;
+  const utf8Bytes = (text) => new TextEncoder().encode(text);
+  const stringOf = (text) => { const b = utf8Bytes(text), p = M.rt.malloc(b.length + 1); M.u8.set(b, p); M.u8[p + b.length] = 0; return p; };
+  const environList = () => { const list = []; for (let a = dv().getUint32(environAt, true); a; a += 4) { const p = dv().getUint32(a, true); if (!p) break; list.push(p); } return list; };
+  const readEnviron = () => {
+    if (!environAt) return environment;
+    environment.clear();
+    for (const p of environList()) { const e = utf8At(p), i = e.indexOf('='); if (i > 0 && !environment.has(e.slice(0, i))) environment.set(e.slice(0, i), e.slice(i + 1)); }
+    return environment;
+  };
+  let environArray = 0;                  // the array made here, freed when the next one takes its place; the strings stay, as glibc's
+  const writeEnviron = (list) => {
+    const a = M.rt.malloc(4 * (list.length + 1));
+    list.forEach((p, i) => dv().setUint32(a + 4 * i, p, true));
+    dv().setUint32(a + 4 * list.length, 0, true);
+    dv().setUint32(environAt, a, true);
+    if (environArray) M.rt.free(environArray);
+    environArray = a;
+  };
+  /** One variable set, or taken away when `value` is null, in a map read from environ just before. */
+  const changeEnv = (name, value) => {
+    interned.delete(name);
+    if (value === null) environment.delete(name); else environment.set(name, value);
+    if (environAt) {
+      const list = environList(), at = list.findIndex((p) => utf8At(p).startsWith(`${name}=`));
+      if (value === null) writeEnviron(list.filter((p) => !utf8At(p).startsWith(`${name}=`)));
+      else if (at >= 0) dv().setUint32(dv().getUint32(environAt, true) + 4 * at, stringOf(`${name}=${value}`), true);
+      else writeEnviron([...list, stringOf(`${name}=${value}`)]);
+    }
+    return 0;
+  };
   const interned = new Map();
   // The environment is text in UTF-8, as the kernel hands argv and envp over (a byte a character would mangle it).
   const utf8At = (p) => { let e = p; while (M.u8[e]) e++; return new TextDecoder().decode(M.u8.slice(p, e)); };
@@ -699,26 +734,25 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     munmap: (addr, length) => { const m = mapped.get(addr >>> 0); if (m) { writeBack(addr >>> 0, m); sys(SYS.close, m.fd); mapped.delete(addr >>> 0); } return unmap(addr, length); },
     fchdir: (fd) => ret(sys(SYS.fchdir, fd)),
     getenv: (namePtr) => {
-      const name = M.mod.cstr(namePtr);
+      const name = utf8At(namePtr);
+      if (environAt) { for (const p of environList()) if (utf8At(p).startsWith(`${name}=`)) return p + utf8Bytes(name).length + 1; return 0; }
       if (!environment.has(name)) return 0;
       let p = interned.get(name);
-      if (p === undefined) { const e = new TextEncoder().encode(environment.get(name)), b = new Uint8Array(e.length + 1); b.set(e); p = M.rt.malloc(b.length); M.u8.set(b, p); interned.set(name, p); }
+      if (p === undefined) interned.set(name, p = stringOf(environment.get(name)));
       return p;
     },
     setenv: (namePtr, valPtr, overwrite) => {
-      const name = M.mod.cstr(namePtr);
+      const name = utf8At(namePtr);
       if (!name || name.includes('=')) { setErrno(EINVAL); return -1; }
-      if (environment.has(name) && !overwrite) return 0;
-      environment.set(name, utf8At(valPtr)); interned.delete(name); return 0;
+      if (readEnviron().has(name) && !overwrite) return 0;
+      return changeEnv(name, utf8At(valPtr));
     },
-    clearenv: () => { environment.clear(); interned.clear(); return 0; },
-    unsetenv: (namePtr) => { const name = M.mod.cstr(namePtr); environment.delete(name); interned.delete(name); return 0; },
+    clearenv: () => { environment.clear(); interned.clear(); if (environAt) dv().setUint32(environAt, 0, true); return 0; },
+    unsetenv: (namePtr) => { readEnviron(); return changeEnv(utf8At(namePtr), null); },
     putenv: (strPtr) => {
       const kv = utf8At(strPtr), eq = kv.indexOf('=');
-      if (eq < 0) { environment.delete(kv); interned.delete(kv); return 0; }
-      const name = kv.slice(0, eq);
-      environment.set(name, kv.slice(eq + 1)); interned.delete(name);
-      return 0;
+      readEnviron();
+      return eq < 0 ? changeEnv(kv, null) : changeEnv(kv.slice(0, eq), kv.slice(eq + 1));
     },
 
     // ---- sockets, through socketcall: its arguments an array of six words in the window
@@ -811,7 +845,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   const spawnOne = (path, argv, envp) => spawnMap(path, argv, envp, Array.from({ length: child ? child.fds.length : 32 }, (_, i) => pastExec(i)));
   /** exec in the child: spawn, then resume the parent; with `search`, execvp's walk of PATH. */
   const exec = (file, argv, envp, search) => {
-    const dirs = search && !file.includes('/') ? (environment.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin').split(':').map((d) => `${d || '.'}/${file}`) : [file];
+    const dirs = search && !file.includes('/') ? (readEnviron().get('PATH') ?? '/usr/local/bin:/usr/bin:/bin').split(':').map((d) => `${d || '.'}/${file}`) : [file];
     let err = -2;
     for (const path of dirs) {
       const r = spawnOne(path, argv, envp);
@@ -830,7 +864,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     if (child) child.err = -err;
     setErrno(-err); return -1;
   };
-  const envList = () => [...environment].map(([k, v]) => `${k}=${v}`);
+  const envList = () => [...readEnviron()].map(([k, v]) => `${k}=${v}`);
   const varList = (first, rest) => {
     const out = [first];
     if (Array.isArray(rest)) { for (const p of rest) { if (!p) break; out.push(p >>> 0); } }
@@ -935,6 +969,8 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   // Output written through the runtime's own console path lands on stdout, the stream.
   M.write = (s) => { out(stdout, bytesOf(String(s))); };
   // exit and a return from main flush every stream (src/compile.js leave()).
+  // A thread's instance of this environment finds the array already there.
+  if (environAt && !environList().length) writeEnviron([...environment].map(([k, v]) => stringOf(`${k}=${v}`)));
   M.flushAll = () => { flushAll(); for (const [p, m] of mapped) writeBack(p, m); };
   M.files = null;
   /*
