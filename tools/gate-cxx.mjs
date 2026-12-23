@@ -14,8 +14,8 @@
 // each on the shape that program has.
 //
 //   node tools/gate-cxx.mjs [--verbose] [filter]
-import { sh, SCRATCH, version } from './oracle.mjs';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { version } from './oracle.mjs';
+import { referenceCases } from './ref-cache.mjs';
 import { join } from 'node:path';
 import { compile, compileProgram, builtinHeaderResolver } from '../src/compile.js';
 import { cxxForTarget } from '../src/cxx/index.js';
@@ -2789,32 +2789,11 @@ int main() {
 const active = cases.filter((c) => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-cxx: ${active.length} cases\n`);
-// A directory and binaries of this run's own: gate-cxx-try runs this gate as a child (its exception cases)
-// while tools/gates.mjs may be running the whole gate beside it, and a shared cxx/ lost the other's sources.
-const work = `cxx-${process.pid}`, dir = join(SCRATCH, work);
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
-for (const [n, c] of active.entries()) writeFileSync(join(dir, `x${n}.cpp`), c.src);
-const script = active.map((c, n) =>
-  `echo "===CASE ${n}"; g++ -std=${c.std ?? 'gnu++98'} -w -o /tmp/${work}-x${n} ${work}/x${n}.cpp -lm 2>&1 && /tmp/${work}-x${n}; rc=$?; echo; echo "===RC $rc"`).join('; ');
-let r;
-try { r = sh(`${script}; rm -f /tmp/${work}-x*`, { timeout: 900000 }); } finally { rmSync(dir, { recursive: true, force: true }); }
-const ref = new Map();
-{
-  let cur = null, buf = [];
-  for (const line of r.stdout.split('\n')) {
-    let m = line.match(/^===CASE (\d+)$/);
-    if (m) { cur = +m[1]; buf = []; continue; }
-    m = line.match(/^===RC (\d+)$/);
-    if (m) { ref.set(cur, { rc: +m[1], out: buf.join('\n') }); cur = null; continue; }
-    if (cur !== null) buf.push(line);
-  }
-}
+const ref = referenceCases(active.map((c) => ({ files: { 'x.cpp': c.src }, cmd: `g++ -std=${c.std ?? 'gnu++98'} -w -o x x.cpp -lm 2>&1 && ./x` })));
 let pass = 0;
 const fails = [];
 for (const [n, c] of active.entries()) {
-  const g = ref.get(n);
-  if (!g) { fails.push({ c, why: 'no oracle output' }); continue; }
+  const g = ref[n];
   let got;
   try { got = compile(c.src, { file: `x${n}.cpp`, ...(c.std ? { cxx: { std: c.std } } : {}) }).run(); } catch (e) { fails.push({ c, why: `PRISM: ${e.message.split('\n')[0]}` }); continue; }
   const ours = got.stdout.replace(/\n$/, ''), theirs = g.out.replace(/\n$/, '');

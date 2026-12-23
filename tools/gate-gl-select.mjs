@@ -12,10 +12,11 @@
 // depth moved by 2^16, one feedback value moved by 0.01 and one line dropped must all fail.
 //
 //   node tools/gate-gl-select.mjs
-import { mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { up, sh, SCRATCH, oracleGlut } from './oracle.mjs';
+import { glutFiles } from './oracle.mjs';
+import { reference } from './ref-cache.mjs';
 import { buildTarget } from '../src/target.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -43,14 +44,8 @@ function differ(ours, theirs) {
 }
 
 // ---- the reference ----------------------------------------------------------------------------------
-up();
-const work = join(SCRATCH, 'gl-select');
-mkdirSync(join(work, 'GL'), { recursive: true });
-copyFileSync(join(ROOT, 'tests', 'gl', 'select.c'), join(work, 'select.c'));
-oracleGlut(work);
-const ref = sh('cd /work/gl-select && gcc -O0 -I. -o select select.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && PRISM_GLUT_FRAMES=0 ./select');
-if (ref.code !== 0) throw new Error(`reference: ${ref.stderr || ref.stdout}`);
-const theirs = ref.stdout;
+const theirs = reference({ ...glutFiles(), 'select.c': readFileSync(join(ROOT, 'tests', 'gl', 'select.c')) },
+  'gcc -O0 -I. -o select select.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && PRISM_GLUT_FRAMES=0 ./select').stdout;
 
 // ---- the comparison's own controls --------------------------------------------------------------------
 const mutate = (re, fn) => { const lines = theirs.split('\n'), i = lines.findIndex((l) => re.test(l)); lines[i] = fn(lines[i]); return lines.join('\n'); };

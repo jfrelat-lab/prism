@@ -16,7 +16,8 @@ import { readFileSync, mkdirSync, cpSync, copyFileSync, existsSync, rmSync } fro
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
-import { up, sh, SCRATCH } from './oracle.mjs';
+import { up, SCRATCH } from './oracle.mjs';
+import { reference, filesOf } from './ref-cache.mjs';
 import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -32,7 +33,7 @@ rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 cpSync(SPLINES, join(work, 'splines'), { recursive: true });
 copyFileSync(join(ROOT, 'tools', 'cxx', 'splines-driver.cpp'), join(work, 'splines', 'prism-driver.cpp'));
-const g = sh(`cd /work/cxx-splines/splines && g++ -std=gnu++98 -w -o /tmp/splines-driver prism-driver.cpp ${LIB.join(' ')} -lm && /tmp/splines-driver`);
+const g = { code: 0, ...reference(filesOf(work), `cd splines && g++ -std=gnu++98 -w -o ../driver prism-driver.cpp ${LIB.join(' ')} -lm && ../driver`) };
 if (g.code !== 0) { console.log(` BAD  the reference did not build or run:\n${g.stdout}${g.stderr}`); process.exit(1); }
 const want = g.stdout;
 

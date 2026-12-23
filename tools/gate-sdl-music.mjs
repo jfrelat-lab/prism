@@ -17,7 +17,8 @@ import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
 import { virtualClock } from '../src/env/clock.js';
-import { up, sh, SCRATCH } from './oracle.mjs';
+import { up, SCRATCH } from './oracle.mjs';
+import { reference, filesOf } from './ref-cache.mjs';
 import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -66,7 +67,7 @@ for (const d of ['loaders', 'playercode']) for (const f of readdirSync(join(work
   writeFileSync(p, s.replace(/(\.|->)\s*##/g, '$1').replace(/##\s*\(/g, '('), 'latin1');
 }
 cpSync(join(ROOT, GLUE), join(work, 'glue.c')); cpSync(join(ROOT, 'tests/sdl/music-native.c'), join(work, 'main.c')); writeFileSync(join(work, 'm.mod'), module);
-const cc = sh(`cd /work/sdlmusic && gcc -O1 -w -std=gnu89 -fcommon ${Object.keys(DEFINES).map((d) => `-D${d}=1`).join(' ')} -Iinclude -o music main.c glue.c ${mikmod.map((u) => u.slice('mikmod/libmikmod-3.1.8/'.length)).join(' ')} && ./music m.mod ${N}`);
+const cc = { code: 0, ...reference(filesOf(work), `gcc -O1 -w -std=gnu89 -fcommon ${Object.keys(DEFINES).map((d) => `-D${d}=1`).join(' ')} -Iinclude -o music main.c glue.c ${mikmod.map((u) => u.slice('mikmod/libmikmod-3.1.8/'.length)).join(' ')} && ./music m.mod ${N}`) };
 if (cc.code !== 0) { console.log(` BAD  the reference did not build or run:\n${cc.stderr.slice(-600)}`); process.exit(1); }
 const want = cc.stdout.trim().split('\n');
 { const got = prism(module, N), d = firstOff(want, got); check(want.length === N + 1 && d < 0, `a ProTracker module, ${N} buffers: gcc's ${d < 0 ? 'to the byte' : `differ at ${d}: ${want[d]} ${got[d]}`}`); }

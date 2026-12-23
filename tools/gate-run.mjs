@@ -6,8 +6,9 @@
 //
 //   node tools/gate-run.mjs [--verbose] [filter]
 
-import { sh, SCRATCH, version } from './oracle.mjs';
-import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { version } from './oracle.mjs';
+import { referenceCases } from './ref-cache.mjs';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile } from '../src/compile.js';
@@ -3551,33 +3552,13 @@ const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);
 
-const dir = join(SCRATCH, 'run');
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
-for (const [n, c] of active.entries()) writeFileSync(join(dir, `r${n}.c`), c.src);
-
-const script = active.map((c, n) =>
-  `echo "===CASE ${n}"; gcc -std=gnu89 -w -o /tmp/r${n} run/r${n}.c -lm 2>&1 && /tmp/r${n}; echo "===RC $?"`).join('; ');
-const r = sh(script, { timeout: 900000 });
-
-const ref = new Map();
-{
-  let cur = null, buf = [];
-  for (const line of r.stdout.split('\n')) {
-    let m = line.match(/^===CASE (\d+)$/);
-    if (m) { cur = +m[1]; buf = []; continue; }
-    m = line.match(/^===RC (\d+)$/);
-    if (m) { ref.set(cur, { rc: +m[1], out: buf.join('\n') }); cur = null; continue; }
-    if (cur !== null) buf.push(line);
-  }
-}
+const ref = referenceCases(active.map((c) => ({ files: { 'r.c': c.src }, cmd: 'gcc -std=gnu89 -w -o r r.c -lm 2>&1 && ./r' })));
 
 let pass = 0;
 const fails = [];
 
 for (const [n, c] of active.entries()) {
-  const g = ref.get(n);
-  if (!g) { fails.push({ c, why: 'no oracle output' }); continue; }
+  const g = ref[n];
 
   let got, js;
   try {

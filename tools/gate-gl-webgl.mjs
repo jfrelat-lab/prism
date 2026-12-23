@@ -15,13 +15,14 @@
 //   node tools/gate-gl-webgl.mjs [scene ...] [--capture] [--png=<dir>] [--cpu]
 //   SKIP when no Chrome is found (PRISM_CHROME=<path> names one)
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { buildTarget } from '../src/target.js';
 import { snapshotProgram } from '../src/compile.js';
-import { up, sh, SCRATCH, oracleGlut } from './oracle.mjs';
+import { SCRATCH } from './oracle.mjs';
+import { mesaScenes } from './gl-scenes-ref.mjs';
 import { writeRgbPng } from './png.mjs';
 import { skip } from './gate-skip.mjs';
 
@@ -51,23 +52,7 @@ const CHROME = process.env.PRISM_CHROME || ['/Applications/Google Chrome.app/Con
 if (!CHROME) skip('no Chrome for the WebGL2 renderer', 'install Google Chrome, or PRISM_CHROME=<path to a Chrome or Chromium>');
 
 // ---- Mesa's pictures, as gate-gl-scenes makes them ------------------------------------------------
-up();
-// Its own directory: gate-gl-scenes makes the same files in gl-scenes/, and gates.mjs runs two gates
-// at once -- each removed the other's frame-0.ppm and read the other's pictures (CI, 2026-11-21).
-const work = join(SCRATCH, 'gl-webgl');
-mkdirSync(join(work, 'GL'), { recursive: true });
-copyFileSync(join(ROOT, 'tests', 'gl', 'scenes.c'), join(work, 'scenes.c'));
-oracleGlut(work);
-const build = sh('cd /work/gl-webgl && gcc -O0 -I. -o scenes scenes.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm'
-  + ' && gcc -O0 -I. -DPRISM_OSMESA -o scenes-osmesa scenes.c glut-egl.c glut-c-*.c -lGLU -lOSMesa -lm');   // the accumulation scene's (see scenes.c)
-if (build.code !== 0) throw new Error(`reference build: ${build.stderr || build.stdout}`);
-const mesa = {};
-for (const scene of SCENES) {
-  const r = sh(`cd /work/gl-webgl && rm -f frame-0.ppm && PRISM_GLUT_FRAMES=0 ./${scene === 'accum' ? 'scenes-osmesa' : 'scenes'} ${scene} && mv frame-0.ppm ${scene}.ppm`);
-  if (r.code !== 0) throw new Error(`reference ${scene}: ${r.stderr || r.stdout}`);
-  const b = readFileSync(join(work, `${scene}.ppm`)), m = b.toString('latin1', 0, 32).match(/^P6\n(\d+) (\d+)\n255\n/);
-  mesa[scene] = { w: +m[1], h: +m[2], rgb: b.subarray(m[0].length) };
-}
+const mesa = mesaScenes(SCENES);
 
 // ---- PRISM's program, once, as a snapshot the page loads ------------------------------------------
 const target = { name: 'gl-scenes', dir: 'tests/gl', units: { list: ['scenes.c'] }, compile: { memory: 16, collect: true }, env: ['stdio', 'gl', 'glut'] };

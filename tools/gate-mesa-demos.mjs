@@ -19,11 +19,13 @@
 // Each carries controls -- a defect of a GL implementation this program shows -- that must be red.
 //
 //   node tools/gate-mesa-demos.mjs [--png=<dir>] [--case=<target>]   # png per case: PRISM | Mesa | differences
-import { readFileSync, mkdirSync, copyFileSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
-import { up, sh, SCRATCH, oracleGlut } from './oracle.mjs';
+import { glutFiles } from './oracle.mjs';
+import { reference } from './ref-cache.mjs';
+import { readPpm } from './gl-scenes-ref.mjs';
 import { writeRgbPng } from './png.mjs';
 import { skip } from './gate-skip.mjs';
 
@@ -73,24 +75,15 @@ const CASES = [
 ];
 
 // --- Mesa
-up();
-const readPpm = (p) => {
-  const b = readFileSync(p), m = b.toString('latin1', 0, 32).match(/^P6\n(\d+) (\d+)\n255\n/);
-  return { w: +m[1], h: +m[2], rgb: b.subarray(m[0].length) };
-};
 function mesa(c) {
-  const dir = c.target, work = join(SCRATCH, 'mesademos', dir);
-  mkdirSync(join(work, 'GL'), { recursive: true });
   const src = join(ROOT, 'corpus', 'mesademos', `${c.target}.c`);
   if (!existsSync(src)) skip(`corpus/mesademos/${c.target}.c`, `run targets/${c.target}.json's fetch`);
-  for (const f of c.sources ?? [`${c.target}.c`]) copyFileSync(join(ROOT, 'corpus', 'mesademos', f), join(work, f));
-  for (const f of c.files ?? []) copyFileSync(join(ROOT, 'corpus', 'mesademos', f), join(work, f));
+  const files = { ...glutFiles(), ...Object.fromEntries([...(c.sources ?? [`${c.target}.c`]), ...(c.files ?? [])].map((f) => [f, readFileSync(join(ROOT, 'corpus', 'mesademos', f))])) };
   const units = (c.sources ?? [`${c.target}.c`]).filter((f) => f.endsWith('.c')).join(' ');
-  oracleGlut(work);
   const env = c.version ? `MESA_GL_VERSION_OVERRIDE=${c.version} ` : '';
-  const r = sh(`cd /work/mesademos/${dir} && rm -f frame-*.ppm prog && gcc -O0 -I. -o prog ${units} glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && ${env}PRISM_GLUT_FRAMES=${c.frames.join(',')} ./prog`);
-  if (r.code !== 0) throw new Error(`${c.name}: reference: ${r.stderr || r.stdout}`);
-  return Object.fromEntries(c.frames.map((n) => [n, readPpm(join(work, `frame-${n}.ppm`))]));
+  const r = reference(files, `gcc -O0 -I. -o prog ${units} glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && ${env}PRISM_GLUT_FRAMES=${c.frames.join(',')} ./prog`,
+    { outputs: c.frames.map((n) => `frame-${n}.ppm`) });
+  return Object.fromEntries(c.frames.map((n) => [n, readPpm(r.files[`frame-${n}.ppm`])]));
 }
 
 // --- PRISM

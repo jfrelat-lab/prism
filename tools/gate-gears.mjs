@@ -16,11 +16,13 @@
 // only, so GL_NORMALIZE changes 0.9% of its pixels -- a control has to be a defect this program shows.)
 //
 //   node tools/gate-gears.mjs [--png=<file>]      # frames 0, 25 and 50: PRISM | Mesa | differences
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTarget, buildTarget } from '../src/target.js';
-import { up, sh, SCRATCH, oracleGlut } from './oracle.mjs';
+import { glutFiles } from './oracle.mjs';
+import { reference } from './ref-cache.mjs';
+import { readPpm } from './gl-scenes-ref.mjs';
 import { writeRgbPng } from './png.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -29,19 +31,11 @@ const TOL = 8, MAX_OFF = 0.001, MAX_EDGE = 0.001;
 const pngOut = process.argv.find((a) => a.startsWith('--png='))?.slice(6);
 
 // --- Mesa
-up();
-const work = join(SCRATCH, 'gears');
-mkdirSync(join(work, 'GL'), { recursive: true });
-for (const f of ['gears.c', 'glut_wrap.h']) copyFileSync(join(ROOT, 'corpus', 'gears', f), join(work, f));
-oracleGlut(work);
-const r = sh(`cd /work/gears && rm -f frame-*.ppm gears && gcc -O0 -I. -o gears gears.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && PRISM_GLUT_FRAMES=${FRAMES.join(',')} ./gears -info`);
-if (r.code !== 0) throw new Error(`reference build: ${r.stderr || r.stdout}`);
+const r = reference({ ...glutFiles(), ...Object.fromEntries(['gears.c', 'glut_wrap.h'].map((f) => [f, readFileSync(join(ROOT, 'corpus', 'gears', f))])) },
+  `gcc -O0 -I. -o gears gears.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm && PRISM_GLUT_FRAMES=${FRAMES.join(',')} ./gears -info`,
+  { outputs: FRAMES.map((n) => `frame-${n}.ppm`) });
 console.log(`Mesa: ${(r.stdout.match(/GL_RENDERER\s*=\s*(.*)/) ?? [])[1] ?? '?'}`);
-const readPpm = (p) => {
-  const b = readFileSync(p), m = b.toString('latin1', 0, 32).match(/^P6\n(\d+) (\d+)\n255\n/);
-  return { w: +m[1], h: +m[2], rgb: b.subarray(m[0].length) };
-};
-const mesa = Object.fromEntries(FRAMES.map((n) => [n, readPpm(join(work, `frame-${n}.ppm`))]));
+const mesa = Object.fromEntries(FRAMES.map((n) => [n, readPpm(r.files[`frame-${n}.ppm`])]));
 
 // --- PRISM
 function prism(mutate = null) {

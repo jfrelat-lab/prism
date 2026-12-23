@@ -14,11 +14,11 @@
 // bits gl.js answers made 1 -- each must be seen.
 //
 //   node tools/gate-gl-scenes.mjs [scene ...] [--png=<dir>]   # dir: <scene>.png, PRISM | Mesa | diff
-import { readFileSync, mkdirSync, copyFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
-import { up, sh, SCRATCH, oracleGlut } from './oracle.mjs';
+import { mesaScenes } from './gl-scenes-ref.mjs';
 import { writeRgbPng } from './png.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -30,20 +30,7 @@ const pngDir = args.find((a) => a.startsWith('--png='))?.slice(6);
 const SCENES = args.filter((a) => !a.startsWith('--')).length ? args.filter((a) => !a.startsWith('--')) : ALL;
 const TOL = 8, MAX_OFF = 0.005;
 
-up();
-const work = join(SCRATCH, 'gl-scenes');
-mkdirSync(join(work, 'GL'), { recursive: true });
-copyFileSync(join(ROOT, 'tests', 'gl', 'scenes.c'), join(work, 'scenes.c'));
-copyFileSync(join(ROOT, 'tests', 'gl', 'gets.c'), join(work, 'gets.c'));
-oracleGlut(work);
-const build = sh('cd /work/gl-scenes && gcc -O0 -I. -o scenes scenes.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm'
-  + ' && gcc -O0 -I. -DPRISM_OSMESA -o scenes-osmesa scenes.c glut-egl.c glut-c-*.c -lGLU -lOSMesa -lm'
-  + ' && gcc -O0 -I. -o gets gets.c glut-egl.c glut-c-*.c -lGLU -lEGL -lOpenGL -lm');   // the accumulation scene's (see scenes.c)
-if (build.code !== 0) throw new Error(`reference build: ${build.stderr || build.stdout}`);
-const readPpm = (p) => {
-  const b = readFileSync(p), m = b.toString('latin1', 0, 32).match(/^P6\n(\d+) (\d+)\n255\n/);
-  return { w: +m[1], h: +m[2], rgb: b.subarray(m[0].length) };
-};
+const ref = mesaScenes(SCENES);
 const target = { name: 'gl-scenes', dir: 'tests/gl', units: { list: ['scenes.c'] }, compile: { memory: 16, collect: true }, env: ['stdio', 'gl', 'glut'] };
 
 let bad = 0;
@@ -71,9 +58,7 @@ const getsWrong = (mine, mesa, M) => {
   return diff;
 };
 for (const scene of SCENES.filter((s) => s === 'gets')) {
-  const r = sh('cd /work/gl-scenes && ./gets');
-  if (r.code !== 0) throw new Error(`reference gets: ${r.stderr || r.stdout}`);
-  const mesa = r.stdout.trim().split('\n');
+  const mesa = ref.gets;
   let M = null;
   const mine = prismGets((m) => { M = m; });
   const wrong = getsWrong(mine, mesa, M);
@@ -85,9 +70,7 @@ for (const scene of SCENES.filter((s) => s === 'gets')) {
   report(stencil.length > 0, 'control: stencil bits 1', `${stencil.length} lines seen`);
 }
 for (const scene of SCENES.filter((s) => s !== 'gets')) {
-  const r = sh(`cd /work/gl-scenes && rm -f frame-0.ppm && PRISM_GLUT_FRAMES=0 ./${scene === 'accum' ? 'scenes-osmesa' : 'scenes'} ${scene} && mv frame-0.ppm ${scene}.ppm`);
-  if (r.code !== 0) throw new Error(`reference ${scene}: ${r.stderr || r.stdout}`);
-  const mesa = readPpm(join(work, `${scene}.ppm`));
+  const mesa = ref[scene];
   let mine = null;
   const { program } = buildTarget(target, { root: ROOT, envExtra: { glut: { frames: [0], onFrame: (_n, rgba, w, h) => { mine = { rgba, w, h }; } } } });
   program.run(['scenes', scene]);

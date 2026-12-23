@@ -26,7 +26,7 @@ up();
 mkdirSync(join(SCRATCH, 'glx2'), { recursive: true });
 copyFileSync(join(ROOT, 'tests', 'x11', 'glx2.c'), join(SCRATCH, 'glx2', 'glx2.c'));
 const r = sh('cd /work/glx2 && gcc -O0 -o glx2 glx2.c -lX11 -lGL && '
-  + '{ Xvfb :11 -screen 0 320x240x24 -nolisten tcp >/dev/null 2>&1 & x=$!; sleep 1; DISPLAY=:11 LIBGL_ALWAYS_SOFTWARE=1 ./glx2; s=$?; kill $x; exit $s; }');
+  + '{ rm -f display; Xvfb -displayfd 3 -screen 0 320x240x24 -nolisten tcp >/dev/null 2>&1 3>display & x=$!; for i in 1 2 3 4 5 6 7 8 9 10; do [ -s display ] && break; sleep 1; done; DISPLAY=:$(cat display) LIBGL_ALWAYS_SOFTWARE=1 ./glx2; s=$?; kill $x; exit $s; }');
 if (r.code !== 0) throw new Error(`reference: ${r.stderr || r.stdout}`);
 const want = r.stdout.trim().split('\n');
 

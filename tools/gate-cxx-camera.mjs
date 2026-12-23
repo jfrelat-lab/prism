@@ -17,7 +17,8 @@ import { readFileSync, mkdirSync, cpSync, copyFileSync, existsSync, rmSync } fro
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
-import { up, sh, SCRATCH } from './oracle.mjs';
+import { up, SCRATCH } from './oracle.mjs';
+import { reference, filesOf } from './ref-cache.mjs';
 import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -33,7 +34,7 @@ rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 for (const d of ['splines', 'renderer', 'game', 'qcommon', 'cgame']) cpSync(join(SRC, d), join(work, d), { recursive: true });
 copyFileSync(join(ROOT, 'tools', 'cxx', 'camera-driver.cpp'), join(work, 'splines', 'prism-camera.cpp'));
-const g = sh(`cd /work/cxx-camera/splines && g++ -std=gnu++98 -msse2 -mfpmath=sse -w -o /tmp/camera-driver prism-camera.cpp ${LIB.join(' ')} -lm && /tmp/camera-driver`);
+const g = { code: 0, ...reference(filesOf(work), `cd splines && g++ -std=gnu++98 -msse2 -mfpmath=sse -w -o ../driver prism-camera.cpp ${LIB.join(' ')} -lm && ../driver`) };
 if (g.code !== 0) { console.log(` BAD  the reference did not build or run:\n${g.stdout}${g.stderr}`); process.exit(1); }
 const want = g.stdout;
 

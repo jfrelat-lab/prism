@@ -12,8 +12,8 @@
 //
 //   node tools/gate-decl.mjs [--verbose] [filter]
 
-import { sh, SCRATCH, version } from './oracle.mjs';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { version } from './oracle.mjs';
+import { referenceCases } from './ref-cache.mjs';
 import { join } from 'node:path';
 import { Preprocessor } from '../src/cpp/cpp.js';
 import { parse } from '../src/parse/parser.js';
@@ -248,10 +248,6 @@ const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-decl: ${active.length} cases (${active.length - GEN} hand, ${GEN} generated, seed ${SEED})\n`);
 
-const dir = join(SCRATCH, 'decl');
-rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir, { recursive: true });
-
 const analyses = new Map();
 const parseFails = [];
 for (const [n, c] of active.entries()) {
@@ -263,6 +259,7 @@ for (const [n, c] of active.entries()) {
 }
 
 // Build one probe program per case, asking gcc exactly what PRISM claims to know.
+const asked = [];
 for (const [n, c] of active.entries()) {
   const a = analyses.get(n);
   if (!a) continue;
@@ -281,25 +278,10 @@ for (const [n, c] of active.entries()) {
     stmts.push(`  printf("E|${e.name}|%lld\\n", (long long)(${e.name}));`);
   }
   const program = `#include <stdio.h>\n${c.src}\n${decls.join('\n')}\nint main(void){\n${stmts.join('\n')}\n  return 0;\n}\n`;
-  writeFileSync(join(dir, `d${n}.c`), program);
+  asked.push({ n, files: { 'd.c': program }, cmd: 'gcc -std=gnu89 -w -o d d.c 2>&1 && ./d 2>&1' });
 }
 
-const script = active.map((c, n) => analyses.has(n)
-  ? `echo "===CASE ${n}"; gcc -std=gnu89 -w -o /tmp/d${n} decl/d${n}.c 2>&1 && /tmp/d${n} 2>&1; echo "===RC $?"`
-  : `echo "===CASE ${n}"; echo "===RC 0"`).join('; ');
-const r = sh(script, { timeout: 900000 });
-
-const chunks = new Map();
-{
-  let cur = null, buf = [];
-  for (const line of r.stdout.split('\n')) {
-    let m = line.match(/^===CASE (\d+)$/);
-    if (m) { cur = +m[1]; buf = []; continue; }
-    m = line.match(/^===RC (\d+)$/);
-    if (m) { chunks.set(cur, { rc: +m[1], text: buf.join('\n') }); cur = null; continue; }
-    if (cur !== null) buf.push(line);
-  }
-}
+const answers = referenceCases(asked), chunks = new Map(asked.map(({ n }, i) => [n, { rc: answers[i].rc, text: answers[i].out }]));
 
 let checks = 0, skipped = 0;
 const fails = [...parseFails];
