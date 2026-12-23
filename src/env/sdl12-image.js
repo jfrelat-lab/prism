@@ -12,20 +12,23 @@
 //   a file libjpeg refuses fails with "JPEG loading error", libjpeg's own messages silenced.
 //
 // PNG goes back to src/env/sdl12.js, which makes the surface IMG_png.c would (prism_IMG_LoadPNG).
-// The env is `sdlimage12`: a target that names it links this unit, and with it libjpeg's API.
+// The env is `sdlimage12`: a target that names it links this unit, and with it libjpeg's API. `sdlimage12png` is
+// the same library built without libjpeg, as SDL_image can be: a JPEG fails there with its message.
 
-export const SDL12_IMAGE_C = `
+const HEAD = `
 #include <stdio.h>
 #include <string.h>
 #include <setjmp.h>
 #include <SDL.h>
 #include <SDL_image.h>
-#include <jpeglib.h>
 
 /* From sdl12.js: an RWops' bytes (the handle consumed), and a PNG's surface. */
 unsigned char *prism_RW_bytes(SDL_RWops *src, int *len);
 SDL_Surface *prism_IMG_LoadPNG(const unsigned char *data, int len);
 
+`;
+const JPEG = `
+#include <jpeglib.h>
 /* A source manager over bytes in memory; past the end, a fake EOI, as libjpeg's own advise. */
 static const JOCTET prism_eoi[2] = { 0xFF, JPEG_EOI };
 static void prism_init_source(j_decompress_ptr cinfo) { (void)cinfo; }
@@ -106,6 +109,16 @@ static SDL_Surface *prism_IMG_LoadJPG(const unsigned char *data, int len)
     return surface;
 }
 
+`;
+const NO_JPEG = `
+static SDL_Surface *prism_IMG_LoadJPG(const unsigned char *data, int len)
+{
+    (void)data; (void)len;
+    SDL_SetError("Unsupported image format");
+    return NULL;
+}
+`;
+const LOAD = `
 SDL_Surface *IMG_Load_RW(SDL_RWops *src, int freesrc)
 {
     int len = 0;
@@ -128,3 +141,6 @@ SDL_Surface *IMG_Load(const char *file)
     return IMG_Load_RW(src, 1);
 }
 `;
+
+export const SDL12_IMAGE_C = HEAD + JPEG + LOAD;
+export const SDL12_IMAGE_PNG_C = HEAD + NO_JPEG + LOAD;

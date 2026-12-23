@@ -95,7 +95,7 @@ write('404.html', '<!doctype html>\n<meta charset="utf-8">\n<meta name="viewport
  * assembly it translates; then what a target cannot say for itself (`tags` in the manifest: Tcl, FTGL).
  */
 const ENV_TAGS = { borland: 'Borland C++', watcom: 'Watcom · DOS4GW', go32: 'DJGPP', dj: 'DJGPP', allegro: 'Allegro',
-  allegro39: 'Allegro', x11: 'X11', svgalib: 'svgalib', sdl12: 'SDL 1.2', sdl2: 'SDL 2', sdlimage12: 'SDL_image',
+  allegro39: 'Allegro', x11: 'X11', svgalib: 'svgalib', sdl12: 'SDL 1.2', sdl2: 'SDL 2', sdlimage12: 'SDL_image', sdlimage12png: 'SDL_image',
   gl: 'OpenGL 1.x', glu: 'GLU', glut: 'GLUT', glx: 'GLX', wgl: 'WGL', fxmesa: '3Dfx (fxMesa)', wsock: 'Winsock',
   ega: 'EGA', vgaplanar: 'VGA planar' };
 function techTags(target, answer, desc, extra = []) {

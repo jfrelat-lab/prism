@@ -37,7 +37,7 @@ import { ALLEGRO39_HEADER } from './headers-djgpp.js';
 import { installDj } from './dj.js';
 import { GETOPT_VARS } from './getopt.js';
 import { FNMATCH_C } from './fnmatch.js';
-import { SDL12_IMAGE_C } from './sdl12-image.js';
+import { SDL12_IMAGE_C, SDL12_IMAGE_PNG_C } from './sdl12-image.js';
 import { installX11 } from './x11.js';
 import { installPopen } from './popen.js';
 import { installKernel, kernelBuiltins } from './kernel.js';
@@ -176,6 +176,7 @@ export const ENV = {
   fnmatch: { install: () => ({}), vars: FNMATCH_C },
   // SDL_image 1.2 as C over the program's libjpeg (src/env/sdl12-image.js).
   sdlimage12: { install: () => ({}), vars: SDL12_IMAGE_C },
+  sdlimage12png: { install: () => ({}), vars: SDL12_IMAGE_PNG_C },     // ...built without libjpeg
   // POSIX's time zone variables, for a program that reads them (Tcl's clock). There is no zone: GMT.
   // The environment as an array, for a program that walks it (Tcl copies it into $env). It is empty:
   // getenv answers from the host's own table (stdio.js), and nothing here is inherited from a parent.
