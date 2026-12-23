@@ -40,6 +40,7 @@ const ASKS = new Set(['GetMessageA', 'PeekMessageA', 'GetAsyncKeyState', 'GetKey
  * once something has been drawn, { w, h, at, px }, 0xRRGGBB pixels at guest address `at`.
  */
 export function installWin32Host(M, { win32Apis, guestMemory, fonts, desk = null, mono, block, poll = null, dlls = HOST_DLLS, say = () => {} }) {
+  M.win32Host = true;                                     // user32 is MIRAGE's (d3d9host.js)
   const mod = M.mod, rt = M.rt, tables = win32Apis({ fonts, desk }), all = functionsOf(tables, dlls);
   let screen = null, wake = 0;
   const lx = { pid: 1, phys: (p) => p, alive: () => true, mono, now: () => 0, epoch: 0, wake: null, runNext() {}, threadExits: new Map(),

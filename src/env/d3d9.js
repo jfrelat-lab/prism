@@ -114,6 +114,26 @@ function caps() {
   return b;
 }
 
+/** CheckDeviceFormat's answer: whether this device makes a resource of a format; `floatRT`, whether float formats render. */
+const formatSupport = (floatRT) => (adapterFmt, usage, rtype, fmt) => {
+  // depth formats as surfaces (D3DRTYPE_SURFACE 1) only: a depth texture (shadow maps, INTZ) is not made here
+  // ...and not the LOCKABLE ones (D16_LOCKABLE 70, D32F_LOCKABLE 82): WebGL cannot read depth back, so a lock
+  // would hand out bytes that were never the buffer's. A program asking first takes D24S8 instead.
+  // ...nor D32 (71), which no driver offers (test_check_device_format)
+  if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && fmt !== 70 && fmt !== 71 && fmt !== 82 && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
+  const f = FMT[fmt];
+  if (!f) return D3DERR_NOTAVAILABLE;
+  if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
+  // blocks are written, never drawn into; ATI1/ATI2 are textures only: as a volume they are AMD's alone
+  // (test_volume_blocks), as a plain surface Windows makes them in the scratch pool only (test_resource_access)
+  // mipmaps are generated where WebGL can (generateMipmap): never from a block format, nor for a DYNAMIC texture
+  if ((usage & USAGE_AUTOGENMIPMAP) && (usage & USAGE_DYNAMIC)) return D3DERR_NOTAVAILABLE;
+  if (blocked(f) && ((usage & USAGE_RENDERTARGET) || ((rtype === 4 || rtype === 1) && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
+  return blocked(f) && (usage & USAGE_AUTOGENMIPMAP) ? D3DOK_NOAUTOGEN : OK;
+};
+/** What the headless device model (d3d9-com.js recordD3D9) answers as this one does. */
+export const headlessAnswers = { getDeviceCaps: caps, checkDeviceFormat: formatSupport(true) };
+
 /**
  * IDirect3D9, on a WebGL2 context; `onPresent()` after each Present. `census(message)`, when given (d3d9host.js's census
  * mode), takes a shader the translators refuse: it is made all the same, broken, and a draw with it fails by name.
@@ -126,21 +146,7 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
     getAdapterDisplayMode: () => ({ width: g.drawingBufferWidth, height: g.drawingBufferHeight, refresh: 60, format: 22 }),
     getDeviceCaps: caps,
     checkDeviceType: () => OK,
-    checkDeviceFormat: (adapterFmt, usage, rtype, fmt) => {
-      // depth formats as surfaces (D3DRTYPE_SURFACE 1) only: a depth texture (shadow maps, INTZ) is not made here
-      // ...and not the LOCKABLE ones (D16_LOCKABLE 70, D32F_LOCKABLE 82): WebGL cannot read depth back, so a lock
-      // would hand out bytes that were never the buffer's. A program asking first takes D24S8 instead.
-      if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && fmt !== 70 && fmt !== 82 && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
-      const f = FMT[fmt];
-      if (!f) return D3DERR_NOTAVAILABLE;
-      if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
-      // blocks are written, never drawn into; ATI1/ATI2 are textures only: as a volume they are AMD's alone
-      // (test_volume_blocks), as a plain surface Windows makes them in the scratch pool only (test_resource_access)
-      // mipmaps are generated where WebGL can (generateMipmap): never from a block format, nor for a DYNAMIC texture
-      if ((usage & USAGE_AUTOGENMIPMAP) && (usage & USAGE_DYNAMIC)) return D3DERR_NOTAVAILABLE;
-      if (blocked(f) && ((usage & USAGE_RENDERTARGET) || ((rtype === 4 || rtype === 1) && /^bc[45]$/.test(f[4])))) return D3DERR_NOTAVAILABLE;
-      return blocked(f) && (usage & USAGE_AUTOGENMIPMAP) ? D3DOK_NOAUTOGEN : OK;
-    },
+    checkDeviceFormat: formatSupport(floatRT),
     checkDepthStencilMatch: () => OK,
     checkDeviceMultiSampleType: (a, b, c, d, type) => (type === 0 ? OK : D3DERR_NOTAVAILABLE),
     createDevice: (p) => createDevice(g, p, { floatRT, onPresent, census }),
@@ -852,7 +858,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   const samplerObjs = [];
   // The viewport's depth range as D3D9 uses it: an empty or inverted one (MaxZ <= MinZ -- a D3DVIEWPORT9 that leaves
   // both 0) is [MinZ, MinZ + 0.001], which Wine's test_viewport expects of Windows. WebGL refuses near > far besides.
-  const zRange = () => [viewport.minZ, viewport.maxZ > viewport.minZ ? viewport.maxZ : viewport.minZ + 0.001];
+  const unit = (z) => Math.min(1, Math.max(0, z));
+  const zRange = () => { const lo = unit(viewport.minZ), hi = unit(viewport.maxZ); return [lo, hi > lo ? hi : lo + 0.001]; };
   function applyState() {
     bindTarget(framebuffer());
     g.viewport(viewport.x, viewport.y, viewport.width, viewport.height);

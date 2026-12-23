@@ -27,7 +27,7 @@ import { blockOf, sizeChecked, decodeBlocks } from './d3d9-blocks.js';
 
 export const S_OK = 0;
 const E_NOINTERFACE = 0x80004002, E_FAIL = 0x80004005, E_NOTIMPL = 0x80004001;
-const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866, D3DERR_MOREDATA = 0x88760867;
+const D3DERR_INVALIDCALL = 0x8876086c, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_NOTFOUND = 0x88760866, D3DERR_MOREDATA = 0x88760867, D3DERR_DEVICENOTRESET = 0x88760869;
 const SPD_IUNKNOWN = 1;
 
 /*
@@ -91,6 +91,8 @@ function halfBits(v) {
   const r = (he << 10) | (m >>> 13), rest = m & 0x1fff;
   return sign | (r + (rest > 0x1000 || (rest === 0x1000 && (r & 1)) ? 1 : 0));
 }
+// a multisample type CheckDeviceMultiSampleType does not offer, or a quality past its one level (test_checkdevicemultisampletype)
+const badSamples = (ms, q) => ms > 1 || (ms === 1 && q > 0);
 const hosted = (pool) => pool !== 2 && pool !== 3;           // not D3DPOOL_SYSTEMMEM, not D3DPOOL_SCRATCH
 // A vertex or index buffer, or a texture, in D3DPOOL_SYSTEMMEM can be drawn from (test_sysmem_draw, test_mipmap_upload);
 // only a SCRATCH one cannot.
@@ -242,7 +244,9 @@ export const bpp = (format) => BPP[format] || 4;
 // starts at the block that holds its corner.
 // ATI1/ATI2's broken pitch is a byte a texel (d3d9-blocks.js): their rows of blocks are four rows apart.
 const broken = (format) => !!blockOf(format)?.[4];
-const pitchOf = (format, w) => { const b = blockOf(format); return b && !b[4] ? Math.ceil(w / b[1]) * b[3] : w * (b ? 1 : bpp(format)); };
+const rowBytes = (format, w) => { const b = blockOf(format); return b && !b[4] ? Math.ceil(w / b[1]) * b[3] : w * (b ? 1 : bpp(format)); };
+// ...and a surface's rows start on 4 bytes, as programs that skip the Pitch count on (device.c test_surface_alignment)
+const pitchOf = (format, w) => (blockOf(format) ? rowBytes(format, w) : (rowBytes(format, w) + 3) & ~3);
 const rowsOf = (format, h) => { const b = blockOf(format); return b && !b[4] ? Math.ceil(h / b[2]) : h; };
 const offsetOf = (format, pitch, x, y) => { const b = blockOf(format); return b && !b[4] ? Math.floor(y / b[2]) * pitch + Math.floor(x / b[1]) * b[3] : y * pitch + x * (b ? 1 : bpp(format)); };
 // the distance between two rows of blocks, as the model's decoder takes it
@@ -308,9 +312,10 @@ const VERTS = [0, (n) => n, (n) => 2 * n, (n) => n + 1, (n) => 3 * n, (n) => n +
 /**
  * recordD3D9(): the device model's interface (src/env/d3d9.js createD3D9's), answering as a device would —
  * handles, a D3DCAPS9 of a shader model 3 card, the display mode — drawing nothing and counting every call.
+ * `answers` replaces some of its functions (d3d9.js headlessAnswers: the WebGL device's caps and formats).
  * `headless` tells the objects above that no pixel is kept there: a render target's are its store's.
  */
-export function recordD3D9() {
+export function recordD3D9(answers = {}) {
   let next = 1;
   const calls = new Map(), handle = () => next++;
   const count = (name) => calls.set(name, (calls.get(name) || 0) + 1);
@@ -341,7 +346,7 @@ export function recordD3D9() {
     getAdapterDisplayMode: () => ({ width: 1280, height: 720, refresh: 60, format: 22 }),
     checkDeviceFormat: () => S_OK, checkDeviceType: () => S_OK, getDeviceCaps: () => caps,
     createDevice(p) { count('createDevice'); dev.last.createDevice = [p]; return dev; },
-    hlslConstants: () => [],
+    hlslConstants: () => [], ...answers,
   };
 }
 
@@ -368,7 +373,8 @@ export function hlslBlob(profile, entry, source) {
  *   model() -> device model                src/env/d3d9.js createD3D9({ gl }) or recordD3D9() (required)
  *   alloc(n), free(p)                      memory the objects and stores live in (G.malloc, G.free)
  *   ptr: { size, read(p), write(p, v) }   a pointer in a structure (4 bytes, G's get32/set32)
- *   windowSize() -> { w, h }               a windowed device's size when the program asks for 0 (1280x720)
+ *   windowSize(hwnd) -> { w, h }               a windowed device's size when the program asks for 0 (1280x720)
+ *   fullScreen(hwnd, focus, w, h, keep)    a device goes full screen (w 0: back); keep: D3DCREATE_NOWINDOWCHANGES
  *   desktop() -> { w, h } | null           the display mode's size: the desktop user32 reports (else the model's)
  *   onDevice(params, hwnd)                 a device is being made (MIRAGE: the window the picture goes to)
  *   made(dev)                              the model's device, once made
@@ -387,7 +393,12 @@ export function d3d9Com(G, host) {
   // a full-screen device changes the display's mode until it is released or Reset windowed: { dev, w, h }. Kept
   // here, not set in user32: MIRAGE's ChangeDisplaySettings(NULL) does not put the registry's mode back.
   let fullMode = null;
-  const setMode = (dev, w, h) => { fullMode = dev ? { dev, w, h } : null; };
+  const setMode = (dev, w, h) => {
+    const last = fullMode; fullMode = dev ? { dev, w, h } : null;
+    if (!dev && !last) return;
+    const ob = o(dev || last.dev), [, , focus, flags] = ob.created;
+    host.fullScreen?.(new DataView(ob.pp.buffer, ob.pp.byteOffset).getUint32(PS === 4 ? 28 : 32, true), focus, dev ? w : 0, dev ? h : 0, !!(flags & 0x800));
+  };
   const free = (p) => { const b = bases.get(p); if (b !== undefined) bases.delete(p); freeRaw(b ?? p); };
   const ptr = host.ptr ?? { size: 4, read: (p) => G.get32(p), write: (p, v) => G.set32(p, v) };
   const PS = ptr.size;
@@ -644,7 +655,7 @@ export function d3d9Com(G, host) {
     const a = sr ?? [0, 0, s.w, s.h], z = dr ?? [0, 0, d.w, d.h];
     if (s.format !== d.format || !fits(s.format, s.w, s.h, a) || !fits(d.format, d.w, d.h, z) || a[2] - a[0] !== z[2] - z[0] || a[3] - a[1] !== z[3] - z[1]) return D3DERR_INVALIDCALL;
     const f = s.format, src = store(s) + offsetOf(f, s.pitch, a[0], a[1]), dst = store(d) + offsetOf(f, d.pitch, z[0], z[1]);
-    const len = pitchOf(f, a[2] - a[0]), rows = rowsOf(f, a[3] - a[1]);
+    const len = rowBytes(f, a[2] - a[0]), rows = rowsOf(f, a[3] - a[1]);
     for (let y = 0; y < rows; y++) G.copyOut(dst + y * d.pitch, G.copyIn(src + y * s.pitch, len));
     return S_OK;
   };
@@ -706,6 +717,8 @@ export function d3d9Com(G, host) {
     // the object itself for any interface asked, as d3d9.dll answers for its own (a surface has none)
     QueryInterface: (self, riid, pp) => {
       if (o(self)?.base === 'IDirect3DSurface9') { outPtr(pp, 0); return E_NOINTERFACE; }
+      // a volume is no resource (test_volume_get_container)
+      if (o(self)?.iface === 'IDirect3DVolume9' && !isIid(riid, 'IUnknown') && !isIid(riid, 'IDirect3DVolume9')) { outPtr(pp, 0); return E_NOINTERFACE; }
       outPtr(pp, addRef(self)); return S_OK;
     },
     // a texture level's surface counts on its texture as well (a surface's `tex` is its texture; a device's, the
@@ -803,7 +816,9 @@ export function d3d9Com(G, host) {
       if (!e) return D3DERR_NOTFOUND;
       ob.priv.delete(key); dropPrivate(e); return S_OK;
     },
-    SetPriority: () => 0, GetPriority: () => 0, PreLoad: () => {},
+    // a managed texture's or buffer's, kept for the program; a surface has none (test_resource_priority)
+    SetPriority: (self, n) => { const ob = o(self), was = ob.priority ?? 0; if (ob.pool === POOL_MANAGED && !ob.rec) ob.priority = n >>> 0; return was; },
+    GetPriority: (self) => o(self).priority ?? 0, PreLoad: () => {},
     GetType: (self) => ({ IDirect3DSurface9: 1, IDirect3DTexture9: 3, IDirect3DVolumeTexture9: 4, IDirect3DCubeTexture9: 5, IDirect3DVertexBuffer9: 6, IDirect3DIndexBuffer9: 7 })[o(self).base],
     // a managed texture's most detailed level (the previous one returned); other pools keep 0
     SetLOD: (self, lod) => {
@@ -863,7 +878,7 @@ export function d3d9Com(G, host) {
   const volume = {
     GetLevelDesc: (self, l, p) => {
       const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
-      return u32(p, [v.format, 4, v.usage, v.pool, vdim(v.w, l), vdim(v.hh, l), vdim(v.d, l)]);
+      return u32(p, [v.format, 2, v.usage, v.pool, vdim(v.w, l), vdim(v.hh, l), vdim(v.d, l)]);
     },
     // a level's volume object, made once and kept with its texture, as a texture level's surface is
     GetVolumeLevel: (self, l, pp) => {
@@ -875,20 +890,25 @@ export function d3d9Com(G, host) {
     },
     // D3DLOCKED_BOX: RowPitch, SlicePitch, pBits
     LockBox: (self, l, pBox, pB, flags) => {
-      const v = o(self); if (l >= v.nLevels) return D3DERR_INVALIDCALL;
+      const v = o(self);
+      if (l >= v.nLevels || v.locks?.has(l)) return D3DERR_INVALIDCALL;
+      // the default pool locks when dynamic, or for blocks (test_volume_locking, test_volume_blocks)
+      if (!v.pool && !(v.usage & USAGE_DYNAMIC) && !blockOf(v.format)) { ptr.write(pBox + 8, 0); return D3DERR_INVALIDCALL; }
       const f = v.format, W = vdim(v.w, l), H = vdim(v.hh, l), rp = pitchOf(f, W), sp = rp * rowsOf(f, H);
       const box = pB ? Array.from(r32s(pB, 6)) : null;                       // Left, Top, Right, Bottom, Front, Back
       // a volume refuses a box outside it, empty, or off its blocks, whatever its pool (test_volume_blocks)
       if (box && !(fits(f, W, H, box.slice(0, 4)) && box[4] < box[5] && box[5] <= vdim(v.d, l))) return D3DERR_INVALIDCALL;
       v.mems ??= []; v.mems[l] ||= zeroed(sp * vdim(v.d, l));
-      v.lockedBox = { l, flags: flags >>> 0 };
+      (v.locks ??= new Map()).set(l, flags >>> 0);
       G.set32(pBox, rp); G.set32(pBox + 4, sp);
       ptr.write(pBox + 8, v.mems[l] + (box ? box[4] * sp + offsetOf(f, rp, box[0], box[1]) : 0));
       return S_OK;
     },
     UnlockBox: (self, l) => {
-      const v = o(self), lk = v.lockedBox; v.lockedBox = null;
-      if (!lk || (lk.flags & LOCK_READONLY) || !v.h || !v.mems?.[l]) return S_OK;
+      const v = o(self), flags = v.locks?.get(l);
+      if (flags === undefined) return D3DERR_INVALIDCALL;
+      v.locks.delete(l);
+      if ((flags & LOCK_READONLY) || !v.h || !v.mems?.[l]) return S_OK;
       const rp = pitchOf(v.format, vdim(v.w, l)), sp = rp * rowsOf(v.format, vdim(v.hh, l));
       v.dev.volumeWrite(v.h, l, G.copyIn(v.mems[l], sp * vdim(v.d, l)), blockPitch(v.format, rp), sp);
       return S_OK;
@@ -912,6 +932,7 @@ export function d3d9Com(G, host) {
     IDirect3DTexture9: [0x85c31227, 0x3de5, 0x4f00, 0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5],
     IDirect3DCubeTexture9: [0xfff32f81, 0xd953, 0x473a, 0x92, 0x23, 0x93, 0xd6, 0x52, 0xab, 0xa9, 0x3f],
     IDirect3DVolumeTexture9: [0x2518526c, 0xe789, 0x4111, 0xa7, 0xb9, 0x47, 0xef, 0x32, 0x8d, 0x13, 0xe6],
+    IDirect3DVolume9: [0x24f416e6, 0x1f67, 0x4aa7, 0xb8, 0x8e, 0xd3, 0x3f, 0x6f, 0x31, 0x28, 0xa1],
     IDirect3DSwapChain9: [0x794950f2, 0xadfc, 0x458a, 0x90, 0x5e, 0x10, 0xa1, 0x0b, 0x0b, 0x50, 0x3b],
     IDirect3DDevice9: [0xd0223b96, 0xbf7a, 0x43fd, 0x92, 0xbd, 0xa4, 0x3b, 0x0d, 0x82, 0xb9, 0xeb],
   };
@@ -959,9 +980,9 @@ export function d3d9Com(G, host) {
   // A draw from a buffer still locked sees what was written through the lock so far (test_draw_mapped_buffer):
   // the locked range goes to the model before the draw, as Unlock would send it.
   const undeclared = (self) => { const d = o(self); return !d.decl && !d.fvf; };
-  const unsetUP = (self, indices) => {
+  const unsetUP = (self, indices, stride = 0) => {
     const d = o(self);
-    rebind(self, d.streams[0]?.[0], 0); d.streams[0] = undefined; D(self).setStreamSource(0, 0, 0, 0);
+    rebind(self, d.streams[0]?.[0], 0); d.streams[0] = stride ? [0, 0, stride] : undefined; D(self).setStreamSource(0, 0, 0, 0);
     if (indices) { rebind(self, d.ib, 0); d.ib = 0; D(self).setIndices(0); }
   };
   const mapped = (self) => {
@@ -1019,18 +1040,51 @@ export function d3d9Com(G, host) {
     const ivOk = iv === 0 || ([1, 2, 4, 8, 0x80000000].includes(iv) && (caps & iv) >>> 0 === iv);
     return swap < 1 || swap > 3 || count > 3 || (swap === 3 && count > 1) || !ivOk;
   };
+  const PP_FLAGS = 11;
+  // the device's automatic depth surface, over the model's `surf`
+  const autoDepth = (devPtr, dev, { width, height, autoDepthStencilFormat: format }, surf) => make('IDirect3DSurface9', { devPtr, dev, implicit: true,
+    rec: { w: width, h: height, format, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev, lockable: format === 70 || format === 82 } });
+  const clientSize = (hwnd) => host.windowSize?.(hwnd) ?? { w: 1280, h: 720 };
+  /** The states a device starts with, and starts again with after a Reset. */
+  const defaults = (params) => {
+    const rs = new Map(RS_DEFAULTS), tss = new Map(), ss = new Map();
+    rs.set(RS_ZENABLE, params.autoDepthStencilFormat ? 1 : 0);
+    rs.set(RS_POINTSIZE_MAX, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXPOINTSIZE, true));
+    for (let st = 0; st < 8; st++) {
+      for (const [k, v] of [...TSS_DEFAULTS, ...(st ? [] : TSS_STAGE0), [TSS_TEXCOORDINDEX, st]]) tss.set(st * 64 + k, v);
+    }
+    for (const sm of SAMPLERS) for (const [k, v] of SS_DEFAULTS) ss.set(sm * 64 + k, v);
+    return { rs, tss, ss };
+  };
+  // The modes offered, all X8R8G8B8: the usual sizes that fit the desktop, then the desktop's own. No larger one:
+  // programs take the last.
+  const USUAL = [[640, 480], [800, 600], [1024, 768], [1280, 720], [1280, 1024], [1600, 1200], [1920, 1080]];
+  const modes = () => {
+    const m = model().getAdapterDisplayMode(), d = host.desktop?.(), W = d?.w || m.width, H = d?.h || m.height;
+    return [...USUAL.filter(([w, h]) => w <= W && h <= H && (w < W || h < H)), [W, H]];
+  };
+  const displaySize = () => { const m = model().getAdapterDisplayMode(), d = fullMode ?? host.desktop?.(); return [d?.w || m.width, d?.h || m.height]; };
   const d3d9 = {
     RegisterSoftwareDevice: () => D3DERR_NOTAVAILABLE, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (self, ad, fl, p) => {
       G.fill(p, 1100, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 9')); return S_OK;
     },
-    GetAdapterModeCount: (self, ad, fmt) => (fmt === 22 ? 1 : 0),
-    EnumAdapterModes: (self, ad, fmt, i, p) => (i || fmt !== 22 ? D3DERR_INVALIDCALL : d3d9.GetAdapterDisplayMode(self, ad, p)),
-    GetAdapterDisplayMode: (self, ad, p) => {
-      const m = model().getAdapterDisplayMode(), d = fullMode ?? host.desktop?.();
-      return u32(p, [d?.w || m.width, d?.h || m.height, m.refresh, m.format]);
+    GetAdapterModeCount: (self, ad, fmt) => (fmt === 22 ? modes().length : 0),
+    EnumAdapterModes: (self, ad, fmt, i, p) => {
+      const m = fmt === 22 && modes()[i >>> 0];
+      return m ? u32(p, [...m, model().getAdapterDisplayMode().refresh, 22]) : D3DERR_INVALIDCALL;
     },
-    CheckDeviceType: (self, ...a) => model().checkDeviceType(...a),
+    GetAdapterDisplayMode: (self, ad, p) => {
+      const m = model().getAdapterDisplayMode();
+      return u32(p, [...displaySize(), m.refresh, m.format]);
+    },
+    // A display format is X8R8G8B8, R5G6B5, X1R5G5B5 or, full-screen, A2R10G10B10. Windowed, the back buffer is any
+    // render target format, UNKNOWN the display's; full-screen, the display's format or that with alpha (test_display_formats).
+    CheckDeviceType: (self, ad, type, dfmt, bfmt, windowed) => {
+      if (![22, 23, 24].includes(dfmt) && (dfmt !== 35 || windowed)) return D3DERR_NOTAVAILABLE;
+      if (!windowed) return bfmt === dfmt || (dfmt === 22 && bfmt === 21) || (dfmt === 24 && bfmt === 25) ? model().checkDeviceType(ad, type, dfmt, bfmt, windowed) : D3DERR_NOTAVAILABLE;
+      return d3d9.CheckDeviceFormat(self, ad, type, dfmt, USAGE_RENDERTARGET, 1, bfmt || dfmt);
+    },
     // what Windows answers before asking the driver (test_check_device_format): no adapter format, or a buffer as
     // the resource type, is INVALIDCALL; an adapter format that is not a display format (X8R8G8B8, R5G6B5,
     // X1R5G5B5, A2R10G10B10) is not available, nor SRGBWRITE on a surface that is not a render target
@@ -1041,7 +1095,7 @@ export function d3d9Com(G, host) {
     },
     CheckDeviceMultiSampleType: (self, ad, type, fmt, win, ms, pQ) => { if (pQ) G.set32(pQ, 1); return ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE; },
     // a depth format the device does not make matches nothing
-    CheckDepthStencilMatch: (self, ad, type, afmt, rtfmt, dsfmt) => (model().checkDeviceFormat(afmt, USAGE_DEPTHSTENCIL, 1, dsfmt) ? D3DERR_NOTAVAILABLE : S_OK),
+    CheckDepthStencilMatch: (self, ad, type, afmt, rtfmt, dsfmt) => (model().checkDeviceFormat(afmt, USAGE_DEPTHSTENCIL, 1, dsfmt) || model().checkDeviceFormat(afmt, USAGE_RENDERTARGET, 1, rtfmt) ? D3DERR_NOTAVAILABLE : S_OK),
     CheckDeviceFormatConversion: () => S_OK,
     GetDeviceCaps: (self, ad, type, p) => { G.copyOut(p, model().getDeviceCaps()); return S_OK; },
     GetAdapterMonitor: () => 1,
@@ -1050,7 +1104,7 @@ export function d3d9Com(G, host) {
       const r = (k) => G.get32(pp + ppAt(k)), windowed = !!r(8);
       if (!v8 && badParams(r)) { outPtr(ppDev, 0); return D3DERR_INVALIDCALL; }
       let w = r(0), hh = r(1);
-      if (!w || !hh) { const s = host.windowSize?.() ?? { w: 1280, h: 720 }; w = s.w; hh = s.h; G.set32(pp, w); G.set32(pp + 4, hh); }
+      if (!w || !hh) { const s = clientSize(ptr.read(pp + ppAt(7)) || hwnd); w = s.w; hh = s.h; G.set32(pp, w); G.set32(pp + 4, hh); }
       const params = { width: w, height: hh, backBufferFormat: r(2) || 22, backBufferCount: r(3) || 1, autoDepthStencilFormat: r(9) ? r(10) : 0, windowed, presentInterval: r(13) };
       host.onDevice?.(params, ptr.read(pp + ppAt(7)) || hwnd);
       // without D3DCREATE_FPU_PRESERVE the runtime sets the x87 to single precision, exceptions masked (0x7f)
@@ -1060,18 +1114,12 @@ export function d3d9Com(G, host) {
       const p = make('IDirect3DDevice9', { dev, d3d: self, params, pp: G.copyIn(pp, ppSize), created: [ad, type, hwnd, flags], v8,
         rs: new Map(), tss: new Map(), ss: new Map(), tex: [], rt: [0, 0, 0, 0], ds: 0, streams: [], consts: {}, transforms: new Map() });
       const ob = o(p); ob.devPtr = p;
-      ob.rs = new Map(RS_DEFAULTS);
-      ob.rs.set(RS_ZENABLE, params.autoDepthStencilFormat ? 1 : 0);
-      ob.rs.set(RS_POINTSIZE_MAX, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXPOINTSIZE, true));
-      for (let st = 0; st < 8; st++) {
-        for (const [k, v] of [...TSS_DEFAULTS, ...(st ? [] : TSS_STAGE0), [TSS_TEXCOORDINDEX, st]]) ob.tss.set(st * 64 + k, v);
-      }
-      for (const sm of SAMPLERS) for (const [k, v] of SS_DEFAULTS) ob.ss.set(sm * 64 + k, v);
+      Object.assign(ob, defaults(params));
       // the device's own surfaces, as the model holds them
       ob.back = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.backBufferFormat === 21 ? 21 : 22, usage: USAGE_RENDERTARGET, pool: 0, surf: dev.getBackBuffer(0, 0), dev, lockable: !!(r(11) & 1) } });
-      if (params.autoDepthStencilFormat) ob.ds = make('IDirect3DSurface9', { devPtr: p, dev, implicit: true, rec: { w, h: hh, format: params.autoDepthStencilFormat, usage: USAGE_DEPTHSTENCIL, pool: 0, surf: dev.getDepthStencilSurface(), dev, lockable: params.autoDepthStencilFormat === 70 || params.autoDepthStencilFormat === 82 } });
-      ob.rt[0] = ob.back;
-      ob.vp = { x: 0, y: 0, width: w, height: hh, minZ: 0, maxZ: 1 };
+      if (params.autoDepthStencilFormat) ob.ds = autoDepth(p, dev, params, dev.getDepthStencilSurface());
+      ob.autoDs = ob.ds; ob.rt[0] = ob.back;
+      ob.vp = { x: 0, y: 0, width: w, height: hh, minZ: 0, maxZ: 1 }; ob.scissor = [0, 0, w, hh];
       // a NULL hDeviceWindow is the focus window, and a BackBufferCount of 0 is 1, as GetPresentParameters reports them
       const pv = new DataView(ob.pp.buffer, ob.pp.byteOffset);
       if (!ptr.read(pp + ppAt(7))) pv.setUint32(ppAt(7), hwnd, true);
@@ -1101,8 +1149,41 @@ export function d3d9Com(G, host) {
   const getConsts = (kind, size) => (self, start, p, n) => { G.copyOut(p, regs(o(self), kind, 256 * size).slice(start * size, (start + n) * size)); return S_OK; };
   const f32 = (b) => new Float32Array(b.buffer, b.byteOffset, b.length / 4);
   const i32 = (b) => new Int32Array(b.buffer, b.byteOffset, b.length / 4);
+  /** After a Reset: the device's own targets, everything unbound, every state as on a new device (test_reset). */
+  const restart = (self, params) => {
+    const ob = o(self);
+    ob.recording = 0; ob.inScene = false;
+    for (let i = 1; i < 4; i++) if (ob.rt[i]) device.SetRenderTarget(self, i, 0);
+    device.SetRenderTarget(self, 0, ob.back);
+    device.SetDepthStencilSurface(self, ob.autoDs ?? 0);
+    ob.tex.forEach((t, i) => { if (t) device.SetTexture(self, i, 0); });
+    ob.streams.forEach((s, i) => { if (s) device.SetStreamSource(self, i, 0, 0, 0); }); ob.streams = [];
+    if (ob.ib) device.SetIndices(self, 0);
+    if (ob.vs) device.SetVertexShader(self, 0);
+    if (ob.ps) device.SetPixelShader(self, 0);
+    const { rs, tss, ss } = defaults(params);
+    for (const [k, v] of rs) device.SetRenderState(self, k, v);
+    for (const [k, v] of tss) device.SetTextureStageState(self, k >> 6, k & 63, v);
+    for (const [k, v] of ss) device.SetSamplerState(self, k >> 6, k & 63, v);
+    for (const k of ob.transforms.keys()) D(self).setTransform(k, IDENTITY);
+    ob.transforms.clear();
+    for (const [i, l] of ob.lights ?? []) if (l.on) device.LightEnable(self, i, 0);
+  };
   const device = {
-    TestCooperativeLevel: () => S_OK, GetAvailableTextureMem: () => 512 << 20, EvictManagedResources: () => {               // a managed texture's every level goes to the model again
+    TestCooperativeLevel: (self) => (o(self).lost ? D3DERR_DEVICENOTRESET : S_OK),
+    // 512 MB less what the default pool holds, in whole megabytes
+    GetAvailableTextureMem: (self) => {
+      let used = 0;
+      const level = (f, w, hh) => pitchOf(f, w) * rowsOf(f, hh);
+      for (const t of objs.values()) {
+        if (t.devPtr !== self || t.tex) continue;
+        if (t.levels && !t.pool) for (const l of t.levels) used += level(l.format, l.w, l.h);
+        else if (t.d && !t.pool) for (let l = 0; l < t.nLevels; l++) used += level(t.format, vdim(t.w, l), vdim(t.hh, l)) * vdim(t.d, l);
+        else if (t.rec && !t.rec.pool) used += level(t.rec.format, t.rec.w, t.rec.h);
+      }
+      return Math.max(0, 512 - Math.ceil(used / 0x100000)) << 20;
+    },
+    EvictManagedResources: () => {               // a managed texture's every level goes to the model again
       for (const t of objs.values()) if (t.pool === POOL_MANAGED && t.levels) for (const rec of t.levels) if (rec.mem) push(rec, null);
       return S_OK;
     },
@@ -1111,7 +1192,15 @@ export function d3d9Com(G, host) {
     // the display's mode: the desktop's, or what a full-screen device set (test_get_display_mode)
     GetDisplayMode: (self, sw, p) => d3d9.GetAdapterDisplayMode(0, 0, p),
     GetCreationParameters: (self, p) => { const [a, t, w, f] = o(self).created; G.set32(p, a); G.set32(p + 4, t); ptr.write(p + 8, w); G.set32(p + 8 + PS, f); return S_OK; },
-    SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0, SetDialogBoxMode: () => S_OK,
+    // The cursor's rules (test_cursor); its picture is not drawn. ShowCursor answers what was, and shows nothing without one.
+    SetCursorProperties: (self, hx, hy, s) => {
+      const r = surfOf(s), pow2 = (n) => n && !(n & (n - 1)), [w, hh] = displaySize();
+      if (!r || r.format !== 21 || !pow2(r.w) || !pow2(r.h) || r.w > w || r.h > hh) return D3DERR_INVALIDCALL;
+      o(self).cursor = true; return S_OK;
+    },
+    SetCursorPosition: () => {},
+    ShowCursor: (self, show) => { const ob = o(self), was = ob.cursorShown ? 1 : 0; ob.cursorShown = !!(show && ob.cursor); return was; },
+    SetDialogBoxMode: () => S_OK,
     // An additional swap chain: a back buffer of its own, a render target the program can draw into; its
     // Present shows nothing. A zero size is the device window's client area, the device's own back buffer size.
     CreateAdditionalSwapChain: (self, p, pp) => {
@@ -1137,18 +1226,40 @@ export function d3d9Com(G, host) {
     GetNumberOfSwapChains: () => 1,
     // The implicit swap chain: its methods are the device's (.kkrieger asks for it to present).
     GetSwapChain: (self, i, pp) => { if (i) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, addRef(swapOf(self))); return S_OK; },
+    /*
+     * Reset (test_reset): refused, the device then waiting for a Reset that succeeds, for bad parameters, for a
+     * full-screen size no display has, and while the program holds a default-pool resource or one of the device's own
+     * surfaces. What a program let go but left bound does not count.
+     */
     Reset: (self, pp) => {
-      const r = (k) => G.get32(pp + ppAt(k)), q = o(self).params, ob = o(self);
-      if (!ob.v8) {
-        if (badParams(r)) return D3DERR_INVALIDCALL;
+      const r = (k) => G.get32(pp + ppAt(k)), ob = o(self), q = ob.params, v8 = ob.v8, windowed = !!r(8);
+      const mode = (w, hh) => [...USUAL, ...modes(), displaySize()].some(([a, b]) => a === w && b === hh);
+      const held = (x) => x.devPtr === self && x.ref > 0 && !x.tex && (x.rec ? !x.rec.pool : x.pool === 0);
+      if ((!v8 && badParams(r)) || (!windowed && !mode(r(0), r(1))) || [...objs.values()].some(held)) { ob.lost = true; return D3DERR_INVALIDCALL; }
+      let w = r(0), hh = r(1);
+      if (!w || !hh) { const c = clientSize(ptr.read(pp + ppAt(7)) || new DataView(ob.pp.buffer, ob.pp.byteOffset).getUint32(ppAt(7), true)); w ||= c.w; hh ||= c.h; }
+      if (!v8) {
         const keep = ptr.read(pp + ppAt(7)) ? 0 : ob.pp.slice(ppAt(7), ppAt(7) + PS);   // NULL keeps the window
+        G.set32(pp, w); G.set32(pp + 4, hh);                                            // written back, as at creation
+        if (!r(2)) G.set32(pp + ppAt(2), 22);
+        if (!r(3)) G.set32(pp + ppAt(3), 1);
         ob.pp = G.copyIn(pp, ppSize).slice();
         if (keep) ob.pp.set(keep, ppAt(7));
-        if (!r(3)) new DataView(ob.pp.buffer).setUint32(ppAt(3), 1, true);
       }
-      q.width = r(0) || q.width; q.height = r(1) || q.height; D(self).reset({ ...q });
-      if (r(8)) { if (fullMode?.dev === self) setMode(0); } else setMode(self, q.width, q.height);
-      const back = surfOf(o(self).back); back.w = q.width; back.h = q.height; freeStore(back);
+      q.width = w; q.height = hh; q.autoDepthStencilFormat = r(9) ? r(10) : 0; q.windowed = windowed;
+      D(self).reset({ ...q });
+      if (windowed) { if (fullMode?.dev === self) setMode(0); } else setMode(self, w, hh);
+      const back = surfOf(ob.back); back.w = w; back.h = hh; freeStore(back);
+      back.lockable = !!(r(PP_FLAGS) & 1);
+      // the automatic depth surface comes, goes or changes with the parameters
+      const ds = ob.autoDs && surfOf(ob.autoDs);
+      if (ds && ds.format === q.autoDepthStencilFormat) Object.assign(ds, { w, h: hh });
+      else {
+        const old = ob.autoDs; ob.autoDs = q.autoDepthStencilFormat ? autoDepth(self, D(self), q, D(self).createDepthStencilSurface(w, hh, q.autoDepthStencilFormat, 0, 0, 0)) : 0;
+        if (old) { if (ob.ds === old) ob.ds = 0; destroy(old); }
+      }
+      restart(self, q);
+      ob.lost = false;
       return S_OK;
     },
     Present: (self) => {
@@ -1183,8 +1294,8 @@ export function d3d9Com(G, host) {
     CreateVolumeTexture: (self, w, hh, d, levels, usage, fmt, pool, pp) => {
       // ...and a format the model does not take as a volume outside the scratch pool (ATI1/ATI2: only AMD's drivers
       // do), or a volume
-      // render target or depth stencil (test_resource_access)
-      if (badSize(fmt, w, hh) || !d || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL | USAGE_AUTOGENMIPMAP)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      // render target or depth stencil (test_resource_access); a dynamic one is for the default and system pools
+      if (badSize(fmt, w, hh) || !d || (usage & (USAGE_RENDERTARGET | USAGE_DEPTHSTENCIL | USAGE_AUTOGENMIPMAP | 8)) || ((usage & USAGE_DYNAMIC) && (pool === POOL_MANAGED || pool === 3)) || (blockOf(fmt) && pool !== 3 && model().checkDeviceFormat(22, usage, 4, fmt))) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       let n = levels; if (!n) { n = 1; while ((w >> n) || (hh >> n) || (d >> n)) n++; }
       outPtr(pp, res(self, 'IDirect3DVolumeTexture9', hosted(pool) ? D(self).createVolumeTexture(w, hh, d, n, usage, fmt, pool) : 0, { w, hh, d, nLevels: n, usage, format: fmt, pool }));
       return S_OK;
@@ -1193,12 +1304,12 @@ export function d3d9Com(G, host) {
     CreateVertexBuffer: (self, len, usage, fvf, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DVertexBuffer9', hostedBuffer(pool) ? D(self).createVertexBuffer(len, usage, fvf, pool) : 0, { length: len, usage, fvf, pool, format: 100 })); return S_OK; },
     CreateIndexBuffer: (self, len, usage, fmt, pool, pp) => { if (badBuffer(usage, pool)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; } outPtr(pp, res(self, 'IDirect3DIndexBuffer9', hostedBuffer(pool) ? D(self).createIndexBuffer(len, usage, fmt, pool) : 0, { length: len, usage, pool, format: fmt })); return S_OK; },
     CreateRenderTarget: (self, w, hh, fmt, ms, q, lockable, pp) => {
-      if (badSize(fmt, w, hh) || DEPTH_FORMATS.has(fmt) || blockOf(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (badSize(fmt, w, hh) || DEPTH_FORMATS.has(fmt) || blockOf(fmt) || badSamples(ms, q)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createRenderTarget(w, hh, fmt, ms, q, lockable);
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_RENDERTARGET, pool: 0, surf, dev: D(self), lockable: !!lockable } })); return S_OK;
     },
     CreateDepthStencilSurface: (self, w, hh, fmt, ms, q, discard, pp) => {
-      if (!w || !hh || !DEPTH_FORMATS.has(fmt)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (!w || !hh || !DEPTH_FORMATS.has(fmt) || badSamples(ms, q)) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
       const surf = D(self).createDepthStencilSurface(w, hh, fmt, ms, q, discard);
       outPtr(pp, res(self, 'IDirect3DSurface9', surf, { rec: { w, h: hh, format: fmt, usage: USAGE_DEPTHSTENCIL, pool: 0, surf, dev: D(self), lockable: fmt === 70 || fmt === 82 } })); return S_OK;
     },
@@ -1209,6 +1320,7 @@ export function d3d9Com(G, host) {
       const a = surfOf(s), b = surfOf(d); if (!a || !b) return D3DERR_INVALIDCALL;
       const sr = rect(pSr), dx = pDp ? G.gets32(pDp) : 0, dy = pDp ? G.gets32(pDp + 4) : 0;
       const dr = [dx, dy, dx + (sr ? sr[2] - sr[0] : a.w), dy + (sr ? sr[3] - sr[1] : a.h)];
+      if (a.locked || b.locked) return D3DERR_INVALIDCALL;
       pull(a);
       if (copyRect(a, sr, b, dr) !== S_OK) return D3DERR_INVALIDCALL;
       push(b, dr); return S_OK;
@@ -1306,20 +1418,21 @@ export function d3d9Com(G, host) {
       const ob = o(self);
       if (i > 3 || (i === 0 && !s)) return D3DERR_INVALIDCALL;
       const rec = surfOf(s);
-      if (s && !(rec?.usage & USAGE_RENDERTARGET)) return D3DERR_INVALIDCALL;
+      if (s && (!(rec?.usage & USAGE_RENDERTARGET) || (ob.base === 'IDirect3DDevice9' && o(s).devPtr !== self))) return D3DERR_INVALIDCALL;   // another device's too
       if (rec?.tex && !rec.surf && rec.tex.h) rec.surf = rec.face < 0 ? rec.tex.dev.getSurfaceLevel(rec.tex.h, rec.level) : rec.tex.dev.getCubeMapSurface(rec.tex.h, rec.face, rec.level);
       rebind(self, ob.rt[i], s); ob.rt[i] = s;
-      if (i === 0) ob.vp = { x: 0, y: 0, width: rec.w, height: rec.h, minZ: 0, maxZ: 1 };
+      if (i === 0) { ob.vp = { x: 0, y: 0, width: rec.w, height: rec.h, minZ: 0, maxZ: 1 }; ob.scissor = [0, 0, rec.w, rec.h]; }
       return D(self).setRenderTarget(i, rec?.surf ?? 0) || S_OK;
     },
     GetRenderTarget: (self, i, pp) => { const s = i < 4 ? o(self).rt[i] : 0; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
     SetDepthStencilSurface: (self, s) => { if (s && !(surfOf(s)?.usage & USAGE_DEPTHSTENCIL)) return D3DERR_INVALIDCALL; rebind(self, o(self).ds, s); o(self).ds = s; return D(self).setDepthStencilSurface(surfOf(s)?.surf ?? 0) || S_OK; },
     GetDepthStencilSurface: (self, pp) => { const s = o(self).ds; outPtr(pp, addRef(s)); return s ? S_OK : D3DERR_NOTFOUND; },
-    BeginScene: (self) => D(self).beginScene() || S_OK,
-    EndScene: (self) => D(self).endScene() || S_OK,
+    BeginScene: (self) => { const ob = o(self); if (ob.inScene) return D3DERR_INVALIDCALL; ob.inScene = true; return D(self).beginScene() || S_OK; },
+    EndScene: (self) => { const ob = o(self); if (!ob.inScene) return D3DERR_INVALIDCALL; ob.inScene = false; return D(self).endScene() || S_OK; },
     // Clear: on the model; headless, into the render target's store too (the viewport's rectangle, or those given).
     Clear: (self, count, pRects, flags, color, z, stencil) => {
       if (!count && pRects) return S_OK;          // rectangles given and a count of 0: Windows clears nothing (clear_test)
+      if ((flags & 6) && !o(self).ds) return D3DERR_INVALIDCALL;            // depth or stencil, and no such surface
       const rects = count && pRects ? Array.from({ length: count }, (_, i) => rect(pRects + 16 * i)) : null;
       const hr = D(self).clear(rects, flags >>> 0, color >>> 0, z, stencil);
       const ob = o(self), rt0 = surfOf(ob.rt[0]);
@@ -1377,8 +1490,7 @@ export function d3d9Com(G, host) {
       const u = r32s(p, 4), f = floats(p + 16, 2), v = { x: u[0], y: u[1], width: u[2], height: u[3], minZ: f[0], maxZ: f[1] };
       const rt = surfOf(o(self).rt[0]);
       if (o(self).v8 && rt && (v.x + v.width > rt.w || v.y + v.height > rt.h)) return D3DERR_INVALIDCALL;
-      // a depth range outside [0, 1]: Windows 7's D3D9 refuses it, which Wine's depth_clamp_test allows (XP took it)
-      if (!o(self).v8 && (v.minZ < 0 || v.maxZ > 1)) return D3DERR_INVALIDCALL;
+      // a depth range outside [0, 1] is taken (test_reset), and draws as if within it (depth_clamp_test)
       o(self).vp = v;
       return D(self).setViewport(v) || S_OK;
     },
@@ -1406,7 +1518,7 @@ export function d3d9Com(G, host) {
     },
     EndStateBlock: (self, pp) => {
       const ob = o(self), rec = ob.recording;
-      if (!rec || !pp) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
+      if (!rec || !pp) return D3DERR_INVALIDCALL;
       ob.recording = 0;
       const r = o(rec), slots = new Map([...r.keys].map((key) => [key, slotGet(r, key)]));
       for (const k of Object.keys(r)) if (!['iface', 'base', 'ref', 'v8', 'devPtr'].includes(k)) delete r[k];
@@ -1422,7 +1534,9 @@ export function d3d9Com(G, host) {
     GetSamplerState: (self, s, t, p) => { G.set32(p, o(self).ss.get(s * 64 + t) ?? 0); return S_OK; },
     SetSamplerState: (self, s, t, v) => { o(self).ss.set(s * 64 + t, v >>> 0); return D(self).setSamplerState(s, t, v >>> 0) || S_OK; },
     ValidateDevice: (self, p) => { G.set32(p, 1); return S_OK; },
-    SetPaletteEntries: () => S_OK, GetPaletteEntries: () => D3DERR_INVALIDCALL,
+    // without D3DPTEXTURECAPS_ALPHAPALETTE, which no model reports, an entry's alpha is 0xff (test_set_palette)
+    SetPaletteEntries: (self, n, p) => { const e = G.copyIn(p, 1024); for (let i = 3; i < 1024; i += 4) if (e[i] !== 0xff) return D3DERR_INVALIDCALL; return S_OK; },
+    GetPaletteEntries: () => D3DERR_INVALIDCALL,
     SetCurrentTexturePalette: () => S_OK, GetCurrentTexturePalette: (self, p) => { G.set32(p, 0); return S_OK; },
     SetScissorRect: (self, p) => { const r = rect(p); o(self).scissor = r; return D(self).setScissorRect(...r) || S_OK; },
     GetScissorRect: (self, p) => { const r = o(self).scissor ?? [0, 0, 0, 0]; G.copyOut(p, new Uint8Array(Int32Array.from(r).buffer)); return S_OK; },
@@ -1430,8 +1544,8 @@ export function d3d9Com(G, host) {
     SetNPatchMode: () => S_OK, GetNPatchMode: () => 0,
     /*
      * What the runtime refuses before drawing (device.c test_draw_primitive): any draw without a declaration or an
-     * FVF, an indexed one without indices, a UP one of no primitives or of stride 0. A UP draw leaves stream 0 unset
-     * (and the indices, for the indexed one), as the device itself does it: a state block being recorded does not
+     * FVF, a UP one of no primitives or of stride 0. An indexed one without indices succeeds and draws nothing. A UP
+     * draw, refused for its declaration too, leaves stream 0 unset (and the indices, for the indexed one), as the device itself does it: a state block being recorded does not
      * see it.
      */
     DrawPrimitive: (self, type, start, n) => {
@@ -1439,17 +1553,20 @@ export function d3d9Com(G, host) {
       mapped(self); return D(self).drawPrimitive(type, start, n) || S_OK;
     },
     DrawIndexedPrimitive: (self, ...a) => {
-      if (undeclared(self) || !o(self).ib) return D3DERR_INVALIDCALL;
+      if (undeclared(self)) return D3DERR_INVALIDCALL;
+      if (!o(self).ib) return S_OK;
       mapped(self); return D(self).drawIndexedPrimitive(...a) || S_OK;
     },
     DrawPrimitiveUP: (self, type, n, p, stride) => {
-      if (undeclared(self) || !n || !stride) return D3DERR_INVALIDCALL;
+      if (!n || !stride) return D3DERR_INVALIDCALL;
+      if (undeclared(self)) { unsetUP(self, false, stride); return D3DERR_INVALIDCALL; }
       mapped(self); const [v, st] = packed(self, p, VERTS[type](n), stride);
       const r = D(self).drawPrimitiveUP(type, n, v, st) || S_OK;
       unsetUP(self, false); return r;
     },
     DrawIndexedPrimitiveUP: (self, type, minIndex, numVerts, n, pIdx, ifmt, pV, stride) => {
-      if (undeclared(self) || !n || !stride) return D3DERR_INVALIDCALL;
+      if (!n || !stride) return D3DERR_INVALIDCALL;
+      if (undeclared(self)) { unsetUP(self, true, stride); return D3DERR_INVALIDCALL; }
       mapped(self);
       const [v, st] = packed(self, pV, minIndex + numVerts, stride);
       const r = D(self).drawIndexedPrimitiveUP(type, minIndex, numVerts, n, G.copyIn(pIdx, VERTS[type](n) * (ifmt === 102 ? 4 : 2)), ifmt, v, st) || S_OK;
@@ -1495,7 +1612,7 @@ export function d3d9Com(G, host) {
       const bytes = G.copyIn(p, 8 * (n + 1)), dv = new DataView(bytes.buffer);
       const els = Array.from({ length: n }, (_, i) => ({ stream: dv.getUint16(8 * i, true), offset: dv.getUint16(8 * i + 2, true), type: bytes[8 * i + 4],
         method: bytes[8 * i + 5], usage: bytes[8 * i + 6], usageIndex: bytes[8 * i + 7] }));
-      if (els.some((e) => e.type === 17)) { outPtr(pp, 0); return E_FAIL; }               // D3DDECLTYPE_UNUSED before the end
+      if (els.some((e) => e.type === 17 || e.offset & 3)) { outPtr(pp, 0); return E_FAIL; }   // D3DDECLTYPE_UNUSED before the end; an offset off 4 bytes
       outPtr(pp, res(self, 'IDirect3DVertexDeclaration9', D(self).createVertexDeclaration(els), { bytes })); return S_OK;
     },
     /*
@@ -1539,8 +1656,8 @@ export function d3d9Com(G, host) {
     SetPixelShaderConstantB: setConsts('psB', 4, (d, s, b) => d.setPixelShaderConstantB(s, new Uint32Array(b.buffer, b.byteOffset, b.length / 4))),
     GetVertexShaderConstantF: getConsts('vsF', 16), GetVertexShaderConstantI: getConsts('vsI', 16), GetVertexShaderConstantB: getConsts('vsB', 4),
     GetPixelShaderConstantF: getConsts('psF', 16), GetPixelShaderConstantI: getConsts('psI', 16), GetPixelShaderConstantB: getConsts('psB', 4),
-    // a stream set to NULL keeps its stride (test_refcount)
-    SetStreamSource: (self, n, b, off, stride) => { rebind(self, o(self).streams[n]?.[0], b); o(self).streams[n] = [b, off, b ? stride : o(self).streams[n]?.[2] ?? 0]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
+    // a stream set to NULL keeps its offset and its stride (test_set_stream_source, test_refcount)
+    SetStreamSource: (self, n, b, off, stride) => { const was = o(self).streams[n]; rebind(self, was?.[0], b); o(self).streams[n] = b ? [b, off, stride] : [0, was?.[1] ?? 0, was?.[2] ?? 0]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
     SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); D(self).setStreamSourceFreq?.(n, f >>> 0); return S_OK; },
     GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
@@ -2136,7 +2253,7 @@ export function d3d9Com(G, host) {
   const fillTarget = (pTex) => {
     const t = o(pTex);
     return { format: t.format, levels: t.nLevels, size: (l) => [Math.max(1, t.w >> l), Math.max(1, t.hh >> l)],
-      write: (l, bytes, pitch) => { const rec = levelOf(t, 0, l); if (rec.mem) G.copyOut(rec.mem, bytes); if (t.h) t.dev.textureWrite(t.h, l, null, bytes, pitch); } };
+      write: (l, bytes, pitch) => { const rec = levelOf(t, 0, l); if (rec.mem) for (let y = 0; y < rec.h; y++) G.copyOut(rec.mem + y * rec.pitch, bytes.subarray(y * pitch, (y + 1) * pitch)); if (t.h) t.dev.textureWrite(t.h, l, null, bytes, pitch); } };
   };
   const d3dx = {
     D3DXCompileShader: ['puppppuppp', d3dxCompile],
@@ -2170,11 +2287,13 @@ export function d3d9Com(G, host) {
   const caps8 = () => { const c = model().getDeviceCaps().slice(0, 212), v = new DataView(c.buffer); v.setUint32(196, 0xfffe0101, true); v.setUint32(204, 0xffff0104, true); return c; };
   // D3DSURFACE_DESC8: D3DSURFACE_DESC9's offsets, with the size in bytes at 16 (D3D9's multisample type there).
   const withSize = (p) => { const w = G.get32(p + 24), hh = G.get32(p + 28); G.set32(p + 16, w * hh * bpp(G.get32(p))); G.set32(p + 20, 0); return S_OK; };
+  // D3DPRESENT_PARAMETERS8 as Direct3D 9's, which has MultiSampleQuality after the multisample type
+  const params9 = (pp) => { const r = (k) => G.get32(pp + 4 * k); const q = scratchAt(); u32(q, [r(0), r(1), r(2), r(3), r(4), 0, r(5), r(6), r(7), r(8), r(9), r(10), r(11), r(12)]); return q; };
   const d3d8 = {
     RegisterSoftwareDevice: () => E_FAIL, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (self, ad, fl, p) => { G.fill(p, 1068, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 8')); return S_OK; },
-    GetAdapterModeCount: () => 1,
-    EnumAdapterModes: (self, ad, i, p) => d3d9.GetAdapterDisplayMode(self, ad, p),
+    GetAdapterModeCount: () => modes().length,
+    EnumAdapterModes: (self, ad, i, p) => d3d9.EnumAdapterModes(self, ad, 22, i, p),
     GetAdapterDisplayMode: d3d9.GetAdapterDisplayMode, CheckDeviceType: d3d9.CheckDeviceType, CheckDeviceFormat: d3d9.CheckDeviceFormat,
     CheckDeviceMultiSampleType: (self, ad, type, fmt, win, ms) => (ms <= 1 ? S_OK : D3DERR_NOTAVAILABLE),
     CheckDepthStencilMatch: () => S_OK, GetAdapterMonitor: () => 1,
@@ -2182,8 +2301,7 @@ export function d3d9Com(G, host) {
     // D3DPRESENT_PARAMETERS8 laid out as Direct3D 9's (MultiSampleQuality 0 after MultiSampleType), and the
     // size a windowed device took written back.
     CreateDevice: (self, ad, type, hwnd, flags, pp, ppDev) => {
-      const q = scratchAt(), r = (k) => G.get32(pp + 4 * k);
-      u32(q, [r(0), r(1), r(2), r(3), r(4), 0, r(5), r(6), r(7), r(8), r(9), r(10), r(11), r(12)]);
+      const q = params9(pp);
       const hr = d3d9.CreateDevice(self, ad, type, hwnd, flags, q, ppDev, true);
       G.set32(pp, G.get32(q)); G.set32(pp + 4, G.get32(q + 4));
       return hr;
@@ -2194,7 +2312,7 @@ export function d3d9Com(G, host) {
     GetDirect3D: device.GetDirect3D, GetDeviceCaps: (self, p) => { G.copyOut(p, caps8()); return S_OK; },
     GetDisplayMode: (self, p) => device.GetDisplayMode(self, 0, p), GetCreationParameters: device.GetCreationParameters,
     SetCursorProperties: () => S_OK, SetCursorPosition: () => {}, ShowCursor: () => 0,
-    Reset: device.Reset, Present: device.Present,
+    Reset: (self, pp) => device.Reset(self, params9(pp)), Present: device.Present,
     GetBackBuffer: (self, i, type, pp) => device.GetBackBuffer(self, 0, i, type, pp),
     GetRasterStatus: (self, p) => device.GetRasterStatus(self, 0, p),
     SetGammaRamp: () => {}, GetGammaRamp: (self, p) => device.GetGammaRamp(self, 0, p),

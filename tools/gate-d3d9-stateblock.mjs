@@ -117,7 +117,7 @@ try {
 
   // ---- red controls: each mutation in a copy of src/, and the check it must turn red
   const MUTATIONS = [
-    ['no render-state defaults', 'ob.rs = new Map(RS_DEFAULTS);', 'ob.rs = new Map();', 'd3d9defaults'],
+    ['no render-state defaults', 'const rs = new Map(RS_DEFAULTS),', 'const rs = new Map(),', 'd3d9defaults'],
     ['the vertex block holds the pixel render states', '3: { rs: RS_VERTEX,', '3: { rs: RS_PIXEL,', 'd3d9sbsets'],
     ['setters write through to the device while it records', 'if (!rec) return set(self, ...a);', 'return set(self, ...a);', 'stateblock'],
     ['Capture keeps what the block had', 'for (const [key, v] of ob.slots) ob.slots.set(key, slotGet(d, key, v));', '', 'stateblock'],

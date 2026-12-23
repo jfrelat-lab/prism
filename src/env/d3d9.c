@@ -15,7 +15,7 @@
 #include <string.h>
 
 IDirect3D9 *prism_d3d9_create(UINT version);
-void prism_d3d9_gdi(void *get, void *release, void *metrics);
+void prism_d3d9_gdi(void *get, void *release, void *metrics, void *client, void *fullscreen);
 
 /*
  * IDirect3DSurface9::GetDC's device context, made with GDI's public calls so that any GDI serves (win32-gui.c's, or
@@ -70,10 +70,55 @@ void prism_surface_dc_release(HDC dc)
 /* The desktop's display mode, as user32 has it (MIRAGE's under --win32): GetSystemMetrics' screen width (0), height (1). */
 static int prism_display(int which) { return GetSystemMetrics(which ? SM_CYSCREEN : SM_CXSCREEN); }
 
+/* A window's client area: its width (0), its height (1); 0 for no window. */
+static int prism_client(HWND hwnd, int which)
+{
+    RECT r;
+    if (!hwnd || !GetClientRect(hwnd, &r)) return 0;
+    return which ? r.bottom - r.top : r.right - r.left;
+}
+
+/*
+ * A device going full screen or back, as Wine's test_wndproc and test_device_window_reset see it: the display takes
+ * its mode, its window covers the display (unless D3DCREATE_NOWINDOWCHANGES), and Direct3D's own procedure stands
+ * before the focus window's until the device is windowed again or released. w is 0 to go back; the window then keeps its place, as on Windows.
+ * Not done: the device lost, and its window minimized, when another application is activated.
+ */
+static struct { HWND focus; WNDPROC proc; int moving; } prism_focus;
+/* What Direct3D's own move of the window sends is not the program's to see (test_reset_fullscreen's WM_SIZE). */
+static LRESULT CALLBACK prism_focus_proc(HWND h, UINT m, WPARAM w, LPARAM l) 
+{
+    if (prism_focus.moving) return DefWindowProc(h, m, w, l);
+    return prism_focus.proc ? prism_focus.proc(h, m, w, l) : 0;
+}
+static int prism_fullscreen(HWND window, HWND focus, int w, int h, int keep)
+{
+    DEVMODE mode;
+    if (prism_focus.focus && (!w || prism_focus.focus != focus)) {
+        if (GetWindowLong(prism_focus.focus, GWL_WNDPROC) == (LONG)prism_focus_proc) SetWindowLong(prism_focus.focus, GWL_WNDPROC, (LONG)prism_focus.proc);
+        prism_focus.focus = 0;
+    }
+    if (!w) { ChangeDisplaySettings(0, 0); return 0; }
+    memset(&mode, 0, sizeof mode);
+    mode.dmSize = sizeof mode; mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT; mode.dmPelsWidth = (DWORD)w; mode.dmPelsHeight = (DWORD)h;
+    if (!prism_focus.focus && focus) {
+        prism_focus.proc = (WNDPROC)GetWindowLong(focus, GWL_WNDPROC);
+        SetWindowLong(focus, GWL_WNDPROC, (LONG)prism_focus_proc);
+        prism_focus.focus = focus;
+    }
+    if (!keep) {
+        prism_focus.moving = 1;
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        prism_focus.moving = 0;
+    }
+    ChangeDisplaySettings(&mode, CDS_FULLSCREEN);         /* last: MIRAGE keeps the mode in its main window's size */
+    return 1;
+}
+
 IDirect3D9 *WINAPI Direct3DCreate9(UINT version)
 {
     if (version != D3D_SDK_VERSION) return 0;
-    prism_d3d9_gdi((void *)prism_surface_dc, (void *)prism_surface_dc_release, (void *)prism_display);
+    prism_d3d9_gdi((void *)prism_surface_dc, (void *)prism_surface_dc_release, (void *)prism_display, (void *)prism_client, (void *)prism_fullscreen);
     return prism_d3d9_create(version);
 }
 

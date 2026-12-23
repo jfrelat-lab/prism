@@ -11,7 +11,7 @@
 //     gl: a WebGL2RenderingContext, or a canvas to take one from; neither: headless
 //     onUnlocked(info): each texture level a program unlocks, with what it wrote ({ texture, face, level, width, height,
 //       format, bits, pitch, bytes() }: d3d9-com.js's host.onUnlocked; .kkrieger's texture harness hashes them)
-import { createD3D9 } from './d3d9.js';
+import { createD3D9, headlessAnswers } from './d3d9.js';
 import { d3d9Com, recordD3D9 } from './d3d9-com.js';
 import { guestOf } from '../runtime/guest.js';
 
@@ -23,7 +23,7 @@ export function installD3D9(M, { gl = null, canvas = null, onPresent = () => {},
   const g = gl ?? canvas?.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true }) ?? null;
   const G = guestOf(M);
   const state = { dev: null, d3d: null, presents: 0, calls: new Map() };
-  state.d3d = g ? createD3D9({ gl: g, onPresent: () => onPresent(state), census: census && ((m) => census(m, 'IDirect3DDevice9', 'Create*Shader')) }) : recordD3D9();
+  state.d3d = g ? createD3D9({ gl: g, onPresent: () => onPresent(state), census: census && ((m) => census(m, 'IDirect3DDevice9', 'Create*Shader')) }) : recordD3D9(headlessAnswers);
   const com = d3d9Com(G, {
     model: () => state.d3d,
     method: (iface, name, fn) => G.entry(`${iface}::${name}`, (...a) => {
@@ -48,15 +48,21 @@ export function installD3D9(M, { gl = null, canvas = null, onPresent = () => {},
     // a surface's DC, from the C functions src/env/d3d9.c hands over (win32-gui.c's GDI, or 0 without it)
     getDC: (bits, w, h, pitch, bpp, r, g, b) => (state.gdi ? M.icall(state.gdi[0], [bits, w, h, pitch, bpp, r, g, b]) >>> 0 : 0),
     releaseDC: (dc) => { if (state.gdi) M.icall(state.gdi[1], [dc]); },
+    // MIRAGE's windows only: win32.c's one window is the page's canvas, which has its own full screen
+    fullScreen: (hwnd, focus, w, h, keep) => { if (state.gdi?.[4] && M.win32Host) M.icall(state.gdi[4], [hwnd, focus, w, h, keep ? 1 : 0]); },
+    windowSize: (hwnd) => {
+      const [w, h] = state.gdi?.[3] && hwnd ? [0, 1].map((i) => M.icall(state.gdi[3], [hwnd, i]) | 0) : [0, 0];
+      return w > 0 && h > 0 ? { w, h } : undefined;
+    },
     desktop: () => (state.gdi?.[2] ? { w: M.icall(state.gdi[2], [0]) | 0, h: M.icall(state.gdi[2], [1]) | 0 } : null),
   });
   state.com = com;
   M.rt.prism_d3d9_create = () => com.create9();
-  M.rt.prism_d3d9_gdi = (get, release, metrics) => { state.gdi = get ? [get, release, metrics] : null; };
+  M.rt.prism_d3d9_gdi = (get, release, metrics, client, full) => { state.gdi = get ? [get, release, metrics, client, full] : null; };
   M.d3d9 = state;
   return state;
 }
 
 export function d3d9Builtins(T) {
-  return { prism_d3d9_create: { ret: T.ptr(T.VOID), params: [T.INT] }, prism_d3d9_gdi: { ret: T.VOID, params: [T.ptr(T.VOID), T.ptr(T.VOID), T.ptr(T.VOID)] } };
+  return { prism_d3d9_create: { ret: T.ptr(T.VOID), params: [T.INT] }, prism_d3d9_gdi: { ret: T.VOID, params: [T.ptr(T.VOID), T.ptr(T.VOID), T.ptr(T.VOID), T.ptr(T.VOID), T.ptr(T.VOID)] } };
 }
