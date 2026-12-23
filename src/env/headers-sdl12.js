@@ -656,6 +656,13 @@ typedef struct SDL_UserEvent {
     void *data2;
 } SDL_UserEvent;
 
+struct SDL_SysWMmsg;
+typedef struct SDL_SysWMmsg SDL_SysWMmsg;
+typedef struct SDL_SysWMEvent {
+    Uint8 type;
+    SDL_SysWMmsg *msg;
+} SDL_SysWMEvent;
+
 typedef struct SDL_ResizeEvent {
     Uint8 type;
     int w;
@@ -677,10 +684,14 @@ typedef union SDL_Event {
     SDL_ExposeEvent expose;
     SDL_QuitEvent quit;
     SDL_UserEvent user;
+    SDL_SysWMEvent syswm;
 } SDL_Event;
 
 int SDL_PollEvent(SDL_Event *event);
 int SDL_PushEvent(SDL_Event *event);
+typedef int (*SDL_EventFilter)(const SDL_Event *event);
+void SDL_SetEventFilter(SDL_EventFilter filter);
+SDL_EventFilter SDL_GetEventFilter(void);
 #define SDL_EVENTMASK(X) (1 << (X))
 #define SDL_ACTIVEEVENTMASK SDL_EVENTMASK(SDL_ACTIVEEVENT)
 #define SDL_KEYDOWNMASK SDL_EVENTMASK(SDL_KEYDOWN)

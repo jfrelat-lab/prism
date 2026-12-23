@@ -511,6 +511,50 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
 
   const pumpAudio = (buffer, bytes) => pumpMixer(M, state, buffer, bytes);
 
+  /* The next event into *ev, or with NULL whether there is one. */
+  const nextEvent = (ev) => {
+    state.pump();
+    gatherMouse();
+    if (queue.length) {
+      if (!ev) return 1;
+      const m = queue.shift();
+      // An event the program pushed comes back as the bytes it pushed.
+      if (m.raw) { G.copyOut(ev, m.raw); return 1; }
+      G.fill(ev, E_SIZE, 0);
+      G.set8(ev + E_TYPE, m.type);
+      if (m.type === SDL_MOUSEMOTION) {
+        G.set8(ev + E_MOTION_STATE, m.held);
+        G.set16(ev + E_MOTION_X, m.x); G.set16(ev + E_MOTION_Y, m.y);
+        G.set16(ev + E_MOTION_XREL, m.xrel); G.set16(ev + E_MOTION_YREL, m.yrel);
+      } else {
+        G.set8(ev + E_BTN_BUTTON, m.button);
+        G.set8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
+        G.set16(ev + E_BTN_X, m.x); G.set16(ev + E_BTN_Y, m.y);
+      }
+      return 1;
+    }
+    if (!state.keyboard) return 0;
+    // SDL_PollEvent(NULL) asks whether there is an event and leaves it there: a key read to answer
+    // is kept for the next call rather than dropped.
+    const e = state.heldKey ?? (state.keyboard.next ? state.keyboard.next() : null);
+    state.heldKey = null;
+    if (!e) return 0;
+    if (!ev) { state.heldKey = e; return 1; }
+    state.keys?.note(e.scan, e.ascii ?? 0, e.down);
+    const sym = (!e.extended && state.keys?.sym(e.scan)) || sdl12KeySym(e.scan, e.extended);
+    // The modifiers as they stand AFTER this event, which is what SDL reports with it.
+    const bit = KMOD_OF[sym] ?? 0;
+    state.mods = e.down ? (state.mods | bit) : (state.mods & ~bit);
+    if (state.keyArray && sym > 0 && sym < SDLK_LAST) G.set8(state.keyArray + sym, e.down ? 1 : 0);
+    G.fill(ev, E_SIZE, 0);
+    G.set8(ev + E_TYPE, e.down ? SDL_KEYDOWN : SDL_KEYUP);
+    G.set8(ev + E_KEY_STATE, e.down ? SDL_PRESSED : SDL_RELEASED);
+    G.set8(ev + E_KEY_SCAN, e.scan & 0xff);
+    G.set32(ev + E_KEY_SYM, sym);
+    G.set32(ev + E_KEY_MOD, state.mods);
+    G.set16(ev + E_KEY_UNICODE, e.ascii ?? 0);
+    return 1;
+  };
   const api = {
     // ---- lifecycle -------------------------------------------------------------------------
     SDL_Init: () => 0,
@@ -979,48 +1023,26 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      */
     /* SDL_PushEvent: onto the end of the one queue, as its bytes; 0 for success, as SDL 1.2 has it. */
     SDL_PushEvent: (ev) => { queue.push({ type: G.get8(ev), raw: G.copyIn(ev, E_SIZE) }); return 0; },
+    /*
+     * The filter sees each event the window system makes, not those the program pushed, and a zero drops it
+     * (SDL_events.c). Here it sees them as the program takes them, not as they arrive.
+     */
+    SDL_SetEventFilter: (fn) => { state.filter = fn; },
+    SDL_GetEventFilter: () => state.filter ?? 0,
     SDL_PollEvent: (ev) => {
-      state.pump();
-      gatherMouse();
-      if (queue.length) {
-        if (!ev) return 1;
-        const m = queue.shift();
-        // An event the program pushed comes back as the bytes it pushed.
-        if (m.raw) { G.copyOut(ev, m.raw); return 1; }
-        G.fill(ev, E_SIZE, 0);
-        G.set8(ev + E_TYPE, m.type);
-        if (m.type === SDL_MOUSEMOTION) {
-          G.set8(ev + E_MOTION_STATE, m.held);
-          G.set16(ev + E_MOTION_X, m.x); G.set16(ev + E_MOTION_Y, m.y);
-          G.set16(ev + E_MOTION_XREL, m.xrel); G.set16(ev + E_MOTION_YREL, m.yrel);
-        } else {
-          G.set8(ev + E_BTN_BUTTON, m.button);
-          G.set8(ev + E_BTN_STATE, m.type === SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED);
-          G.set16(ev + E_BTN_X, m.x); G.set16(ev + E_BTN_Y, m.y);
-        }
-        return 1;
+      if (!state.filter) return nextEvent(ev);
+      for (;;) {
+        gatherMouse();
+        if (queue[0]?.raw) return nextEvent(ev);
+        const at = M.rt.malloc(E_SIZE);
+        try {
+          if (!nextEvent(at)) return 0;
+          if (!M.icall(state.filter, [at])) continue;
+          const raw = G.copyIn(at, E_SIZE);
+          if (ev) G.copyOut(ev, raw); else queue.unshift({ type: raw[0], raw });
+          return 1;
+        } finally { M.rt.free(at); }
       }
-      if (!state.keyboard) return 0;
-      // SDL_PollEvent(NULL) asks whether there is an event and leaves it there: a key read to answer
-      // is kept for the next call rather than dropped.
-      const e = state.heldKey ?? (state.keyboard.next ? state.keyboard.next() : null);
-      state.heldKey = null;
-      if (!e) return 0;
-      if (!ev) { state.heldKey = e; return 1; }
-      state.keys?.note(e.scan, e.ascii ?? 0, e.down);
-      const sym = (!e.extended && state.keys?.sym(e.scan)) || sdl12KeySym(e.scan, e.extended);
-      // The modifiers as they stand AFTER this event, which is what SDL reports with it.
-      const bit = KMOD_OF[sym] ?? 0;
-      state.mods = e.down ? (state.mods | bit) : (state.mods & ~bit);
-      if (state.keyArray && sym > 0 && sym < SDLK_LAST) G.set8(state.keyArray + sym, e.down ? 1 : 0);
-      G.fill(ev, E_SIZE, 0);
-      G.set8(ev + E_TYPE, e.down ? SDL_KEYDOWN : SDL_KEYUP);
-      G.set8(ev + E_KEY_STATE, e.down ? SDL_PRESSED : SDL_RELEASED);
-      G.set8(ev + E_KEY_SCAN, e.scan & 0xff);
-      G.set32(ev + E_KEY_SYM, sym);
-      G.set32(ev + E_KEY_MOD, state.mods);
-      G.set16(ev + E_KEY_UNICODE, e.ascii ?? 0);
-      return 1;
     },
 
     // ---- joysticks: none, answered honestly rather than left undefined ----------------------
@@ -1373,7 +1395,7 @@ export function sdl12Builtins(T) {
     SDL_WM_SetIcon: f(V, P, P),
     SDL_WM_ToggleFullScreen: f(I, P),
 
-    SDL_PollEvent: f(I, P), SDL_PushEvent: f(I, P),
+    SDL_PollEvent: f(I, P), SDL_PushEvent: f(I, P), SDL_SetEventFilter: f(V, P), SDL_GetEventFilter: f(P),
     SDL_WaitEvent: f(I, P),
     SDL_EnableUNICODE: f(I, I),
     SDL_EnableKeyRepeat: f(I, I, I),
