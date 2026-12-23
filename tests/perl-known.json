@@ -2,30 +2,17 @@
  "causes": {
   "fork": "a fork whose child goes on interpreting Perl: fork is vfork here, and such a child's fork fails with ENOSYS",
   "locale": "no UTF-8 locale: setlocale refuses C.UTF-8, and these tests skip what needs one",
-  "mirage": "MIRAGE-LINUX's kernel: no access time, an empty file name opens the directory, lseek on a socketpair throws",
   "slow": "hundreds of Perl processes started, or a regular expression past the time limit: run natively, not judged here",
   "unexplained": "not looked into"
  },
  "files": {
-  "io/argv.t": {
-   "lost": 2,
-   "cause": "mirage"
-  },
   "io/fflush.t": {
    "lost": 7,
    "cause": "fork"
   },
-  "io/fs.t": {
-   "lost": 4,
-   "cause": "mirage"
-  },
   "io/pipe.t": {
    "lost": 27,
    "cause": "fork"
-  },
-  "io/socketpair.t": {
-   "lost": 8,
-   "cause": "mirage"
   },
   "op/closure.t": {
    "lost": 232,
