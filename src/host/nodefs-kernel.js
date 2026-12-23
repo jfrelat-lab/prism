@@ -29,6 +29,16 @@ const E = LINUX_ERRNO;
 const L = { WRONLY: 1, RDWR: 2, CREAT: 0x40, EXCL: 0x80, NOCTTY: 0x100, TRUNC: 0x200, APPEND: 0x400, NONBLOCK: 0x800, DIRECTORY: 0x10000, NOFOLLOW: 0x20000 };
 const DT = { fifo: 1, chr: 2, dir: 4, blk: 6, reg: 8, lnk: 10, sock: 12 };
 
+/** Seconds since 1970 to the microsecond, as gettimeofday gives them: Date.now() has whole milliseconds. */
+function hostSeconds() {
+  let from = performance.timeOrigin;
+  return () => {
+    const wall = Date.now(), p = performance.now();
+    if (Math.abs(from + p - wall) > 2) from = wall - p;   // the machine slept, or its clock was set
+    return (from + p) / 1000;
+  };
+}
+
 /**
  * A kernel over node:fs. Options:
  *   cwd       the process's directory (default the host's)
@@ -44,7 +54,7 @@ const DT = { fifo: 1, chr: 2, dir: 4, blk: 6, reg: 8, lnk: 10, sock: 12 };
  */
 export function nodeFsKernel({
   cwd = process.cwd(), argv = ['prog'], envp = [], stdin = new Uint8Array(0), stdout = 'capture', stderr = 'capture',
-  tty = {}, clock = () => Date.now() / 1000, pid = 1000, ppid = 1, base = 0x08100000, size = 1 << 20, sleep = true,
+  tty = {}, clock = hostSeconds(), pid = 1000, ppid = 1, base = 0x08100000, size = 1 << 20, sleep = true,
   net = null,
 } = {}) {
   const buf = new Uint8Array(size);
@@ -305,7 +315,7 @@ export function nodeFsKernel({
       return to;
     },
     64() { return ppid; },                                               // getppid
-    78(tva) { const t = clock(); if (tva) { view.setInt32(at(tva), Math.floor(t), true); view.setInt32(at(tva) + 4, Math.floor((t - Math.floor(t)) * 1e6), true); } return 0; },   // gettimeofday
+    78(tva) { const t = clock(); if (tva) { const us = Math.floor(t * 1e6), s = Math.floor(us / 1e6); view.setInt32(at(tva), s, true); view.setInt32(at(tva) + 4, us - s * 1e6, true); } return 0; },   // gettimeofday
     85(pva, va, n) {                                                     // readlink
       const b = fs.readlinkSync(hostPath(resolve(rdStr(pva))), { encoding: 'buffer' });
       const r = Math.min(b.length, n); buf.set(b.subarray(0, r), at(va)); return r;

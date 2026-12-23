@@ -652,6 +652,36 @@ function makeLibc(M) {
   // 16-bit layouts only: freed blocks by the address they END at, so a heap giving its top back can
   // keep going down through neighbours freed earlier (see free).
   const freedByEnd = new Map();   // end address -> addr
+  /*
+   * WHEN THE HEAP IS FULL, and only then, a freed block of another size serves: the smallest that is large enough, its
+   * rest freed again; then the freed neighbours joined into one. Two arrays growing in turn (QuickJS's sort_bench)
+   * leave every size they had behind them, and 10 MB of live data filled 256.
+   */
+  const fitFreed = (size) => {
+    let best = 0;
+    for (const [s, pool] of freeBySize) if (s >= size && pool.length && (!best || s < best)) best = s;
+    if (!best) return 0;
+    const addr = freeBySize.get(best).pop();
+    freedByEnd.delete(addr - 8 + best);
+    if (best > size) putFreed(addr + size, best - size);
+    return addr;
+  };
+  const putFreed = (addr, size) => {
+    dv().setUint32(addr - 8, size - 8, true); dv().setUint32(addr - 4, 0, true);
+    const pool = freeBySize.get(size);
+    if (pool) pool.push(addr); else freeBySize.set(size, [addr]);
+    if (M.mod.layout?.heapMargin !== undefined) freedByEnd.set(addr - 8 + size, addr);
+  };
+  const joinFreed = () => {
+    const all = [...freeBySize].flatMap(([s, pool]) => pool.map((addr) => [addr, s])).sort((a, b) => a[0] - b[0]);
+    freeBySize.clear(); freedByEnd.clear();
+    for (let i = 0; i < all.length;) {
+      let [addr, size] = all[i++];
+      while (i < all.length && all[i][0] === addr + size) size += all[i++][1];
+      if (addr - 8 + size === M.heapEnd) M.heapEnd = addr - 8;
+      else putFreed(addr, size);
+    }
+  };
 
   const malloc = (n) => {
     // threads truly at once: one heap in shared memory, for every thread (threads.js sharedHeap)
@@ -679,9 +709,12 @@ function makeLibc(M) {
       dv().setUint32(addr - 4, tagOf(addr), true);
       return addr;
     }
-    if (M.heapEnd + size > M.heapTop) throw new Trap('out of memory in malloc');
-    const addr = M.heapEnd + 8;
-    M.heapEnd += size;
+    let addr = 0;
+    if (M.heapEnd + size > M.heapTop) {
+      addr = fitFreed(size) || (joinFreed(), M.heapEnd + size > M.heapTop ? fitFreed(size) : 0);
+      if (!addr && M.heapEnd + size > M.heapTop) throw new Trap('out of memory in malloc');
+    }
+    if (!addr) { addr = M.heapEnd + 8; M.heapEnd += size; }
     dv().setUint32(addr - 8, n, true);
     dv().setUint32(addr - 4, tagOf(addr), true);
     return addr;

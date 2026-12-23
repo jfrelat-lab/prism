@@ -3397,6 +3397,27 @@ int main(void)
 // fputs writes a C string's BYTES, one per character, as fprintf and fputc do: it encoded the string
 // as UTF-8, so each byte above 0x7F became two. Read back from a file (this gate's oracle output is
 // decoded text, which cannot carry such bytes).
+// Two arrays growing in turn, neither at the heap's end when it grows: 2 MB live, 512 asked for in all.
+C('heap-reuse', `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(void)
+{
+    char *p[2] = { 0, 0 };
+    int i, j, n = 0, bad = 0;
+    for (i = 1; i <= 256; i++)
+        for (j = 0; j < 2; j++) {
+            p[j] = realloc(p[j], i * 4096);
+            memset(p[j] + (i - 1) * 4096, i + 100 * j, 4096);
+        }
+    for (j = 0; j < 2; j++)
+        for (i = 0; i < 256 * 4096; i++, n++)
+            if (p[j][i] != (char)(i / 4096 + 1 + 100 * j)) bad++;
+    free(p[0]); free(p[1]);
+    printf("%d bytes, %d wrong\\n", n, bad);
+    return 0;
+}
+`);
 C('fputs-bytes', `#include <stdio.h>
 int main(void)
 {

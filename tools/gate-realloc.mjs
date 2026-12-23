@@ -8,7 +8,8 @@
 // Held here: the same pattern -- 3000 reallocs, 20 bytes at a time -- in an 8 MB machine keeps its
 // address and its contents; a block that is NOT at the heap's frontier still moves, with its bytes,
 // and without overlapping the neighbour that pinned it. The control runs the pattern through the
-// realloc this file replaced (malloc, copy, free, over the same allocator) and must run out.
+// realloc this file replaced (malloc, copy, free, over the same allocator): the block must move, every time. It fits
+// all the same, since a full heap joins what was freed and uses it again (gate-run's heap-reuse) -- checked too.
 //
 //   node tools/gate-realloc.mjs
 import { Module } from '../src/link/module.js';
@@ -64,7 +65,8 @@ const grow = (M, realloc) => {
     return q;
   };
   const r = grow(M, copying);
-  check(!r.ok, `control: a realloc that always copies runs the same 8 MB heap out${r.ok ? ' -- IT DID NOT, so the pattern proves nothing' : ` (${r.why})`}`);
+  check(r.moved === COUNT - 1, `control: a realloc that always copies moves the block each time (${r.moved ?? r.why})`);
+  check(r.ok && COUNT * (COUNT + 1) / 2 * STEP > 8 << 20, `...and its ${(COUNT * (COUNT + 1) / 2 * STEP / 1e6).toFixed(0)} MB in all fit in 8, freed blocks joined and used again, contents intact${r.ok ? '' : ` (${r.why})`}`);
 }
 
 console.log(bad ? `\n${bad} check(s) failed` : '\nrealloc grows in place where it can and moves cleanly where it cannot');
