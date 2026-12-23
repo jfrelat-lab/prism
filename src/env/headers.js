@@ -451,6 +451,7 @@ char *strndup(const char *s, size_t n);
 char *strtok(char *s, const char *delim);
 char *strtok_r(char *s, const char *delim, char **save);
 void explicit_bzero(void *s, size_t n);
+void bzero(void *s, size_t n);
 char *strerror_r(int errnum, char *buf, size_t n);   /* the GNU one, which returns the text */
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstring> names them) */
 void *memchr(const void *s, int c, size_t n);
@@ -619,8 +620,10 @@ int ilogb(double x);
 double remquo(double x, double y, int *quo);
 /* its second argument is a long double in C99; the 80-bit one is not kept here (compile.longDouble) */
 double nexttoward(double x, double y);
+#ifndef __PRISM_REALMODE__
 long long llrint(double x);
 long long llround(double x);
+#endif
 #define FP_ILOGB0 (-2147483647 - 1)
 #define FP_ILOGBNAN (-2147483647 - 1)
 /* C99's classification (7.12.3), glibc's values. A float is classified as a float: a subnormal one is a normal double. */

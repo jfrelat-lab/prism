@@ -692,7 +692,7 @@ export const BUILTINS = new Map(Object.entries({
   strpbrk: { ret: P, params: [P, P] },
   strtok: { ret: P, params: [P, P] },
   strtok_r: { ret: P, params: [P, P, P] },
-  explicit_bzero: { ret: V, params: [P, U] }, gettid: { ret: I, params: [] }, reallocarray: { ret: P, params: [P, U, U] },
+  explicit_bzero: { ret: V, params: [P, U] }, bzero: { ret: V, params: [P, U] }, gettid: { ret: I, params: [] }, reallocarray: { ret: P, params: [P, U, U] },
   getpwuid_r: { ret: I, params: [U, P, P, U, P] }, getpwnam_r: { ret: I, params: [P, P, P, U, P] }, initgroups: { ret: I, params: [P, U] },
   llabs: { ret: T.LLONG, params: [T.LLONG] }, nextafter: { ret: D, params: [D, D] }, getdtablesize: { ret: I, params: [] },
   asctime_r: { ret: P, params: [P, P] }, ctime_r: { ret: P, params: [P, P] }, eaccess: { ret: I, params: [P, I] }, strerror_r: { ret: P, params: [I, P, U] }, isascii: { ret: I, params: [I] },

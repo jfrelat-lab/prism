@@ -1750,6 +1750,7 @@ function makeLibc(M) {
     },
     alphasort: (a, b) => M.rt.strcmp(M.mod.dv.getUint32(a, true), M.mod.dv.getUint32(b, true)),   // d_name is first
     explicit_bzero: (p, n) => { M.rt.memset(p, 0, n); },
+    bzero: (p, n) => { M.rt.memset(p, 0, n); },
     mblen: (s, n) => (!s ? 0 : !n ? -1 : u8()[s] ? 1 : 0),                  // the C locale: a byte a character
     openlog: () => {}, closelog: () => {}, syslog: () => {}, setlogmask: () => 0xff,
     inet_ntop: (family, addr, buf, size) => {
