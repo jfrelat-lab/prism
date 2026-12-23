@@ -61,7 +61,7 @@ const verbose = argv.includes('--verbose');
 const SKIP = {
   'all.lua': 'drives the others; running it hides thirty-three verdicts behind one',
   'heavy.lua': 'deliberately exhausts memory; the point is the limit, not the semantics',
-  'main.lua': 'drives the INTERPRETER as an external process -- it takes arg[-1] as a program name\n               and shells out to it, so what it measures is the host shell, not the language',
+  'main.lua': 'starts the interpreter again through a shell: tools/gate-lua-mirage.mjs runs it, in an OASIS image',
 };
 
 if (!statSync(TESTES, { throwIfNoEntry: false })) {
@@ -100,7 +100,7 @@ const data = {};
  * it answers NULL because PRISM has no process to run the command in yet.
  */
 const KNOWN = {
-  'files.lua': { at: 'files.lua:732', why: 'io.popen("cat ..."): popen needs sh -c, and PRISM has no shell process yet' },
+  'files.lua': { at: 'files.lua:732', why: 'io.popen("cat ..."): no shell here; gate-lua-mirage runs this part' },
 };
 /*
  * ...and what the known stop hides is still run: files.lua again with `_port = true`, the suite's
