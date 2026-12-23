@@ -8,7 +8,7 @@
 //   - the picture by glDrawArrays(mode, 7, n) is the one glDrawElements gives with the indices 7..7+n-1, pixel
 //     for pixel, and is not empty where nothing is culled;
 //   - WebGL was told drawArrays, once, and no index was sent;
-//   - a quad list, which WebGL has not, still goes by indices and draws the same.
+//   - a quad list, which WebGL has not, still goes by indices and draws what its triangles cut along 0-2 draw.
 // CONTROLS, gl.js served with one line changed: a run that starts one vertex late (the pictures differ), and
 // arrayRun switched off (an index list is seen).
 //
@@ -30,6 +30,8 @@ const RUN = 'return { mode, first, count: n, triangles';
 const VARIANTS = {
   real: (t) => t,
   late: (t) => t.replace(RUN, 'return { mode, first: first + 1, count: n, triangles'),
+  // (a buffer's storage taken from the program's memory as well)
+  inside: (t) => t.replace('b.gen++;', 'b.gen++; M.rt.calloc(1, size);'),
   off: (t) => t.replace(RUN, 'return null; return { mode, first, count: n, triangles'),
 };
 
@@ -69,6 +71,8 @@ const vertices = (mode) => {
 };
 const vbo = Object.fromEntries([4, 5, 6, 7].map((m) => [m, buffer(0x8892, vertices(m))]));
 const ebo = buffer(0x8893, new Uint8Array(Uint16Array.from({ length: N }, (_, i) => FIRST + i).buffer));
+// glDrawArrays cuts a quad along 0-2, as Mesa (glDrawElements along 1-3, scenes.c's quad-cut): the same quads as triangles
+const cut = buffer(0x8893, new Uint8Array(Uint16Array.from({ length: N / 4 * 6 }, (_, i) => FIRST + 4 * (i / 6 | 0) + [0, 1, 2, 0, 2, 3][i % 6]).buffer));
 const shader = (type, src) => { const id = G.glCreateShader(type), a = alloc(4); dv.setUint32(a, put(src), true); G.glShaderSource(id, 1, a, 0); G.glCompileShader(id); return id; };
 const glsl = (q) => { const p = G.glCreateProgram();
   G.glAttachShader(p, shader(0x8b31, '#version 330 core\\nlayout(location = 0) in vec2 p;\\nlayout(location = 1) in vec3 c;\\n' + q + ' out vec3 v;\\nvoid main() { v = c; gl_Position = vec4(p, 0.0, 1.0); }\\n'));
@@ -98,8 +102,8 @@ try {
     };
     G.glBindBuffer(0x8893, 0);
     const a = shot(() => G.glDrawArrays(mode, FIRST, N));
-    G.glBindBuffer(0x8893, ebo);
-    const e = shot(() => G.glDrawElements(mode, N, 0x1403, 0));
+    G.glBindBuffer(0x8893, mode === 7 ? cut : ebo);
+    const e = shot(() => (mode === 7 ? G.glDrawElements(4, N / 4 * 6, 0x1403, 0) : G.glDrawElements(mode, N, 0x1403, 0)));
     let diff = 0, drawn = 0;
     for (let i = 0; i < a.px.length; i += 4) {
       if (a.px[i] !== e.px[i] || a.px[i + 1] !== e.px[i + 1] || a.px[i + 2] !== e.px[i + 2]) diff++;
@@ -107,6 +111,10 @@ try {
     }
     out.push({ path, mode, flat, cull, diff, drawn, told: a.told });
   }
+  // 64 MB of storage in a program that has 1 MB
+  const id = gen('glGenBuffers'), before = heap;
+  G.glBindBuffer(0x8892, id); G.glBufferData(0x8892, 64 << 20, 0, 0x88e4);
+  out.push({ path: 'memory', taken: heap - before });
 } catch (e) { out.push({ error: String(e.stack || e) }); }
 document.getElementById('o').textContent = JSON.stringify(out);
 </script>`;
@@ -127,9 +135,12 @@ const run = (variant) => new Promise((resolve) => {
   let s = ''; p.stdout.on('data', (d) => { s += d; });
   p.on('close', () => { try { resolve(JSON.parse(/<pre id="o">([\s\S]*?)<\/pre>/.exec(s)[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))); } catch { resolve([{ error: s.slice(0, 300) || 'no output from Chrome' }]); } });
 });
-for (const v of ['late', 'off']) if (VARIANTS[v](readFileSync(join(ROOT, 'src/env/gl.js'), 'utf8')) === readFileSync(join(ROOT, 'src/env/gl.js'), 'utf8')) check(false, `control "${v}" changes gl.js`, 'its text was not found');
-const [real, late, off] = await Promise.all(['real', 'late', 'off'].map(run));
+for (const v of ['late', 'off', 'inside']) if (VARIANTS[v](readFileSync(join(ROOT, 'src/env/gl.js'), 'utf8')) === readFileSync(join(ROOT, 'src/env/gl.js'), 'utf8')) check(false, `control "${v}" changes gl.js`, 'its text was not found');
+const [real, late, off, inside] = await Promise.all(['real', 'late', 'off', 'inside'].map(run));
 server.close();
+const memory = [real, late, off, inside].map((rows) => { const i = rows.findIndex((r) => r.path === 'memory'); return i < 0 ? null : rows.splice(i, 1)[0].taken; });
+check(memory[0] === 0, "a buffer object's storage takes none of the program's memory", `${memory[0]} bytes`);
+check(memory[3] >= 64 << 20, 'control: storage in the program\'s memory is seen', `${memory[3]} bytes`);
 
 const MODES = { 4: 'triangles', 5: 'strip', 6: 'fan', 7: 'quads' };
 const name = (r) => `${MODES[r.mode]}${r.flat ? ' flat' : ''}${r.cull ? ` cull ${r.cull === 0x405 ? 'back' : 'front'}` : ''}`;

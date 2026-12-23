@@ -28,6 +28,9 @@
  *
  * And what Neverball requires (ARB_vertex_buffer_object, ARB_point_parameters, ARB_point_sprite):
  *
+ *   quad-cut      which diagonal cuts a quad, by each road that draws one: an implementation's choice, held to Mesa's
+ *   vbo-roads     arrays in buffer objects by the roads that read them one by one: glArrayElement, a list, quads by
+ *                 bytes and shorts, two units, storage given again after the pointers
  *   vbo           the dome from buffers: positions in one, colours in another (half of them
  *                 replaced by glBufferSubData), indices in an element buffer, offsets not zero
  *   points        points of size 1 to 8, then a receding row whose size falls with distance
@@ -2142,6 +2145,82 @@ static void display(void) {
     if (glGetError() == GL_INVALID_OPERATION) glColor3f(0, 1, 0); else glColor3f(1, 0, 0);
     glTranslatef(0, 0, -3);
     glRectf(-0.3f, 0.9f, 0.3f, 1.3f);
+  } else if (!strcmp(scene, "quad-cut")) {
+    /* black, white, black, white corners: the diagonal between equal corners stays that colour at the centre */
+    static const GLfloat p[8] = { 0,0, 40,0, 40,40, 0,40 };
+    static const GLubyte c[16] = { 0,0,0,255, 255,255,255,255, 0,0,0,255, 255,255,255,255 };
+    static const GLubyte ib[4] = {0,1,2,3}; static const GLushort is[4] = {0,1,2,3}; static const GLuint ii[4] = {0,1,2,3};
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1); glMatrixMode(GL_MODELVIEW); glPushMatrix(); glDisable(GL_DEPTH_TEST);
+    glVertexPointer(2, GL_FLOAT, 0, p); glColorPointer(4, GL_UNSIGNED_BYTE, 0, c); glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    /* the last columns: glDrawElements by bytes and by ints */
+    glLoadIdentity(); glTranslatef(170, 10, 0); glDrawElements(GL_QUADS, 4, GL_UNSIGNED_BYTE, ib);
+    glLoadIdentity(); glTranslatef(220, 10, 0); glDrawElements(GL_QUADS, 4, GL_UNSIGNED_INT, ii);
+    /* columns: Begin/End, DrawArrays, DrawElements; rows: at once, in a list, a list of two draws, a list called in a list */
+    for (int r = 0; r < 4; r++) for (int k = 0; k < 3; k++) {
+      GLuint l = glGenLists(2);
+      glLoadIdentity(); glTranslatef(10 + 50 * k, 10 + 55 * r, 0);
+      if (r) glNewList(l, GL_COMPILE);
+      for (int n = 0; n < (r == 2 ? 2 : 1); n++) {
+        if (k == 0) { glBegin(GL_QUADS); for (int q = 0; q < 4; q++) { glColor4ubv(c + 4 * q); glVertex2fv(p + 2 * q); } glEnd(); }
+        if (k == 1) glDrawArrays(GL_QUADS, 0, 4);
+        if (k == 2) glDrawElements(GL_QUADS, 4, GL_UNSIGNED_SHORT, is);
+      }
+      if (r) { glEndList(); if (r == 3) { glNewList(l + 1, GL_COMPILE); glCallList(l); glEndList(); glCallList(l + 1); } else glCallList(l); }
+    }
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "vbo-roads")) {
+    struct vx { GLshort p[2]; GLubyte c[4]; GLfloat t[2]; } v[9], other[9];
+    static const GLubyte ib[8] = { 0, 1, 4, 3, 1, 2, 5, 4 };
+    static const GLushort is[12] = { 9, 9, 9, 9, 3, 4, 7, 6, 4, 5, 8, 7 };
+    static const GLfloat t1[9][2] = { {0,0}, {1,0}, {2,0}, {0,1}, {1,1}, {2,1}, {0,2}, {1,2}, {2,2} };
+    GLuint b[5], tx[2], list;
+    for (int i = 0; i < 9; i++) {
+      v[i].p[0] = (i % 3) * 40; v[i].p[1] = (i / 3) * 40;
+      for (int c = 0; c < 4; c++) v[i].c[c] = c == 3 ? 255 : 90 + (i * i * (31 + 17 * c)) % 160;
+      v[i].t[0] = (i % 3) * 0.7f + 0.03f; v[i].t[1] = (i / 3) * 0.6f + 0.02f;
+      other[i] = v[i]; other[i].p[0] = -v[i].p[0]; other[i].t[0] += 0.4f;
+    }
+    glGenTextures(2, tx); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (int u = 0; u < 2; u++) {
+      checker(8, 0);
+      glActiveTextureARB(GL_TEXTURE0 + u); glBindTexture(GL_TEXTURE_2D, tx[u]);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glEnable(GL_TEXTURE_2D);
+    }
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glDisable(GL_DEPTH_TEST);
+    glGenBuffersARB(5, b);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[0]); glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof other, other, GL_STATIC_DRAW_ARB);
+    glVertexPointer(2, GL_SHORT, sizeof v[0], 0); glColorPointer(4, GL_UNSIGNED_BYTE, sizeof v[0], (const void *)4);
+    glClientActiveTextureARB(GL_TEXTURE0); glTexCoordPointer(2, GL_FLOAT, sizeof v[0], (const void *)8); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[1]); glBufferDataARB(GL_ARRAY_BUFFER_ARB, 8, other, GL_STATIC_DRAW_ARB);
+    glClientActiveTextureARB(GL_TEXTURE1); glTexCoordPointer(2, GL_FLOAT, 0, (const void *)16); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    /* the storage given again, the pointers left as they are */
+    glBufferDataARB(GL_ARRAY_BUFFER_ARB, 16 + sizeof t1, NULL, GL_STATIC_DRAW_ARB); glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 16, sizeof t1, t1);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, b[0]); glBufferDataARB(GL_ARRAY_BUFFER_ARB, sizeof v, v, GL_STATIC_DRAW_ARB);
+    glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB, b[2]); glBufferDataARB(GL_ELEMENT_ARRAY_BUFFER_ARB, sizeof ib, ib, GL_STATIC_DRAW_ARB);
+    glLoadIdentity(); glTranslatef(20, 20, 0); glDrawElements(GL_QUADS, 8, GL_UNSIGNED_BYTE, 0);
+    glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB, b[3]); glBufferDataARB(GL_ELEMENT_ARRAY_BUFFER_ARB, sizeof is, is, GL_STATIC_DRAW_ARB);
+    glLoadIdentity(); glTranslatef(120, 20, 0); glDrawElements(GL_QUADS, 8, GL_UNSIGNED_SHORT, (const void *)8);
+    glLoadIdentity(); glTranslatef(220, 20, 0);
+    glBegin(GL_QUADS); glArrayElement(0); glArrayElement(1); glArrayElement(4); glArrayElement(3); glEnd();
+    list = glGenLists(1); glNewList(list, GL_COMPILE); glDrawElements(GL_QUADS, 8, GL_UNSIGNED_SHORT, (const void *)8); glDrawArrays(GL_TRIANGLES, 0, 3); glEndList();
+    glBufferDataARB(GL_ELEMENT_ARRAY_BUFFER_ARB, 4, NULL, GL_STATIC_DRAW_ARB);
+    glLoadIdentity(); glTranslatef(20, 110, 0); glCallList(list);
+    /* lit, so that the GPU transforms: the second unit's array with it */
+    { static const GLfloat w[4] = { 1, 1, 1, 1 }; glLightfv(GL_LIGHT0, GL_DIFFUSE, w); glNormal3f(0, 0, 1); }
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); glEnable(GL_COLOR_MATERIAL);
+    glBindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB, 0);
+    glLoadIdentity(); glTranslatef(120, 130, 0); glDrawElements(GL_QUADS, 8, GL_UNSIGNED_BYTE, ib);
+    glLoadIdentity(); glTranslatef(220, 110, 0); glDrawArrays(GL_QUADS, 1, 4);
+    glDisable(GL_LIGHTING); glDisable(GL_LIGHT0); glDisable(GL_COLOR_MATERIAL);
+    glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0); glDeleteBuffersARB(5, b); glDeleteLists(list, 1);
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    for (int u = 1; u >= 0; u--) { glActiveTextureARB(GL_TEXTURE0 + u); glClientActiveTextureARB(GL_TEXTURE0 + u); glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisable(GL_TEXTURE_2D); }
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
   } else if (!strcmp(scene, "vbo")) {
     static GLfloat col[17 * 17][4];
     GLuint b[3];

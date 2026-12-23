@@ -24,7 +24,7 @@ import { writeRgbPng } from './png.mjs';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'unpack-rows', 'client-state', 'list-arrays', 'lists-kept', 'plib-track', 'gets'];
+  'vbo', 'vbo-roads', 'quad-cut', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'unpack-rows', 'client-state', 'list-arrays', 'lists-kept', 'plib-track', 'gets'];
 const args = process.argv.slice(2);
 const pngDir = args.find((a) => a.startsWith('--png='))?.slice(6);
 const SCENES = args.filter((a) => !a.startsWith('--')).length ? args.filter((a) => !a.startsWith('--')) : ALL;

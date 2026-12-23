@@ -274,12 +274,34 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   // The texts glGetString has given, one set an address space.
   const strings = perSpace(G, () => new Map());
   /*
+   * A BUFFER OBJECT'S STORAGE is not the program's memory: Craft for Windows holds 400 MB of buffers, and WebGL
+   * has a copy of its own. It is a Uint8Array here, at an ADDRESS above any pointer -- STORE for the first
+   * buffer, STORE more for each -- so that an array's pointer is one number wherever the array is, and what
+   * reads arrays (arrayAt, arrayBytes, indexReader) tells the two apart. The address outlives glBufferData, and
+   * past the end of the storage is zeros.
+   */
+  const STORE = 2 ** 32;
+  const stores = [null], freeStores = [];
+  const newBuffer = () => {
+    const slot = freeStores.pop() ?? stores.length;
+    return stores[slot] = { slot, at: STORE * slot, bytes: new Uint8Array(0), view: new DataView(new ArrayBuffer(0)), gen: 0, lo: Infinity, hi: 0 };
+  };
+  const dropBuffer = (b) => { stores[b.slot] = null; freeStores.push(b.slot); };
+  // `n` bytes from p, a copy in an ArrayBuffer of its own.
+  const arrayBytes = (p, n) => {
+    if (p < STORE) return G.copyIn(p, n);
+    const out = new Uint8Array(n), from = p % STORE;
+    out.set((stores[Math.floor(p / STORE)]?.bytes ?? out).subarray(from, from + n));
+    return out;
+  };
+  const NO_BYTES = new DataView(new ArrayBuffer(8));
+  /*
    * Element i of an index array of `count`: read where it is when the guest has one flat buffer, from one copy
    * of the whole array where it has not.
    */
   const indexReader = (ptr, size, count) => {
-    if (G.flat) return size === 4 ? (i) => G.get32(ptr + 4 * i) : size === 2 ? (i) => G.get16(ptr + 2 * i) : (i) => G.get8(ptr + i);
-    const b = G.copyIn(ptr, count * size), v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (G.flat && ptr < STORE) return size === 4 ? (i) => G.get32(ptr + 4 * i) : size === 2 ? (i) => G.get16(ptr + 2 * i) : (i) => G.get8(ptr + i);
+    const b = arrayBytes(ptr, count * size), v = new DataView(b.buffer, b.byteOffset, b.byteLength);
     return size === 4 ? (i) => v.getUint32(4 * i, true) : size === 2 ? (i) => v.getUint16(2 * i, true) : (i) => b[i];
   };
   const f32 = (p, n) => Array.from({ length: n }, (_, k) => G.getf32(p + 4 * k));
@@ -419,7 +441,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   const glsl = makeGLSL(M, { ptrSize });
   const arb = makeArbPrograms({
     s, M, gpuState: () => gpuState(), rasterState: () => rasterState(), triangleIndices: (...a) => triangleIndices(...a), elementTriangles: (...a) => elementTriangles(...a), arrayRun: (...a) => arrayRun(...a),
-    layout: (...a) => layout(...a), inBuffer: (p) => inBuffer(p), webgl: () => webgl,
+    layout: (...a) => layout(...a), inBuffer: (p) => inBuffer(p), arrayBytes, webgl: () => webgl,
     upload: (id, t) => (t.cube ? webgl.uploadCube(id, t) : webgl.upload(id, t)),
     mul, invert4, MODELVIEW, PROJECTION, TEXTURE_MATRIX, CULL_FACE: CAP.CULL_FACE,
   });                 // shaders and programs (src/env/glsl.js)
@@ -461,6 +483,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function arrayAt(a, i, k, norm) {
     // The component size and the element step are the array's own (layout(), when it was given).
     const p = a.ptr + i * a.step + a.n * k;
+    if (p >= STORE) return storedAt(a, p, norm);
     if (a.type === 0x1406) return G.getf32(p);
     switch (a.type) {
       case 0x1401: return norm ? G.get8(p) / 255 : G.get8(p);
@@ -473,13 +496,27 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       default: throw new Error(`gl: array type 0x${a.type.toString(16)}`);
     }
   }
+  // The same component, of an array in a buffer object.
+  function storedAt(a, p, norm) {
+    let v = stores[Math.floor(p / STORE)]?.view, o = p % STORE;
+    if (!v || o + a.n > v.byteLength) { v = NO_BYTES; o = 0; }
+    switch (a.type) {
+      case 0x1406: return v.getFloat32(o, true);
+      case 0x1401: return norm ? v.getUint8(o) / 255 : v.getUint8(o);
+      case 0x1400: { const x = v.getInt8(o); return norm ? (2 * x + 1) / 255 : x; }
+      case 0x1402: { const x = v.getInt16(o, true); return norm ? (2 * x + 1) / 65535 : x; }
+      case 0x1403: { const x = v.getUint16(o, true); return norm ? x / 65535 : x; }
+      case 0x1404: { const x = v.getInt32(o, true); return norm ? (2 * x + 1) / 4294967295 : x; }
+      case 0x1405: { const x = v.getUint32(o, true); return norm ? x / 4294967295 : x; }
+      case 0x140a: return v.getFloat64(o, true);
+      default: throw new Error(`gl: array type 0x${a.type.toString(16)}`);
+    }
+  }
   // An array pointer: into the bound array buffer, or the program's memory as it stands.
   // What an array's elements take: its component size and its step, worked out once per gl*Pointer.
   const layout = (type, size, stride) => ({ n: TYPE_BYTES[type], step: stride || size * TYPE_BYTES[type] });
-  // A buffer object: its storage in the program's memory, a generation per glBufferData and the bytes glBufferSubData changed since WebGL last copied them.
-  const newBuffer = () => ({ ptr: 0, size: 0, gen: 0, lo: Infinity, hi: 0 });
   const inBuffer = (ptr) => (s.arrayBuffer
-    ? { ptr: s.buffers.get(s.arrayBuffer).ptr + ptr, buffer: s.arrayBuffer, offset: ptr }
+    ? { ptr: s.buffers.get(s.arrayBuffer).at + ptr, buffer: s.arrayBuffer, offset: ptr }
     : { ptr, buffer: 0, offset: 0 });
 
   /*
@@ -863,12 +900,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function elementTriangles(mode, count, indexAt, flat) {
     const raw = indexAt.raw;
     if (mode === 4 && raw) {
-      const n = count - count % 3, bytes = G.copyIn(raw.ptr, n * raw.size);
+      const n = count - count % 3, bytes = arrayBytes(raw.ptr, n * raw.size);
       return raw.size === 4 ? new Uint32Array(bytes.buffer) : raw.size === 2 ? new Uint16Array(bytes.buffer) : Uint16Array.from(bytes);
     }
     const el = new Uint32Array(count);
     for (let i = 0; i < count; i++) el[i] = indexAt(i);
-    return triangleIndices(mode, el, flat);
+    return triangleIndices(mode, el, flat, indexAt.first !== undefined);
   }
   /*
    * glDrawArrays as WebGL's own, for arrays that are already in its buffers: { mode, first, count } where a draw
@@ -1013,8 +1050,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // A quad's diagonal follows clipping, as assemble's does: the recorded vertices transformed to ask.
     // Flat, both triangles take the fourth vertex's colour whichever the diagonal: cut along 1-3, so
     // that each ends with it.
-    let cut02 = !!s.fromArrays;
-    if (mode === 7 && !cut02 && !flat) {
+    let cut02 = !!s.fromArrays && !s.indexed;
+    if (mode === 7 && !s.fromArrays && !s.indexed && !flat) {
       const mv = s.stacks[MODELVIEW].at(-1), pr = s.stacks[PROJECTION].at(-1);
       cut02 = true;
       for (let i = 0, o = 0; i < n && cut02; i++, o += REC) {
@@ -1087,7 +1124,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (!gpuPrimitive(mode) || (flat && mode === 7) || mesh.runs++ < MESH_MIN_RUNS) return false;
     if (!mesh.vertices) meshVertices(mesh);
     if (mesh.far) return false;
-    const tri = mesh.tris[flat ? 1 : 0] ??= Uint32Array.from(triangleIndices(mode, elements.map((_, i) => i), flat));
+    const tri = mesh.tris[flat ? 1 : 0] ??= Uint32Array.from(triangleIndices(mode, elements.map((_, i) => i), flat, false));
     const t0 = s.tex, u = s.units, st = gpuState();
     const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord, 7: u[3].coord };
     if (tri.length && !webgl.mesh(st, `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`, tnlCached(), s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null, mesh, tri, consts)) return false;
@@ -1127,7 +1164,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const key = `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`;
     const cull = s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null;
     if (inBuffers) {
-      const attribs = list.map(([loc, a, norm]) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
+      const attribs = list.map(([loc, a, norm]) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer) } }));
       const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
       webgl.drawArrays(st, key, tnlCached(), [], attribs, consts, indices, cull);
       s.stats.triangles += run ? run.triangles : tri.length / 3; s.stats.gpuDraws++;
@@ -1144,8 +1181,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
     const attribs = [], uploads = [];
     ranges.forEach((r, i) => {
-      const base = r.start & ~3;
-      uploads.push(G.copyIn(base, r.end - base));
+      const base = r.start - r.start % 4;
+      uploads.push(arrayBytes(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
@@ -1898,13 +1935,15 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       /*
        * Which diagonal cuts a quad decides how four colours interpolate, and the spec leaves it to the
        * implementation. Mesa's llvmpipe cuts along 0-2, (0,1,2),(0,2,3), when it draws the quads itself
-       * -- from arrays (gallium's u_indices), and in immediate mode a draw none of whose vertices needs
+       * -- from glDrawArrays (gallium's u_indices), and in immediate mode a draw none of whose vertices needs
        * clipping; a draw with one that does (any view-volume plane, llvmpipe has no guard band, or a
        * user plane) goes through its draw module's pipeline, which cuts along 1-3, (0,1,3),(1,2,3) --
-       * as every quad in selection and feedback does, those being stages of that pipeline.
+       * as every quad in selection and feedback does, those being stages of that pipeline. A quad of
+       * glDrawElements is cut along 1-3 as well, and any quad in a display list, which Mesa keeps as an
+       * indexed draw (`indexed`).
        */
       case 0x0007:
-        if (s.renderMode === RENDER && (s.fromArrays || !v.some(needsClip))) for (let i = 0; i + 3 < v.length; i += 4) { tri(i, i + 1, i + 2, i + 3, 3); tri(i, i + 2, i + 3, i + 3, 6); }
+        if (s.renderMode === RENDER && !s.indexed && (s.fromArrays || !v.some(needsClip))) for (let i = 0; i + 3 < v.length; i += 4) { tri(i, i + 1, i + 2, i + 3, 3); tri(i, i + 2, i + 3, i + 3, 6); }
         else for (let i = 0; i + 3 < v.length; i += 4) { tri(i, i + 1, i + 3, i + 3, 5); tri(i + 1, i + 2, i + 3, i + 3, 3); }
         break;
       case 0x0008: for (let i = 0; i + 3 < v.length; i += 2) { tri(i, i + 1, i + 3, i + 3, 3); tri(i, i + 3, i + 2, i + 3, 6); } break;
@@ -2626,7 +2665,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glPushName: (n) => { const q = s.select; if (s.renderMode !== SELECT) return; if (q.hit) hitRecord(); if (q.names.length < 64) q.names = [...q.names, n >>> 0]; },
     glPopName: () => { const q = s.select; if (s.renderMode !== SELECT) return; if (q.hit) hitRecord(); if (q.names.length) q.names = q.names.slice(0, -1); },
     glPassThrough: (token) => { if (s.renderMode === FEEDBACK) { fbValue(0x0700); fbValue(token); } },
-    glCallList: (n) => { for (const [name, args] of s.lists.get(n) ?? []) exec[name](...args); },
+    glCallList: (n) => { const outer = s.indexed; s.indexed = true; for (const [name, args] of s.lists.get(n) ?? []) exec[name](...args); s.indexed = outer; },
     // glCallLists: each name offset by glListBase at EXECUTION (its names read at the call, see ARRAYS).
     glListBase: (base) => { s.listBase = base; },
     glCallLists: (n, type, names) => { for (const id of names) exec.glCallList(s.listBase + id); },
@@ -2890,7 +2929,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (s.renderMode === RENDER) materialFollows();
   };
   const indicesOf = (count, type, ptr) => {
-    if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).ptr;
+    if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).at;
     const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
     if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
     const at = indexReader(ptr, size, count);
@@ -3194,7 +3233,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glDrawElements: (mode, count, type, ptr) => {
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawElements([mode, count, type, ptr])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
-      if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).ptr;
+      if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).at;
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
       if (!size) throw new Error(`gl: glDrawElements index type 0x${type.toString(16)}`);
       const indexAt = indexReader(ptr, size, count);
@@ -3217,7 +3256,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         exec.glArrayElement(ix);
         if (s.verts.length > before) { drawStamp[ix] = gen; drawSeen[ix] = s.verts.at(-1); }   // no vertex array, no vertex
       }
-      s.fromArrays = true; exec.glEnd(); s.fromArrays = false;
+      const outer = s.indexed; s.fromArrays = s.indexed = true; exec.glEnd(); s.fromArrays = false; s.indexed = outer;
     },
     glIsTexture: (id) => (id && s.textures.has(id) ? 1 : 0),
     // A client array is a client state, not a capability: GL_TEXTURE_COORD_ARRAY answers for the client unit.
@@ -3235,20 +3274,18 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       else if ((target === 0x88eb || target === 0x88ec) && !id) return;   // PIXEL_PACK/UNPACK_BUFFER: none, as here
       else throw new Error(`gl: buffer target 0x${target.toString(16)}`);
     },
-    // New storage, filled from `data` or left zero; an array pointing into the old one follows it.
+    // New storage, filled from `data` or left zero.
     glBufferDataARB: (target, size, data) => {
       const id = target === 0x8892 ? s.arrayBuffer : s.elementBuffer, b = s.buffers.get(id);
       if (!b) throw new Error('gl: glBufferData with no buffer bound');
-      const old = b.ptr;
-      if (old) M.rt.free(old);
-      b.ptr = size ? M.rt.calloc(1, size) : 0; b.size = size; b.gen++;
-      if (data && size) G.move(b.ptr, data, (data + size) - (data));
-      for (const a of Object.values(s.arrays)) if (a.buffer === id) a.ptr = b.ptr + a.offset;
+      b.bytes = data && size ? G.copyIn(data, size) : new Uint8Array(size);
+      b.view = new DataView(b.bytes.buffer, b.bytes.byteOffset, size);
+      b.gen++;
     },
     glBufferSubDataARB: (target, offset, size, data) => {
       const b = s.buffers.get(target === 0x8892 ? s.arrayBuffer : s.elementBuffer);
-      if (!b || offset + size > b.size) throw new Error('gl: glBufferSubData outside the buffer');
-      G.move(b.ptr + offset, data, (data + size) - (data));
+      if (!b || offset + size > b.bytes.length) throw new Error('gl: glBufferSubData outside the buffer');
+      if (size) b.bytes.set(G.view(data, size) ?? G.copyIn(data, size), offset);
       if (offset < b.lo) b.lo = offset;
       if (offset + size > b.hi) b.hi = offset + size;
     },
@@ -3256,7 +3293,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       for (let k = 0; k < n; k++) {
         const id = G.get32(ids + 4 * k), b = s.buffers.get(id);
         if (!b) continue;
-        if (b.ptr) M.rt.free(b.ptr);
+        dropBuffer(b);
         s.buffers.delete(id);
         webgl?.dropBuffer(id);
         if (s.arrayBuffer === id) s.arrayBuffer = 0;
@@ -3832,16 +3869,16 @@ void main() {
    * wrote since the last draw (`lo`..`hi`). A context made again starts with none and uploads each whole.
    */
   const progBuffers = new Map();
-  function resident({ id, b, M }) {
+  function resident({ id, b }) {
     let r = progBuffers.get(id);
     if (!r) { r = { buf: g.createBuffer(), gen: -1, size: -1 }; progBuffers.set(id, r); }
-    if (r.gen !== b.gen || r.size !== b.size) {
+    if (r.gen !== b.gen || r.size !== b.bytes.length) {
       g.bindBuffer(g.ARRAY_BUFFER, r.buf);
-      g.bufferData(g.ARRAY_BUFFER, guestOf(M).copyIn(b.ptr, b.size), g.DYNAMIC_DRAW);
-      r.gen = b.gen; r.size = b.size; b.lo = Infinity; b.hi = 0;
+      g.bufferData(g.ARRAY_BUFFER, b.bytes, g.DYNAMIC_DRAW);
+      r.gen = b.gen; r.size = b.bytes.length; b.lo = Infinity; b.hi = 0;
     } else if (b.lo < b.hi) {
       g.bindBuffer(g.ARRAY_BUFFER, r.buf);
-      g.bufferSubData(g.ARRAY_BUFFER, b.lo, guestOf(M).copyIn(b.ptr + b.lo, b.hi - b.lo));
+      g.bufferSubData(g.ARRAY_BUFFER, b.lo, b.bytes.subarray(b.lo, b.hi));
       b.lo = Infinity; b.hi = 0;
     }
     return r.buf;

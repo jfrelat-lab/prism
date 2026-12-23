@@ -153,8 +153,6 @@ export function makeArbPrograms(ctx) {
   /** Whether a draw now is a program draw. */
   const active = () => !!(current(VP) || current(FP));
 
-  // An array's bytes as they stand now: a buffer object's storage moves when it is re-specified.
-  const where = (a) => (a.buffer ? (s.buffers.get(a.buffer)?.ptr ?? 0) + a.offset : a.ptr);
   const pad = (v, w = 1) => [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, v[3] ?? w];
   // What feeds each input the pair reads: an enabled array, or the current value of an array that is off.
   function sourceOf(name) {
@@ -221,7 +219,7 @@ export function makeArbPrograms(ctx) {
     let lo = Infinity, hi = -1;
     if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     if (resident) {
-      const attribs = arrays.map(({ loc, a, norm }) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
+      const attribs = arrays.map(({ loc, a, norm }) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer) } }));
       const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
       finish(webgl, link, [], attribs, consts, indices, run ? 3 * run.triangles : tri.length);
       return;
@@ -229,7 +227,7 @@ export function makeArbPrograms(ctx) {
     // Each array's span for those elements; neighbouring spans (interleaved arrays) uploaded once.
     const spans = [];
     for (const { loc, a, norm } of arrays) {
-      const base = where(a);
+      const base = a.ptr;
       spans.push({ loc, a, norm, start: base + lo * a.step, end: base + hi * a.step + a.size * a.n });
     }
     spans.sort((x, y) => x.start - y.start);
@@ -240,8 +238,8 @@ export function makeArbPrograms(ctx) {
     }
     const uploads = [], attribs = [];
     ranges.forEach((r, i) => {
-      const base = r.start & ~3;
-      uploads.push(G.copyIn(base, r.end - base));
+      const base = r.start - r.start % 4;
+      uploads.push(ctx.arrayBytes(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
@@ -307,7 +305,7 @@ export function makeArbPrograms(ctx) {
       const consts = [], attribs = [];
       for (const { loc, a } of on) {
         if (!a.on) consts.push({ loc, value: a.value });
-        else attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } });
+        else attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer) } });
       }
       webgl.drawGeneric(ctx.gpuState(), [], attribs, consts, indices, samplerTextures(program), prim);
       s.stats.triangles += triangles;
@@ -350,7 +348,7 @@ export function makeArbPrograms(ctx) {
     for (const { loc } of program.attributes) {
       const a = st.attribs[loc];
       if (!a.on) { consts.push({ loc, value: a.value }); continue; }
-      const base = where(a);
+      const base = a.ptr;
       spans.push({ loc, a, norm: a.norm, start: base + lo * a.step, end: base + hi * a.step + a.size * a.n });
     }
     spans.sort((x, y) => x.start - y.start);
@@ -361,8 +359,8 @@ export function makeArbPrograms(ctx) {
     }
     const uploads = [], attribs = [];
     ranges.forEach((r, i) => {
-      const base = r.start & ~3;
-      uploads.push(G.copyIn(base, r.end - base));
+      const base = r.start - r.start % 4;
+      uploads.push(ctx.arrayBytes(base, r.end - base));
       for (const sp of r.spans) attribs.push({ loc: sp.loc, size: sp.a.size, type: sp.a.type, norm: sp.norm, stride: sp.a.step, range: i, offset: sp.start - base });
     });
     const indices = hi - lo < 65536 ? new Uint16Array(tri.length) : new Uint32Array(tri.length);
@@ -382,8 +380,8 @@ export function makeArbPrograms(ctx) {
     for (const { loc } of program.attributes) {
       const a = st.attribs[loc];
       if (!a.on) { consts.push({ loc, value: a.value }); continue; }
-      const len = a.size * a.n, vb = (len + 3) & ~3, base = where(a) + lo * a.step;
-      const span = G.copyIn(base, (hi - lo) * a.step + len), bytes = new Uint8Array(segs * 2 * vb);
+      const len = a.size * a.n, vb = (len + 3) & ~3, base = a.ptr + lo * a.step;
+      const span = ctx.arrayBytes(base, (hi - lo) * a.step + len), bytes = new Uint8Array(segs * 2 * vb);
       for (let k = 0; k < tri.length; k++) { const at = (tri[k] - lo) * a.step; bytes.set(span.subarray(at, at + len), k * vb); }
       attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, vb, bytes });
     }
