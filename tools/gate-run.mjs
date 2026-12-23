@@ -3397,6 +3397,58 @@ int main(void)
 // fputs writes a C string's BYTES, one per character, as fprintf and fputc do: it encoded the string
 // as UTF-8, so each byte above 0x7F became two. Read back from a file (this gate's oracle output is
 // decoded text, which cannot carry such bytes).
+// Labels as values (src/backend/cgoto.js), and the gotos structure.js took on with them.
+C('gotos-computed', `#include <stdio.h>
+/* threaded dispatch: direct entry, break/continue/return out of the block, shared arms, fallthrough */
+static int run(const unsigned char *pc, int x) {
+  static const void *const tab[] = { &&op_end, &&op_inc, &&op_add, &&op_loop, &&op_brk, &&op_ret, &&op_slow, &&op_sw, &&op_fall, &&op_inc2, &&op_cont };
+  int acc = x, rounds = 0;
+  for (;;) {
+    int k = 0;
+    if (rounds++ > 50) return -1;
+    goto *tab[*pc++];
+    {
+      op_inc: op_inc2: acc++; goto *tab[*pc++];
+      op_add: acc += *pc++; goto *tab[*pc++];
+      op_loop: for (k = 0; k < 5; k++) { if (k == 3) break; if (k == 1) continue; acc += k; } goto *tab[*pc++];
+      op_brk: if (acc > 10) break; goto *tab[*pc++];
+      op_ret: if (acc & 1) return acc * 100; goto *tab[*pc++];
+      op_slow: if (acc < 5) { acc += 7; goto shared; } acc--; goto *tab[*pc++];
+      op_sw: switch (acc & 3) { case 0: acc += 1; break; case 1: acc += 2; case 2: acc += 3; goto shared; default: acc -= 1; } goto *tab[*pc++];
+      op_fall: acc *= 2;
+      shared: acc += 1000; goto *tab[*pc++];
+      op_cont: acc += 3; continue;
+      op_end: printf("end %d %d\\n", acc, k); return acc;
+    }
+  }
+  return acc + rounds * 10000;
+}
+/* no dispatch in front: falls into the first label; a value kept in a variable; label difference */
+static int fallin(int n) {
+  void *next; int s = 0;
+  { a: s += 1; next = &&b; goto *next; c: s += 100; if (n-- > 0) { next = &&a; goto *next; } return s; b: s += 10; next = n & 1 ? &&a : &&c; n--; goto *next; }
+}
+static int branches(int op, int v) {            /* one branch into another of the same if chain */
+  int d;
+  if (op == 0) { d = v * 2; if (v > 5) goto res; d = -1; }
+  else if (op == 1) { d = v * 3; if (v == 2) goto slow; v++; res: d += v; }
+  else { int t; slow: t = v + 1; d = t * 7; }
+  return d;
+}
+static int nota(int a, int b) {
+  if (a) { if (b) goto bad; a++; }
+  if (a > 3) { int q = b; if (q) { bad: return a * 1000 + b; } return q + 5; }
+  return a;
+}
+int main(void) {
+  static const unsigned char p[][16] = { {1,2,5,3,0}, {1,1,6,5,0}, {7,7,7,7,7,0}, {8,4,0}, {9,2,20,4}, {10,1,10,1,5,0}, {6,6,6,7,5,8,0} };
+  int i, j;
+  for (i = 0; i < 7; i++) for (j = 0; j < 9; j++) printf("%d ", run(p[i], j));
+  for (i = 0; i < 9; i++) printf("f%d ", fallin(i));
+  for (i = 0; i < 3; i++) for (j = 0; j < 9; j++) printf("b%d n%d ", branches(i, j), nota(i * j, j & 1));
+  printf("\\n"); return 0;
+}
+`);
 // Two arrays growing in turn, neither at the heap's end when it grows: 2 MB live, 512 asked for in all.
 C('heap-reuse', `#include <stdio.h>
 #include <stdlib.h>

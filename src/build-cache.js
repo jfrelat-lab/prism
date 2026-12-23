@@ -12,7 +12,8 @@
 //     the headers they supply. Any change to PRISM makes every entry stale; that is the point.
 //   - the target's description, whole (units, defines, include paths, compile options, envs);
 //   - each unit's name, text, per-unit defines and module;
-//   - the options buildTarget hands compileProgram.
+//   - the options buildTarget hands compileProgram;
+//   - the environment's switches on code generation (EMIT_ENV), which a gate's controls and measurements set.
 // The headers a compile read are recorded as the resolver answered them (name, angled, from, hash)
 // and REPLAYED through a fresh resolver before an entry is used: a header edited, or a new file
 // that now shadows one, is a miss.
@@ -56,6 +57,7 @@ const stable = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' &
 
 export const cacheEnabled = () => process.env.PRISM_BUILD_CACHE !== '0';
 
+const EMIT_ENV = ['PRISM_OUTLINE', 'PRISM_NO_CGOTO', 'PRISM_POOL_MIN', 'PRISM_NO_POOL_TEMPS'];
 /** The key of a build: PRISM, the target, its units, the compile options. */
 export function buildKey(target, units, options) {
   const h = createHash('sha256');
@@ -63,6 +65,7 @@ export function buildKey(target, units, options) {
   h.update(stable(target));
   for (const u of units) { h.update(u.file); h.update('\0'); h.update(u.source); h.update('\0'); h.update(stable({ defines: u.defines ?? null, module: u.module ?? null })); }
   h.update(stable(options));
+  for (const k of EMIT_ENV) if (process.env[k]) h.update(`${k}=${process.env[k]}\0`);
   return h.digest('hex');
 }
 

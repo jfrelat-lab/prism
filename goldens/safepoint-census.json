@@ -109,7 +109,7 @@
    }
   },
   "duke3d": {
-   "checked": 1009,
+   "checked": 1011,
    "exempt": 265,
    "notEmitted": 0,
    "functions": {
@@ -758,7 +758,7 @@
      0
     ],
     "checksectors": [
-     7,
+     9,
      0
     ],
     "checksync": [
@@ -1836,7 +1836,7 @@
    }
   },
   "heretic": {
-   "checked": 308,
+   "checked": 307,
    "exempt": 139,
    "notEmitted": 0,
    "functions": {
@@ -2513,7 +2513,7 @@
      0
     ],
     "P_SlideMove": [
-     2,
+     1,
      0
     ],
     "P_SpawnMapThing": [
@@ -2903,7 +2903,7 @@
    }
   },
   "hexen": {
-   "checked": 446,
+   "checked": 445,
    "exempt": 194,
    "notEmitted": 0,
    "functions": {
@@ -3856,7 +3856,7 @@
      0
     ],
     "P_SlideMove": [
-     2,
+     1,
      0
     ],
     "P_SpawnLightSequence": [
@@ -4402,7 +4402,7 @@
    }
   },
   "keendreams": {
-   "checked": 223,
+   "checked": 224,
    "exempt": 56,
    "notEmitted": 0,
    "functions": {
@@ -4673,6 +4673,10 @@
     "RF_NewPosition": [
      0,
      2
+    ],
+    "RF_PlaceSprite": [
+     1,
+     0
     ],
     "RF_Refresh": [
      1,
@@ -12857,7 +12861,7 @@
    }
   },
   "duke3d-dos": {
-   "checked": 976,
+   "checked": 978,
    "exempt": 265,
    "notEmitted": 1,
    "functions": {
@@ -13430,7 +13434,7 @@
      0
     ],
     "checksectors": [
-     7,
+     9,
      0
     ],
     "checksync": [

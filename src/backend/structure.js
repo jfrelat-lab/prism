@@ -38,7 +38,7 @@ const giveUp = (why) => { reason = why; throw STOP; };
 export function structureGotos(body, { intType = null, why = null } = {}) {
   reason = null;
   try {
-    let b = liftElseLabels(body);
+    let b = liftElseLabels(copyReturns(body));
     if (intType) b = hopForward(enterBlocks(b, intType), intType);
     return structure(b);
   } catch (e) { if (e === STOP) { if (why) why.reason = reason; return null; } throw e; }
@@ -227,6 +227,42 @@ function enterBlocks(body, intType) {
         const outside = new Set();
         items.forEach((it, i) => { if (i !== j) for (const g of gotosIn(it)) if (!labelChainHas(items[j], g) && holdsLabel(items[j], g)) outside.add(g); });
         const entries = [];
+        /*
+         * From one branch of this item into another of its own (QuickJS's OP_mul: `if (ints) { ... goto mul_fp_res; }
+         * else if (floats) { ...; mul_fp_res: ... }`): the item is entered again from its top, the flag set. Only a
+         * goto for which no deeper block holds both it and the label; that block is where the others are seen.
+         */
+        const across = new Set();
+        const find = (x) => {
+          if (!x || typeof x !== 'object') return;
+          if (Array.isArray(x)) { x.forEach(find); return; }
+          if (x.n === 'goto' && !labelChainHas(items[j], x.label) && holdsLabel(items[j], x.label)) across.add(x.label);
+          for (const k of Object.keys(x)) if (!SKIP.has(k)) find(x[k]);
+        };
+        if ([...gotosIn(items[j])].some((g) => holdsLabel(items[j], g))) find(items[j]);
+        for (const name of across) {
+          const flag = fresh(`enter_${name}`), entry = fresh(`entry_${name}`);
+          const fid = { n: 'ident', name: flag, type: intType };
+          const set1 = { n: 'exprstmt', expr: { n: 'assign', op: '=', lhs: fid, rhs: num(1), type: intType } };
+          let hit = false;
+          const rw = (x) => {
+            if (!x || typeof x !== 'object') return x;
+            if (Array.isArray(x)) return x.map(rw);
+            if (x.n === 'block' && holdsLabel(x, name)) return x;
+            if (x.n === 'goto' && x.label === name) { hit = true; return { n: 'block', items: [set1, { n: 'goto', label: entry }] }; }
+            const o = {};
+            for (const k of Object.keys(x)) o[k] = SKIP.has(k) ? x[k] : rw(x[k]);
+            return o;
+          };
+          const moved = rw(items[j]);
+          if (!hit) continue;
+          const entered = enterStmt(moved, name, fid);
+          if (!entered) continue;
+          decls.push({ n: 'vardecl', name: flag, type: intType, storage: null, init: { n: 'init', expr: num(0) } });
+          items[j] = entered;
+          entries.push(entry);
+          changed = true;
+        }
         for (const name of outside) {
           const flag = fresh(`enter_${name}`), entry = fresh(`entry_${name}`);
           const fid = { n: 'ident', name: flag, type: intType };
@@ -324,6 +360,60 @@ function hopForward(body, intType) {
   return { ...copy, items: [{ n: 'decls', decls }, ...copy.items] };
 }
 
+/*
+ * A goto to a label below the top of another branch, whose statements from there on are a few and end in a
+ * `return` (QuickJS's JS_CallInternal: `goto not_a_function;` to `if (!call_func) { not_a_function: return
+ * JS_ThrowTypeError(ctx, "not a function"); }`): the goto becomes a copy of them. Only for a label no list
+ * around the goto holds -- the shapes above take the others -- and only when the statements declare nothing,
+ * label nothing and name nothing a block of the function declares, so they mean the same at the goto.
+ */
+const COPY_MAX = 40;                    // AST nodes
+function copyReturns(body) {
+  const SKIP = new Set(['type', 'sym', 'loc']);
+  const walk = (n, fn) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, fn); return; }
+    fn(n);
+    for (const k of Object.keys(n)) if (!SKIP.has(k)) walk(n[k], fn);
+  };
+  const local = new Set(), tails = new Map();
+  const top = new Set(body.items);
+  for (const it of body.items) if (it?.n === 'decls') for (const d of it.decls) top.add(d);
+  walk(body, (n) => { if (n.n === 'vardecl' && !top.has(n)) local.add(n.name); });
+  walk(body, (n) => {
+    if (n.n !== 'block' || n === body) return;
+    n.items.forEach((it, i) => {
+      if (it?.n !== 'label' || it.body?.n === 'label' || top.has(it)) return;
+      const stmts = [it.body, ...n.items.slice(i + 1)];
+      const r = stmts.findIndex((x) => x?.n === 'return');
+      if (r < 0) return;
+      const tail = stmts.slice(0, r + 1);
+      let nodes = 0, bad = false;
+      walk(tail, (x) => {
+        if (x.n) nodes++;
+        if (['label', 'case', 'default', 'break', 'continue', 'goto', 'vardecl', 'decls', 'typedef', 'tagdecl', 'func', 'stmtexpr'].includes(x.n)) bad = true;
+        if (x.n === 'ident' && local.has(x.name)) bad = true;
+      });
+      if (!bad && nodes <= COPY_MAX) tails.set(it.name, tail);
+    });
+  });
+  if (!tails.size) return body;
+  const rw = (n, around) => {
+    if (!n || typeof n !== 'object') return n;
+    if (Array.isArray(n)) return n.map((x) => rw(x, around));
+    if (n.n === 'goto' && tails.has(n.label) && !around.has(n.label)) return { n: 'block', items: structuredCloneAst(tails.get(n.label)) };
+    let inner = around;
+    if (n.n === 'block') {
+      inner = new Set(around);
+      for (const it of n.items) for (let x = it; x?.n === 'label' || x?.n === 'case' || x?.n === 'default'; x = x.body) if (x.n === 'label') inner.add(x.name);
+    }
+    const o = {};
+    for (const k of Object.keys(n)) o[k] = SKIP.has(k) ? n[k] : rw(n[k], inner);
+    return o;
+  };
+  return rw(body, new Set());
+}
+
 /** A deep copy of the statement tree; type, symbol and location objects are shared, not copied. */
 function structuredCloneAst(n) {
   if (!n || typeof n !== 'object') return n;
@@ -350,7 +440,9 @@ function liftElseLabels(node) {
     let cur = node;
     while (cur?.n === 'if') { branches.push(cur); cur = cur.els; }
     const last = cur;
-    const startsWithLabel = last && (last.n === 'label' || (last.n === 'block' && last.items[0]?.n === 'label'));
+    // `else { JSValue ops[2]; add_loc_slow: ... }` too: a declaration with no initialiser does nothing on the way.
+    const bare = (it) => (it?.n === 'vardecl' ? !it.init : it?.n === 'decls' && it.decls.every((x) => x.n === 'vardecl' && !x.init));
+    const startsWithLabel = last && (last.n === 'label' || (last.n === 'block' && last.items.find((it) => !bare(it))?.n === 'label'));
     if (startsWithLabel) {
       const end = fresh('else_end');
       let chain = null;
@@ -533,6 +625,7 @@ function structure(body) {
   const targets = [];
   const labelFor = (t) => (t.node.jsLabel ??= fresh('loop'));
   const rebuildJumpOut = (s) => {
+    if (s.label) return s;                               // cgoto.js named its target already
     const want = s.n === 'continue' ? (t) => t.loop : (t) => t.loop || t.sw;
     let crossed = false;
     for (let i = targets.length - 1; i >= 0; i--) {

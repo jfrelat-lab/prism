@@ -24,6 +24,7 @@ import { argShape } from '../sema/abi.js';
 import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos, caseKey } from './structure.js';
+import { switchComputedGotos } from './cgoto.js';
 import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, REGISTER_DECLS, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
@@ -651,7 +652,9 @@ export class FunctionEmitter {
       if (findSetjmpCall(d.body, this.ctx.builtins) !== null) this.machineWhy = 'setjmp';
       else {
         const why = {};
-        const st = structureGotos(d.body, { intType: this.ty.INT, why });
+        // A threaded interpreter's `goto *table[op]` is a switch first (cgoto.js), when its labels allow it.
+        const cg = globalThis.process?.env?.PRISM_NO_CGOTO ? null : switchComputedGotos(d.body, { intType: this.ty.INT });
+        const st = structureGotos(cg ?? d.body, { intType: this.ty.INT, why });
         if (st && !needsFlattening(st) && !findGoto(st)) { d = { ...d, body: st }; this.decl = d; }
         else this.machineWhy = st ? 'gotos left after structuring' : `structure.js gave up: ${why.reason ?? 'no reason recorded'}`;
       }
@@ -1501,7 +1504,7 @@ export class FunctionEmitter {
       if (c !== null) return this.#staticScalar(addr, type, c !== 0n && c !== 0 ? expr.then : expr.els);
     }
     if (expr.n === 'labeladdr') {
-      const k = this.labels?.index.get(expr.name);
+      const k = expr.k ?? this.labels?.index.get(expr.name);
       if (k === undefined) unsup(`the address of label '${expr.name}' in a static initialiser`);
       writeConst(this.mod, addr, type, k);
       return true;
@@ -2960,7 +2963,7 @@ export class FunctionEmitter {
       case 'call': return this.#call(e);
       case 'preinc': case 'postinc': return this.#incdec(e);
       case 'labeladdr': {
-        const k = this.labels?.index.get(e.name);
+        const k = e.k ?? this.labels?.index.get(e.name);
         if (k === undefined) unsup(`the address of label '${e.name}'`);
         return { js: String(k), type: this.ty.ptr(T.VOID) };
       }

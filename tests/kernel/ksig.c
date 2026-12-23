@@ -49,6 +49,20 @@ end:
     return;
 }
 
+/* the same with its labels in two blocks, which PRISM does not make a switch (src/backend/cgoto.js) */
+static void apart(void)
+{
+    void *next = &&jump;
+    goto *next;
+    {
+jump:
+        next = hits ? &&end : &&jump;
+        goto *next;
+    }
+end:
+    return;
+}
+
 int main(int argc, char **argv)
 {
     sigset_t m; struct sigaction old; struct timespec ts, rem; char c; int r;
@@ -64,6 +78,7 @@ int main(int argc, char **argv)
 
     puts("a loop of computed gotos");
     hits = 0; in(50); dispatch(); printf("  hits %d\n", (int)hits);
+    hits = 0; in(50); apart(); printf("  hits %d\n", (int)hits);
 
     puts("a computation interrupted keeps its result");
     hits = 0; in(30); sum = 0;

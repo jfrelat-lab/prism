@@ -21,6 +21,9 @@
 // Since 2026-12-14 also `case 1: case 2:` (stacked): the second label was taken for a nested one, and every
 // function with two stacked cases, goto or not, became a state machine.
 //
+// Since 2026-12-23 also `goto *table[op]` when the labels are in one block (threaded: Lua's and QuickJS's dispatch,
+// src/backend/cgoto.js), a goto between branches of one if (branches), and one to a short tail that returns (tail).
+//
 // THE CLAIM: each function below is emitted without `switch(_pc)`. THE CONTROL, which must be red: a
 // goto INTO a `for` past its initialiser, which entering cannot skip, still gets the state machine -- were it
 // structured, this gate would be checking nothing the fallback could fail. (Until 2026-12-18 the control was a goto
@@ -132,6 +135,14 @@ exit:
   return -1; }
 int stacked(int v) { int r = 0; switch (v) { case 1: case 2: r = 5; break; case 3: default: r = 6; } return r; }
 int duff(int v) { int r = 0; switch (v) { case 1: if (r) { case 2: r = 5; } } return r; }
+int threaded(const unsigned char *pc) { static const void *const t[] = { &&end, &&inc, &&twice }; int acc = 0;
+  goto *t[*pc++];
+  { inc: acc++; goto *t[*pc++]; twice: acc *= 2; goto *t[*pc++]; end: return acc; } }
+int branches(int op, int v) { int d;
+  if (op == 0) { d = v * 2; if (v > 5) goto res; d = -1; } else if (op == 1) { d = v * 3; v++; res: d += v; } else d = 0;
+  return d; }
+int tail(int a, int b) { if (a) { if (b) goto bad; a++; } if (a > 3) { if (b) { bad: return a * 1000 + b; } return b + 5; } return a; }
+int spread(int n) { void *p = n ? &&in : &&out; goto *p; { int k = n; in: n = 2; k = n; } out: return n; }
 int main(void) { return 0; }
 `;
 
@@ -144,12 +155,14 @@ const body = (fn) => {
 };
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
-for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop', 'predicted', 'sre', 'sreloop', 'stacked']) {
+for (const fn of ['fwd', 'back', 'both', 'core', 'elsechain', 'nested', 'intoloop', 'hop', 'predicted', 'sre', 'sreloop', 'stacked', 'threaded', 'branches', 'tail']) {
   const b = body(fn);
   check(b !== null && !b.includes('switch(_pc)'), `${fn}: labelled statements, no state machine`);
 }
 const ctl = body('intoblock');
 check(ctl !== null && ctl.includes('switch(_pc)'), 'control: a goto into a for past its initialiser keeps the state machine');
+const apart = body('spread');
+check(apart !== null && apart.includes('switch(_pc)'), 'control: labels as values in two blocks keep the state machine');
 const inner = body('duff');
 check(inner !== null && inner.includes('switch(_pc)'), 'control: a case inside an if of the switch keeps the state machine');
 console.log(bad ? `\n${bad} WRONG` : '\nevery structured goto shape is emitted as labelled JavaScript.');
