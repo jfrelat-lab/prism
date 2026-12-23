@@ -3100,7 +3100,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   /*
    * The state that is a float, as glGetFloatv answers it (and glGetDoublev, widened): the widths and sizes
    * -- what Mesa 22's llvmpipe answers, asked in the oracle -- and the current ones, CURRENT_COLOR, SCISSOR_BOX,
-   * ZOOM_X/Y, the pixel transfer scales and biases, the colour index state, the two matrices.
+   * ZOOM_X/Y, the pixel transfer scales and biases, the colour index state, the matrices (the active unit's for GL_TEXTURE).
    */
   function floatState(p) {
     const T = s.pixelTransfer;
@@ -3109,7 +3109,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
       0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias], 0x0b01: [s.index], 0x0c20: [s.clearIndex],
       0x0b53: s.sceneAmbient, 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
-    return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : null);
+    return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : p === 0x0ba8 ? stackOf(TEXTURE_MATRIX).at(-1) : null);
   }
   Object.assign(api, {
     /** The mode left answers what it wrote: the hits, the feedback values, -1 when the buffer overflowed. */

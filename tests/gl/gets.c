@@ -104,6 +104,18 @@ static void lights(void) {
   err("lights");
 }
 
+/* Each unit has its own, and the query answers for the one that is active. */
+static void textureMatrix(void) {
+  GLfloat f[16];
+  glMatrixMode(GL_TEXTURE); glLoadIdentity(); glTranslatef(1, 2, 3);
+  glActiveTexture(GL_TEXTURE1); glGetFloatv(GL_TEXTURE_MATRIX, f); pf("texture-matrix-1", f, 16);
+  glScalef(4, 5, 6); glPushMatrix(); glTranslatef(0.5f, -2, 8); glGetFloatv(GL_TEXTURE_MATRIX, f); pf("texture-matrix-1-top", f, 16);
+  glPopMatrix(); glLoadIdentity();
+  glActiveTexture(GL_TEXTURE0); glGetFloatv(GL_TEXTURE_MATRIX, f); pf("texture-matrix-0", f, 16);
+  glLoadIdentity(); glMatrixMode(GL_MODELVIEW);
+  err("texture-matrix");
+}
+
 static void texgenEnvParams(void) {
   GLfloat f[4]; GLint i[4]; GLdouble d[4];
   static const GLdouble plane[4] = { 1, 2.5, -3, 0.5 };
@@ -203,6 +215,7 @@ int main(int argc, char **argv) {
   indexState();
   pixelMaps();
   lights();
+  textureMatrix();
   texgenEnvParams();
   mapsClipStipple();
   return 0;
