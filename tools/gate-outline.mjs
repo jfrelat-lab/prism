@@ -16,12 +16,15 @@
 //      REGIONS (outlineRegions: locals copied in and back, not pinned) -- prints what gcc's build prints
 //      with regions forced at two sizes (regions inside regions among them) and with none; at the
 //      default thresholds none is moved out.
+//   5. tests/outline/wrapped-decl.c, regions forced at both sizes: a labelled block's declarations stay where
+//      the statements after the block name them.
 // RED CONTROLS, each a mutated outline.js loaded through a resolve hook: a `continue` taken for a local
 // jump (its exit lost), fall-through turned into a break, the enclosing function's locals left out of
 // memory (`refs` empty), an arm's own labelled block (structure.js's) taken for a way out of the arm.
 // Each must change interp.c's output or fail its build. For regions, on regions.c: the locals a region
 // assigns not copied back, an inner region's ways out not rewritten for the region around it (its body
-// rewritten instead), a C return among the ways out not marked as one.
+// rewritten instead), a C return among the ways out not marked as one. On wrapped-decl.c: a labelled block
+// taken out with its declarations.
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,6 +34,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
 const INTERP = join(ROOT, 'tests', 'outline', 'interp.c');
 const REGIONS = join(ROOT, 'tests', 'outline', 'regions.c');
+const WRAPPED = join(ROOT, 'tests', 'outline', 'wrapped-decl.c');
 
 // The child: interp.c on PRISM, its output and how many arms were outlined.
 if (process.argv[2] === '--child') {
@@ -91,6 +95,13 @@ check(nestedAll >= 1, `regions inside regions among them: ${nestedAll}`);
 const rplain = child({}, null, REGIONS);
 check(rplain.stdout === nativeR.stdout && rplain.regions === 0, `regions.c at the default thresholds: the same output, ${rplain.regions} regions`);
 
+const nativeW = compileRun(readFileSync(WRAPPED, 'utf8'));
+const WFORCE = [{ PRISM_OUTLINE: '20,20,20,20,10' }, { PRISM_OUTLINE: '60,60,60,60,20' }];
+for (const env of WFORCE) {
+  const r = child(env, null, WRAPPED);
+  check(nativeW.code === 0 && r.stdout === nativeW.stdout && r.regions >= 1, `wrapped-decl.c, regions forced (${env.PRISM_OUTLINE}), prints what gcc's build prints, ${r.regions} moved out${r.error ? `: ${r.error}` : ''}`);
+}
+
 if (existsSync(join(ROOT, 'corpus', 'dosbox'))) {
   const r = spawnSync(process.execPath, ['--stack-size=7000', SELF, '--dosbox'], { encoding: 'utf8', maxBuffer: 1 << 24, timeout: 900000 });
   let d = null; try { d = JSON.parse(r.stdout); } catch { /* reported below */ }
@@ -126,6 +137,15 @@ try {
     const ms = RFORCE.map((env) => child(env, hook, REGIONS));
     const m = ms.find((x) => x.stdout !== nativeR.stdout) ?? ms[0];
     check(m.stdout !== nativeR.stdout, `control: ${name} -- ${m.error ? `the build fails (${m.error.slice(0, 60)})` : m.stdout !== nativeR.stdout ? 'the output differs' : 'went UNNOTICED'}${m.stdout !== nativeR.stdout ? ', and this gate sees it' : ''}`);
+  }
+  {
+    const from = "\n    || (s.n === 'lwrap' && s.items.some(declares))";
+    if (!src.includes(from)) check(false, 'control a labelled block taken out with its declarations: could not place the mutation');
+    else {
+      writeFileSync(mutant, src.replace(from, ''));
+      const m = WFORCE.map((env) => child(env, hook, WRAPPED)).find((x) => x.stdout !== nativeW.stdout);
+      check(!!m, `control: a labelled block taken out with its declarations -- ${m ? m.error ? `the build fails (${m.error.slice(0, 60)})` : 'the output differs' : 'went UNNOTICED'}`);
+    }
   }
   for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
     if (!src.includes(from)) { check(false, `control ${name}: could not place the mutation (the source changed?)`); continue; }

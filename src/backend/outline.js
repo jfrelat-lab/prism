@@ -69,7 +69,10 @@ function rewrite(node, map, ctx) {
  */
 function cut(stmts, opts, st, region) {
   const num = (v) => ({ n: 'num', value: BigInt(v), type: opts.intType });
-  if (stmts.some((s) => s && (s.n === 'vardecl' || s.n === 'decls' || s.n === 'typedef' || s.n === 'tagdecl'))) return null;
+  // structure.js's lwrap is no scope: what it declares is still named after it.
+  const declares = (s) => s && (s.n === 'vardecl' || s.n === 'decls' || s.n === 'typedef' || s.n === 'tagdecl'
+    || (s.n === 'lwrap' && s.items.some(declares)));
+  if (stmts.some(declares)) return null;
   // The labels the arm defines, so a jump to one of them stays inside.
   const inside = new Set();
   let bad = false;
