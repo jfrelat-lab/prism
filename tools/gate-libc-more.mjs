@@ -38,6 +38,9 @@ if (process.argv[2] === '--child') {
     const at = want.findIndex((l, i) => l !== got[i]);
     check(r.stdout === String(native), `${want.length - 1} lines are glibc's${at < 0 ? '' : `: line ${at + 1} is\n     ${got[at]?.slice(0, 200)}\n  not ${want[at].slice(0, 200)}\n${r.stderr.slice(0, 400)}`}`);
     for (const [name, file, from, to] of [
+      ['a tie of %e rounded up', 'src/runtime/runtime.js', "if (next !== null && !(/5e/.test(next) && Number(next) === v)) return", 'return'],
+      ["a rule's fifth week taken as counted", 'src/runtime/posix-tz.js', 'while (d >= length) d -= 7;', ''],
+      ['UTIME_OMIT setting a time', 'src/host/nodefs-kernel.js', 'ns === 0x3ffffffe ? was / 1000 :', ''],
       ['memmem a byte short of the end', 'src/runtime/runtime.js', 'last = h + hn - n;', 'last = h + hn - n - 1;'],
       ['a tie of remquo not to even', 'src/runtime/runtime.js', '(rest * 2 === ay && (n & 1))', '(rest * 2 === ay)'],
       ["a subnormal's exponent as stored", 'src/runtime/runtime.js', '(X64[0] === x ? 0 : 54)', '0'],

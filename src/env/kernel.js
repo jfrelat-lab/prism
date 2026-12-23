@@ -33,6 +33,7 @@ import { installSignals } from './signals.js';
 /** The i386 system call numbers this library makes (arch/x86/entry/syscalls/syscall_32.tbl). */
 export const SYS = Object.freeze({
   read: 3, write: 4, open: 5, close: 6, unlink: 10, chdir: 12, time: 13, lseek: 19, getpid: 20,
+  link: 9, chmod: 15, fchdir: 133, umask: 60, symlink: 83, fchmod: 94, lchown32: 198, fchown32: 207, chown32: 212, utimensat: 320,
   access: 33, rename: 38, mkdir: 39, rmdir: 40, dup: 41, pipe: 42, ioctl: 54, dup2: 63, getppid: 64,
   gettimeofday: 78, readlink: 85, fsync: 118, nanosleep: 162, pread64: 180, pwrite64: 181,
   getcwd: 183, truncate64: 193, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
@@ -338,6 +339,14 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   };
   const openPath = (namePtr, flags, mode = 0o666) => scope(() => sys(SYS.open, cstrIn(namePtr), flags, mode));
 
+  const AT_FDCWD = -100;
+  const micros = (tv) => (tv ? [0, 8].map((o) => [dv().getInt32(tv + o, true), dv().getInt32(tv + o + 4, true) * 1000]) : null);
+  const setTimes = (dirfd, p, times, flags) => ret(scope(() => {
+    let va = 0;
+    if (times) { va = alloc(16); const k = kview(va, 16); times.forEach(([s, ns], i) => { k.setInt32(8 * i, s, true); k.setInt32(8 * i + 4, ns, true); }); }
+    return sys(SYS.utimensat, dirfd, p ? cstrIn(p) : 0, va, flags);
+  }));
+
   const stdin = newStream(0, { rd: true, wr: false });
   const stdout = newStream(1, { rd: false, wr: true });
   const stderr = newStream(2, { rd: false, wr: true, mode: 'none' });
@@ -345,6 +354,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   const flushAll = () => { let r = 0; for (const s of streams.values()) if (flush(s) < 0) r = -1; return r; };
 
   // ---- the environment, the process's own: what the kernel gave it, and nothing assumed.
+  M.envTZ = () => environment.get('TZ') ?? null;
   const environment = new Map();
   for (const e of K.envp ?? []) { const i = String(e).indexOf('='); if (i > 0) environment.set(e.slice(0, i), e.slice(i + 1)); }
   const interned = new Map();
@@ -566,6 +576,20 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     rmdir: (p) => ret(scope(() => sys(SYS.rmdir, cstrIn(p)))),
     mkdir: (p, mode) => ret(scope(() => sys(SYS.mkdir, cstrIn(p), mode | 0))),
     chdir: (p) => ret(scope(() => sys(SYS.chdir, cstrIn(p)))),
+    link: (a, b) => ret(scope(() => sys(SYS.link, cstrIn(a), cstrIn(b)))),
+    symlink: (a, b) => ret(scope(() => sys(SYS.symlink, cstrIn(a), cstrIn(b)))),
+    chmod: (p, mode) => ret(scope(() => sys(SYS.chmod, cstrIn(p), mode))),
+    fchmod: (fd, mode) => ret(sys(SYS.fchmod, fd, mode)),
+    umask: (mode) => sys(SYS.umask, mode),
+    chown: (p, uid, gid) => ret(scope(() => sys(SYS.chown32, cstrIn(p), uid, gid))),
+    lchown: (p, uid, gid) => ret(scope(() => sys(SYS.lchown32, cstrIn(p), uid, gid))),
+    fchown: (fd, uid, gid) => ret(sys(SYS.fchown32, fd, uid, gid)),
+    // The five ways C sets a file's times, all utimensat: `times` a pair of [seconds, nanoseconds], or null for now.
+    utimensat: (dirfd, p, ts, flags) => setTimes(dirfd, p, ts ? [0, 8].map((o) => [dv().getInt32(ts + o, true), dv().getInt32(ts + o + 4, true)]) : null, flags),
+    futimens: (fd, ts) => api.utimensat(fd, 0, ts, 0),
+    utimes: (p, tv) => setTimes(AT_FDCWD, p, micros(tv), 0),
+    futimes: (fd, tv) => setTimes(fd, 0, micros(tv), 0),
+    utime: (p, t) => setTimes(AT_FDCWD, p, t ? [0, 4].map((o) => [dv().getInt32(t + o, true), 0]) : null, 0),
     rename: (a, b) => ret(scope(() => sys(SYS.rename, cstrIn(a), cstrIn(b)))),
     // glibc's remove: unlink, and rmdir where that is a directory (EISDIR)
     remove: (p) => {
@@ -643,6 +667,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     syscall: (n) => ((n | 0) === 224 ? sys(SYS.getpid) : (setErrno(ENOSYS), -1)),
     getppid: () => sys(SYS.getppid),
 
+    fchdir: (fd) => ret(sys(SYS.fchdir, fd)),
     getenv: (namePtr) => {
       const name = M.mod.cstr(namePtr);
       if (!environment.has(name)) return 0;
@@ -712,7 +737,6 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
 
     // What is not served through the kernel yet fails by name instead of answering from stdio's store.
     realpath: () => (setErrno(ENOSYS), 0),
-    utime: () => (setErrno(ENOSYS), -1),
     filelength: () => (setErrno(ENOSYS), -1),
   };
   let tmpCount = 0;
@@ -789,6 +813,8 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       child = { fp, pc, sp: M.sp, fds: [0, 1, 2], opened: [], onExec: new Set(), err: ENOSYS };
       return 0;
     },
+    // An exception through the frame that forked: a longjmp the child makes is another way of leaving it (Perl's die).
+    __prism_fork_lost: (fp, e) => { if (!child || child.fp !== fp || e?.__prismJmp === undefined || e.__prismJmp === fp) return e; try { resumeParent((setErrno(ENOSYS), -1)); } catch (to) { return to; } },
     __prism_fork_left: (fp) => { if (child && child.fp === fp) resumeParent((setErrno(ENOSYS), -1)); },
     execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), true),
     execv: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false),

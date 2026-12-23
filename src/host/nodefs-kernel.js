@@ -261,6 +261,7 @@ export function nodeFsKernel({
       if (!fs.statSync(hostPath(p)).isDirectory()) return -E.ENOTDIR;
       dir = p; return 0;
     },
+    133(fd) { const f = fdOf(fd); if (f.kind !== 'dir') return -E.ENOTDIR; dir = f.path; return 0; },   // fchdir
     13(tva) { const t = Math.floor(clock()); if (tva) view.setInt32(at(tva), t, true); return t; },   // time
     19(fd, off, whence) {                                                // lseek
       const f = fdOf(fd);
@@ -322,6 +323,23 @@ export function nodeFsKernel({
     },
     193(p, lo, hi) { const n = (hi | 0) * 4294967296 + (lo >>> 0); return n < 0 ? -E.EINVAL : (fs.truncateSync(hostPath(resolve(rdStr(p))), n), 0); },
     194(fd, lo, hi) { const f = fdOf(fd); if (f.kind !== 'file' || !f.wr) return -E.EINVAL; const n = (hi | 0) * 4294967296 + (lo >>> 0); if (n < 0) return -E.EINVAL; fs.ftruncateSync(f.hfd, n); return 0; },   // ftruncate64
+    9(ava, bva) { fs.linkSync(hostPath(resolve(rdStr(ava))), hostPath(resolve(rdStr(bva)))); return 0; },
+    83(ava, bva) { fs.symlinkSync(rdStr(ava), hostPath(resolve(rdStr(bva)))); return 0; },
+    15(pva, mode) { fs.chmodSync(hostPath(resolve(rdStr(pva))), mode & 0o7777); return 0; },
+    94(fd, mode) { fs.fchmodSync(fdOf(fd).hfd, mode & 0o7777); return 0; },
+    60(mode) { return process.umask(mode & 0o777); },
+    212(pva, uid, gid) { fs.chownSync(hostPath(resolve(rdStr(pva))), uid, gid); return 0; },      // -1 leaves one as it is, as here
+    198(pva, uid, gid) { fs.lchownSync(hostPath(resolve(rdStr(pva))), uid, gid); return 0; },
+    207(fd, uid, gid) { fs.fchownSync(fdOf(fd).hfd, uid, gid); return 0; },
+    320(dirfd, pva, tva, flags) {                                        // utimensat: from the caller's directory, or (no path) a descriptor
+      const now = clock(), f = pva ? null : fdOf(dirfd).hfd;
+      const p = pva ? hostPath(resolve(rdStr(pva))) : null, st = pva ? fs.statSync(p) : fs.fstatSync(f);
+      const time = (o, was) => { if (!tva) return now; const s = view.getInt32(at(tva) + o, true), ns = view.getInt32(at(tva) + o + 4, true);
+        return ns === 0x3fffffff ? now : ns === 0x3ffffffe ? was / 1000 : s + ns / 1e9; };                   // UTIME_NOW, UTIME_OMIT
+      const a = time(0, st.atimeMs), m = time(8, st.mtimeMs);
+      if (!pva) fs.futimesSync(f, a, m); else if (flags & 0x100) fs.lutimesSync(p, a, m); else fs.utimesSync(p, a, m);
+      return 0;
+    },
     118(fd) { const f = fdOf(fd); if (f.kind === 'file') fs.fsyncSync(f.hfd); return 0; },      // fsync
     162(rva) {                                                           // nanosleep
       const o = at(rva), ms = view.getInt32(o, true) * 1000 + view.getInt32(o + 4, true) / 1e6;

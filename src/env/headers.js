@@ -1033,6 +1033,7 @@ struct timezone;
 int gettimeofday(struct timeval *tv, struct timezone *tz);
 int nanosleep(const struct timespec *req, struct timespec *rem);
 int utimes(const char *path, const struct timeval *times);
+int futimes(int fd, const struct timeval *times);
 
 #ifndef _PRISM_TIME_H
 #define _PRISM_TIME_H
@@ -1193,6 +1194,8 @@ const FCNTL = `
 #define FNDELAY  O_NONBLOCK
 #define O_NDELAY O_NONBLOCK
 #define O_NONBLOCK 0x800
+#define AT_FDCWD -100
+#define AT_SYMLINK_NOFOLLOW 0x100
 #define O_NOCTTY 0400
 #define O_ACCMODE 3
 int open(const char *name, int flags, ...);
@@ -1716,6 +1719,10 @@ struct stat {
 #define S_IRWXU 0700
 int stat(const char *path, struct stat *st);
 int fstat(int fd, struct stat *st);
+#define UTIME_NOW 0x3fffffff
+#define UTIME_OMIT 0x3ffffffe
+int futimens(int fd, const struct timespec times[2]);
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
 int lstat(const char *path, struct stat *st);
 int mkdir(const char *path, mode_t mode);
 int mknod(const char *path, mode_t mode, int dev);
@@ -3679,6 +3686,7 @@ unsigned int ntohl(unsigned int v);
 #define IPPORT_USERRESERVED 5000
 /* Multicast, as glibc's <bits/in.h> numbers the IPPROTO_IP options and lays out their arguments. */
 struct ip_mreq { struct in_addr imr_multiaddr; struct in_addr imr_interface; };
+struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned int ipv6mr_interface; };
 struct ip_mreqn { struct in_addr imr_multiaddr; struct in_addr imr_address; int imr_ifindex; };
 #define IP_MULTICAST_IF 32
 #define IP_MULTICAST_TTL 33
@@ -3762,6 +3770,11 @@ struct servent *getservbyname(const char *name, const char *proto);
 int gethostbyname_r(const char *name, struct hostent *ret, char *buf, size_t buflen, struct hostent **result, int *h_errnop);
 int gethostbyaddr_r(const void *addr, unsigned int len, int type, struct hostent *ret, char *buf, size_t buflen, struct hostent **result, int *h_errnop);
 #define HOST_NOT_FOUND 1
+#define TRY_AGAIN 2
+#define NO_RECOVERY 3
+#define NO_DATA 4
+int *__h_errno_location(void);
+#define h_errno (*__h_errno_location())
 /* getaddrinfo, glibc's i386 layout and numbers (<netdb.h>). */
 struct sockaddr;
 struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol; unsigned int ai_addrlen;
@@ -4433,7 +4446,7 @@ char *if_indextoname(unsigned int index, char *name);
   'unistd.h': UNISTD,
   // glibc's i386 numbers, for syscall() (unistd.h): the one PRISM's kernel answers through it
   'sys/syscall.h': '#ifndef _PRISM_SYS_SYSCALL_H\n#define _PRISM_SYS_SYSCALL_H\n#define SYS_gettid 224\n#define __NR_gettid 224\n#endif\n',
-  'termios.h': "#ifndef _PRISM_TERMIOS_H\n#define _PRISM_TERMIOS_H\n/* glibc's i386 layout (60 bytes). There is no terminal here: isatty() says so, and tcgetattr and\n   tcsetattr fail with ENOTTY, which is what they do on a descriptor that is not one. */\ntypedef unsigned char cc_t;\ntypedef unsigned int speed_t;\ntypedef unsigned int tcflag_t;\n#define NCCS 32\nstruct termios {\n    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;\n    cc_t c_line;\n    cc_t c_cc[NCCS];\n    speed_t c_ispeed, c_ospeed;\n};\n#define VINTR 0\n#define VQUIT 1\n#define VERASE 2\n#define VKILL 3\n#define VEOF 4\n#define VTIME 5\n#define VMIN 6\n#define ISIG 0000001\n#define ICANON 0000002\n#define ECHO 0000010\n#define INPCK 0000020\n#define ISTRIP 0000040\n#define TCSANOW 0\n#define TCSADRAIN 1\n#define TCSAFLUSH 2\n#define B0 0000000\n#define B50 0000001\n#define B75 0000002\n#define B110 0000003\n#define B134 0000004\n#define B150 0000005\n#define B200 0000006\n#define B300 0000007\n#define B600 0000010\n#define B1200 0000011\n#define B1800 0000012\n#define B2400 0000013\n#define B4800 0000014\n#define B9600 0000015\n#define B19200 0000016\n#define B38400 0000017\n#define B57600 0010001\n#define B115200 0010002\n#define B230400 0010003\n#define B460800 0010004\n#define CSIZE 0000060\n#define CS5 0000000\n#define CS6 0000020\n#define CS7 0000040\n#define CS8 0000060\n#define CSTOPB 0000100\n#define CREAD 0000200\n#define PARENB 0000400\n#define PARODD 0001000\n#define HUPCL 0002000\n#define CLOCAL 0004000\n#define CRTSCTS 020000000000\n#define CMSPAR 010000000000\n#define IGNBRK 0000001\n#define BRKINT 0000002\n#define IGNPAR 0000004\n#define PARMRK 0000010\n#define INLCR 0000100\n#define IGNCR 0000200\n#define ICRNL 0000400\n#define IXON 0002000\n#define IXANY 0004000\n#define IXOFF 0010000\n#define OPOST 0000001\n#define ONLCR 0000004\n#define ECHOE 0000020\n#define ECHOK 0000040\n#define ECHONL 0000100\n#define NOFLSH 0000200\n#define TOSTOP 0000400\n#define IEXTEN 0100000\n#define VSTART 8\n#define VSTOP 9\n#define VSUSP 10\n#define VEOL 11\n#define TCIFLUSH 0\n#define TCOFLUSH 1\n#define TCIOFLUSH 2\nspeed_t cfgetispeed(const struct termios *t);\nspeed_t cfgetospeed(const struct termios *t);\nint cfsetispeed(struct termios *t, speed_t s);\nint cfsetospeed(struct termios *t, speed_t s);\nint tcflush(int fd, int queue);\nint tcdrain(int fd);\nint tcgetattr(int fd, struct termios *t);\nint tcsetattr(int fd, int when, const struct termios *t);\n#endif\n",
+  'termios.h': "#ifndef _PRISM_TERMIOS_H\n#define _PRISM_TERMIOS_H\n/* glibc's i386 layout (60 bytes). There is no terminal here: isatty() says so, and tcgetattr and\n   tcsetattr fail with ENOTTY, which is what they do on a descriptor that is not one. */\ntypedef unsigned char cc_t;\ntypedef unsigned int speed_t;\ntypedef unsigned int tcflag_t;\n#define NCCS 32\nstruct termios {\n    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;\n    cc_t c_line;\n    cc_t c_cc[NCCS];\n    speed_t c_ispeed, c_ospeed;\n};\n#define VINTR 0\n#define VQUIT 1\n#define VERASE 2\n#define VKILL 3\n#define VEOF 4\n#define VTIME 5\n#define VMIN 6\n#define ISIG 0000001\n#define ICANON 0000002\n#define ECHO 0000010\n#define INPCK 0000020\n#define ISTRIP 0000040\n#define TCSANOW 0\n#define TCSADRAIN 1\n#define TCSAFLUSH 2\n#define B0 0000000\n#define B50 0000001\n#define B75 0000002\n#define B110 0000003\n#define B134 0000004\n#define B150 0000005\n#define B200 0000006\n#define B300 0000007\n#define B600 0000010\n#define B1200 0000011\n#define B1800 0000012\n#define B2400 0000013\n#define B4800 0000014\n#define B9600 0000015\n#define B19200 0000016\n#define B38400 0000017\n#define B57600 0010001\n#define B115200 0010002\n#define B230400 0010003\n#define B460800 0010004\n#define CSIZE 0000060\n#define CS5 0000000\n#define CS6 0000020\n#define CS7 0000040\n#define CS8 0000060\n#define CSTOPB 0000100\n#define CREAD 0000200\n#define PARENB 0000400\n#define PARODD 0001000\n#define HUPCL 0002000\n#define CLOCAL 0004000\n#define CRTSCTS 020000000000\n#define CMSPAR 010000000000\n#define IGNBRK 0000001\n#define BRKINT 0000002\n#define IGNPAR 0000004\n#define PARMRK 0000010\n#define INLCR 0000100\n#define IGNCR 0000200\n#define ICRNL 0000400\n#define IXON 0002000\n#define IXANY 0004000\n#define IXOFF 0010000\n#define OPOST 0000001\n#define ONLCR 0000004\n#define ECHOE 0000020\n#define ECHOK 0000040\n#define ECHONL 0000100\n#define NOFLSH 0000200\n#define TOSTOP 0000400\n#define IEXTEN 0100000\n#define VSTART 8\n#define VSTOP 9\n#define VSUSP 10\n#define VEOL 11\n#define TCIFLUSH 0\n#define TCOFLUSH 1\n#define TCIOFLUSH 2\nspeed_t cfgetispeed(const struct termios *t);\nspeed_t cfgetospeed(const struct termios *t);\nint cfsetispeed(struct termios *t, speed_t s);\nint cfsetospeed(struct termios *t, speed_t s);\nint tcflow(int fd, int action);\nint tcsendbreak(int fd, int duration);\nint tcflush(int fd, int queue);\nint tcdrain(int fd);\nint tcgetattr(int fd, struct termios *t);\nint tcsetattr(int fd, int when, const struct termios *t);\n#endif\n",
   'pwd.h': "#ifndef _PRISM_PWD_H\n#define _PRISM_PWD_H\n#include <sys/types.h>\n/* glibc's i386 layout (28 bytes). One user: $USER, home $HOME, uid 0 (src/env/stdio.js). */\nstruct passwd {\n    char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid;\n    char *pw_gecos; char *pw_dir; char *pw_shell;\n};\nstruct passwd *getpwuid(uid_t uid);\nint getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nint getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t size, struct passwd **result);\nstruct passwd *getpwnam(const char *name);\nstruct passwd *getpwent(void);\nvoid setpwent(void);\nvoid endpwent(void);\n#endif\n",
   // The kernel's CD-ROM ioctl ABI, i386 (struct cdrom_mcn 14 bytes, cdrom_read 12), as much as
   // DOSBox's cdrom_ioctl_linux.cpp uses. No /dev/cdrom exists here: its open fails first.

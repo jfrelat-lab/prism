@@ -444,6 +444,7 @@ export function installStdio(M, {
   // PATH is here because Lua's files.lua opens with `assert(type(os.getenv"PATH") == "string")`:
   // a POSIX program may reasonably assume it exists, and an absent one is a stranger answer than a
   // short one.
+  M.envTZ = () => environment.TZ ?? null;
   const environment = { HOME: '/', USER: 'prism', TMPDIR: '/', PATH: '/bin:/usr/bin', ...env };
   /*
    * The one user's ids. Not 0: an ordinary user, as $USER names one -- FreeCiv's client and server
@@ -596,21 +597,21 @@ export function installStdio(M, {
   };
   // The calendar of `secs` (already shifted to local time when it is local) into ONE static struct tm.
   const TM_BYTES = 44;   // glibc i386: nine ints, tm_gmtoff, tm_zone
-  const tmOf = (secs, isdst, gmtoff = 0) => {
+  const tmOf = (secs, isdst, gmtoff = 0, zone = 'GMT') => {
     flatShapeOnly('struct tm');
-    if (!M.__tm) { M.__tm = M.rt.malloc(TM_BYTES); M.__tmZone = M.rt.malloc(4); M.u8.set([85, 84, 67, 0], M.__tmZone); }
+    if (!M.__tm) M.__tm = M.rt.malloc(TM_BYTES);
     const d = new Date(secs * 1000);
     const f = [d.getUTCSeconds(), d.getUTCMinutes(), d.getUTCHours(), d.getUTCDate(),
                d.getUTCMonth(), d.getUTCFullYear() - 1900, d.getUTCDay(),
                Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 86400000) - 1, isdst ? 1 : 0];
     for (let i = 0; i < 9; i++) M.mod.dv.setInt32(M.__tm + i * 4, f[i] | 0, true);
-    // tm_gmtoff and tm_zone: east of UTC in seconds, and a name. The offset is the one localtime
-    // shifted by; the name is UTC's, since the host's zone has no abbreviation to give.
+    // tm_gmtoff and tm_zone: east of UTC in seconds, and a name (gmtime's is GMT, as glibc)
     M.mod.dv.setInt32(M.__tm + 36, gmtoff | 0, true);
-    M.mod.dv.setUint32(M.__tm + 40, M.__tmZone, true);
+    M.mod.dv.setUint32(M.__tm + 40, staticString(zone), true);
     return M.__tm;
   };
 
+  let hErrnoAt = 0;
   // A string the library returns and keeps (nl_langinfo, ctermid(NULL)): made once, never freed.
   const kept = new Map();
   let tempnamCount = 0;
@@ -1545,7 +1546,8 @@ export function installStdio(M, {
     setsockopt: () => 0,
     // Nothing was ever connected, so there is nothing to shut down: a socket says so (ENOTCONN), anything else is not one (ENOTSOCK).
     shutdown: (fd) => (setErrno(handles.get(fd)?.socket ? 107 : 88), -1),
-    gethostbyname: () => 0,
+    gethostbyname: () => { M.mod.dv.setInt32(api.__h_errno_location(), 1, true); return 0; },      // HOST_NOT_FOUND
+    __h_errno_location: () => (hErrnoAt ||= (() => { const p = M.rt.malloc(4); M.mod.dv.setInt32(p, 0, true); return p; })()),
     // The reentrant lookups find nothing either: no result, HOST_NOT_FOUND.
     gethostbyname_r: (_n, _r, _b, _l, result, herr) => { if (result) M.mod.dv.setUint32(result, 0, true); if (herr) M.mod.dv.setInt32(herr, 1, true); return 0; },
     gethostbyaddr_r: (_a, _len, _t, _r, _b, _l, result, herr) => { if (result) M.mod.dv.setUint32(result, 0, true); if (herr) M.mod.dv.setInt32(herr, 1, true); return 0; },
@@ -1732,11 +1734,11 @@ export function installStdio(M, {
      * time zone, so a game's clock reads what the visitor's does; Node's gates stay on UTC).
      */
     localtime: (tp) => {
-      const secs = tp ? (M.mod.dv.getInt32(tp, true) >>> 0) : Math.floor(M.rt.time(0));
-      const off = M.utcOffset(secs);
-      return tmOf(secs + off, M.isDst(secs), off);
+      const secs = tp ? M.mod.dv.getInt32(tp, true) : Math.floor(M.rt.time(0));
+      const z = M.zoneAt(secs);
+      return tmOf(secs + z.off, z.dst, z.off, z.name);
     },
-    gmtime: (tp) => tmOf(tp ? (M.mod.dv.getInt32(tp, true) >>> 0) : Math.floor(M.rt.time(0)), 0),
+    gmtime: (tp) => tmOf(tp ? M.mod.dv.getInt32(tp, true) : Math.floor(M.rt.time(0)), 0),
     // The caller's struct tm instead of the shared one.
     localtime_r: (tp, res) => { const t = api.localtime(tp); if (!t) return 0; M.u8.copyWithin(res, t, t + TM_BYTES); return res; },
     gmtime_r: (tp, res) => { const t = api.gmtime(tp); if (!t) return 0; M.u8.copyWithin(res, t, t + TM_BYTES); return res; },
@@ -1863,6 +1865,8 @@ export function installStdio(M, {
     ttyname: () => { setErrno(25 /* ENOTTY */); return 0; },
     tcgetpgrp: () => (setErrno(25), -1), tcsetpgrp: () => (setErrno(25), -1),
     fchdir: () => (setErrno(38), -1), chroot: () => (setErrno(38), -1),
+    utimensat: (dirfd, p) => api.utime(p), futimens: (fd) => (fileOf(fd) ? 0 : (setErrno(9), -1)), futimes: (fd) => (fileOf(fd) ? 0 : (setErrno(9), -1)),
+    tcflow: () => (setErrno(25), -1), tcsendbreak: () => (setErrno(25), -1),
     lchown: () => 0,                           // as chown: there is one owner
     nice: () => 0,
     // glibc's answers for its root directory; -1 with errno untouched is "no limit" for the rest

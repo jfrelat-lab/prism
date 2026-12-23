@@ -8,6 +8,7 @@ import { Module, isFuncPtr, funcIndex } from '../link/module.js';
 import { MODELS, argShape, ARG_FLOAT, ARG_DOUBLE, ARG_LONG, ARG_OTHER } from '../sema/abi.js';
 import { makeX86, sig24 } from '../asm/msvc-rt.js';
 import * as T from '../sema/types.js';
+import { zoneAt, tzName } from './posix-tz.js';
 
 /*
  * The x87 at single precision (M.pcAdd and the rest): `s` is a double result and `e` the sign-bearing
@@ -540,6 +541,14 @@ export function makeMachine(mod = new Module()) {
   M.utcOffset = () => 0;                    // seconds east of UTC at a given time
   M.isDst = () => false;
   M.tzName = () => 'UTC';                   // strftime's %Z, given tm_isdst
+  /** The zone in force at a time: the program's own TZ when its environment has one, else the host's. */
+  M.envTZ = () => null;
+  M.zoneAt = (secs) => {
+    const tz = M.envTZ();
+    if (tz !== null) return zoneAt(tz, secs);
+    const dst = !!M.isDst(secs);
+    return { off: M.utcOffset(secs), dst, name: M.tzName(dst) };
+  };
   M.rt = makeLibc(M);
   return M;
 }
@@ -1512,7 +1521,7 @@ function makeLibc(M) {
       const d = M.mod.dv, g = (o) => d.getInt32(tmPtr + o * 4, true);
       // The fields are LOCAL time (localtime's inverse): their UTC reading, less the offset in force then.
       const ms = Date.UTC(g(5) + 1900, g(4), g(3), g(2), g(1), g(0));
-      const at = Math.floor(ms / 1000), off = M.utcOffset(at - M.utcOffset(at));
+      const at = Math.floor(ms / 1000), off = M.zoneAt(at - M.zoneAt(at).off).off;
       /*
        * mktime WRITES the struct as well as reading it (C99 7.23.2.3): out-of-range fields are
        * normalised and tm_wday/tm_yday are filled in, whatever they held. Lua's os.time relies on
@@ -1523,7 +1532,7 @@ function makeLibc(M) {
       const y = t.getUTCFullYear();
       const yday = (Date.UTC(y, t.getUTCMonth(), t.getUTCDate()) - Date.UTC(y, 0, 1)) / 86400000;
       const f = [t.getUTCSeconds(), t.getUTCMinutes(), t.getUTCHours(), t.getUTCDate(), t.getUTCMonth(),
-        y - 1900, t.getUTCDay(), yday, M.isDst(at - off) ? 1 : 0];
+        y - 1900, t.getUTCDay(), yday, M.zoneAt(at - off).dst ? 1 : 0];
       for (let i = 0; i < 9; i++) d.setInt32(tmPtr + i * 4, f[i] | 0, true);
       return (at - off) | 0;
     },
@@ -1544,7 +1553,7 @@ function makeLibc(M) {
     },
     strftime: (dst, max, fmt, tmPtr) => {
       tmIsI386(M, 'strftime');
-      const d = M.mod.dv, g = (o) => d.getInt32(tmPtr + o * 4, true);
+      const d = M.mod.dv, g = (o) => d.getInt32(tmPtr + o * 4, true), tz = M.envTZ();
       const date = new Date(Date.UTC(g(5) + 1900, g(4), g(3), g(2), g(1), g(0)));
       const p2 = (n) => String(n).padStart(2, '0');
       const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1578,7 +1587,7 @@ function makeLibc(M) {
             p2(date.getUTCFullYear() % 100);
           case 'X': return `${p2(date.getUTCHours())}:${p2(date.getUTCMinutes())}:` +
             p2(date.getUTCSeconds());
-          case 'Z': return M.tzName(g(8) > 0);     // tm_isdst, the struct's ninth int
+          case 'Z': return tz !== null ? tzName(tz, g(8) > 0) : M.tzName(g(8) > 0);     // tm_isdst, the struct's ninth int
           case '%': return '%';
           default: return '%' + c;      // left as written, which is what a C library may also do
         }
@@ -2519,7 +2528,7 @@ export function format(M, fmtPtr, args) {
         const v = src.f64();
         const nf = nonFinite(v);
         if (nf !== null) { body = nf; if (conv === 'E') body = body.toUpperCase(); break; }
-        body = signOfZero(v) + v.toExponential(p);
+        body = signOfZero(v) + expo(v, p);
         // C writes at least two exponent digits; JS writes one.
         body = body.replace(/e([-+])(\d)$/, 'e$10$2');
         if (conv === 'E') body = body.toUpperCase();
@@ -2716,12 +2725,12 @@ const nonFinite = (v) => (Number.isNaN(v) ? 'nan' : Number.isFinite(v) ? null : 
  */
 function gStyle(v, P, alt) {
   const p = P < 1 ? 1 : P;
-  const X = Number(v.toExponential(p - 1).split('e')[1]);
+  const style = expo(v, p - 1), X = Number(style.split('e')[1]);
   // Only one of these two branches loses the sign of a negative zero: `fixed` carries it, and
   // `toExponential` does not. Adding it at the call site instead gave `%g` of -0.0 as "--0".
   let body = (p > X && X >= -4)
     ? fixed(v, Math.max(0, p - 1 - X))
-    : signOfZero(v) + v.toExponential(p - 1);
+    : signOfZero(v) + style;
   if (!alt) {
     // Only the mantissa's fractional zeros go, and the point with them if nothing is left after it.
     const e = body.search(/[eE]/);
@@ -2733,22 +2742,51 @@ function gStyle(v, P, alt) {
   return body.replace(/e([-+])(\d)$/, 'e$10$2');
 }
 
-function fixed(v, p) {
-  const nf = nonFinite(v);
-  if (nf !== null) return nf;
-  const neg = v < 0 || Object.is(v, -0);
-  const a = Math.abs(v);
+/**
+ * toExponential as C rounds it: half to even where JavaScript rounds half up (`%.0e` of 2.5 is 2e+00), and with
+ * any number of digits where JavaScript stops at 100.
+ */
+function expo(v, p) {
+  if (p < 100) {
+    // Only a value exactly half way differs, and one digit more then writes it exactly, ending in 5.
+    const next = p < 99 ? v.toExponential(p + 1) : null;
+    if (next !== null && !(/5e/.test(next) && Number(next) === v)) return v.toExponential(p);
+  }
+  if (v === 0) return `0${p ? `.${'0'.repeat(p)}` : ''}e+0`;
+  const { m, e } = bitsOf(Math.abs(v));
+  let X = Number(v.toExponential(20).split('e')[1]);
+  for (;;) {
+    const shift = p - X;
+    let num = m * (e > 0 ? 1n << BigInt(e) : 1n), den = e < 0 ? 1n << BigInt(-e) : 1n;
+    if (shift > 0) num *= 10n ** BigInt(shift); else den *= 10n ** BigInt(-shift);
+    let q = num / den;
+    const r2 = (num % den) * 2n;
+    if (r2 > den || (r2 === den && (q & 1n) === 1n)) q += 1n;
+    const digits = q.toString();
+    if (digits.length > p + 1) { X++; continue; }
+    if (digits.length < p + 1) { X--; continue; }
+    return `${v < 0 ? '-' : ''}${digits[0]}${p ? `.${digits.slice(1)}` : ''}e${X < 0 ? '-' : '+'}${Math.abs(X)}`;
+  }
+}
 
-  // m * 2^e, read straight out of the bits: 1 sign, 11 exponent, 52 mantissa.
+/** m * 2^e, read straight out of a positive double's bits: 1 sign, 11 exponent, 52 mantissa. */
+function bitsOf(a) {
   const buf = new DataView(new ArrayBuffer(8));
   buf.setFloat64(0, a);
   const bits = buf.getBigUint64(0);
   const rawExp = Number((bits >> 52n) & 0x7ffn);
   const frac52 = bits & 0xfffffffffffffn;
   // A subnormal has no implicit leading 1, and its exponent is fixed at the smallest one.
-  const m = rawExp === 0 ? frac52 : (frac52 | 0x10000000000000n);
-  const e = rawExp === 0 ? -1074 : rawExp - 1075;
+  return { m: rawExp === 0 ? frac52 : (frac52 | 0x10000000000000n), e: rawExp === 0 ? -1074 : rawExp - 1075 };
+}
 
+function fixed(v, p) {
+  const nf = nonFinite(v);
+  if (nf !== null) return nf;
+  const neg = v < 0 || Object.is(v, -0);
+  const a = Math.abs(v);
+
+  const { m, e } = bitsOf(a);
   const pow10 = 10n ** BigInt(p);
   let q;
   if (e >= 0) {

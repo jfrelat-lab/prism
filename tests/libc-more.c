@@ -11,6 +11,10 @@
 #include <errno.h>
 #include <locale.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <time.h>
+#include <utime.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <wctype.h>
 #include <sys/stat.h>
@@ -94,4 +98,53 @@ static void files(void)
     setlinebuf(stdout);
 }
 
-int main(void) { maths(); strings(); files(); return 0; }
+/* fchdir, link and symlink, the mode bits, and the five ways of setting a file's times */
+static void attributes(void)
+{
+    struct stat st;
+    char buf[32] = "";
+    int fd = open("d", O_RDONLY), k;
+    printf("fchdir %d", fchdir(fd)); printf(" %d", access("f1", F_OK)); printf(" %d", chdir("..")); printf(" %d", fchdir(99)); printf(" %d\n", errno); close(fd);
+    printf("link %d", link("d/f1", "hard")); stat("hard", &st); printf(" %d", (int)st.st_nlink);
+    printf(" %d", symlink("d/f1", "soft")); k = readlink("soft", buf, 31); printf(" %d %s", k, buf); printf(" %d", link("none", "x")); printf(" %d\n", errno);
+    umask(027); close(open("masked", O_CREAT | O_WRONLY, 0666)); stat("masked", &st); printf("mode %o %o", umask(022), st.st_mode & 07777);
+    chmod("hard", 0640); stat("hard", &st); printf(" %o", st.st_mode & 07777); fd = open("hard", O_RDWR); fchmod(fd, 0600); fstat(fd, &st); printf(" %o\n", st.st_mode & 07777);
+    struct utimbuf ut = { 1000, 2000 };
+    struct timeval tv[2] = { { 3000, 500000 }, { 4000, 250000 } };
+    struct timespec ts[2] = { { 5000, 0 }, { 0, UTIME_OMIT } };
+    utime("hard", &ut); stat("hard", &st); printf("times %ld %ld", (long)st.st_atime, (long)st.st_mtime);
+    utimes("hard", tv); stat("hard", &st); printf(" %ld %ld.%ld", (long)st.st_atime, (long)st.st_mtime, st.st_mtim.tv_nsec / 1000000);
+    futimens(fd, ts); stat("hard", &st); printf(" %ld %ld", (long)st.st_atime, (long)st.st_mtime);
+    utime("hard", NULL); stat("hard", &st); printf(" now %d", labs((long)st.st_mtime - (long)time(NULL)) < 5); printf(" %d", utime("none", NULL)); printf(" %d\n", errno);
+}
+
+static void calendar(void)
+{
+    static const char *zones[] = { "UTC0", "GMT-5", "GMT+5", "EST5EDT,M3.2.0,M11.1.0", "CET-1CEST,M3.5.0,M10.5.0/3", "NZST-12NZDT,M9.5.0,M4.1.0/3", "<+0330>-3:30", "XYZ3ABC,J60/0,300/1:30", "nonsense" };
+    static const time_t at[] = { 0, -1, -1296000, -2147483647 - 1, 2147483647, 1111892400, 1130634000, 1700000000, 1172718000, 1204254000, 951868800 };
+    char buf[80];
+    for (int z = 0; z < 9; z++) {
+        setenv("TZ", zones[z], 1); tzset();
+        for (int i = 0; i < 11; i++) {
+            struct tm t = *localtime(&at[i]), u;
+            strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S %Z", &t);
+            u = t;                                  /* tm_isdst kept: with -1, which of two hours of the same name is glibc's guess */
+            printf("%s %d %d %s%s%s", buf, t.tm_yday, t.tm_isdst, i > 3 ? (mktime(&u) == at[i] ? "=" : "~") : "", t.tm_zone, i % 2 ? "\n" : " | ");
+        }
+        printf("\n");
+    }
+    unsetenv("TZ");
+    printf("%s", asctime(gmtime(&at[2])));
+}
+
+static void digits(void)
+{
+    static const double v[] = { 2.5, 3.5, 0.125, 0.375, 25, 35, 1.005, 1e22, 5e-324, 1.7976931348623157e308, 9.5, 99.5, -2.5, 0.5, 1e23, 0 };
+    for (int i = 0; i < 16; i++) {
+        printf("%.0e %.1e %.1g %.2g %#.3g|", v[i], v[i], v[i], v[i], v[i]);
+        printf("%.120g|%.110e\n", v[i], v[i]);
+    }
+    printf("%.800g\n%.1100e\n", 5e-324, 2.2250738585072014e-308);
+}
+
+int main(void) { maths(); strings(); files(); attributes(); calendar(); digits(); return 0; }
