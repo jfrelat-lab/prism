@@ -1425,6 +1425,15 @@ export class Parser {
 
     const expr = this.expression();
     this.expectP(';');
+    /*
+     * A GNU statement expression whose value is not used is its block: emitted as one, a `return`, `break` or `goto`
+     * in it leaves as it should (perl's XSRETURN, `(void)({ ...; return; })`), and no closure is made for it.
+     * `asExpr` is for the enclosing statement expression whose last statement this turns out to be, `asBlock` for when
+     * that one's value is not used either.
+     */
+    let bare = expr;
+    while (bare?.n === 'cast' && bare.type?.k === 'void') bare = bare.expr ?? bare.e;
+    if (bare?.n === 'stmtexpr') return { ...bare.body, items: bare.body.items.map((it) => it.asBlock ?? it), asExpr: expr };
     return { n: 'exprstmt', expr };
   }
 
@@ -1697,7 +1706,9 @@ export class Parser {
         this.expectP(')');
         // The value of a statement expression is its LAST statement, so that is where its type
         // comes from; anything else -- a declaration, a loop -- makes it void, as gcc does.
-        const tail = body.items[body.items.length - 1];
+        const last = body.items.length - 1;
+        if (body.items[last]?.asExpr) body.items[last] = { n: 'exprstmt', expr: body.items[last].asExpr, asBlock: body.items[last] };
+        const tail = body.items[last];
         const type = tail?.n === 'exprstmt' ? (tail.expr.type ?? this.ty.INT) : T.VOID;
         return { n: 'stmtexpr', body, type };
       }

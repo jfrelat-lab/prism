@@ -23,6 +23,23 @@ const cases = [];
 // cannot pass by the optimisation never happening.
 const C = (name, src, { prismUnits = [], expectJs = null } = {}) => cases.push({ name, src, prismUnits, expectJs });
 
+// Jumps out of a GNU statement expression whose value is not used (perl's XSRETURN), and one that is the last
+// statement of another, whose value it then is.
+C('statement-expression-jumps', `#include <stdio.h>
+#define START (void)({
+#define END })
+static int n;
+static void f(int x) { START { if (x > 2) { START n += 100; return; END; } n++; } END; n += 10; }
+static int g(int x) { ({ if (x) return x * 2; }); return -1; }
+static int loop(void) { int i, s = 0; for (i = 0; i < 9; i++) { ({ if (i == 2) continue; if (i == 5) break; }); s += i; } return s; }
+static int jump(int x) { ({ if (x) goto out; }); return 1; out: return 2; }
+static int value(void) { int k = ({ int a = 3; ({ int b = a; b + 4; }); }); return k; }
+static int shadow(void) { int a = 1; ({ int a = 5; a++; }); return a; }
+static int nested(int x) { START { START { if (x) return 3; } END; } END; return 4; }
+static int dangling(int x) { if (x) ({ n = 7; }); else n = 8; return n; }
+int main(void) { f(1); printf("%d ", n); f(3); printf("%d ", n); printf("%d %d %d %d %d %d %d ", g(0), g(4), loop(), jump(0), jump(1), value(), shadow()); printf("%d %d ", nested(0), nested(1)); printf("%d ", dangling(1)); printf("%d\\n", dangling(0)); return 0; }
+`);
+
 // A flexible array member filled by the initialiser. The object is then LARGER than its type says,
 // which is the whole point -- and the case that matters is the global defined right after it, which
 // must not land on top of the extra bytes.
