@@ -40,6 +40,11 @@
  *   copytex       a smooth-shaded triangle copied out of the framebuffer by glCopyTexSubImage2D into
  *                 part of a checker texture, and by glCopyTexImage2D into a texture of its own (RGB),
  *                 then both drawn, GL_NEAREST, on a cleared screen
+ *   copy-readback  what the Windows demos of 2002-2004 do with one: the triangle copied by
+ *                 glCopyTexImage2D and by glCopyTexSubImage2D into a texture of the program's own, each
+ *                 read back by glGetTexImage and drawn from memory; an unpack alignment changed between
+ *                 glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS) and its pop; and a glEnd without a
+ *                 glBegin, a green square if it was GL_INVALID_OPERATION and red if not
  *
  * And what Retrospection (2009) does to fill its window:
  *
@@ -2034,6 +2039,43 @@ static void display(void) {
       glEnd();
     }
     glDisable(GL_TEXTURE_2D);
+  } else if (!strcmp(scene, "copy-readback")) {
+    static GLubyte back[2][64 * 64 * 3];
+    glDisable(GL_DEPTH_TEST);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0.2f, 0.2f); glVertex3f(-2.5f, -1.6f, -3);
+    glColor3f(0.2f, 1, 0.2f); glVertex3f(2.5f, -1.4f, -3);
+    glColor3f(0.2f, 0.2f, 1); glVertex3f(0.2f, 2, -3);
+    glEnd();
+    glBindTexture(GL_TEXTURE_2D, 4);
+    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 96, 64, 64, 64, 0);
+    glBindTexture(GL_TEXTURE_2D, 5);
+    for (int i = 0; i < 64 * 64 * 3; i++) back[0][i] = i / 192 * 4;      /* a grey ramp, row by row */
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 64, 64, 0, GL_RGB, GL_UNSIGNED_BYTE, back[0]);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 8, 4, 120, 80, 48, 40);
+    glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glPopClientAttrib();
+    for (int k = 0; k < 2; k++) {
+      glBindTexture(GL_TEXTURE_2D, 4 + k);
+      glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, back[k]);
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
+    /* 63 texels of each row: 189 bytes, which an alignment of 1, 4 or 8 pads differently. */
+    glColor4f(1, 1, 1, 1);
+    for (int k = 0; k < 2; k++) {
+      static GLubyte rows[64 * 192];
+      GLint align;
+      glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+      for (int j = 0; j < 64; j++) memcpy(rows + j * ((189 + align - 1) / align * align), back[k] + j * 192, 189);
+      glRasterPos3f(k ? 0.3f : -1.6f, -0.7f, -3);
+      glDrawPixels(63, 64, GL_RGB, GL_UNSIGNED_BYTE, rows);
+    }
+    while (glGetError()) ;
+    glEnd();
+    if (glGetError() == GL_INVALID_OPERATION) glColor3f(0, 1, 0); else glColor3f(1, 0, 0);
+    glTranslatef(0, 0, -3);
+    glRectf(-0.3f, 0.9f, 0.3f, 1.3f);
   } else if (!strcmp(scene, "vbo")) {
     static GLfloat col[17 * 17][4];
     GLuint b[3];

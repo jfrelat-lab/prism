@@ -2199,8 +2199,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     // ...and the client's: the pixel store (both alignments) and the vertex arrays.
     glPushClientAttrib: (mask) => {
-      const other = mask & ~(0x1 | 0x2);
-      if (other) throw new Error(`gl: glPushClientAttrib of the groups 0x${other.toString(16)} is not implemented`);
+      // GL_CLIENT_ALL_ATTRIB_BITS is every bit, though two name a group: the others say nothing.
       (s.clientAttribStack ??= []).push({ mask, unpackAlign: s.unpackAlign, packAlign: s.packAlign,
         unpackRowLength: s.unpackRowLength, unpackSkipRows: s.unpackSkipRows, unpackSkipPixels: s.unpackSkipPixels, arrays: mask & 0x2 ? Object.fromEntries(Object.entries(s.arrays).map(([k, x]) => [k, { ...x }])) : null,
         unitArrays: mask & 0x2 ? s.units.map((u) => u && ({ ...u.array })) : null });
@@ -2240,6 +2239,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glBegin: (mode) => { s.prim = mode; s.verts = []; recN = 0; recFar = false; s.gpuPrim = gpuPrimitive(mode); },
     glEnd: () => {
       const m = s.prim; s.prim = null;
+      if (m == null) { s.error ||= 0x0502; return; }          // no glBegin: GL_INVALID_OPERATION, and nothing else
       if (s.gpuPrim) { s.gpuPrim = false; endGpuPrimitive(m); return; }
       const v = s.verts; s.verts = []; assemble(m, v);
     },
@@ -3394,7 +3394,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const t = isCubeFace(target) ? cubeTexture()?.faces[target - CUBE_FACE0] : targetTexture(target), L = t?.levels[level];
       if (!L) return;
       const tex = isCubeFace(target) ? cubeTexture() : t;
-      if (tex.gpuOwned) throw new Error('gl: glGetTexImage of a texture whose texels are on the GPU (copied there by glCopyTexImage2D)');
+      // A texture the GPU owns (glCopyTexImage2D, a framebuffer object's): its texels are there, not in L.data.
+      const there = webgl && tex.gpuOwned;
+      if (there && (isCubeFace(target) || L.d || L.float)) throw new Error('gl: glGetTexImage of a cube map, 3D or float texture whose texels are on the GPU');
+      const data = there ? webgl.readTexture(s.activeUnit ? s.units[s.activeUnit].bound : s.bound, level, L.w, L.h ?? 1) : L.data;
       const order = { [FMT.RGBA]: [0, 1, 2, 3], [FMT.RGB]: [0, 1, 2], 0x80e1: [2, 1, 0, 3], 0x80e0: [2, 1, 0], 0x1903: [0], 0x1904: [1], 0x1905: [2],
         [FMT.ALPHA]: [3], [FMT.LUMINANCE]: ['L'], [FMT.LUMINANCE_ALPHA]: ['L', 3] }[format];
       if (!order) refuse('glGetTexImage format', format);
@@ -3404,7 +3407,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const row = Math.ceil(w * order.length * size / s.packAlign) * s.packAlign;
       const line = new Uint8Array(w * order.length * size), lv = new DataView(line.buffer);
       for (let j = 0; j < h; j++) { for (let i = 0; i < w; i++) {
-        const o = (j * w + i) * 4, c = [0, 1, 2, 3].map((k) => (has[k] ? L.data[o + k] : k === 3 ? 255 : 0));
+        const o = (j * w + i) * 4, c = [0, 1, 2, 3].map((k) => (has[k] ? data[o + k] : k === 3 ? 255 : 0));
         order.forEach((k, n) => {
           const v = k === 'L' ? Math.min(255, c[0] + c[1] + c[2]) : c[k], at = (i * order.length + n) * size;
           if (size === 4) lv.setFloat32(at, v / 255, true); else line[at] = v;
@@ -4546,6 +4549,18 @@ void main() {
       g.bindFramebuffer(g.READ_FRAMEBUFFER, cur);
       delete applied.tex;
       key = null;
+    },
+    /** A texture's level read back, RGBA bytes, its first row first. */
+    readTexture(id, level, tw, th) {
+      flush();
+      const px = new Uint8Array(tw * th * 4), fb = g.createFramebuffer();
+      g.bindFramebuffer(g.READ_FRAMEBUFFER, fb);
+      g.framebufferTexture2D(g.READ_FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, gpuTex.get(id), level);
+      g.pixelStorei(g.PACK_ALIGNMENT, 1);
+      g.readPixels(0, 0, tw, th, g.RGBA, g.UNSIGNED_BYTE, px);
+      g.bindFramebuffer(g.READ_FRAMEBUFFER, cur);
+      g.deleteFramebuffer(fb);
+      return px;
     },
     get lost() { return lost || !!g.isContextLost?.(); },
     /** For a test: take the context away, as the GPU would (WEBGL_lose_context). */

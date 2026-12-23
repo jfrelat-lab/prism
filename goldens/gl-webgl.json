@@ -20,6 +20,7 @@
   "point-sprite": 18,
   "array-types": 129,
   "copytex": 0,
+  "copy-readback": 0,
   "far": 0,
   "generate-mipmap": 0,
   "rect-forms": 0,
