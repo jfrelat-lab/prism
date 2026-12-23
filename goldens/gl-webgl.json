@@ -27,6 +27,8 @@
   "multitex-shadow": 0,
   "vbo-roads": 0,
   "quad-cut": 0,
+  "depth-texture": 0,
+  "tex-generic": 0,
   "multitex-four": 2,
   "combine": 0,
   "lights": 13,

@@ -28,6 +28,11 @@
  *
  * And what Neverball requires (ARB_vertex_buffer_object, ARB_point_parameters, ARB_point_sprite):
  *
+ *   depth-texture the depth buffer copied into depth textures (glCopyTexImage2D, and glCopyTexSubImage2D into part of
+ *                 one the program made), each GL_DEPTH_TEXTURE_MODE, and depths the program gives as floats and
+ *                 shorts; the depths lie within 1% of each other and three units spread them 64 times, which
+ *                 8 bits would not survive
+ *   tex-generic   a checker in each generic compressed format, over a colour
  *   quad-cut      which diagonal cuts a quad, by each road that draws one: an implementation's choice, held to Mesa's
  *   vbo-roads     arrays in buffer objects by the roads that read them one by one: glArrayElement, a list, quads by
  *                 bytes and shorts, two units, storage given again after the pointers
@@ -2145,6 +2150,73 @@ static void display(void) {
     if (glGetError() == GL_INVALID_OPERATION) glColor3f(0, 1, 0); else glColor3f(1, 0, 0);
     glTranslatef(0, 0, -3);
     glRectf(-0.3f, 0.9f, 0.3f, 1.3f);
+  } else if (!strcmp(scene, "tex-generic")) {
+    static const GLenum internal[6] = { 0x84E9, 0x84EA, 0x84EB, 0x84EC, 0x84ED, 0x84EE };
+    static GLubyte px[16 * 16 * 4];
+    GLint v = 7;
+    for (int i = 0; i < 16 * 16; i++) { px[4 * i] = i / 16 / 4 * 80; px[4 * i + 1] = i % 16 / 4 * 80; px[4 * i + 2] = 200; px[4 * i + 3] = (i / 8 + i / 128) % 2 ? 255 : 90; }
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_2D); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(1, 0.8f, 0.6f, 1);
+    for (int k = 0; k < 6; k++) {
+      float x = -2.6f + 1.8f * (k % 3), y = k < 3 ? 0.1f : -1.7f;
+      glBindTexture(GL_TEXTURE_2D, 20 + k);
+      glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexImage2D(GL_TEXTURE_2D, 0, internal[k], 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x86A1, &v);        /* GL_TEXTURE_COMPRESSED: either answer is allowed */
+      if (v != 0 && v != 1) glColor4f(1, 0, 0, 1);
+      glBegin(GL_QUADS);
+      glTexCoord2f(0, 0); glVertex3f(x, y, -3); glTexCoord2f(1, 0); glVertex3f(x + 1.6f, y, -3);
+      glTexCoord2f(1, 1); glVertex3f(x + 1.6f, y + 1.6f, -3); glTexCoord2f(0, 1); glVertex3f(x, y + 1.6f, -3);
+      glEnd();
+    }
+    glDisable(GL_BLEND); glDisable(GL_TEXTURE_2D);
+  } else if (!strcmp(scene, "depth-texture")) {
+    static const GLint mode[6] = { GL_LUMINANCE, GL_INTENSITY, GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE, GL_INTENSITY };
+    static GLfloat df[32 * 32]; static GLushort ds[33 * 32];
+    GLfloat half[4] = { 0.5f, 0.5f, 0.5f, 0.5f }, none[4] = { 0, 0, 0, 0 };
+    for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) { df[j * 32 + i] = 0.5f + 0.01f * (i + j) / 62; ds[j * 32 + i] = (GLushort)(32768 + 600 * (i ^ j) / 31); }
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthRange(0.5, 0.51);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);             /* a shadow map's pass: depth only */
+    glBegin(GL_TRIANGLES);
+    glVertex3f(-2.5f, -1.6f, -1.2f); glVertex3f(2.5f, -1.4f, -6); glVertex3f(0.2f, 2, -3);
+    glVertex3f(-1.5f, 1.6f, -5); glVertex3f(2.0f, 1.0f, -1.3f); glVertex3f(-0.2f, -1.8f, -2);
+    glEnd();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    for (int k = 0; k < 6; k++) {
+      glBindTexture(GL_TEXTURE_2D, 20 + k);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      /* GL_DEPTH_TEXTURE_MODE: after a copy, for Mesa 22 samples as LUMINANCE a copy made once it is set */
+      if (k == 3 || k == 4) glTexParameteri(GL_TEXTURE_2D, 0x884B, mode[k]);
+      if (k < 3) glCopyTexImage2D(GL_TEXTURE_2D, 0, k == 1 ? 0x81A6 : GL_DEPTH_COMPONENT, 64, 32, 128, 128, 0);
+      else if (k == 3) { glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, 32, 32, 0, GL_DEPTH_COMPONENT, GL_FLOAT, df); glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 8, 4, 120, 80, 16, 20); }
+      else if (k == 4) glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, 32, 32, 0, GL_DEPTH_COMPONENT, GL_FLOAT, df);
+      else { glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, 32, 32, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, ds); }
+      if (k != 3 && k != 4) glTexParameteri(GL_TEXTURE_2D, 0x884B, mode[k]);
+    }
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glDepthRange(0, 1); glDisable(GL_DEPTH_TEST);
+    /* (depth - 0.5) * 4 on unit 0, times 4 on units 1 and 2, whose textures only have to be there; colour and alpha alike */
+    for (int u = 2; u >= 0; u--) {
+      glActiveTextureARB(GL_TEXTURE0_ARB + u); glEnable(GL_TEXTURE_2D); if (u) glBindTexture(GL_TEXTURE_2D, 24);
+      glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, 0x8570);
+      glTexEnvi(GL_TEXTURE_ENV, 0x8571, u ? GL_ADD : 0x84E7); glTexEnvi(GL_TEXTURE_ENV, 0x8572, u ? GL_ADD : 0x84E7);
+      glTexEnvi(GL_TEXTURE_ENV, 0x8580, u ? 0x8578 : GL_TEXTURE); glTexEnvi(GL_TEXTURE_ENV, 0x8588, u ? 0x8578 : GL_TEXTURE);
+      glTexEnvi(GL_TEXTURE_ENV, 0x8581, 0x8576); glTexEnvi(GL_TEXTURE_ENV, 0x8589, 0x8576);
+      glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, u ? none : half);
+      glTexEnvf(GL_TEXTURE_ENV, 0x8573, 4); glTexEnvf(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 4);
+    }
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_SRC_ALPHA);           /* alpha shows too, over what is under it */
+    for (int k = 0; k < 6; k++) {
+      float x = -2.6f + 1.8f * (k % 3), y = k < 3 ? 0.1f : -1.7f;
+      glDisable(GL_TEXTURE_2D);
+      glBindTexture(GL_TEXTURE_2D, 20 + k); glEnable(GL_TEXTURE_2D);
+      glBegin(GL_QUADS);
+      glTexCoord2f(0, 0); glVertex3f(x, y, -3); glTexCoord2f(1, 0); glVertex3f(x + 1.6f, y, -3);
+      glTexCoord2f(1, 1); glVertex3f(x + 1.6f, y + 1.6f, -3); glTexCoord2f(0, 1); glVertex3f(x, y + 1.6f, -3);
+      glEnd();
+    }
+    glDisable(GL_BLEND);
+    for (int u = 2; u >= 0; u--) { glActiveTextureARB(GL_TEXTURE0_ARB + u); glDisable(GL_TEXTURE_2D); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE); }
   } else if (!strcmp(scene, "quad-cut")) {
     /* black, white, black, white corners: the diagonal between equal corners stays that colour at the centre */
     static const GLfloat p[8] = { 0,0, 40,0, 40,40, 0,40 };

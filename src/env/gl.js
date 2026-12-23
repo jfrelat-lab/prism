@@ -231,7 +231,29 @@ const compare = (fn, a, b) => {
  * the software rasteriser keeps its 8-bit texels, values outside [0, 1] clamped.
  */
 const floatFormat = (internal) => (internal === 0x881a || internal === 0x881b ? 'half' : internal === 0x8814 || internal === 0x8815 ? 'float' : null);
-function baseFormat(internal) {
+/** GL 1.3's generic compressed formats, by the base format a driver that does not compress stores them as. */
+const GENERIC_COMPRESSED = { 0x84e9: FMT.ALPHA, 0x84ea: FMT.LUMINANCE, 0x84eb: FMT.LUMINANCE_ALPHA, 0x84ec: FMT.INTENSITY, 0x84ed: FMT.RGB, 0x84ee: FMT.RGBA };
+/*
+ * ARB_depth_texture: a level of depths is a float level (L.floats, RGBA) with the depth in the components
+ * GL_DEPTH_TEXTURE_MODE names, 0 or 1 in the others, so that every sampler reads it as the texture of that
+ * base format. L.data stays the nearest bytes, for what reads those.
+ */
+const isDepthFormat = (internal) => internal === 0x1902 || (internal >= 0x81a5 && internal <= 0x81a7);
+const DEPTH_TEXEL = { [FMT.LUMINANCE]: [1, 1, 1, 0], [FMT.INTENSITY]: [1, 1, 1, 1], [FMT.ALPHA]: [0, 0, 0, 1] };   // where the depth goes
+function depthLevel(w, h, internal, mode, depths = null) {
+  const L = { w, h, data: new Uint8Array(w * h * 4), internal, float: 'float', floats: new Float32Array(w * h * 4), depth: true };
+  for (let i = 0; i < w * h; i++) putDepth(L, i, depths ? depths[i] : 0, mode);
+  return L;
+}
+function putDepth(L, i, d, mode) {
+  const to = DEPTH_TEXEL[mode];
+  for (let k = 0; k < 4; k++) {
+    const v = to[k] ? d : k === 3 ? 1 : 0;
+    L.floats[4 * i + k] = v; L.data[4 * i + k] = Math.round(v * 255);
+  }
+}
+function baseFormat(internal, depthMode = FMT.LUMINANCE) {
+  if (isDepthFormat(internal)) internal = depthMode;
   switch (internal) {
     // GL 1.1's sized formats (table 3.16) by their base: the texels are kept at 8 bits a component here
     case 1: case FMT.LUMINANCE: case 0x803f: case 0x8040: case 0x8041: case 0x8042: return 'L';
@@ -1323,18 +1345,18 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function filter(t, lv, u, v, linear, out) {
     if (t.wrapS === TEX.CLAMP) u = clamp01(u);
     if (t.wrapT === TEX.CLAMP) v = clamp01(v);
-    const L = t.levels[lv], x = u * L.w, y = v * L.h, D = L.data;
+    const L = t.levels[lv], x = u * L.w, y = v * L.h, D = L.depth ? L.floats : L.data, one = L.depth ? 1 : 255;
     if (!linear) {
       const o = texelAt(t, L, Math.floor(x), Math.floor(y), false);
-      out[0] = D[o] / 255; out[1] = D[o + 1] / 255; out[2] = D[o + 2] / 255; out[3] = D[o + 3] / 255;
+      out[0] = D[o] / one; out[1] = D[o + 1] / one; out[2] = D[o + 2] / one; out[3] = D[o + 3] / one;
       return out;
     }
     const x0 = Math.floor(x - 0.5), y0 = Math.floor(y - 0.5), a = x - 0.5 - x0, b = y - 0.5 - y0;
     const o00 = texelAt(t, L, x0, y0, true), o10 = texelAt(t, L, x0 + 1, y0, true), o01 = texelAt(t, L, x0, y0 + 1, true), o11 = texelAt(t, L, x0 + 1, y0 + 1, true);
     const Bc = t.border ?? BORDER;
     for (let k = 0; k < 4; k++) {
-      const c00 = o00 < 0 ? Bc[k] : D[o00 + k] / 255, c10 = o10 < 0 ? Bc[k] : D[o10 + k] / 255;
-      const c01 = o01 < 0 ? Bc[k] : D[o01 + k] / 255, c11 = o11 < 0 ? Bc[k] : D[o11 + k] / 255;
+      const c00 = o00 < 0 ? Bc[k] : D[o00 + k] / one, c10 = o10 < 0 ? Bc[k] : D[o10 + k] / one;
+      const c01 = o01 < 0 ? Bc[k] : D[o01 + k] / one, c11 = o11 < 0 ? Bc[k] : D[o11 + k] / one;
       out[k] = (1 - a) * (1 - b) * c00 + a * (1 - b) * c10 + (1 - a) * b * c01 + a * b * c11;
     }
     return out;
@@ -2103,6 +2125,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     return out;
   }
 
+  /** Client GL_DEPTH_COMPONENT texels as numbers in [0, 1], rows as toRGBA's; the depth scale and bias are not here. */
+  function toDepths(w, h, ptr, type) {
+    const size = { 0x1401: 1, 0x1403: 2, 0x1405: 4, 0x1406: 4 }[type];
+    if (!size) throw new Error(`gl: depth texel type 0x${type.toString(16)}`);
+    const l = s.unpackRowLength > 0 ? s.unpackRowLength : w, row = Math.ceil(l * size / s.unpackAlign) * s.unpackAlign, out = new Float32Array(w * h);
+    if (!out.length) return out;
+    const b = bytesAt(ptr + s.unpackSkipRows * row + s.unpackSkipPixels * size, (h - 1) * row + w * size), v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    for (let j = 0, q = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const at = j * row + i * size;
+      out[q++] = size === 1 ? v.getUint8(at) / 255 : size === 2 ? v.getUint16(at, true) / 65535 : type === 0x1405 ? v.getUint32(at, true) / 4294967295 : Math.min(1, Math.max(0, v.getFloat32(at, true)));
+    }
+    return out;
+  }
   // --- the commands. Each runs, or is recorded into the display list being compiled.
   const exec = {
     /*
@@ -2526,6 +2561,20 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (p === TEX.MIN) t.min = v; else if (p === TEX.MAG) t.mag = v;
       else if (p === TEX.WRAP_S) t.wrapS = v; else if (p === TEX.WRAP_T) { if (!t.oneD) t.wrapT = v; }
       else if (p === WRAP_R) t.wrapR = v;
+      else if (p === 0x884b) {                               // GL_DEPTH_TEXTURE_MODE
+        if (!DEPTH_TEXEL[v]) throw new Error(`gl: GL_DEPTH_TEXTURE_MODE 0x${v.toString(16)}`);
+        const was = t.depthMode ?? FMT.LUMINANCE;
+        if (v === was) return;
+        t.depthMode = v;
+        if (!t.levels.some((L) => L?.depth)) return;
+        const id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound, there = webgl && t.gpuOwned;   // the depths may be the GPU's
+        t.levels = t.levels.map((L, lv) => { if (L?.depth && there) L.floats = webgl.readTexture(id, lv, L.w, L.h, true); return L; });
+        t.gpuOwned = false; gpuCache = null;
+        t.levels = t.levels.map((L) => (L?.depth ? depthLevel(L.w, L.h, L.internal, v, L.floats.filter((_, i) => (i & 3) === (was === FMT.ALPHA ? 3 : 0))) : L));
+        t.base = baseFormat(v);
+      } else if (p === 0x884c) {                             // GL_TEXTURE_COMPARE_MODE: ARB_shadow's comparison is not here
+        if (v !== 0) throw new Error(`gl: GL_TEXTURE_COMPARE_MODE 0x${v.toString(16)} (ARB_shadow)`);
+      } else if (p === 0x884d) t.compareFunc = v;            // kept: used by the comparison only
       else if (p === GENERATE_MIPMAP) { t.generate = !!v; if (t.generate && t.levels[0]) generateMipmaps(t); }
       else throw new Error(`gl: glTexParameter 0x${p.toString(16)}`);
       t.dirty = true;
@@ -2599,6 +2648,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glTexImage1D: (target, level, internal, w, border, format, type, texels) => {
       if (target !== TEX1D) throw new Error(`gl: glTexImage1D target 0x${target.toString(16)}`);
       const t = targetTexture(TEX1D);
+      internal = GENERIC_COMPRESSED[internal] ?? internal;
       t.base = baseFormat(internal); t.oneD = true; t.wrapT = TEX.REPEAT;
       t.levels[level] = { w, h: 1, data: texels ?? new Uint8Array(w * 4), internal };
       t.dirty = true; t.gpuOwned = false;
@@ -2613,12 +2663,22 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (isCubeFace(target)) {
         const t = cubeTexture();
         if (!t?.cube) throw new Error('gl: glTexImage2D on a cube face with no cube map bound');
+        internal = GENERIC_COMPRESSED[internal] ?? internal;
         t.base = baseFormat(internal);
         t.faces[target - CUBE_FACE0].levels[level] = { w, h, data: texels ?? new Uint8Array(w * h * 4), internal, float: false, floats: null };
         t.dirty = true; t.gpuOwned = false;
         return;
       }
       const t = texture();
+      if (isDepthFormat(internal)) {
+        if (texels && !texels.depths) throw new Error('gl: glTexImage2D of a depth texture from colours');
+        t.base = baseFormat(internal, t.depthMode);
+        t.levels[level] = depthLevel(w, h, internal, t.depthMode ?? FMT.LUMINANCE, texels?.depths);
+        t.dirty = true; t.gpuOwned = false;
+        return;
+      }
+      if (texels?.depths) throw new Error('gl: glTexImage2D of a colour texture from depths');
+      internal = GENERIC_COMPRESSED[internal] ?? internal;
       t.base = baseFormat(internal);
       t.levels[level] = { w, h, data: texels ?? new Uint8Array(w * h * 4), internal, float: floatFormat(internal), floats: texels?.floats ?? null };
       t.dirty = true; t.gpuOwned = false;
@@ -2629,7 +2689,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glTexImage3D: (target, level, internal, w, h, d, border, format, type, texels) => {
       if (target !== TEX3D) throw new Error(`gl: glTexImage3D target 0x${target.toString(16)}`);
       const t = texture3D();
-      t.base = baseFormat(internal);
+      t.base = baseFormat(GENERIC_COMPRESSED[internal] ?? internal);
       t.levels[level] = { w, h, d, data: texels ?? new Uint8Array(w * h * d * 4) };
       t.dirty = true;
       written(t, level);
@@ -2813,6 +2873,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glTexEnvfv: (a) => [a[0], a[1], f32(a[2], a[1] === 0x2201 ? 4 : 1)],
     glPointParameterfvARB: (a) => [a[0], f32(a[1], a[0] === 0x8129 ? 3 : 1)],
     glTexImage2D: (a) => {
+      if (a[8] && a[6] === 0x1902 && a[0] !== 0x8064) return [...a.slice(0, 8), { depths: toDepths(a[3], a[4], a[8], a[7]) }];
       const texels = a[8] && a[0] !== 0x8064 ? toRGBA(a[6], a[3], a[4], a[8], a[7]) : null;
       // A float texture given floats keeps them for the GPU (RGBA or RGB, GL_FLOAT): the bytes are the software path's.
       if (texels && floatFormat(a[2]) && a[7] === 0x1406 && (a[6] === FMT.RGBA || a[6] === FMT.RGB)) {
@@ -2974,6 +3035,26 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       L.data.set(fb.subarray((sy * W + sx) * 4, (sy * W + sx) * 4 + 4), (ty * L.w + tx) * 4);
     }
   }
+  /** The window's depth buffer into a depth texture's level: on the WebGL path on the GPU, the texture its from then on. */
+  function copyDepth(t, level, xo, yo, x, y, w, h) {
+    if (s.readFbo) throw new Error("gl: a depth copy out of a framebuffer object");
+    const L = t.levels[level], mode = t.depthMode ?? FMT.LUMINANCE;
+    // what both buffers have: a source pixel outside the framebuffer is undefined, and is left as it was
+    const cx = Math.max(0, -x, -xo), cy = Math.max(0, -y, -yo);
+    xo += cx; yo += cy; x += cx; y += cy;
+    w = Math.min(w - cx, s.width - x, L.w - xo); h = Math.min(h - cy, s.height - y, L.h - yo);
+    if (w <= 0 || h <= 0) return;
+    if (webgl) {
+      const id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound;
+      if (!t.gpuOwned) { webgl.upload(id, t); t.dirty = false; t.gpuOwned = true; }
+      webgl.copyDepth(id, level, xo, yo, x, y, w, h, DEPTH_TEXEL[mode]);
+    } else {
+      readBuffer();                                          // whatever is pending is drawn first
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) putDepth(L, (yo + j) * L.w + xo + i, s.depth[(y + j) * s.width + x + i], mode);
+      t.dirty = true;
+    }
+    gpuCache = null;
+  }
   /*
    * The state glGetIntegerv answers, as a list of integers, or null for a name it does not know. glGetFloatv,
    * glGetDoublev and glGetBooleanv answer from it too, for what they do not keep apart (GL 1.1, 6.1.2:
@@ -3092,7 +3173,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         t.dirty = true; t.gpuOwned = false;
         return;
       }
-      const t = texture(), L = t.levels[level], src = toRGBA(format, w, h, ptr, type);
+      const t = texture(), L = t.levels[level];
+      if (format === 0x1902 || L?.depth) throw new Error('gl: glTexSubImage2D of a depth texture');
+      const src = toRGBA(format, w, h, ptr, type);
       for (let j = 0; j < h; j++) L.data.set(src.subarray(j * w * 4, (j + 1) * w * 4), ((y + j) * L.w + x) * 4);
       if (webgl && t.gpuOwned) { webgl.texSubImage(s.activeUnit ? s.units[s.activeUnit].bound : s.bound, level, x, y, w, h, t.levels[level]?.float ? Float32Array.from(src, (b) => b / 255) : src); gpuCache = null; return; }
       // A dirty texture is uploaded where the draw state is worked out: so that state is worked out again.
@@ -3120,6 +3203,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
        * (idImage::CopyFramebuffer), and the read-back of the whole frame was a quarter of its time. Its own
        * texels go up first; from then on the texture is the GPU's, as glCopyTexImage2D leaves it.
        */
+      if (L.depth) { copyDepth(t, level, xo, yo, x, y, w, h); return; }
       if (webgl && !L.float && !L.d) {
         const id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound;
         if (!t.gpuOwned) { webgl.upload(id, t); t.dirty = false; t.gpuOwned = true; }
@@ -3131,6 +3215,14 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glCopyTexImage2D: (target, level, internal, x, y, w, h, border) => {
       const t = texture(), id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound;
+      if (isDepthFormat(internal)) {
+        const old = t.levels[level];
+        t.base = baseFormat(internal, t.depthMode);
+        if (!old?.depth || old.w !== w || old.h !== h) { t.levels[level] = depthLevel(w, h, internal, t.depthMode ?? FMT.LUMINANCE); t.dirty = true; t.gpuOwned = false; }
+        copyDepth(t, level, 0, 0, x, y, w, h);
+        return;
+      }
+      internal = GENERIC_COMPRESSED[internal] ?? internal;
       /*
        * On the WebGL path the copy stays on the GPU, the texture GPU-owned from then on: Waillee (2017)
        * copies its 1280x720 frame and mipmaps it every frame, and reading each back to rebuild it here
@@ -3186,7 +3278,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glGetTexLevelParameteriv: (target, level, p, out) => {
       const L = target === 0x8064 ? s.proxy2D[level] : targetTexture(target)?.levels[level];
       // GL_TEXTURE_INTERNAL_FORMAT (GL_TEXTURE_COMPONENTS) as the program gave it, as Mesa answers.
-      const v = p === 0x1000 ? (L?.w ?? 0) : p === 0x1001 ? (L?.h ?? 0) : p === 0x1003 ? (L?.internal ?? 1) : null;
+      const v = p === 0x1000 ? (L?.w ?? 0) : p === 0x1001 ? (L?.h ?? 0) : p === 0x1003 ? (L?.internal ?? 1) : p === 0x86a1 ? 0 : p === 0x884a ? (L?.depth ? 24 : 0) : null;   // TEXTURE_COMPRESSED: nothing is; TEXTURE_DEPTH_SIZE
       if (v === null) throw new Error(`gl: glGetTexLevelParameteriv 0x${p.toString(16)}`);
       G.set32(out, v);
     },
@@ -3364,7 +3456,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (!t) throw new Error(`gl: glGetTexParameter target 0x${target.toString(16)}`);
     // PRIORITY and RESIDENT: every texture is as resident as another; the LODs and levels at their GL 1.2 defaults
     return { [TEX.MIN]: [t.min], [TEX.MAG]: [t.mag], [TEX.WRAP_S]: [t.wrapS], [TEX.WRAP_T]: [t.wrapT], [WRAP_R]: [t.wrapR], 0x1004: t.border ?? [0, 0, 0, 0],
-      0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [0], 0x813d: [1000] }[p];
+      0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [0], 0x813d: [1000],
+      0x884b: [t.depthMode ?? FMT.LUMINANCE], 0x884c: [0], 0x884d: [t.compareFunc ?? 0x0203] }[p];
   };
   const texEnvState = (target, p) => {
     if (target === 0x8861 && p === 0x8862) return [s.coordReplace ? 1 : 0];
@@ -3600,6 +3693,7 @@ void main() {
   g.linkProgram(probe);
   if (!g.getProgramParameter(probe, g.LINK_STATUS)) throw new Error(`gl: link: ${g.getProgramInfoLog(probe)}`);
   const probeDepth = g.getUniformLocation(probe, 'depth'), probeOrigin = g.getUniformLocation(probe, 'origin');
+  let depthCopy = null;                       // made at the first copyDepth
   let probeTarget = null, probeColour = null, probeVao = null, probeSize = '';
   g.useProgram(prog);
   const programs = makeGLSLWebGL(g, ['pos', 'col', 'tc', 'ez'], shader);   // GLSL programs (src/env/glsl.js)
@@ -4588,6 +4682,41 @@ void main() {
       delete applied.tex;
       key = null;
     },
+    /** The window's depths into a float texture's level, in the components `to` marks, 0 in the other colours and 1 in alpha. */
+    copyDepth(id, level, xo, yo, x, y, cw, ch, to) {
+      flush();
+      if (!depthCopy) {
+        depthCopy = { prog: g.createProgram(), fb: g.createFramebuffer(), vao: g.createVertexArray() };
+        g.attachShader(depthCopy.prog, shader(g.VERTEX_SHADER, `#version 300 es
+void main() { vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(p, 0.0, 1.0); }`));
+        g.attachShader(depthCopy.prog, shader(g.FRAGMENT_SHADER, `#version 300 es
+precision highp float; precision highp int;
+uniform highp sampler2D depth; uniform ivec2 origin; uniform vec4 to; out vec4 o;
+void main() { o = mix(vec4(0.0, 0.0, 0.0, 1.0), vec4(texelFetch(depth, origin + ivec2(gl_FragCoord.xy), 0).r), to); }`));
+        g.linkProgram(depthCopy.prog);
+        if (!g.getProgramParameter(depthCopy.prog, g.LINK_STATUS)) throw new Error(`gl: link: ${g.getProgramInfoLog(depthCopy.prog)}`);
+        for (const n of ['depth', 'origin', 'to']) depthCopy[n] = g.getUniformLocation(depthCopy.prog, n);
+      }
+      g.bindFramebuffer(g.FRAMEBUFFER, depthCopy.fb);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, gpuTex.get(id), level);
+      if (g.checkFramebufferStatus(g.FRAMEBUFFER) !== g.FRAMEBUFFER_COMPLETE) throw new Error('gl: this browser cannot draw into a float texture (EXT_color_buffer_float)');
+      g.disable(g.DEPTH_TEST); g.disable(g.BLEND); g.disable(g.SCISSOR_TEST); g.disable(g.STENCIL_TEST); g.disable(g.POLYGON_OFFSET_FILL);
+      if (culling) { g.disable(g.CULL_FACE); culling = false; }
+      g.colorMask(true, true, true, true);
+      g.viewport(xo, yo, cw, ch);
+      g.useProgram(depthCopy.prog);
+      g.activeTexture(g.TEXTURE1); g.bindTexture(g.TEXTURE_2D, depthTex);
+      g.uniform1i(depthCopy.depth, 1); g.uniform2i(depthCopy.origin, x - xo, y - yo); g.uniform4f(depthCopy.to, ...to);
+      g.bindVertexArray(depthCopy.vao);
+      g.drawArrays(g.TRIANGLES, 0, 3);
+      // Back to the program's framebuffer and state, as readDepth leaves them.
+      g.bindVertexArray(null);
+      g.bindTexture(g.TEXTURE_2D, null); g.activeTexture(g.TEXTURE0);
+      g.useProgram(prog);
+      g.bindFramebuffer(g.FRAMEBUFFER, cur);
+      g.viewport(...view);
+      key = null; applied = { program: 'fixed' }; U = U0; curRec = fixedRec;
+    },
     copyTexSubImage(id, level, xo, yo, x, y, cw, ch, readId) {
       flush();
       g.bindFramebuffer(g.READ_FRAMEBUFFER, readId ? fbos.get(readId).fb : target);
@@ -4597,14 +4726,14 @@ void main() {
       delete applied.tex;
       key = null;
     },
-    /** A texture's level read back, RGBA bytes, its first row first. */
-    readTexture(id, level, tw, th) {
+    /** A texture's level read back, RGBA bytes (or floats), its first row first. */
+    readTexture(id, level, tw, th, floats = false) {
       flush();
-      const px = new Uint8Array(tw * th * 4), fb = g.createFramebuffer();
+      const px = new (floats ? Float32Array : Uint8Array)(tw * th * 4), fb = g.createFramebuffer();
       g.bindFramebuffer(g.READ_FRAMEBUFFER, fb);
       g.framebufferTexture2D(g.READ_FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, gpuTex.get(id), level);
       g.pixelStorei(g.PACK_ALIGNMENT, 1);
-      g.readPixels(0, 0, tw, th, g.RGBA, g.UNSIGNED_BYTE, px);
+      g.readPixels(0, 0, tw, th, g.RGBA, floats ? g.FLOAT : g.UNSIGNED_BYTE, px);
       g.bindFramebuffer(g.READ_FRAMEBUFFER, cur);
       g.deleteFramebuffer(fb);
       return px;

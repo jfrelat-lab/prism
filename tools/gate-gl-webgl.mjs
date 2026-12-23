@@ -30,7 +30,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'gl-webgl.json');
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'vbo-roads', 'quad-cut', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
+  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
 const args = process.argv.slice(2);
 const CAPTURE = args.includes('--capture');
 // --cpu: vertices transformed in JavaScript, as before P15.15's vertex shader -- to compare the two.
@@ -51,6 +51,8 @@ const CONTROLS = CPU || CAPTURE ? [] : [
   ['vbo-roads', "a buffer's elements read from its start", 'out = new Uint8Array(n), from = p % STORE;', 'out = new Uint8Array(n), from = 0;'],
   ['vbo-roads', "a buffer's components read four bytes on", 'o = p % STORE;', 'o = p % STORE + 4;'],
   ['quad-cut', 'an indexed quad cut as one of glDrawArrays', '&& !s.indexed && (', '&& ('],
+  ['depth-texture', 'depths copied a pixel off', 'depthCopy.origin, x - xo, y - yo', 'depthCopy.origin, x - xo + 1, y - yo'],
+  ['depth-texture', 'depths kept in 8 bits', '(texelFetch(depth, origin + ivec2(gl_FragCoord.xy), 0).r), to)', '(round(texelFetch(depth, origin + ivec2(gl_FragCoord.xy), 0).r * 255.0) / 255.0), to)'],
   ['multitex-four', "unit 3's coordinate lost in transformed batches", 'dataM[o + 15] = t3 ? t3[0] : 0;', 'dataM[o + 15] = 0;'],
   ['multitex-four', "unit 3's coordinate lost in recorded primitives", 'rec[o + 23] = u3[0];', 'rec[o + 23] = 0;'],
   ['multitex-four', "unit 3's coordinate lost in a kept list", 'if (e.u?.[3]) putN(v, o + 23, e.u[3], 4);', ''],
