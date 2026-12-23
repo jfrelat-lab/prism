@@ -55,7 +55,7 @@ export function bytecodeVersion(tokens) {
  * Translate shader bytecode (Uint32Array or array of DWORDs) to { glsl, samplers, inputs, outputs }.
  * `samplerDims` ({ n: '2D' | 'Cube' | '3D' }) gives a ps_1_x sampler its dimension: those shaders declare
  * none, so a tex reads whatever kind of texture is bound to the stage, and the caller translates again
- * when that kind changes.
+ * when that kind changes. For a later shader it replaces the kind declared.
  */
 export function translateBytecode(tokens, { samplerDims = {}, projected = {} } = {}) {
   const ver = bytecodeVersion(tokens) ?? fail(`version token 0x${(tokens[0] >>> 0).toString(16)}`);
@@ -288,7 +288,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
       case 'dsy': write(`dFdy(${s(0)})`); break;                                   // D3D's rows are kept, so +y is down in both
       case 'texld': case 'texldl': case 'texldd': {
         if (stage === 'vs' && op !== 'texldl') fail(`${profile}: ${op} in a vertex shader (only texldl reads a texture there)`);
-        const n = S[1].num, dim = samplerDim.get(n) ?? (major < 3 ? '2D' : fail(`s${n} without dcl`));
+        const n = S[1].num, dim = samplerDims[n] ?? samplerDim.get(n) ?? (major < 3 ? '2D' : fail(`s${n} without dcl`));
         samplers.set(n, dim);
         const sm = `prism_s${n}`, c = s(0), xy = dim === '2D' ? 'xy' : 'xyz';
         if (op === 'texldl') write(`textureLod(${sm}, (${c}).${xy}, (${c}).w)`);

@@ -679,6 +679,8 @@ export function d3d9Com(G, host) {
         if (op === 0xfffe) i += tok >>> 16;
         else if (op === 0x51 || op === 0x30) i += 5;              // def, defi: a register and four values
         else if (op === 0x2f) i += 2;                             // defb: a register and a BOOL
+        // dcl_position0 of an input: ps_3_0 has vPos for that (test_position_index)
+        else if (op === 0x1f && pixel && major === 3 && (t[i + 2] & 0x70001800) === 0x10000000 && !(t[i + 1] & 0xf001f)) return true;
         continue;
       }
       const type = ((tok >>> 28) & 7) | ((tok >>> 8) & 0x18), index = tok & 0x7ff;
@@ -745,6 +747,7 @@ export function d3d9Com(G, host) {
         for (const k of ['ib', 'decl', 'vs', 'ps']) { rebind(self, ob[k], 0); ob[k] = 0; }
         ob.rt.forEach((r, i) => { if (r !== ob.back) { rebind(self, r, 0); ob.rt[i] = i ? 0 : ob.back; } });
         if (ob.ds && !o(ob.ds)?.implicit) { rebind(self, ob.ds, 0); ob.ds = 0; }
+        dropChain(self);
         for (const sf of [ob.back, ob.ds]) if (sf && o(sf)) freeStore(o(sf).rec);   // made again at a later lock or read
         if (ob.d3d && !ob.d3dGone) { ob.d3dGone = true; unknown.Release(ob.d3d); }   // its IDirect3D9's reference
         if (fullMode?.dev === self) setMode(0);
@@ -1008,6 +1011,8 @@ export function d3d9Com(G, host) {
     },
     Unlock: (self) => {
       const b = o(self), lk = b.lock; b.lock = null;
+      // a managed buffer goes to the card whole the first time, what was written past the lock included (test_max_index16)
+      if (lk && b.pool === 1 && !b.sent && !(lk.flags & LOCK_READONLY)) { b.sent = true; lk.off = 0; lk.n = b.length; }
       if (lk && lk.n && !(lk.flags & LOCK_READONLY) && b.h) b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n));
       return S_OK;
     },
@@ -1067,7 +1072,8 @@ export function d3d9Com(G, host) {
   const d3d9 = {
     RegisterSoftwareDevice: () => D3DERR_NOTAVAILABLE, GetAdapterCount: () => 1,
     GetAdapterIdentifier: (self, ad, fl, p) => {
-      G.fill(p, 1100, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 9')); return S_OK;
+      G.fill(p, 1100, 0); G.copyOut(p, new TextEncoder().encode('prism')); G.copyOut(p + 512, new TextEncoder().encode('PRISM Direct3D 9'));
+      G.copyOut(p + 1024, new TextEncoder().encode('\\\\.\\DISPLAY1')); return S_OK;
     },
     GetAdapterModeCount: (self, ad, fmt) => (fmt === 22 ? modes().length : 0),
     EnumAdapterModes: (self, ad, fmt, i, p) => {
@@ -1131,6 +1137,17 @@ export function d3d9Com(G, host) {
   };
   const surfOf = (p) => o(p)?.rec;
   const swapOf = (self) => (o(self).swap ??= make('IDirect3DSwapChain9', { devPtr: self, implicit: true }));
+  // The back buffers after the first, made when a program asks for one: render targets of the device's own.
+  const chain = (self) => {
+    const ob = o(self), pp = new DataView(ob.pp.buffer, ob.pp.byteOffset), rec = surfOf(ob.back);
+    return ob.chain ??= Array.from({ length: Math.max(0, pp.getUint32(ppAt(3), true) - 1) }, () => {
+      const sp = zeroed(PS); device.CreateRenderTarget(self, rec.w, rec.h, rec.format, 0, 0, 1, sp);
+      const x = ptr.read(sp); free(sp);
+      Object.assign(o(x), { implicit: true, ref: 0 }); ob.ref--;
+      return x;
+    });
+  };
+  function dropChain(self) { const c = o(self).chain; o(self).chain = null; for (const x of c ?? []) destroy(x); }
   const clipIndex = (self, i) => (o(self).v8 ? i : Math.min(i >>> 0, new DataView(model().getDeviceCaps().buffer).getUint32(CAPS_MAXUSERCLIPPLANES, true) - 1));
   const res = (self, iface, hd, props) => make(iface, { h: hd, dev: D(self), devPtr: self, ...props });
   const regs = (ob, kind, n) => (ob.consts[kind] ??= new Uint8Array(n));
@@ -1249,7 +1266,7 @@ export function d3d9Com(G, host) {
       q.width = w; q.height = hh; q.autoDepthStencilFormat = r(9) ? r(10) : 0; q.windowed = windowed;
       D(self).reset({ ...q });
       if (windowed) { if (fullMode?.dev === self) setMode(0); } else setMode(self, w, hh);
-      const back = surfOf(ob.back); back.w = w; back.h = hh; freeStore(back);
+      const back = surfOf(ob.back); back.w = w; back.h = hh; freeStore(back); dropChain(self);
       back.lockable = !!(r(PP_FLAGS) & 1);
       // the automatic depth surface comes, goes or changes with the parameters
       const ds = ob.autoDs && surfOf(ob.autoDs);
@@ -1266,13 +1283,21 @@ export function d3d9Com(G, host) {
       const wait = host.present?.(); if (wait !== undefined) return wait;
       o(self).presents = (o(self).presents | 0) + 1;
       D(self).present();
+      // the buffers turn: each takes the next one's pixels (test_flip), once a program has asked for one
+      const ob = o(self);
+      if (ob.chain && !headless()) {
+        const all = [ob.back, ...ob.chain].map((s) => surfOf(s).surf), d = D(self);
+        for (let k = 0; k + 1 < all.length; k++) d.stretchRect(all[k + 1], null, all[k], null, 0);
+      }
       host.presented?.();
       return S_OK;
     },
     GetBackBuffer: (self, sw, i, type, pp) => {
       const count = new DataView(o(self).pp.buffer, o(self).pp.byteOffset).getUint32(ppAt(3), true) || 1;
       if (sw || i >>> 0 >= count) { outPtr(pp, 0); return D3DERR_INVALIDCALL; }
-      outPtr(pp, addRef(o(self).back)); return S_OK;
+      const ob = o(self);
+      if (i && !ob.v8) { outPtr(pp, addRef(chain(self)[i - 1])); return S_OK; }
+      outPtr(pp, addRef(ob.back)); return S_OK;
     },
     GetRasterStatus: (self, sw, p) => u32(p, [1, 0]),
     CreateTexture: (self, w, hh, levels, usage, fmt, pool, pp) => {
@@ -1405,7 +1430,7 @@ export function d3d9Com(G, host) {
         if (d.colorFill) return d.colorFill(r.surf, rr, argb >>> 0) || S_OK;
         const rts = [0, 1, 2, 3].map((i) => d.getRenderTarget(i)), vp = d.getViewport(), sc = d.getScissorRect();
         d.setRenderTarget(0, r.surf); for (let i = 1; i < 4; i++) d.setRenderTarget(i, 0);
-        d.clear(rr ? [rr] : null, 1, argb >>> 0, 1, 0);
+        d.clear(rr ? [rr] : null, 1, argb >>> 0, 1, 0, true);
         rts.forEach((hd, i) => d.setRenderTarget(i, hd));
         d.setViewport(vp); d.setScissorRect(...sc);
         return S_OK;
@@ -1659,7 +1684,8 @@ export function d3d9Com(G, host) {
     // a stream set to NULL keeps its offset and its stride (test_set_stream_source, test_refcount)
     SetStreamSource: (self, n, b, off, stride) => { const was = o(self).streams[n]; rebind(self, was?.[0], b); o(self).streams[n] = b ? [b, off, stride] : [0, was?.[1] ?? 0, was?.[2] ?? 0]; return D(self).setStreamSource(n, h(b), off, stride) || S_OK; },
     GetStreamSource: (self, n, pp, pOff, pStride) => { const [b = 0, off = 0, st = 0] = o(self).streams[n] ?? []; outPtr(pp, addRef(b)); G.set32(pOff, off); G.set32(pStride, st); return S_OK; },
-    SetStreamSourceFreq: (self, n, f) => { (o(self).freq ??= new Map()).set(n, f >>> 0); D(self).setStreamSourceFreq?.(n, f >>> 0); return S_OK; },
+    // refused: no count, both kinds at once, stream 0 stepped by instances (stream_test)
+    SetStreamSourceFreq: (self, n, f) => { if (!f || f >>> 30 === 3 || (!n && f >>> 31)) return D3DERR_INVALIDCALL; (o(self).freq ??= new Map()).set(n, f >>> 0); D(self).setStreamSourceFreq?.(n, f >>> 0); return S_OK; },
     GetStreamSourceFreq: (self, n, p) => { G.set32(p, o(self).freq?.get(n) ?? 1); return S_OK; },
     SetIndices: (self, b) => { rebind(self, o(self).ib, b); o(self).ib = b; return D(self).setIndices(h(b)) || S_OK; },
     GetIndices: (self, pp) => { outPtr(pp, addRef(o(self).ib ?? 0)); return S_OK; },

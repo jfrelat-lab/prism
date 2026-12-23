@@ -6,7 +6,8 @@
 //   - ONE COPY: a level's bytes are the program's memory that LockRect handed out, made once; a second lock
 //     returns the same memory, what was written still in it;
 //   - at UnlockRect only the locked rectangle goes to the model (textureWrite with that rect, its bytes from
-//     the rect's origin, the level's pitch apart), and at a buffer's Unlock only the locked range (bufferWrite);
+//     the rect's origin, the level's pitch apart), and at a buffer's Unlock only the locked range (bufferWrite)
+//     -- but for a managed buffer's first, which sends it whole (Wine's test_max_index16 writes past its lock);
 //   - a lock with D3DLOCK_READONLY sends nothing at its unlock.
 // The device model is recordD3D9() (headless), wrapped to keep every call; the guest the scattered one
 // (src/runtime/guest.js), pages of 16 bytes, so a copy that assumes flat memory shows.
@@ -76,11 +77,13 @@ async function run(modUrl) {
   // a buffer's range
   call(dev, 'CreateVertexBuffer', 1024, 0, 0x102, 1, out, 0);
   const vb = G.get32(out);
-  call(vb, 'Lock', 100, 40, out, 0);
-  G.copyOut(G.get32(out), new Uint8Array(40).fill(7));
-  call(vb, 'Unlock');
+  for (let i = 0; i < 2; i++) {
+    call(vb, 'Lock', 100, 40, out, 0);
+    G.copyOut(G.get32(out), new Uint8Array(40).fill(7));
+    call(vb, 'Unlock');
+  }
   const bw = log.filter(([k]) => k === 'bufferWrite');
-  got.range = bw.length === 1 ? `${bw[0][1][1]}+${bw[0][1][2].length}` : `${bw.length} writes`;
+  got.range = bw.map(([, a]) => `${a[1]}+${a[2].length}`).join(' ');
 
   // a device reference taken and dropped (GetDevice, then Release) leaves the texture bound to a stage alone:
   // a device's `tex` is its bound textures, not a level's texture; releasing the texture itself does reach the model
@@ -119,7 +122,7 @@ async function run(modUrl) {
   return got;
 }
 
-const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '100+40', levelCount: true, boundKept: true, boundAlive: true, texFreed: true,
+const WANT = { rect: '{"left":8,"top":4,"right":24,"bottom":12}', rectBytes: true, oneCopy: true, readonlySilent: true, range: '0+1024 100+40', levelCount: true, boundKept: true, boundAlive: true, texFreed: true,
   convert: 'ffff0000 ff00ff00 ff0000ff ff848284', convertBack: 'f800 7e0 1f 8410' };
 const wrong = (got) => Object.keys(WANT).filter((k) => got[k] !== WANT[k]).map((k) => `${k} ${got[k]}`);
 let bad = 0;
@@ -133,6 +136,7 @@ const CONTROLS = [
   ['a 5-bit channel widened by a shift alone', 'const x5 = (v) => (v << 3) | (v >> 2)', 'const x5 = (v) => (v << 3)'],
   ['the whole level pushed at an unlock', 'push(rec, lk.r && clip(rec, lk.r));', 'push(rec, null);'],
   ['READONLY ignored', 'if (lk.flags & LOCK_READONLY) return S_OK;\n    const t = rec.tex,', 'const t = rec.tex,'],
+  ['a managed buffer never sent whole', 'if (lk && b.pool === 1 && !b.sent', 'if (false && b.pool === 1 && !b.sent'],
   ['the whole buffer pushed', 'b.dev.bufferWrite(b.h, lk.off, G.copyIn(b.mem + lk.off, lk.n))', 'b.dev.bufferWrite(b.h, 0, G.copyIn(b.mem, b.length))'],
   ['the store made again at each lock', '    if (rec.mem) return rec.mem;\n', ''],
   ['a handed-out texture level not counted on its texture', 'if (texLevel(ob)) return unknown.AddRef(ob.tex);', 'if (texLevel(ob)) return ++ob.ref;'],

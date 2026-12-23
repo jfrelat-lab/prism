@@ -12,20 +12,13 @@
 // Red controls, each a copy of src/ with one change, must bring failures to a function that has none.
 //
 //   node --stack-size=7000 tools/gate-d3d9-device.mjs [--list]      --list: each failure of the open functions
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, cpSync, symlinkSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
-import { buildTarget } from '../src/target.js';
-import { snapshotProgram, loadSnapshot, bindLateBuiltins } from '../src/compile.js';
+import { readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { loadSnapshot, bindLateBuiltins } from '../src/compile.js';
 import { installRealClock } from '../src/runtime/runtime.js';
 import { guestOf } from '../src/runtime/guest.js';
-import { skip } from './gate-skip.mjs';
-
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), TESTS = join(ROOT, 'corpus', 'wine-8.0-d3d9-tests');
-const MIRAGE = process.env.PRISM_MIRAGE || join(ROOT, '..', 'mirage');
-if (!existsSync(join(TESTS, 'device.c'))) skip('corpus/wine-8.0-d3d9-tests is not here');
-if (!existsSync(join(MIRAGE, '.git'))) skip('MIRAGE is not beside PRISM (its user32 opens the windows)');
+import { ROOT, wineUnit, results, judge } from './wine-d3d9.mjs';
 
 const OPEN = {
   test_fpu_setup: [2, 'the control word a window procedure sees during CreateDevice: no message is sent then'],
@@ -43,30 +36,9 @@ const OPEN = {
   test_window_position: [4, 'a full-screen window has its frame'],
 };
 
-const work = join(ROOT, '.oracle', 'd3d9-device'); rmSync(work, { recursive: true, force: true }); mkdirSync(work, { recursive: true });
-writeFileSync(join(work, 'testlist.c'), '#define WIN32_LEAN_AND_MEAN\n#include <windows.h>\n#define STANDALONE\n#include "wine/test.h"\n'
-  + 'extern void func_device(void);\nconst struct test winetest_testlist[] = { { "device", func_device }, { 0, 0 } };\n');
-writeFileSync(join(work, 'dxguid.c'), '#include <windows.h>\n#include <initguid.h>\n#include <d3d9.h>\n');   // -ldxguid
-const from = (p) => relative(work, p);
-let snap;
-buildTarget({ name: 'wine-d3d9-device', dir: work, units: { list: ['testlist.c', 'dxguid.c', from(join(ROOT, 'tools', 'oracle', 'wine-glue.c')), from(join(TESTS, 'device.c'))] },
-  include: [from(join(TESTS, 'include')), from(TESTS)], defines: { __WINESRC__: '1' }, env: ['stdio', 'win32', 'd3d9'],
-  generated: ['src/env/wide.c', 'src/env/win32-app.c', 'src/env/win32.c', 'src/env/win32-gui.c', 'src/env/d3d9.c'], compile: { memory: 512, collect: true, gcc: '12' } },
-{ root: ROOT, onProgram: (p) => { if (p.failures?.length) throw new Error(`refused: ${p.failures.map((f) => f.fn).join(' ')}`); snap = snapshotProgram(p); } });
-
-// MIRAGE at its HEAD, a copy per commit, as tools/gate-win32-host.mjs keeps them
-const head = execFileSync('git', ['-C', MIRAGE, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim(), mirage = join(ROOT, '.oracle', 'mirage-win32', head);
-if (!existsSync(join(mirage, 'vendor', 'prism'))) {
-  mkdirSync(join(mirage, 'vendor'), { recursive: true });
-  execFileSync('tar', ['-x', '-C', mirage], { input: execFileSync('git', ['-C', MIRAGE, 'archive', 'HEAD', 'src', 'tools', 'package.json'], { maxBuffer: 1 << 30 }) });
-  symlinkSync(ROOT, join(mirage, 'vendor', 'prism'));
-}
+const { snap, mirage, work, owner } = wineUnit('device');
 const { win32Apis } = await import(pathToFileURL(join(mirage, 'src', 'win32', 'api.js')).href);
 const { guestMemory } = await import(pathToFileURL(join(mirage, 'src', 'hle', 'memory.js')).href);
-
-// the test function each line of device.c belongs to
-const source = readFileSync(join(TESTS, 'device.c'), 'utf8').split('\n'), owner = [];
-source.forEach((l, i) => { owner[i + 1] = /^(?:static )?\w[\w *]*?\b(\w+)\([^;]*\)?\s*$/.exec(l)?.[1] ?? owner[i]; });
 
 /** The unit on the d3d9 environment of `src`: failures by test function, the summary line, what was skipped. */
 async function run(src) {
@@ -83,21 +55,14 @@ async function run(src) {
   bindLateBuiltins(program); installRealClock(M);
   let error = '';
   try { program.run(['d3d9_test.exe', 'device']); } catch (e) { error = String(e.message ?? e).slice(0, 200); }
-  const out = M.output().split('\n'), failed = new Map();
-  for (const l of out) { const m = /device\.c:(\d+): Test failed: (.*)/.exec(l); if (m) { const f = owner[+m[1]]; failed.set(f, [...(failed.get(f) ?? []), `${m[1]}: ${m[2]}`]); } }
-  return { error, failed, skipped: out.filter((l) => /Tests skipped/.test(l)), summary: out.find((l) => /tests executed/.test(l)) ?? '' };
+  return results('device', M.output(), owner, error);
 }
 const closed = (r) => [...r.failed].filter(([f]) => !(f in OPEN));
 
 let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `  ${detail}` : ''}`); };
 const real = await run(join(ROOT, 'src'));
-report(!real.error && +/(\d+) tests executed/.exec(real.summary)?.[1] > 54000, `the unit runs to its end`, real.error || real.summary.replace(/^.*?device: /, ''));
-report(!closed(real).length, 'no test function fails but the open ones', closed(real).map(([f, l]) => `${f} ${l.length} (${l[0]})`).join('; ').slice(0, 600));
-const moved = Object.entries(OPEN).filter(([f, [n]]) => (real.failed.get(f)?.length ?? 0) !== n).map(([f, [n]]) => `${f} ${n} -> ${real.failed.get(f)?.length ?? 0}`);
-report(!moved.length, 'the open functions have the failures counted here, no more and no fewer', moved.join(', '));
-for (const [f, l] of real.failed) if (f in OPEN) { console.log(`     open: ${f} ${l.length}  ${OPEN[f][1]}`); if (process.argv.includes('--list')) for (const x of l) console.log(`           ${x}`); }
-console.log(`     skipped by the unit: ${real.skipped.map((l) => l.replace(/^.*?device\.c:(\d+): Tests skipped: /, '$1 ')).join(' | ')}`);
+judge(report, real, OPEN, 54000);
 
 const MUTATIONS = {
   'Reset with a default-pool resource held': ['[...objs.values()].some(held)', 'false'],

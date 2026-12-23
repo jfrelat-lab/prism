@@ -49,6 +49,13 @@ const FMT = {
 };
 // DXTn, ATI1/2, YUY2/UYVY: decoded to RGBA8 as they are written (d3d9-blocks.js)
 for (const [format, [kind]] of Object.entries(BLOCK_FORMATS)) FMT[format] = ['RGBA8', 'RGBA', 'UNSIGNED_BYTE', 4, kind];
+// Formats a sampler reads as sRGB (D3DSAMP_SRGBTEXTURE) and a target takes as sRGB (D3DRS_SRGBWRITEENABLE): those of
+// unsigned colour. Others are read and written as they are.
+const SRGB = new Set([21, 22, 23, 32, 50, 0x31545844, 0x32545844, 0x33545844, 0x34545844, 0x35545844]);   // ..., DXT1 to DXT5
+const USAGE_SRGBREAD = 0x10000, USAGE_SRGBWRITE = 0x40000;
+const toSRGB = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+const GLSL_SRGB = { read: 'vec3 prism_tolin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))); }',
+  write: 'vec3 prism_tosrgb(vec3 x) { vec3 c = clamp(x, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308))); }' };
 const blocked = (f) => !!f && !['bgra', 'bgrx', 'rgba', 'a8', 'copy', 'l8', 'snorm'].includes(f[4]);
 // a float as IEEE half bits (round to nearest even), for reading an F16 target back
 const f32h = new Float32Array(1), u32h = new Uint32Array(f32h.buffer), f32b1 = new Float32Array(1), u32b1 = new Uint32Array(f32b1.buffer);
@@ -92,7 +99,7 @@ const SAMP_DEFAULT = [0, 1, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0];
 function caps() {
   const f = [
     ['DeviceType', 1], ['AdapterOrdinal', 0], ['Caps', 0x20000], ['Caps2', 0x60020000], ['Caps3', 0x3a0], ['PresentationIntervals', 0x80000001], ['CursorCaps', 1],
-    ['DevCaps', 0x1bbef0], ['PrimitiveMiscCaps', 0x2fcef2], ['RasterCaps', 0x7732191], ['ZCmpCaps', 0xff], ['SrcBlendCaps', 0x3fff], ['DestBlendCaps', 0x3fff],
+    ['DevCaps', 0x1bbef0], ['PrimitiveMiscCaps', 0xfcef2], ['RasterCaps', 0x7732191], ['ZCmpCaps', 0xff], ['SrcBlendCaps', 0x3fff], ['DestBlendCaps', 0x3fff],
     ['AlphaCmpCaps', 0xff], ['ShadeCaps', 0x84208], ['TextureCaps', 0x1ec05], ['TextureFilterCaps', 0x3030700], ['CubeTextureFilterCaps', 0x3030300],
     ['VolumeTextureFilterCaps', 0x3030300], ['TextureAddressCaps', 0x3f], ['VolumeTextureAddressCaps', 0x3f], ['LineCaps', 0x1f], ['MaxTextureWidth', 8192],
     ['MaxTextureHeight', 8192], ['MaxVolumeExtent', 2048], ['MaxTextureRepeat', 8192], ['MaxTextureAspectRatio', 8192], ['MaxAnisotropy', 16],
@@ -122,7 +129,7 @@ const formatSupport = (floatRT) => (adapterFmt, usage, rtype, fmt) => {
   // ...nor D32 (71), which no driver offers (test_check_device_format)
   if (usage & USAGE_DEPTHSTENCIL) return DEPTH_FMT.has(fmt) && fmt !== 70 && fmt !== 71 && fmt !== 82 && rtype === 1 ? OK : D3DERR_NOTAVAILABLE;
   const f = FMT[fmt];
-  if (!f) return D3DERR_NOTAVAILABLE;
+  if (!f || ((usage & (USAGE_SRGBREAD | USAGE_SRGBWRITE)) && !SRGB.has(fmt))) return D3DERR_NOTAVAILABLE;
   if ((usage & USAGE_RENDERTARGET) && /F$/.test(f[0]) && !floatRT) return D3DERR_NOTAVAILABLE;
   // blocks are written, never drawn into; ATI1/ATI2 are textures only: as a volume they are AMD's alone
   // (test_volume_blocks), as a plain surface Windows makes them in the scratch pool only (test_resource_access)
@@ -315,7 +322,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.shaderSource(sh, t.glsl); g.compileShader(sh);
     if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${profile}${h ? ` ${h.entry}` : ''}: ${g.getShaderInfoLog(sh)}\n${t.glsl}`);
     // ps_1_x declares no sampler kinds: a tex reads whatever is bound, so the shader is translated again per kinds
-    return { kind: type, sh, ...t, ...(v && v.stage === 'ps' && v.major < 2 ? { ps1: Array.from(tokens), variants: new Map() } : {}) };
+    return { kind: type, sh, ...t, ...(v && v.stage === 'ps' && v.major < 2 ? { ps1: Array.from(tokens), variants: new Map() } : v && v.stage === 'ps' ? { tokens: Array.from(tokens), variants: new Map() } : {}) };
   }
   function shaderOrBroken(tokens, type) {
     if (!census) return makeShader(tokens, type);
@@ -353,6 +360,20 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const sh = g.createShader(g.FRAGMENT_SHADER); g.shaderSource(sh, t.glsl); g.compileShader(sh);
       if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${t.profile} with samplers ${key}: ${g.getShaderInfoLog(sh)}\n${t.glsl}`);
       o.variants.set(key, x = { kind: 'pixel', sh, ...t });
+    }
+    return x;
+  }
+  // A ps_2_0 or later shader that samples another kind of texture than the one bound reads the bound one, by as many
+  // coordinates as it takes (test_mismatched_sample_types: Windows' drivers but some)
+  function kindsVariant(o) {
+    let dims = null;
+    for (const sm of o.samplers) { const t = textures[sm.index] ? objects.get(textures[sm.index]) : null; if (t && t.dim !== sm.dim) (dims ??= {})[sm.index] = t.dim; }
+    if (!dims) return o;
+    const key = JSON.stringify(dims);
+    let x = o.variants.get(key);
+    if (!x) {
+      const t = translateBytecode(o.tokens, { samplerDims: dims });
+      o.variants.set(key, x = { kind: 'pixel', sh: compile(g.FRAGMENT_SHADER, t.glsl, `${t.profile} with samplers ${key}`), ...t });
     }
     return x;
   }
@@ -410,6 +431,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   // - the channels a format does not store, which D3D9 fills where GL gives 0: R16F/R32F read (r, 1, 1, 1),
   //   G16R16F/G32R32F and V8U8 (r, g, 1, 1), L8 (l, l, l, 1), A8 (0, 0, 0, a), X8R8G8B8 (r, g, b, 1). WebGL has no
   //   texture swizzle, so the shader does it.
+  // - D3DSAMP_SRGBTEXTURE: the texel made linear, after the filter (Direct3D 9 leaves the order to the driver; WebGL's
+  //   own sRGB formats belong to the texture, not to the sampler). Its lowest bit counts, as on AMD (srgbtexture_test).
   // The reads of such a sampler go through a function; the program is built per combination.
   const BORDER = 4, MIRRORONCE = 5;
   const FILL = { 111: 'vec4(c.r, 1.0, 1.0, 1.0)', 114: 'vec4(c.r, 1.0, 1.0, 1.0)', 112: 'vec4(c.rg, 1.0, 1.0)', 115: 'vec4(c.rg, 1.0, 1.0)',
@@ -420,22 +443,26 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const sl = base + sm.index, st = samp[sl], t = textures[sl] ? objects.get(textures[sl]) : null;
       const flat = sm.dim === '2D', u = flat && st[1] === BORDER, v = flat && st[2] === BORDER, fill = flat && t ? FILL[t.format] : undefined;
       const mu = flat && st[1] === MIRRORONCE, mv = flat && st[2] === MIRRORONCE;
-      if (u || v || mu || mv || fill) out.push({ index: sm.index, slot: sl, u, v, mu, mv, fill });
+      const srgb = !!(st[11] & 1) && !!t && SRGB.has(t.format);
+      if (u || v || mu || mv || fill || srgb) out.push({ index: sm.index, slot: sl, dim: sm.dim, u, v, mu, mv, fill, srgb });
     }
     return out;
   }
   function adapt(glsl, prefix, list) {
-    for (const { index, u, v, mu, mv, fill } of list) {
+    if (list.some((x) => x.srgb)) glsl = glsl.replace(/^(uniform highp sampler)/m, `${GLSL_SRGB.read}\n$1`);
+    for (const { index, dim, u, v, mu, mv, fill, srgb } of list) {
       const out = [u && 'uv.x < 0.0 || uv.x > 1.0', v && 'uv.y < 0.0 || uv.y > 1.0'].filter(Boolean).join(' || ');
       const id = `${prefix}${index}`, s = `prism_${id}`;
       const mirror = mu || mv ? ` uv = vec2(${mu ? 'abs(uv.x)' : 'uv.x'}, ${mv ? 'abs(uv.y)' : 'uv.y'});` : '';
-      const fn = (name, args, call) => `vec4 ${name}${id}(${args}) {${mirror} vec4 c = ${call};${fill ? ` c = ${fill};` : ''} return ${out ? `(${out}) ? prism_bc${id} : c` : 'c'}; }`;
+      const fn = (name, args, call) => `vec4 ${name}${id}(${args}) {${mirror} vec4 c = ${call};${srgb ? ' c.rgb = prism_tolin(c.rgb);' : ''}${fill ? ` c = ${fill};` : ''} return ${out ? `(${out}) ? prism_bc${id} : c` : 'c'}; }`;
       // the reads first, then the functions (whose own reads must stay plain) after the sampler's declaration
       for (const [call, name] of [['texture', 'bt'], ['textureLod', 'btl'], ['textureGrad', 'btg'], ['textureProj', 'btp']]) glsl = glsl.replace(new RegExp(`\\b${call}\\(${s}, `, 'g'), `prism_${name}${id}(`);
-      glsl = glsl.replace(`uniform highp sampler2D ${s};`, (d) => [d, ...(out ? [`uniform vec4 prism_bc${id};`] : []),
-        fn('prism_bt', 'vec2 uv', `texture(${s}, uv)`), ...(prefix === 's' ? [fn('prism_bt', 'vec2 uv, float bias', `texture(${s}, uv, bias)`)] : []),
-        fn('prism_btl', 'vec2 uv, float lod', `textureLod(${s}, uv, lod)`), fn('prism_btg', 'vec2 uv, vec2 dx, vec2 dy', `textureGrad(${s}, uv, dx, dy)`),
-        `vec4 prism_btp${id}(vec3 q) { return prism_bt${id}(q.xy / q.z); }`, `vec4 prism_btp${id}(vec4 q) { return prism_bt${id}(q.xy / q.w); }`].join('\n'));
+      const at = dim === '2D' ? 'vec2' : 'vec3';
+      glsl = glsl.replace(`uniform highp sampler${dim} ${s};`, (d) => [d, ...(out ? [`uniform vec4 prism_bc${id};`] : []),
+        fn('prism_bt', `${at} uv`, `texture(${s}, uv)`), ...(prefix === 's' ? [fn('prism_bt', `${at} uv, float bias`, `texture(${s}, uv, bias)`)] : []),
+        fn('prism_btl', `${at} uv, float lod`, `textureLod(${s}, uv, lod)`), fn('prism_btg', `${at} uv, ${at} dx, ${at} dy`, `textureGrad(${s}, uv, dx, dy)`),
+        ...(dim === '2D' ? [`vec4 prism_btp${id}(vec3 q) { return prism_bt${id}(q.xy / q.z); }`, `vec4 prism_btp${id}(vec4 q) { return prism_bt${id}(q.xy / q.w); }`]
+          : [`vec4 prism_btp${id}(vec4 q) { return prism_bt${id}(q.xyz / q.w); }`])].join('\n'));
     }
     return glsl;
   }
@@ -449,6 +476,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (glsl.split('void main() {').length !== 2) fail('the alpha test: a pixel shader without one main()');
     return `${glsl.replace('void main() {', 'uniform float prism_aref;\nvoid prism_atmain() {')}\nvoid main() { prism_atmain(); if (${test}) discard; }\n`;
   }
+  // Level 0 of a texture made with AUTOGENMIPMAP drawn or copied into: its other levels are made when it is next read.
+  const drawnInto = (h) => { const x = h ? objects.get(h) : null; if (x?.tex && x.level === 0 && (x.tex.usage & USAGE_AUTOGENMIPMAP) && !blocked(x.tex.f)) x.tex.stale = true; };
   const compile = (type, src, what) => {
     const sh = g.createShader(type); g.shaderSource(sh, src); g.compileShader(sh);
     if (!g.getShaderParameter(sh, g.COMPILE_STATUS)) fail(`${what}: ${g.getShaderInfoLog(sh)}\n${src}`);
@@ -519,26 +548,32 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
    */
   const flatColours = (src, dir, inputs) => inputs.filter((i) => i.semantic === 'COLOR')
     .reduce((x, i) => x.replace(new RegExp(`^${dir} vec4 ${i.name};$`, 'm'), `flat ${dir} vec4 ${i.name};`), src);
+  // D3DRS_SRGBWRITEENABLE, the last thing the pixel shader does, for the targets whose format takes it. Blending then
+  // works on what is written: D3DPMISCCAPS_POSTBLENDSRGBCONVERT is not claimed.
+  const srgbTarget = (k) => !!rs.get(RS.SRGBWRITEENABLE) && !!rt[k] && SRGB.has(objects.get(rt[k]).format);
+  const srgbWritten = (glsl, outs) => `${glsl.replace('void main() {', `${GLSL_SRGB.write}\nvoid prism_srgbmain() {`)}\nvoid main() { prism_srgbmain(); ${outs.map((k) => `prism_o${k}.rgb = prism_tosrgb(prism_o${k}.rgb);`).join(' ')} }\n`;
   const programs = new Map();
   function program(vsObj, psObj, L, points = false) {
     const psA = adaptations(psObj.samplers, 0), vsA = vsObj ? adaptations(vsObj.samplers, 16) : [];
-    const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.mu ? 'U' : ''}${x.mv ? 'V' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
+    const sig = (l) => l.map((x) => `${x.index}${x.u ? 'u' : ''}${x.v ? 'v' : ''}${x.mu ? 'U' : ''}${x.mv ? 'V' : ''}${x.srgb ? 's' : ''}${x.fill ? textures[x.slot] && objects.get(textures[x.slot]).format : ''}`).join(',');
     // the alpha test, which WebGL lacks: the pixel shader discards what D3DRS_ALPHAFUNC rejects (see alphaTested)
     const at = rs.get(RS.ALPHATESTENABLE) && psObj.outputs.some((o) => o.semantic === 'COLOR' && o.index === 0) ? rs.get(RS.ALPHAFUNC) : 0;
     const sf = shaderFog(vsObj, psObj);
     const sprite = points && !!rs.get(RS.POINTSPRITEENABLE), pt = points ? `p${sprite ? 's' : ''}${rs.get(RS.POINTSCALEENABLE) ? 'c' : ''}` : '';
+    const sw = rs.get(RS.SRGBWRITEENABLE) ? psObj.outputs.filter((o) => o.semantic === 'COLOR' && srgbTarget(o.index)).map((o) => o.index) : [];
     const flat = rs.get(RS.SHADEMODE) === 1 && psObj.inputs.some((i) => i.semantic === 'COLOR');
-    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}|${flat ? 'flat' : ''}`;
+    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}|${flat ? 'flat' : ''}|${sw.join('')}`;
     // what the vertex stage must hand over: the pixel shader's inputs, and the fog factor when the fog after it reads one
     const psIn = sf?.varying && !psObj.inputs.some((i) => i.name === 'prism_fog') ? [...psObj.inputs, { semantic: 'FOG', index: 0, name: 'prism_fog' }] : psObj.inputs;
     let p = programs.get(key);
     if (p) return p;
     let vsrc;
     if (vsObj) {
-      // the vertex shader's register file apart from the pixel shader's; what the pixel shader reads and it does not write, zero
+      // the vertex shader's register file apart from the pixel shader's; what the pixel shader reads and it does not write:
+      // white for the diffuse colour, zero for the rest (test_uninitialized_varyings)
       const missing = psIn.filter((i) => !vsObj.outputs.some((o) => o.name === i.name));
       vsrc = vsObj.glsl.replace(/\bprism_([cib])\b/g, 'prism_v$1').replace(/\bprism_s(\d+)\b/g, 'prism_vs$1')
-        .replace('void main() {', [...missing.map((i) => `out vec4 ${i.name};`), 'void main() {', ...missing.map((i) => `  ${i.name} = vec4(0.0);`)].join('\n'));
+        .replace('void main() {', [...missing.map((i) => `out vec4 ${i.name};`), 'void main() {', ...missing.map((i) => `  ${i.name} = vec4(${i.name === 'prism_col0' ? '1.0' : '0.0'});`)].join('\n'));
     } else {
       if (!L.E.some((e) => e.usage === 'positiont')) fail(`FVF 0x${fvf.toString(16)} without a vertex shader: the fixed function's transform is not supported yet`);
       const reads = psIn;
@@ -568,6 +603,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
     let fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
     if (flat) fsrc = flatColours(fsrc ?? psObj.glsl, 'in', psObj.inputs);
+    if (sw.length) fsrc = srgbWritten(fsrc ?? psObj.glsl, sw);
     g.attachShader(prog, fsrc ? compile(g.FRAGMENT_SHADER, fsrc, 'pixel shader with its sampler reads adapted, its alpha tested or its colours flat') : psObj.sh);
     // attributes by semantic: prism_a_<usage><index>, matched to the vertex elements at each draw
     const attrs = [...vsrc.matchAll(/^in vec4 prism_a_([a-z]+?)(\d+);$/gm)].map((m, loc) => ({ loc, usage: m[1], index: +m[2] }));
@@ -604,15 +640,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     return { kind: 'specular' };
   }
   const fogSig = (fi) => (fi ? `${fi.kind}${fi.mode ?? ''}${fi.w ? 'w' : ''}${fi.range ? 'r' : ''}` : '');
-  // the factor for a depth d, by the mode: LINEAR (end - d) / (end - start), EXP e^(-density d), EXP2 e^(-(density d)^2)
-  const fogFormula = (mode, d) => (mode === 3 ? `clamp((prism_fog_p.y - ${d}) / (prism_fog_p.y - prism_fog_p.x), 0.0, 1.0)`
+  // the factor for a depth d, by the mode: LINEAR (end - d) / (end - start) --
+  // when they are equal, fully fogged per vertex, a step at that depth per pixel (fog_test, fog_special_test) --, EXP e^(-density d), EXP2 e^(-(density d)^2)
+  const fogFormula = (mode, d, table = true) => (mode === 3 ? `(prism_fog_p.y == prism_fog_p.x ? ${table ? `(${d} < prism_fog_p.x ? 1.0 : 0.0)` : '0.0'} : clamp((prism_fog_p.y - ${d}) / (prism_fog_p.y - prism_fog_p.x), 0.0, 1.0))`
     : mode === 1 ? `clamp(exp(-prism_fog_p.z * ${d}), 0.0, 1.0)` : mode === 2 ? `clamp(exp(-(prism_fog_p.z * ${d}) * (prism_fog_p.z * ${d})), 0.0, 1.0)`
     : fail(`D3DFOGMODE ${mode}`));
   function texcoordBody(tcs, normal) {
     const out = [];
     if (tcs.some((t) => t.gen)) {
       out.push('  mat4 tcwv = prism_ff_view * prism_ff_world;', '  vec3 tcP = (tcwv * vec4(prism_a_position0.xyz, 1.0)).xyz;',
-        `  vec3 tcN = ${normal ? 'transpose(inverse(mat3(tcwv))) * prism_a_normal0.xyz' : 'vec3(0.0)'};${normal && rs.get(RS.NORMALIZENORMALS) ? ' tcN = normalize(tcN);' : ''}`);
+        `  vec3 tcN = ${normal ? 'prism_normal(tcwv) * prism_a_normal0.xyz' : 'vec3(0.0)'};${normal && rs.get(RS.NORMALIZENORMALS) ? ' tcN = normalize(tcN);' : ''}`);
     }
     const DEF = { 1: (a) => `vec4(${a}.x, 1.0, 0.0, 0.0)`, 2: (a) => `vec4(${a}.xy, 1.0, 0.0)`, 3: (a) => `vec4(${a}.xyz, 1.0)`, 4: (a) => a };
     const GEN = { 1: 'vec4(tcN, 1.0)', 2: 'vec4(tcP, 1.0)', 3: `vec4(reflect(${rs.get(RS.LOCALVIEWER) ? 'normalize(tcP)' : 'vec3(0.0, 0.0, 1.0)'}, tcN), 1.0)` };
@@ -675,7 +712,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const Md = src(RS.DIFFUSEMATERIALSOURCE, 'prism_ff_mat[0]'), Ma = src(RS.AMBIENTMATERIALSOURCE, 'prism_ff_mat[1]'),
         Ms = src(RS.SPECULARMATERIALSOURCE, 'prism_ff_mat[2]'), Me = src(RS.EMISSIVEMATERIALSOURCE, 'prism_ff_mat[3]');
       body.push('  mat4 wv = prism_ff_view * prism_ff_world;', '  vec3 P = (wv * vec4(prism_a_position0.xyz, 1.0)).xyz;',
-        `  vec3 N = ${has('normal') ? 'transpose(inverse(mat3(wv))) * prism_a_normal0.xyz' : 'vec3(0.0)'};${rs.get(RS.NORMALIZENORMALS) && has('normal') ? ' N = normalize(N);' : ''}`,
+        `  vec3 N = ${has('normal') ? 'prism_normal(wv) * prism_a_normal0.xyz' : 'vec3(0.0)'};${rs.get(RS.NORMALIZENORMALS) && has('normal') ? ' N = normalize(N);' : ''}`,
         '  vec3 dif = vec3(0.0), spe = vec3(0.0), amb = prism_ff_ambient.rgb;', '  vec3 L; float att, spot;');
       on.forEach((l, i) => {
         const b = i * 8, at = (k) => `prism_ff_light[${b + k}]`;
@@ -703,7 +740,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     } else body.push('  prism_col0 = prism_a_color0;', '  prism_col1 = prism_a_color1;');
     if (fog?.kind === 'vertex') {
       body.push('  vec3 E = (prism_ff_view * (prism_ff_world * vec4(prism_a_position0.xyz, 1.0))).xyz;',
-        `  prism_fog = vec4(${fogFormula(fog.mode, fog.range ? 'length(E)' : 'E.z')});`);
+        `  prism_fog = vec4(${fogFormula(fog.mode, fog.range ? 'length(E)' : 'abs(E.z)', false)});`);
     } else if (fog?.kind === 'table' && fog.w) body.push('  prism_fog = vec4(p.w);');
     else if (fog?.kind === 'specular') body.push('  prism_fog = vec4(prism_col1.a);');
     const wts = ['x', 'y', 'z'].slice(0, nb).map((c) => (bw ? `prism_a_blendweight0.${c}` : '0.0'));
@@ -712,6 +749,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const glsl = ['#version 300 es', 'precision highp float;', ...ins.map((n) => `in vec4 prism_a_${n};`),
       'uniform mat4 prism_ff_world, prism_ff_view, prism_ff_proj;', ...(vb ? ['uniform mat4 prism_ff_worlds[4];'] : []), ...(tcs.some((t) => t.flags > 1) ? ['uniform mat4 prism_ff_tm[8];'] : []), 'uniform vec4 prism_posFix;', 'uniform vec4 prism_ff_mat[5];', ...(fog?.kind === 'vertex' ? ['uniform vec4 prism_fog_p;'] : []), 'uniform vec4 prism_ff_ambient;',
       ...(on.length ? [`uniform vec4 prism_ff_light[${on.length * 8}];`] : []), ...outs.map((x) => `out vec4 ${x.name};`),
+      // normals go by the inverse transpose of the whole world-view matrix, or by the matrix itself when it has none
+      // (lighting_test's non-affine and singular worlds)
+      ...(has('normal') ? ['mat3 prism_normal(mat4 m) { return determinant(m) == 0.0 ? mat3(m) : mat3(transpose(inverse(m))); }'] : []),
       'void main() {', ...blendW, '  vec4 p = prism_ff_proj * (prism_ff_view * (W * vec4(prism_a_position0.xyz, 1.0)));',
       '  gl_Position = vec4(p.xy * prism_posFix.xy + prism_posFix.zw * p.w, p.z * 2.0 - p.w, p.w);',
       ...[...body, ...texcoordBody(tcs, has('normal'))].map((line) => line.replace(/prism_ff_world\b/g, 'W')), '}', ''].join('\n');
@@ -850,7 +890,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   const BLEND = { 1: 'ZERO', 2: 'ONE', 3: 'SRC_COLOR', 4: 'ONE_MINUS_SRC_COLOR', 5: 'SRC_ALPHA', 6: 'ONE_MINUS_SRC_ALPHA', 7: 'DST_ALPHA', 8: 'ONE_MINUS_DST_ALPHA',
     9: 'DST_COLOR', 10: 'ONE_MINUS_DST_COLOR', 11: 'SRC_ALPHA_SATURATE', 14: 'CONSTANT_COLOR', 15: 'ONE_MINUS_CONSTANT_COLOR' };
   const BLENDOP = { 1: 'FUNC_ADD', 2: 'FUNC_SUBTRACT', 3: 'FUNC_REVERSE_SUBTRACT', 4: 'MIN', 5: 'MAX' };
-  const blend = (v) => g[BLEND[v] ?? fail(`blend factor ${v}`)];
+  // a target without alpha has 1 there, whatever the shaders left in the texture that stands for it (test_blend)
+  const blend = (v) => g[(rt[0] && objects.get(rt[0]).format === 22 && NOALPHA[v]) || (BLEND[v] ?? fail(`blend factor ${v}`))];
+  const NOALPHA = { 7: 'ONE', 8: 'ZERO', 11: 'ZERO' };
   // D3DSTENCILOP: KEEP ZERO REPLACE INCRSAT DECRSAT INVERT INCR DECR
   const STENCILOP = { 1: 'KEEP', 2: 'ZERO', 3: 'REPLACE', 4: 'INCR', 5: 'DECR', 6: 'INVERT', 7: 'INCR_WRAP', 8: 'DECR_WRAP' };
   const stencilOp = (v) => g[STENCILOP[v] ?? fail(`stencil operation ${v}`)];
@@ -906,6 +948,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const want = p.dims.get(unit) ?? '2D';
       if (t && t.dim !== want) fail(`sampler ${unit}: a ${t.dim} texture bound where the shader samples a ${want} one`);
       for (const k of ['TEXTURE_2D', 'TEXTURE_CUBE_MAP', 'TEXTURE_3D']) g.bindTexture(g[k], t && k === t.target ? t.tex : null);
+      if (t?.stale) { t.stale = false; g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, 0); g.generateMipmap(g[t.target]); }
       // the most detailed level sampled -- GL's base level: the texture's LOD (SetLOD) and, with a mip filter,
       // D3DSAMP_MAXMIPLEVEL, the larger of the two (maxmip_test: without one MAXMIPLEVEL is ignored)
       if (t && t.levels > 1) g.texParameteri(g[t.target], g.TEXTURE_BASE_LEVEL, Math.min(samp[unit][7] ? Math.max(samp[unit][9], t.lod ?? 0) : t.lod ?? 0, t.levels - 1));
@@ -1000,8 +1043,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // Fog is the fixed function's (fogInfo): with a pixel shader set it is not applied yet -- that needs the vertex
     // shader's oFog after a ps_1_x/2_x one -- as before, since .kkrieger's fogged materials draw with shaders.
     for (const [hd, kind] of [[ps, 'pixel'], [pre ? 0 : vs, 'vertex']]) if (hd && get(hd, kind).broken) fail(`a draw with a ${kind} shader not made: ${get(hd, kind).broken}`);
-    const psObj = ps ? (((o) => (o.ps1 ? ps1Variant(o) : o))(get(ps, 'pixel'))) : ffPixel(pre), vsObj = pre ? null : vs ? get(vs, 'vertex') : ffVertex(L);
+    const psObj = ps ? (((o) => (o.ps1 ? ps1Variant(o) : o.tokens ? kindsVariant(o) : o))(get(ps, 'pixel'))) : ffPixel(pre), vsObj = pre ? null : vs ? get(vs, 'vertex') : ffVertex(L);
     applyState();
+    rt.forEach(drawnInto);
     // pretransformed vertices with the depth test off are not clipped on z (zenable_test), as wined3d's state_zenable
     // has it: depth clamping, where EXT_depth_clamp is offered
     if (clipExt) {
@@ -1054,8 +1098,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const divisor = (stream) => (instances && (freqs[stream] & INSTANCEDATA) ? (freqs[stream] & 0x3fffffff) || 1 : 0);
     for (const a of p.attrs) {
       const e = L.E.find((x) => x.usage === a.usage && x.index === a.index);
-      // an input no element feeds: D3DCOLOR's defaults for the colours, (0, 0, 0, 1) otherwise
-      if (!e) { g.vertexAttrib4f(a.loc, ...(a.usage === 'color' ? (a.index ? [0, 0, 0, 0] : [1, 1, 1, 1]) : [0, 0, 0, 1])); continue; }
+      // an input no element feeds: the fixed function's colours are white and black, a vertex shader's zero
+      // (test_vshader_input); (0, 0, 0, 1) otherwise
+      if (!e) { g.vertexAttrib4f(a.loc, ...(a.usage === 'color' ? (a.index || (vsObj && !vsObj.ffp) ? [0, 0, 0, 0] : [1, 1, 1, 1]) : [0, 0, 0, 1])); continue; }
       g.enableVertexAttribArray(a.loc);
       g.vertexAttribDivisor(a.loc, divisor(e.stream ?? 0));
       if (e.stream) {
@@ -1075,6 +1120,11 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         continue;
       }
       g.vertexAttribPointer(a.loc, e.size, g[e.glType ?? (e.color ? 'UNSIGNED_BYTE' : 'FLOAT')], e.norm ?? e.color, stride, base + e.off);
+    }
+    // WebGL always takes a 16-bit index 0xffff as a primitive restart, Direct3D 9 never: those go up as 32 bits
+    if (idx && idx.fmt !== 102 && (v.bytes?.length ?? get(streams[0].vb, 'vb').bytes.length) >= 0xffff * stride) {
+      const from = idx.bytes ?? idx.from, o = idx.offset ?? 0, dv = new DataView(from.buffer, from.byteOffset + o, 2 * n), wide = Uint32Array.from({ length: n }, (_, k) => dv.getUint16(2 * k, true));
+      if (wide.includes(0xffff)) idx = { bytes: new Uint8Array(wide.buffer), fmt: 102 };
     }
     if (idx) {
       if (idx.bytes) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ibo); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx.bytes, g.STREAM_DRAW); } else g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, idx.buf);
@@ -1139,13 +1189,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       onPresent();
       return OK;
     },
-    clear: (rects, flags, argb, z, stencil) => {
+    // `raw`: ColorFill's, which D3DRS_SRGBWRITEENABLE does not touch
+    clear: (rects, flags, argb, z, stencil, raw = false) => {
+      if (flags & 1) rt.forEach(drawnInto);
       const fb = framebuffer();
       bindTarget(fb);
       g.drawBuffers(fbBufs.get(fb));                         // a draw may have narrowed them
       g.enable(g.SCISSOR_TEST);
       g.colorMask(true, true, true, true); g.depthMask(true); g.stencilMask(0xff);
-      g.clearColor(((argb >> 16) & 255) / 255, ((argb >> 8) & 255) / 255, (argb & 255) / 255, (argb >>> 24) / 255);
+      const enc = !raw && srgbTarget(0) ? toSRGB : (v) => v;
+      g.clearColor(enc(((argb >> 16) & 255) / 255), enc(((argb >> 8) & 255) / 255), enc((argb & 255) / 255), (argb >>> 24) / 255);
       g.clearDepth(z); g.clearStencil(stencil);
       const mask = (flags & 1 ? g.COLOR_BUFFER_BIT : 0) | (flags & 2 && depthSurface ? g.DEPTH_BUFFER_BIT : 0) | (flags & 4 && depthSurface ? g.STENCIL_BUFFER_BIT : 0);
       // each rectangle within the viewport, and within the scissor rectangle when its test is on (clear_test)
@@ -1354,6 +1407,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.disable(g.SCISSOR_TEST);
       g.blitFramebuffer(r[0], r[1], r[2], r[3], d[0], d[1], d[2], d[3], g.COLOR_BUFFER_BIT, filter === 2 ? g.LINEAR : g.NEAREST);
       g.bindFramebuffer(g.FRAMEBUFFER, null);
+      drawnInto(dst);
       return OK;
     },
     // LockRect of a render target: its texels in D3D's layout for its format, row 0 (the top) first
