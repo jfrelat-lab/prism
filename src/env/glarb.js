@@ -203,11 +203,6 @@ export function makeArbPrograms(ctx) {
     const key = `${vp ? `${st.bound[VP]}.${vp.version}` : '-'}|${fp ? `${st.bound[FP]}.${fp.version}` : '-'}`;
     let link = st.links.get(key);
     if (!link) { link = linkPrograms(vp?.ir ?? null, fp?.ir ?? null); link.key = key; st.links.set(key, link); }
-    const tri = ctx.elementTriangles(mode, count, indexAt, false);
-    if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
-    if (!tri.length) return;
-    let lo = Infinity, hi = -1;
-    for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     const consts = [], arrays = [];
     link.inputs.forEach((name, loc) => {
       const src = sourceOf(name);
@@ -218,10 +213,17 @@ export function makeArbPrograms(ctx) {
      * date where glBufferData/glBufferSubData changed them, and the indices unchanged. Doom 3's vertex cache is
      * such buffers, and copying each draw's span of them up again was most of what its draws cost.
      */
-    if (arrays.length && arrays.every(({ a }) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255)) {
+    const resident = arrays.length && arrays.every(({ a }) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255);
+    const run = resident ? ctx.arrayRun(mode, count, indexAt) : null;
+    const tri = run ? null : ctx.elementTriangles(mode, count, indexAt, false);
+    if (!run && !tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
+    if (run ? !run.triangles : !tri.length) return;
+    let lo = Infinity, hi = -1;
+    if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    if (resident) {
       const attribs = arrays.map(({ loc, a, norm }) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
-      const indices = tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
-      finish(webgl, link, [], attribs, consts, indices, tri.length);
+      const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
+      finish(webgl, link, [], attribs, consts, indices, run ? 3 * run.triangles : tri.length);
       return;
     }
     // Each array's span for those elements; neighbouring spans (interleaved arrays) uploaded once.
@@ -294,8 +296,25 @@ export function makeArbPrograms(ctx) {
   function drawGeneric(program, mode, count, indexAt) {
     const webgl = ctx.webgl();
     if (!webgl) throw new Error('gl: GLSL programs are drawn by the WebGL rasteriser only');
-    const el = new Uint32Array(count);
-    for (let i = 0; i < count; i++) el[i] = indexAt(i);
+    /*
+     * Every enabled array in a buffer object: WebGL points at the buffers' copies on the GPU (as draw() does for
+     * an ARB pair) with the elements as they are, instead of the span copied up again at each draw -- Craft's
+     * 441 chunks are each a buffer drawn every frame, by glDrawArrays: no list of indices either.
+     */
+    const on = program.attributes.map(({ loc }) => ({ loc, a: st.attribs[loc] }));
+    const resident = on.some(({ a }) => a.on) && on.every(({ a }) => !a.on || (a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255));
+    const fromBuffers = (indices, prim, triangles) => {
+      const consts = [], attribs = [];
+      for (const { loc, a } of on) {
+        if (!a.on) consts.push({ loc, value: a.value });
+        else attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } });
+      }
+      webgl.drawGeneric(ctx.gpuState(), [], attribs, consts, indices, samplerTextures(program), prim);
+      s.stats.triangles += triangles;
+      s.stats.gpuDraws++;
+    };
+    const run = resident ? ctx.arrayRun(mode, count, indexAt) : null;
+    if (run) { if (run.triangles) fromBuffers(run, 'triangles', run.triangles); return; }
     /*
      * Points and lines are WebGL's own, whose vertices the program's shader places: GL_LINES as they are,
      * a strip or a loop as its segments; a line wider than a pixel is drawn as quads (drawWide), WebGL2
@@ -305,13 +324,15 @@ export function makeArbPrograms(ctx) {
     if (mode >= 0 && mode <= 3) {
       prim = mode === 0 ? 'points' : 'lines';
       tri = [];
+      const el = new Uint32Array(count);
+      for (let i = 0; i < count; i++) el[i] = indexAt(i);
       if (mode === 0) tri = Array.from(el);
       else if (mode === 1) for (let i = 0; i + 1 < count; i += 2) tri.push(el[i], el[i + 1]);
       else {
         for (let i = 0; i + 1 < count; i++) tri.push(el[i], el[i + 1]);
         if (mode === 2 && count > 2) tri.push(el[count - 1], el[0]);
       }
-    } else tri = ctx.triangleIndices(mode, el, false);
+    } else tri = ctx.elementTriangles(mode, count, indexAt, false);
     if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under a GLSL program is not implemented`);
     if (!tri.length) return;
     let lo = Infinity, hi = -1;
@@ -322,22 +343,8 @@ export function makeArbPrograms(ctx) {
     const width = Math.round(s.lineWidth);
     if (prim === 'lines' && width > 1 && program.wideVertex) { drawWide(webgl, program, tri, lo, hi, width); return; }
     const consts = [], spans = [];
-    /*
-     * Every enabled array in a buffer object: WebGL points at the buffers' copies on the GPU (as draw() does for
-     * an ARB pair) with the indices as they are, instead of the span copied up again at each draw -- Craft's
-     * 441 chunks are each a buffer drawn every frame.
-     */
-    const on = program.attributes.map(({ loc }) => ({ loc, a: st.attribs[loc] }));
-    if (on.some(({ a }) => a.on) && on.every(({ a }) => !a.on || (a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step % a.n === 0 && a.step <= 255))) {
-      const attribs = [];
-      for (const { loc, a } of on) {
-        if (!a.on) consts.push({ loc, value: a.value });
-        else attribs.push({ loc, size: a.size, type: a.type, norm: a.norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } });
-      }
-      const indices = hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
-      webgl.drawGeneric(ctx.gpuState(), [], attribs, consts, indices, samplerTextures(program), prim);
-      if (prim === 'triangles') s.stats.triangles += tri.length / 3;
-      s.stats.gpuDraws++;
+    if (resident) {
+      fromBuffers(tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri), prim, prim === 'triangles' ? tri.length / 3 : 0);
       return;
     }
     for (const { loc } of program.attributes) {

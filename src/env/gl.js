@@ -418,7 +418,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   };
   const glsl = makeGLSL(M, { ptrSize });
   const arb = makeArbPrograms({
-    s, M, gpuState: () => gpuState(), rasterState: () => rasterState(), triangleIndices: (...a) => triangleIndices(...a), elementTriangles: (...a) => elementTriangles(...a),
+    s, M, gpuState: () => gpuState(), rasterState: () => rasterState(), triangleIndices: (...a) => triangleIndices(...a), elementTriangles: (...a) => elementTriangles(...a), arrayRun: (...a) => arrayRun(...a),
     layout: (...a) => layout(...a), inBuffer: (p) => inBuffer(p), webgl: () => webgl,
     upload: (id, t) => (t.cube ? webgl.uploadCube(id, t) : webgl.upload(id, t)),
     mul, invert4, MODELVIEW, PROJECTION, TEXTURE_MATRIX, CULL_FACE: CAP.CULL_FACE,
@@ -870,6 +870,18 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     return triangleIndices(mode, el, flat);
   }
   /*
+   * glDrawArrays as WebGL's own, for arrays that are already in its buffers: { mode, first, count } where a draw
+   * takes `indices`, or null. Only the modes both have, whose triangles are triangleIndices' vertex for vertex;
+   * WebGL has no quads, and a polygon is a fan except in which vertex a flat colour comes from. A negative first
+   * is left to the index list, as it was.
+   */
+  function arrayRun(mode, count, indexAt) {
+    const first = indexAt.first;
+    if (first === undefined || first < 0 || mode < 4 || mode > 6) return null;
+    const n = mode === 4 ? count - count % 3 : count;
+    return { mode, first, count: n, triangles: mode === 4 ? n / 3 : Math.max(0, n - 2) };
+  }
+  /*
    * What the fixed-function vertex shader needs of the state, as typed arrays (makeWebGL's drawArrays). A program
    * changes one or two of them between draws (SuperTuxKart a matrix, a material): each is worked out in a scratch
    * array, and the array handed out is the last one while its values are the same, so that tnlBind knows it by
@@ -1098,22 +1110,24 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (s.arrays.normal.on) list.push([4, s.arrays.normal, true]);
     for (let k = 1; k < UNITS; k++) if (s.units[k].array.on) list.push([4 + k, s.units[k].array, false]);
     for (const [, a] of list) if (!ARRAY_TYPES.has(a.type) || a.ptr % a.n || a.step % a.n) return false;
-    const tri = elementTriangles(mode, count, indexAt, flat);
-    if (!tri) return false;
-    if (!tri.length) return true;
+    // Every array in a buffer object WebGL can point at as it is: that buffer's copy on the GPU (see glarb.js's draw).
+    const inBuffers = list.every(([, a]) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step <= 255);
+    const run = inBuffers ? arrayRun(mode, count, indexAt) : null;
+    const tri = run ? null : elementTriangles(mode, count, indexAt, flat);
+    if (!run && !tri) return false;
+    if (run ? !run.triangles : !tri.length) return true;
     let lo = Infinity, hi = -1;
-    for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     const t0 = s.tex, u = s.units;
     const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord };
     const st = gpuState();
     const key = `tnl${st.multi ? '-multi' : ''}${st.cube >= 0 ? '-cube' : ''}${flat ? '-flat' : ''}`;
     const cull = s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null;
-    // Every array in a buffer object WebGL can point at as it is: that buffer's copy on the GPU (see glarb.js's draw).
-    if (list.every(([, a]) => a.buffer && s.buffers.has(a.buffer) && a.offset % a.n === 0 && a.step <= 255)) {
+    if (inBuffers) {
       const attribs = list.map(([loc, a, norm]) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer), M } }));
-      const indices = tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri);
+      const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
       webgl.drawArrays(st, key, tnlCached(), [], attribs, consts, indices, cull);
-      s.stats.triangles += tri.length / 3; s.stats.gpuDraws++;
+      s.stats.triangles += run ? run.triangles : tri.length / 3; s.stats.gpuDraws++;
       return true;
     }
     // The bytes each array spans for those elements, neighbouring spans (interleaved arrays) uploaded once.
@@ -3165,9 +3179,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // outside the wrapper that records exec's calls.
     glDrawArrays: (mode, first, count) => {
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawArrays([mode, first, count])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
-      if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, (i) => first + i); return; }
-      if (arb.active()) { arb.draw(mode, count, (i) => first + i); return; }
-      if (gpuArrays(mode, count, (i) => first + i)) return;
+      const indexAt = (i) => first + i;
+      indexAt.first = first;
+      if (glsl.current()?.generic) { arb.drawGeneric(glsl.current(), mode, count, indexAt); return; }
+      if (arb.active()) { arb.draw(mode, count, indexAt); return; }
+      if (gpuArrays(mode, count, indexAt)) return;
       exec.glBegin(mode);
       for (let i = 0; i < count; i++) exec.glArrayElement(first + i);
       s.fromArrays = true; exec.glEnd(); s.fromArrays = false;
@@ -3823,6 +3839,14 @@ void main() {
     }
     return r.buf;
   }
+  // The elements of a draw, its arrays set: a run of them (installGL's arrayRun), or a list of indices.
+  const RUN_MODE = { 4: g.TRIANGLES, 5: g.TRIANGLE_STRIP, 6: g.TRIANGLE_FAN };
+  const drawRun = ({ mode, first, count }) => g.drawArrays(RUN_MODE[mode], first, count);
+  function drawIndexed(prim, buffer, indices) {
+    g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, buffer);
+    g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
+    g.drawElements(prim, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+  }
   const put = (k, v, send) => { if (applied[k] !== v) { applied[k] = v; send(); } };
   // The fixed function's uniforms go only to its own program. Sent while a GLSL program is bound they
   // would be lost yet counted as applied, and the fixed program, bound again, would keep stale values.
@@ -4213,9 +4237,8 @@ void main() {
       for (let i = 0, off = arbOn & ~on; off; i++, off >>= 1) if (off & 1) g.disableVertexAttribArray(i);
       arbOn = on;
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
-      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, arbIndexBuffer ??= g.createBuffer());
-      g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
-      g.drawElements(g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+      if (indices.first !== undefined) drawRun(indices);
+      else drawIndexed(g.TRIANGLES, arbIndexBuffer ??= g.createBuffer(), indices);
       g.bindVertexArray(null);
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
@@ -4288,9 +4311,8 @@ void main() {
         g.enableVertexAttribArray(a.loc); g.vertexAttribPointer(a.loc, a.size, a.type, a.norm, a.stride, a.offset);
       }
       for (const c of consts) g.vertexAttrib4fv(c.loc, c.value);
-      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, arbIndexBuffer ??= g.createBuffer());
-      g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
-      g.drawElements(prim === 'lines' ? g.LINES : prim === 'points' ? g.POINTS : g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+      if (indices.first !== undefined) drawRun(indices);
+      else drawIndexed(prim === 'lines' ? g.LINES : prim === 'points' ? g.POINTS : g.TRIANGLES, arbIndexBuffer ??= g.createBuffer(), indices);
       g.bindVertexArray(null);
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
@@ -4326,9 +4348,8 @@ void main() {
         on.add(a.loc);
       }
       for (const l of [1, 2, 4, 5, 6]) if (!on.has(l)) { const c = consts[l]; g.disableVertexAttribArray(l); g.vertexAttrib4f(l, c[0], c[1], c[2] ?? 0, c[3] ?? 1); }
-      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, tnlIndexBuffer ??= g.createBuffer());
-      g.bufferData(g.ELEMENT_ARRAY_BUFFER, indices, g.STREAM_DRAW);
-      g.drawElements(g.TRIANGLES, indices.length, indices instanceof Uint16Array ? g.UNSIGNED_SHORT : g.UNSIGNED_INT, 0);
+      if (indices.first !== undefined) drawRun(indices);
+      else drawIndexed(g.TRIANGLES, tnlIndexBuffer ??= g.createBuffer(), indices);
       g.bindVertexArray(null);
       g.bindBuffer(g.ARRAY_BUFFER, vertexBuffer);
       key = null;
