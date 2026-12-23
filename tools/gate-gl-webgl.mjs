@@ -30,7 +30,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'gl-webgl.json');
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
+  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'rect-forms', 'multitex-shadow', 'multitex-four', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'arb-depth-texture', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
 const args = process.argv.slice(2);
 const CAPTURE = args.includes('--capture');
 // --cpu: vertices transformed in JavaScript, as before P15.15's vertex shader -- to compare the two.
@@ -53,6 +53,8 @@ const CONTROLS = CPU || CAPTURE ? [] : [
   ['quad-cut', 'an indexed quad cut as one of glDrawArrays', '&& !s.indexed && (', '&& ('],
   ['depth-texture', 'depths copied a pixel off', 'depthCopy.origin, x - xo, y - yo', 'depthCopy.origin, x - xo + 1, y - yo'],
   ['depth-texture', 'depths kept in 8 bits', '(texelFetch(depth, origin + ivec2(gl_FragCoord.xy), 0).r), to)', '(round(texelFetch(depth, origin + ivec2(gl_FragCoord.xy), 0).r * 255.0) / 255.0), to)'],
+  ['arb-depth-texture', 'glBegin drawn by the fixed function under a program', 's.gpuPrim = s.programPrim || gpuPrimitive(mode);', 's.programPrim = false; s.gpuPrim = gpuPrimitive(mode);'],
+  ['arb-depth-texture', "unit 0's q lost", 'c[2] / q, q] :', 'c[2] / q] :'],
   ['multitex-four', "unit 3's coordinate lost in transformed batches", 'dataM[o + 15] = t3 ? t3[0] : 0;', 'dataM[o + 15] = 0;'],
   ['multitex-four', "unit 3's coordinate lost in recorded primitives", 'rec[o + 23] = u3[0];', 'rec[o + 23] = 0;'],
   ['multitex-four', "unit 3's coordinate lost in a kept list", 'if (e.u?.[3]) putN(v, o + 23, e.u[3], 4);', ''],

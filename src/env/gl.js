@@ -788,7 +788,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
   }
   function vertex(x, y, z, w = 1) {
-    if (s.gpuPrim) { recordVertex(x, y, z, w); return; }
+    if (s.gpuPrim) { if (s.programPrim) arb.immediateVertex(x, y, z, w); else recordVertex(x, y, z, w); return; }
     if (cubeUnit0()) throw new Error('gl: a cube map in the fixed function is drawn by the WebGL rasteriser\'s shader-transformed path only (this draw took the other)');
     const mv = s.stacks[MODELVIEW].at(-1), pr = s.stacks[PROJECTION].at(-1);
     const eye = xform(mv, x, y, z, w);
@@ -1394,16 +1394,21 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   }
   /*
    * The units a fragment goes through, in order: those enabled whose texture is complete (an incomplete
-   * one is as if disabled, 3.8.10). Unit 0 by itself in a classic environment is the one-unit path.
+   * one is as if disabled, 3.8.10). ARB_shadow's comparison is refused here, not where it is set: a fragment
+   * program without ARB_fragment_program_shadow's option samples as if GL_TEXTURE_COMPARE_MODE were NONE. Unit 0 by itself in a classic environment is the one-unit path.
    */
   function textureStages() {
     const out = [];
+    const compareRefused = (t) => {
+      if (t.compareMode && t.levels[0]?.depth && !s.caps.has(0x8804)) throw new Error('gl: a depth texture compared with R by the fixed function (ARB_shadow) is not implemented');
+    };
     const id0 = unit0();
-    if (id0 !== null) { const t = s.textures.get(id0); if (t && complete(t)) out.push({ k: 0, key: 'tex', t, env: s.envMode, combine: s.combine }); }
+    if (id0 !== null) { const t = s.textures.get(id0); if (t && complete(t)) { compareRefused(t); out.push({ k: 0, key: 'tex', t, env: s.envMode, combine: s.combine }); } }
     for (let k = 1; k < UNITS; k++) {
       const u = s.units[k];
       if (!u.caps.has(CAP.TEXTURE_2D)) continue;
       const t = s.textures.get(u.bound);
+      if (t && complete(t)) compareRefused(t);
       if (t && complete(t)) out.push({ k, key: `tex${k}`, t, env: u.envMode, combine: u.combine });
     }
     return out;
@@ -2314,10 +2319,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n);
       setTop(mul(top(), m));
     },
-    glBegin: (mode) => { s.prim = mode; s.verts = []; recN = 0; recFar = false; s.gpuPrim = gpuPrimitive(mode); },
+    glBegin: (mode) => { s.prim = mode; s.verts = []; recN = 0; recFar = false; s.programPrim = s.renderMode === RENDER && !glsl.current() && arb.active(); s.gpuPrim = s.programPrim || gpuPrimitive(mode); },
     glEnd: () => {
       const m = s.prim; s.prim = null;
       if (m == null) { s.error ||= 0x0502; return; }          // no glBegin: GL_INVALID_OPERATION, and nothing else
+      if (s.programPrim) { s.programPrim = s.gpuPrim = false; arb.endImmediate(m); return; }
       if (s.gpuPrim) { s.gpuPrim = false; endGpuPrimitive(m); return; }
       const v = s.verts; s.verts = []; assemble(m, v);
     },
@@ -2509,7 +2515,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       else throw new Error(`gl: glLightfv pname 0x${pname.toString(16)}`);
     },
     glMaterialfv: (face, pname, v) => {
-      if (s.gpuPrim) replayRecorded();          // between glBegin and glEnd: what came before keeps its material
+      if (s.gpuPrim && !s.programPrim) replayRecorded();          // between glBegin and glEnd: what came before keeps its material
       for (const m of face === FRONT ? [s.material] : face === BACK ? [s.backMaterial] : [s.material, s.backMaterial]) {
         if (pname === PNAME.AMBIENT_AND_DIFFUSE) { m.ambient = v; m.diffuse = v; }
         else if (pname === PNAME.AMBIENT) m.ambient = v;
@@ -2572,9 +2578,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         t.gpuOwned = false; gpuCache = null;
         t.levels = t.levels.map((L) => (L?.depth ? depthLevel(L.w, L.h, L.internal, v, L.floats.filter((_, i) => (i & 3) === (was === FMT.ALPHA ? 3 : 0))) : L));
         t.base = baseFormat(v);
-      } else if (p === 0x884c) {                             // GL_TEXTURE_COMPARE_MODE: ARB_shadow's comparison is not here
-        if (v !== 0) throw new Error(`gl: GL_TEXTURE_COMPARE_MODE 0x${v.toString(16)} (ARB_shadow)`);
-      } else if (p === 0x884d) t.compareFunc = v;            // kept: used by the comparison only
+      } else if (p === 0x884c) t.compareMode = v;            // GL_TEXTURE_COMPARE_MODE (ARB_shadow): see compareRefused
+      else if (p === 0x884d) t.compareFunc = v;              // kept: used by the comparison only
       else if (p === GENERATE_MIPMAP) { t.generate = !!v; if (t.generate && t.levels[0]) generateMipmaps(t); }
       else throw new Error(`gl: glTexParameter 0x${p.toString(16)}`);
       t.dirty = true;
@@ -2762,7 +2767,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glNormal: (c) => { s.normal = [c[0], c[1], c[2]]; },
     glTexCoord: (c) => {
       const q = c.length > 3 ? c[3] : 1;
-      s.tex = c.length > 2 ? [c[0] / q, c[1] / q, c[2] / q] : [c[0], c.length > 1 ? c[1] : 0];
+      s.tex = c.length > 2 ? [c[0] / q, c[1] / q, c[2] / q, q] : [c[0], c.length > 1 ? c[1] : 0];     // q kept for a program's TXP
     },
     glMultiTexCoord: (c, unit) => {
       const k = unit - 0x84c0;
@@ -3457,7 +3462,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // PRIORITY and RESIDENT: every texture is as resident as another; the LODs and levels at their GL 1.2 defaults
     return { [TEX.MIN]: [t.min], [TEX.MAG]: [t.mag], [TEX.WRAP_S]: [t.wrapS], [TEX.WRAP_T]: [t.wrapT], [WRAP_R]: [t.wrapR], 0x1004: t.border ?? [0, 0, 0, 0],
       0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [0], 0x813d: [1000],
-      0x884b: [t.depthMode ?? FMT.LUMINANCE], 0x884c: [0], 0x884d: [t.compareFunc ?? 0x0203] }[p];
+      0x884b: [t.depthMode ?? FMT.LUMINANCE], 0x884c: [t.compareMode ?? 0], 0x884d: [t.compareFunc ?? 0x0203] }[p];
   };
   const texEnvState = (target, p) => {
     if (target === 0x8861 && p === 0x8862) return [s.coordReplace ? 1 : 0];

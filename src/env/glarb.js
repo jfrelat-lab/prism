@@ -154,6 +154,8 @@ export function makeArbPrograms(ctx) {
   const active = () => !!(current(VP) || current(FP));
 
   const pad = (v, w = 1) => [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, v[3] ?? w];
+  // Unit 0's current coordinate as given: gl.js keeps it divided by its q.
+  const tex0 = () => { const t = s.tex, q = t[3] ?? 1; return [t[0] * q, t[1] * q, (t[2] ?? 0) * q, q]; };
   // What feeds each input the pair reads: an enabled array, or the current value of an array that is off.
   function sourceOf(name) {
     const A = s.arrays;
@@ -166,7 +168,7 @@ export function makeArbPrograms(ctx) {
     if (m) {
       const k = +m[1], a = k === 0 ? A.tex : s.units[k]?.array;
       if (a?.on) return { a, norm: false };
-      return { c: pad(k === 0 ? s.tex : (s.units[k]?.coord ?? [0, 0, 0, 1]), 1) };
+      return { c: k === 0 ? tex0() : pad(s.units[k]?.coord ?? [0, 0, 0, 1], 1) };
     }
     m = /^att(\d+)$/.exec(name);
     if (m) { const g = st.attribs[+m[1]]; return g.on ? { a: g, norm: g.norm } : { c: g.value }; }
@@ -194,13 +196,47 @@ export function makeArbPrograms(ctx) {
     return e.v = f32(v);
   }
 
-  function draw(mode, count, indexAt) {
-    const webgl = ctx.webgl();
-    if (!webgl) throw new Error('gl: ARB vertex and fragment programs need the WebGL rasteriser (the software one has no programmable stages)');
-    const vp = current(VP), fp = current(FP);
+  const linkOf = (vp, fp) => {
     const key = `${vp ? `${st.bound[VP]}.${vp.version}` : '-'}|${fp ? `${st.bound[FP]}.${fp.version}` : '-'}`;
     let link = st.links.get(key);
     if (!link) { link = linkPrograms(vp?.ir ?? null, fp?.ir ?? null); link.key = key; st.links.set(key, link); }
+    return link;
+  };
+  /*
+   * glBegin..glEnd under a program: at each glVertex the inputs the pair reads, four floats each, then one draw
+   * of them. The generic attributes a vertex program reads by number are their current values, attribute 0 the
+   * vertex itself.
+   */
+  let immLink = null, immData = [], immCount = 0;
+  function immediateVertex(x, y, z, w) {
+    if (!immCount) immLink = linkOf(current(VP), current(FP));
+    for (const name of immLink.inputs) {
+      const m = /^(tc|att)(\d+)$/.exec(name);
+      const v = name === 'pos' || name === 'att0' ? [x, y, z, w] : name === 'col' ? pad(s.colour) : name === 'nrm' ? pad(s.normal, 1)
+        : m?.[1] === 'tc' ? (m[2] === '0' ? tex0() : pad(s.units[+m[2]]?.coord ?? [0, 0, 0, 1], 1)) : m ? st.attribs[+m[2]].value : [0, 0, 0, 1];
+      immData.push(v[0], v[1], v[2], v[3]);
+    }
+    immCount++;
+  }
+  function endImmediate(mode) {
+    const n = immCount, data = immData, link = immLink;
+    immCount = 0; immData = [];
+    if (!n) return;
+    const webgl = ctx.webgl();
+    if (!webgl) throw new Error(NO_STAGES);
+    const tri = ctx.elementTriangles(mode, n, Object.assign((i) => i, { first: 0 }), false);   // in order, as glDrawArrays: Mesa cuts those quads its own way
+    if (!tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
+    if (!tri.length) return;
+    const stride = 16 * link.inputs.length;
+    const attribs = link.inputs.map((_, loc) => ({ loc, size: 4, type: 0x1406, norm: false, stride, range: 0, offset: 16 * loc }));
+    finish(webgl, link, [new Uint8Array(Float32Array.from(data).buffer)], attribs, [], n < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri), tri.length);
+  }
+
+  const NO_STAGES = 'gl: ARB vertex and fragment programs need the WebGL rasteriser (the software one has no programmable stages)';
+  function draw(mode, count, indexAt) {
+    const webgl = ctx.webgl();
+    if (!webgl) throw new Error(NO_STAGES);
+    const link = linkOf(current(VP), current(FP));
     const consts = [], arrays = [];
     link.inputs.forEach((name, loc) => {
       const src = sourceOf(name);
@@ -389,6 +425,6 @@ export function makeArbPrograms(ctx) {
     s.stats.gpuDraws++;
   }
 
-  return { api, active, draw, drawGeneric, state: st, vertexArray: () => vao,
+  return { api, active, draw, immediateVertex, endImmediate, drawGeneric, state: st, vertexArray: () => vao,
     errorPosition: () => st.errorPos, errorString: () => st.errorString };
 }

@@ -32,6 +32,7 @@
  *                 one the program made), each GL_DEPTH_TEXTURE_MODE, and depths the program gives as floats and
  *                 shorts; the depths lie within 1% of each other and three units spread them 64 times, which
  *                 8 bits would not survive
+ *   arb-depth-texture  a depth texture under a fragment program, its comparison set but not the program's to make
  *   tex-generic   a checker in each generic compressed format, over a colour
  *   quad-cut      which diagonal cuts a quad, by each road that draws one: an implementation's choice, held to Mesa's
  *   vbo-roads     arrays in buffer objects by the roads that read them one by one: glArrayElement, a list, quads by
@@ -854,6 +855,36 @@ static void display(void) {
     glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
     glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
     glDeleteBuffersARB(2, b);
+  } else if (!strcmp(scene, "arb-depth-texture")) {
+    static const char *fp =
+      "!!ARBfp1.0\n"
+      "TEMP d;\n"
+      "TXP d, fragment.texcoord[0], texture[0], 2D;\n"
+      "MAD d, d, 100.0, -50.0;\n"
+      "MOV result.color, d;\n"
+      "END\n";
+    static GLfloat df[32 * 32];
+    GLuint prog;
+    arbProcs();
+    for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) df[j * 32 + i] = 0.5f + 0.01f * (i + j) / 62;
+    glGenProgramsARB(1, &prog);
+    glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, prog);
+    glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei)strlen(fp), fp);
+    glBindTexture(GL_TEXTURE_2D, 20);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x81A6, 32, 32, 0, GL_DEPTH_COMPONENT, GL_FLOAT, df);
+#ifdef __PRISM__
+    /* ARB_fragment_program: "it is as if TEXTURE_COMPARE_MODE_ARB is NONE". Mesa 22 samples 0 instead, so its
+       picture is made with NONE itself */
+    glTexParameteri(GL_TEXTURE_2D, 0x884C, 0x884E);
+#endif
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_2D); glEnable(GL_FRAGMENT_PROGRAM_ARB);
+    glBegin(GL_QUADS);
+    glTexCoord4f(0, 0, 0.1f, 1); glVertex3f(-1.5f, -1.5f, -3); glTexCoord4f(2, 0, 0.9f, 2); glVertex3f(1.5f, -1.5f, -3);
+    glTexCoord4f(2, 2, 0.9f, 2); glVertex3f(1.5f, 1.5f, -3); glTexCoord4f(0, 1, 0.1f, 1); glVertex3f(-1.5f, 1.5f, -3);
+    glEnd();
+    glDisable(GL_FRAGMENT_PROGRAM_ARB); glDisable(GL_TEXTURE_2D);
   } else if (!strcmp(scene, "arb-depth-equal")) {
     /* Doom 3's two passes: the depth laid by the fixed function, then light drawn by a position-invariant
        vertex program with GL_EQUAL -- every pixel the first pass covered must pass the second */
