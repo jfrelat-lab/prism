@@ -149,6 +149,7 @@ PRISM_REF_CACHE=0 turn them off.
 | `gate-pixels.mjs` | PRISM against ITSELF on four platform layers | `x11 == dos == win == svgalib`, pixel for pixel |
 | `gate-lua.mjs` | Lua 5.4's own test suite | 30 files of `assert()`s written by someone else, each on two builds: Lua as Linux makes it, and Lua with its own C test library (`ltests.h`); left out: `heavy.lua` (exhausts memory), and what needs a shell, which `gate-lua-mirage` runs |
 | `gate-lua-mirage.mjs` | **i386 Linux**: the same Lua built by gcc in the oracle container | `main.lua` and the popen part of `files.lua`, with Lua a MIRAGE-LINUX process in an OASIS image of Debian (a real dash): same lines, same status, same place to stop. Not covered: Ctrl-C, since a PRISM process takes no signal of its own. SKIP without MIRAGE, the OASIS hub or Debian's cached layer; it downloads nothing |
+| `gate-signals.mjs` | **i386 Linux**, `tests/kernel/ksig.c` built by gcc | a process's signals (`src/env/signals.js`): a handler that ends a loop calling nothing, SA_RESTART and EINTR, masks, nesting, sigsuspend, alarm, longjmp out of a handler, an end by a signal; on a test kernel whose timer is another thread's |
 | `gate-sound.mjs`, `gate-ports.mjs`, `gate-vgafont.mjs` | device contracts, the VGA 8x16 font | the host seams |
 | `mamediff.mjs` | a native **gcc or tcc** build of the same MAME | frame-hash equality, whole build |
 | `bench.mjs` | clang -O2, native on this host | the speed ratio, published and never justified without it |

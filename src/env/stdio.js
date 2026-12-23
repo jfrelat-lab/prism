@@ -1775,7 +1775,7 @@ export function installStdio(M, {
      * to drop.
      */
     /*
-     * sigaction. Nothing here raises a signal, so a handler is REMEMBERED and never called -- and
+     * sigaction. Nothing here raises a signal (src/env/signals.js does, in a process), so a handler is REMEMBERED and never called -- and
      * remembering it is what the caller checks: rw_x11.c fetches the current action, edits it and
      * installs it back, so a fetch that returned garbage would install garbage.
      */
@@ -1790,8 +1790,10 @@ export function installStdio(M, {
     },
     sigemptyset: (set) => { M.u8.fill(0, set, set + 128); return 0; },
     sigfillset: (set) => { M.u8.fill(0xff, set, set + 128); return 0; },
-    sigaddset: () => 0,
-    sigdelset: () => 0,
+    sigaddset: (set, sig) => { if (sig < 1 || sig > 64) { setErrno(22); return -1; } M.u8[set + ((sig - 1) >> 3)] |= 1 << ((sig - 1) & 7); return 0; },
+    sigdelset: (set, sig) => { if (sig < 1 || sig > 64) { setErrno(22); return -1; } M.u8[set + ((sig - 1) >> 3)] &= ~(1 << ((sig - 1) & 7)); return 0; },
+    sigpending: (set) => { M.u8.fill(0, set, set + 128); return 0; },
+    sigsuspend: () => { setErrno(38 /* ENOSYS, as pause */); return -1; },
     // An alarm is accepted and never rings: nothing is delivered asynchronously. No earlier one is pending.
     alarm: () => 0,
     flock: () => 0,
@@ -1883,7 +1885,7 @@ export function installStdio(M, {
     // No disk behind the files, so no capacity to report (<sys/vfs.h>).
     statfs: () => { setErrno(38 /* ENOSYS */); return -1; },
     fstatfs: () => { setErrno(38 /* ENOSYS */); return -1; },
-    sigismember: () => 0,
+    sigismember: (set, sig) => (sig < 1 || sig > 64 ? (setErrno(22), -1) : (M.u8[set + ((sig - 1) >> 3)] >> ((sig - 1) & 7)) & 1),
     // Nothing is ever delivered asynchronously, so there is nothing to hold back: the old mask is empty.
     sigprocmask: (_how, _set, old) => { if (old) M.u8.fill(0, old, old + 128); return 0; },
     swab: (from, to, n) => {

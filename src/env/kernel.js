@@ -15,6 +15,7 @@
 //                              the result is the kernel's: -errno on failure
 //   kernel.exit(status)        the process ends (the runner calls it, after the C library has flushed)
 //   kernel.argv, kernel.envp   the process's arguments and environment, strings
+//   kernel.sigwords, signals() the caught signals due (optional: src/env/signals.js)
 //
 // That is MIRAGE's HLE bridge (its src/node/worker.js `bridge`) as it is, so MIRAGE's prism worker hands
 // its bridge over unchanged. Nothing is shared but the window: the program's memory is its own, and
@@ -27,6 +28,7 @@
 // dirent (src/env/headers.js), whose layouts are PRISM_STAT and PRISM_DIRENT below.
 import { format, vaReader, bytesOf } from '../runtime/runtime.js';
 import { scanFormat, ERRNO_TEXT } from './stdio.js';
+import { installSignals } from './signals.js';
 
 /** The i386 system call numbers this library makes (arch/x86/entry/syscalls/syscall_32.tbl). */
 export const SYS = Object.freeze({
@@ -98,7 +100,9 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   // Whose process this is: a file it makes must be its own (PHP's sessions check). A host without the calls: 1000.
   const id = (call) => { const r = sys(call); return r < 0 && r > -4096 ? 1000 : r; };
   M.ids = { get uid() { return id(SYS.getuid32); }, get gid() { return id(SYS.getgid32); } };
-  const sys = (n, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0) => K.sys(top, n, a, b, c, d, e, f) | 0;
+  const raw = (n, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0) => K.sys(top, n, a, b, c, d, e, f) | 0;
+  // A kernel that delivers signals (src/env/signals.js) has them run around every call; an older one has none.
+  let sys = raw;
   const kview = (va, n) => new DataView(kb.buffer, kb.byteOffset + (va - BASE), n);
   /** The C string at `p` in the program's memory, copied into the window with its NUL. */
   const cstrIn = (p) => {
@@ -627,7 +631,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     clock_gettime: (clk, ts) => ret(scope(() => { const va = alloc(8); const r = sys(SYS.clock_gettime, clk | 0, va); if (r === 0 && ts) bytesOut(va, ts, 8); return r; })),
     nanosleep: (req, rem) => ret(scope(() => { const a = bytesIn(req, 8), b = alloc(8); const r = sys(SYS.nanosleep, a, rem ? b : 0); if (rem) bytesOut(b, rem, 8); return r; })),
     usleep: (us) => ret(scope(() => { const a = alloc(8), k = kview(a, 8); k.setInt32(0, Math.floor((us >>> 0) / 1e6), true); k.setInt32(4, ((us >>> 0) % 1e6) * 1000, true); return sys(SYS.nanosleep, a, 0); })),
-    sleep: (s) => { scope(() => { const a = alloc(8), k = kview(a, 8); k.setInt32(0, s >>> 0, true); k.setInt32(4, 0, true); return sys(SYS.nanosleep, a, 0); }); return 0; },
+    sleep: (s) => scope(() => { const a = alloc(8), k = kview(a, 8); k.setInt32(0, s >>> 0, true); k.setInt32(4, 0, true); const b = alloc(8), r = sys(SYS.nanosleep, a, b); return r < 0 ? kview(b, 8).getInt32(0, true) : 0; }),
     getpid: () => sys(SYS.getpid),
     // gettid (224) only: a process's first thread's id is its pid, and threads here do not ask the kernel
     syscall: (n) => ((n | 0) === 224 ? sys(SYS.getpid) : (setErrno(ENOSYS), -1)),
@@ -813,6 +817,11 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       return status;
     },
   });
+  if (K.sigwords && K.signals) {
+    const s = installSignals(M, { kernel: K, raw, scope, alloc, kview, setErrno, inChild: () => child !== null });
+    sys = s.call;
+    Object.assign(api, s.api);
+  }
   // The descriptor calls a child makes before its exec: its own table, the parent's untouched.
   const inChild = {
     close: (fd) => { if (childFd(fd) < 0) { setErrno(EBADF); return -1; } child.fds[fd | 0] = -1; return 0; },

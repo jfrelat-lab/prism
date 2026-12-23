@@ -834,6 +834,30 @@ Added since, by the same rules (PRISM 5af7980 and after):
 | 168 | poll | W pollfd[n] (8 bytes each), n, timeout ms | 8n |
 | 0x10000 | SPAWN (MIRAGE's own, not Linux's) | W path, W argv[], W envp[] (NULL-ended arrays of window addresses), W cwd or 0, W int map[n], n: the child's descriptor i is the caller's map[i] (-1 closed) | the strings, the arrays, 4n |
 
+**Signals** (optional: a kernel object without `sigwords` has none, and the C library's stubs stay). The kernel
+keeps the dispositions, the mask and what is pending, and carries out SIG_DFL and SIG_IGN, on a process that is
+computing too. For a caught signal it builds no frame; PRISM runs the handler (src/env/signals.js). Two more members:
+
+| member | type | meaning |
+|---|---|---|
+| `sigwords` | Int32Array(2), shared | caught signals due: bit s-1 of the 64, set by the kernel at any time |
+| `signals()` | → [lo, hi] | those words, cleared in the same step (`Atomics.exchange`) |
+
+| n | call | arguments (W = window address) | window bytes |
+|---|---|---|---|
+| 27, 29 | alarm, pause | seconds; none | |
+| 104 / 105 | setitimer / getitimer | which, W itimerval (, W old or 0) | 16 each |
+| 174 | rt_sigaction | signal, W {handler, flags, restorer, mask u64} or 0, W old or 0, 8. A handler is 2: only 0 and 1 mean SIG_DFL and SIG_IGN | 20 each |
+| 175 | rt_sigprocmask | SIG_SETMASK, W mask or 0, W old, 8 | 16 |
+| 176 / 179 | rt_sigpending / rt_sigsuspend | W mask, 8 | 8 |
+
+A bit is set only for a signal the mask lets through; blocking one takes its bit back inside rt_sigprocmask.
+SA_RESETHAND: the kernel resets the disposition as it sets the bit. A call that waits and is interrupted answers
+-4 (EINTR), or -512 when the kernel's restart rule says it is to be made again: PRISM runs the handlers and makes
+the same call. PRISM sets the mask around a handler, and looks at the words after every call and, in a program
+that names signal or sigaction (safepoints 'signals'), at its loops' back edges. rt_sigsuspend restores the mask
+before it answers.
+
 SPAWN as MIRAGE answers it (its src/linux.js spawnFor): the path is resolved against the child's
 directory when one is given, else the caller's; PATH is not searched (execvp walks it on PRISM's
 side); a `#!` script runs its interpreter. The result is the child's pid, or -errno with no child

@@ -37,7 +37,7 @@ export const hleEnv = (env = ['stdio']) => ['kernel', ...envNames(env).filter((n
 /** An executable from C sources ({ file, source }). */
 export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {}, resolve: find = (base) => base } = {}) {
   const given = units.map((u) => ({ yields: yieldedBy(u.file, env), ...u }));
-  const program = compileProgram(given, { resolve: find(builtinHeaderResolver(envHeaders(env))), memory, extraBuiltins: envBuiltins(env), defines });
+  const program = compileProgram(given, { resolve: find(builtinHeaderResolver(envHeaders(env))), memory, extraBuiltins: envBuiltins(env), defines, safepoints: 'signals' });
   // the host's own windows answer at run time (src/env/win32-display.js)
   const missing = program.undefined.filter((u) => !(env.includes('win32') && WIN32_NAMES.has(u.name)));
   if (missing.length) throw new Error(`${name}: unresolved ${missing.map((u) => u.name).join(' ')}`);
@@ -55,7 +55,7 @@ export async function buildHleTarget(target) {
   // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
-  buildTarget({ ...target, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
+  buildTarget({ ...target, compile: { ...target.compile, safepoints: target.compile?.safepoints || 'signals' }, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
   // Relative to the target's directory, as __FILE__ is (src/target.js), sorted: the same build writes the same
   // header, and nothing in it names where the tree was laid out (an absolute path, or one relative to PRISM's
   // root, put the builder's directories into the header).

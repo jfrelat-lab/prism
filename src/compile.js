@@ -430,7 +430,7 @@ export const BUILTINS = new Map(Object.entries({
   signal: { ret: P, params: [I, P] },
   raise: { ret: I, params: [I] },
   setitimer: { ret: I, params: [I, P, P] },
-  getitimer: { ret: I, params: [I, P, P] },
+  getitimer: { ret: I, params: [I, P] },
   alloca: { ret: P, params: [U] },
 
   // I/O ports — see src/env/ports.js, the seam an emulator's devices plug into.
@@ -525,7 +525,8 @@ export const BUILTINS = new Map(Object.entries({
   sigemptyset: { ret: I, params: [P] }, sigfillset: { ret: I, params: [P] },
   sigaddset: { ret: I, params: [P, I] },
   sigdelset: { ret: I, params: [P, I] }, sigismember: { ret: I, params: [P, I] },
-  sigprocmask: { ret: I, params: [I, P, P] },
+  sigprocmask: { ret: I, params: [I, P, P] }, sigpending: { ret: I, params: [P] }, sigsuspend: { ret: I, params: [P] },
+  __prism_sigsave: { ret: P, params: [P, I] }, __prism_sigrestore: { ret: P, params: [P] },
   swab: { ret: V, params: [P, P, I] },
   statfs: { ret: I, params: [P, P] }, fstatfs: { ret: I, params: [I, P] },
   times: { ret: T.LONG, params: [P] },
@@ -1289,6 +1290,9 @@ export function compileProgram(units, opts = {}) {
 function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
+  // 'signals', a process's build (tools/hle.mjs): safepoints for a program that installs a handler, so that
+  // it is interrupted in a loop that calls nothing (src/env/signals.js); none, and no cost, for the others.
+  if (safepoints === 'signals') safepoints = units.some((u) => typeof u.source === 'string' && /\b(signal|sigaction)\s*\(/.test(u.source)) ? 'lean' : false;
   // moduleExports: module name -> the names it makes visible to the main module. See `visible` below.
   const exportsOf = new Map(Object.entries(moduleExports).map(([k, v]) => [k, new Set(v)]));
   // The builtins this build sees: the global table, plus whatever its environments add. Computed

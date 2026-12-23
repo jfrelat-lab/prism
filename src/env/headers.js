@@ -1028,16 +1028,18 @@ int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val);
 #define setjmp setjmp
 /*
- * POSIX's pair, which differs from ISO's only in not saving the signal mask -- and there is no mask
- * here to save. Macros, not functions: setjmp must stay the name the emitter intercepts. Lua's
+ * POSIX's pair, which differs from ISO's only in not saving the signal mask, as setjmp here does not
+ * either. Macros, not functions: setjmp must stay the name the emitter intercepts. Lua's
  * POSIX build uses these (ldo.c LUAI_TRY).
  */
 #define _setjmp(env) setjmp(env)
 #define _longjmp(env, val) longjmp(env, val)
-/* The pair that saves the mask when asked: the same, for the same reason (PHP's bailout). */
+/* The pair that saves the mask when asked (PHP's bailout), in the buffer's last three words: src/env/signals.js. */
+int *__prism_sigsave(int *env, int savemask);
+int *__prism_sigrestore(int *env);
 typedef jmp_buf sigjmp_buf;
-#define sigsetjmp(env, savemask) setjmp(env)
-#define siglongjmp(env, val) longjmp(env, val)
+#define sigsetjmp(env, savemask) setjmp(__prism_sigsave(env, savemask))
+#define siglongjmp(env, val) longjmp(__prism_sigrestore(env), val)
 #endif
 `;
 
@@ -1350,9 +1352,9 @@ int getpagesize(void);
 int readlink(const char *path, char *buf, size_t n);
 int usleep(unsigned int usec);
 unsigned int sleep(unsigned int seconds);
-/* Nothing is ever delivered asynchronously, so an alarm is accepted and never rings. */
+/* Rings in a process whose kernel delivers signals; alone, accepted and never rings. */
 unsigned int alarm(unsigned int seconds);
-/* Never returns without a signal, and none is ever delivered: refused with ENOSYS. */
+/* Returns when a signal's handler has; alone, where none is delivered, refused with ENOSYS. */
 int pause(void);
 /*
  * The one process: pid 1, so its parent is 0 and it leads its own group and session (setsid is
@@ -3976,9 +3978,8 @@ int killpg(int pgrp, int sig);
  * does exactly that: sigaction(SIGINT, 0, &sa) to fetch, then sets sa_handler and installs it, so
  * that Ctrl-C turns keyboard auto-repeat back on before the process dies.
  *
- * No signal is ever delivered here, so what is installed is remembered and never called. That is the
- * same honesty as the interrupt vector tables in watcom.js and go32.js -- except that those exist to
- * be CALLED later, and this one has no source of signals behind it at all.
+ * Alone, a program is sent no signal: what is installed is remembered and never called. As a process of a
+ * kernel that delivers them, src/env/signals.js runs the handlers.
  */
 typedef unsigned long sigset_t[32];
 /*
@@ -4009,7 +4010,8 @@ int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int sig);
 int sigdelset(sigset_t *set, int sig);
 int sigismember(const sigset_t *set, int sig);
-/* No signal is ever delivered asynchronously, so a mask has nothing to hold back. */
+int sigpending(sigset_t *set);
+int sigsuspend(const sigset_t *mask);
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2

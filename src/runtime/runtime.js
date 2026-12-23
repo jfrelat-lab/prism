@@ -1976,6 +1976,9 @@ function makeLibc(M) {
       dv().setInt32(env + 8, M.sp | 0, true);
       return 0;
     },
+    // sigsetjmp's mask: one to keep only where signals are delivered (src/env/signals.js).
+    __prism_sigsave: (env) => env,
+    __prism_sigrestore: (env) => env,
     longjmp: (env, val) => {
       const fp = dv().getInt32(env, true);
       const pc = dv().getInt32(env + 4, true);
