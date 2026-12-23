@@ -35,6 +35,20 @@ static void mask(int how, int s1, int s2) { sigset_t m; sigemptyset(&m); if (s1)
 static int masked(int sig) { sigset_t m; sigprocmask(SIG_BLOCK, 0, &m); return sigismember(&m, sig); }
 static void shown(const char *what) { printf("  %s: %s\n", what, trace); trace[0] = 0; }
 
+/* an interpreter by computed gotos, its program one jump to itself */
+static void dispatch(void)
+{
+    static void *const op[] = { &&jump, &&end };
+    static const unsigned char code[] = { 0, 1 };
+    int pc = 0;
+    goto *op[code[pc]];
+jump:
+    if (hits) pc++;
+    goto *op[code[pc]];
+end:
+    return;
+}
+
 int main(int argc, char **argv)
 {
     sigset_t m; struct sigaction old; struct timespec ts, rem; char c; int r;
@@ -47,6 +61,9 @@ int main(int argc, char **argv)
     signal(SIGALRM, count); hits = 0; in(50);
     while (!hits) ;
     printf("  hits %d sig %d\n", (int)hits, (int)last);
+
+    puts("a loop of computed gotos");
+    hits = 0; in(50); dispatch(); printf("  hits %d\n", (int)hits);
 
     puts("a computation interrupted keeps its result");
     hits = 0; in(30); sum = 0;

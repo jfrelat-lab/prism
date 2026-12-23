@@ -2153,7 +2153,8 @@ export class FunctionEmitter {
         // value, so `goto *p` is simply a dispatch on p.
         if (!this.labels) unsup('a computed goto with no labels in this function');
         const v = this.#rval(s.expr);
-        this.out.push(`{_pc=(${v.js})|0; continue _top;}`);
+        // It may go backward, so it carries the safepoint: an interpreter's loop has no other (Lua's `while true do end`).
+        this.out.push(`{${this.#safepoint()}_pc=(${v.js})|0; continue _top;}`);
         return;
       }
       case 'asm': {

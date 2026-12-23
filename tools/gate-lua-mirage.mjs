@@ -12,10 +12,11 @@
 // wants readline's echo. files.lua's end is covered by gate-lua's `_port` run; main.lua is run again
 // without that one assertion. libs/lib2-v2.so, which gcc would have to build, is a Lua module instead.
 //
-// NOT COVERED: main.lua's last block, Ctrl-C. PRISM's processes take no signal of their own (src/env/kernel.js
-// has no handlers), so a script that loops without a system call is never interrupted. It is cut on both sides.
+// main.lua's last block is Ctrl-C: a script that loops without a system call, interrupted by kill -INT, needs
+// signals on both sides (tools/gate-signals.mjs here, MIRAGE from its 8e8238c).
 //
-// Red control: a kernel.js whose pclose does not wait for the shell's status must fail files.lua.
+// Red controls: a kernel.js whose pclose does not wait for the shell's status must fail files.lua, and a
+// signals.js that never tells the kernel of a handler main.lua's Ctrl-C.
 //
 //   node tools/gate-lua-mirage.mjs
 import { readFileSync, writeFileSync, readdirSync, statSync, rmSync, mkdirSync, cpSync, existsSync } from 'node:fs';
@@ -37,13 +38,13 @@ if (main.split(ECHO).length !== 2 || main.split(CTRL_C).length !== 2) { console.
 const RUNS = {
   'files.lua': { stops: 'files.lua:811' },
   'main.lua': { stops: 'main.lua:380' },
-  'main-rest.lua': { stops: null, needs: 'OK', source: main.replace(ECHO, '\n'.repeat(5)).replace(CTRL_C, 'if false then\n') },
+  'main-rest.lua': { stops: null, needs: 'OK', source: main.replace(ECHO, '\n'.repeat(5)) },
 };
 const added = { 'lib2-v2.lua': 'return { id = function () return true end }\n' };
 for (const [f, { source }] of Object.entries(RUNS)) if (source) added[f] = source;
 
-/** What a run says, without what may differ: the names of temporary files. */
-const plain = (s) => s.replace(/\/tmp\/lua_\w+/g, '/tmp/lua_X').trimEnd();
+/** What a run says, without what may differ: temporary files' names, process numbers, how many kills it took. */
+const plain = (s) => s.replace(/\/tmp\/lua_\w+/g, '/tmp/lua_X').replace(/pid \d+/g, 'pid N').replace(/with \d+ kills/g, 'with N kills').trimEnd();
 
 // ---- one tree for both sides: in the container's /work, and a layer of the image
 const TREE = join(SCRATCH, 'lua-mirage-tree');
@@ -91,18 +92,22 @@ for (const [f, { stops, needs }] of Object.entries(RUNS)) {
   if (!there) report(false, `${f} natively ${stops ? `stops at ${stops}` : 'ends'}`, `status ${n.status}: ${n.text.slice(-200)}`);
 }
 
-// ---- the control's PRISM: this one with one line of kernel.js changed
-const MUTANT = join(SCRATCH, 'lua-mirage-mutant');
-rmSync(MUTANT, { recursive: true, force: true });
-for (const d of ['src', 'tools', 'targets', 'package.json']) cpSync(join(ROOT, d), join(MUTANT, d), { recursive: true });
-const kernel = join(MUTANT, 'src/env/kernel.js'), was = readFileSync(kernel, 'utf8');
-const [from, to] = ["      if (status < 0) { setErrno(-status); return -1; }\n      return status;\n    },\n  });", "      return 0;\n    },\n  });"];
-if (was.split(from).length !== 2) report(false, 'control: could not place the mutation (the source changed?)');
-writeFileSync(kernel, was.replace(from, to));
+// ---- the controls' PRISM: this one with one line changed
+const mutated = (name, file, from, to) => {
+  const dir = join(SCRATCH, name);
+  rmSync(dir, { recursive: true, force: true });
+  for (const d of ['src', 'tools', 'targets', 'package.json']) cpSync(join(ROOT, d), join(dir, d), { recursive: true });
+  const path = join(dir, file), was = readFileSync(path, 'utf8');
+  if (was.split(from).length !== 2) report(false, `control ${name}: could not place the mutation (the source changed?)`);
+  writeFileSync(path, was.replace(from, to));
+  return dir;
+};
+const MUTANT = mutated('lua-mirage-mutant', 'src/env/kernel.js', "      if (status < 0) { setErrno(-status); return -1; }\n      return status;\n    },\n  });", "      return 0;\n    },\n  });");
+const DEAF = mutated('lua-mirage-deaf', 'src/env/signals.js', 'a.fn > 1 ? CAUGHT : a.fn', '0');
 
 // The first run of a machine compiles Lua into the layer cache; the others find it there.
-const here = machine('mirage-lua', ROOT), mutant = machine('mirage-lua-mutant', MUTANT);
-const [first, red] = await Promise.all([here('files.lua'), mutant('files.lua')]);
+const here = machine('mirage-lua', ROOT), mutant = machine('mirage-lua-mutant', MUTANT), deaf = machine('mirage-lua-deaf', DEAF);
+const [first, red, mute] = await Promise.all([here('files.lua'), mutant('files.lua'), deaf('main-rest.lua')]);
 const got = { 'files.lua': first };
 await Promise.all(Object.keys(RUNS).filter((f) => !got[f]).map(async (f) => { got[f] = await here(f); }));
 for (const [f, { stops }] of Object.entries(RUNS)) {
@@ -111,7 +116,9 @@ for (const [f, { stops }] of Object.entries(RUNS)) {
 }
 const d = differs('files.lua', red);
 report(!!d && red.status !== null, 'control: pclose not waiting for the shell\'s status', d ? d.slice(0, 200) : 'NOT SEEN');
-rmSync(MUTANT, { recursive: true, force: true });
+const c = differs('main-rest.lua', mute);
+report(!!c && /testing Ctrl C/.test(mute.text), 'control: a handler the kernel is not told of, in the Ctrl-C block', c ? c.slice(0, 200) : 'NOT SEEN');
+for (const d of [MUTANT, DEAF]) rmSync(d, { recursive: true, force: true });
 
-console.log(bad ? `\ngate-lua-mirage: ${bad} FAILED` : "\ngate-lua-mirage: Lua's shell tests do in an OASIS image what they do on i386 Linux, Ctrl-C apart.");
+console.log(bad ? `\ngate-lua-mirage: ${bad} FAILED` : "\ngate-lua-mirage: Lua's shell tests do in an OASIS image what they do on i386 Linux, Ctrl-C included.");
 process.exit(bad ? 1 : 0);

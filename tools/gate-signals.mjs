@@ -1,7 +1,7 @@
 // gate-signals.mjs — a process's signals (src/env/signals.js) against i386 Linux.
 //
-// tests/kernel/ksig.c: a handler that ends a loop calling nothing, one that interrupts a computation without
-// changing its result, a read made again under SA_RESTART and EINTR without, two signals at once with and
+// tests/kernel/ksig.c: a handler that ends a loop calling nothing (one of computed gotos too), one that
+// interrupts a computation without changing its result, a read made again under SA_RESTART and EINTR without, two signals at once with and
 // without one masking the other, nesting, sigpending, sigsuspend, pause, nanosleep, sleep and alarm, handlers
 // that leave by longjmp and siglongjmp, SA_SIGINFO, SA_RESETHAND, and two ends by a signal, one of them of a
 // process that only computes. Built by gcc and run in the oracle container; built by tools/hle.mjs and run on
@@ -10,7 +10,8 @@
 // It cannot say that MIRAGE-LINUX keeps the same contract (docs/ARCHITECTURE.md, "Signals"): that kernel is a
 // test's, written from the same text.
 //
-// Red controls, each a copy of this PRISM with one change, must break the agreement: no safepoints, no call
+// Red controls, each a copy of this PRISM with one change, must break the agreement: no safepoints, none
+// at a computed goto, no call
 // made again, no mask around a handler, handlers in the order of their numbers, siglongjmp keeping the mask.
 //
 //   node tools/gate-signals.mjs
@@ -58,6 +59,7 @@ let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `  ${detail}` : ''}`); };
 const SIG = 'src/env/signals.js';
 const MUTANTS = {
+  'no safepoint at a computed goto': ['src/backend/emit.js', '`{${this.#safepoint()}_pc=(${v.js})|0;', '`{_pc=(${v.js})|0;'],
   'no safepoints': [SIG, 'M.sp_ = () => { M.spBudget = EDGES; if (due() !== 0) deliver(); };', 'M.sp_ = () => { M.spBudget = EDGES; };'],
   'an interrupted call not made again': [SIG, 'if (r !== RESTARTSYS) return r;', 'return r === RESTARTSYS ? -4 : r;'],
   'no mask around a handler': [SIG, 'blocked = during; setMask(during);', ''],
