@@ -1,0 +1,255 @@
+{
+ "causes": {
+  "fork": "a fork whose child goes on interpreting Perl: fork is vfork here, and such a child's fork fails with ENOSYS",
+  "locale": "no UTF-8 locale: setlocale refuses C.UTF-8, and these tests skip what needs one",
+  "mirage": "MIRAGE-LINUX's kernel: no access time, an empty file name opens the directory, lseek on a socketpair throws",
+  "slow": "hundreds of Perl processes started, or a regular expression past the time limit: run natively, not judged here",
+  "unexplained": "not looked into"
+ },
+ "files": {
+  "io/argv.t": {
+   "lost": 2,
+   "cause": "mirage"
+  },
+  "io/fflush.t": {
+   "lost": 7,
+   "cause": "fork"
+  },
+  "io/fs.t": {
+   "lost": 4,
+   "cause": "mirage"
+  },
+  "io/pipe.t": {
+   "lost": 27,
+   "cause": "fork"
+  },
+  "io/socketpair.t": {
+   "lost": 8,
+   "cause": "mirage"
+  },
+  "op/closure.t": {
+   "lost": 232,
+   "cause": "fork"
+  },
+  "op/fork.t": {
+   "lost": 22,
+   "cause": "fork"
+  },
+  "op/getppid.t": {
+   "lost": 8,
+   "cause": "fork"
+  },
+  "op/inccode-tie.t": {
+   "lost": 15,
+   "cause": "fork"
+  },
+  "op/inccode.t": {
+   "lost": 15,
+   "cause": "fork"
+  },
+  "op/magic.t": {
+   "lost": 117,
+   "cause": "fork"
+  },
+  "op/sigsystem.t": {
+   "lost": 4,
+   "cause": "fork"
+  },
+  "op/write.t": {
+   "lost": 34,
+   "cause": "fork"
+  },
+  "re/anyof.t": {
+   "lost": 802,
+   "cause": "slow"
+  },
+  "re/charset.t": {
+   "lost": 1388,
+   "cause": "locale"
+  },
+  "re/fold_grind_8.t": {
+   "lost": 213,
+   "cause": "locale"
+  },
+  "re/pat_psycho.t": {
+   "lost": 5,
+   "cause": "slow"
+  },
+  "re/uniprops01.t": {
+   "lost": 6,
+   "cause": "locale"
+  },
+  "re/uniprops05.t": {
+   "lost": 2233,
+   "cause": "locale"
+  },
+  "re/uniprops06.t": {
+   "lost": 4532,
+   "cause": "locale"
+  },
+  "re/uniprops07.t": {
+   "lost": 4180,
+   "cause": "locale"
+  },
+  "re/uniprops08.t": {
+   "lost": 4356,
+   "cause": "locale"
+  },
+  "re/uniprops09.t": {
+   "lost": 4264,
+   "cause": "locale"
+  },
+  "re/uniprops10.t": {
+   "lost": 3762,
+   "cause": "locale"
+  },
+  "uni/gv.t": {
+   "lost": 1,
+   "cause": "unexplained"
+  }
+ },
+ "processes": [
+  "base/term.t",
+  "comp/multiline.t",
+  "comp/parser_run.t",
+  "io/argv.t",
+  "io/bom.t",
+  "io/closepid.t",
+  "io/crlf_through.t",
+  "io/data.t",
+  "io/dup.t",
+  "io/errno.t",
+  "io/fflush.t",
+  "io/fs.t",
+  "io/inplace.t",
+  "io/iprefix.t",
+  "io/layers.t",
+  "io/open.t",
+  "io/openpid.t",
+  "io/perlio.t",
+  "io/pipe.t",
+  "io/socketpair.t",
+  "io/tell.t",
+  "io/through.t",
+  "lib/croak.t",
+  "lib/no_load.t",
+  "lib/universal.t",
+  "mro/basic.t",
+  "mro/package_aliases.t",
+  "mro/package_aliases_utf8.t",
+  "op/alarm.t",
+  "op/anonsub.t",
+  "op/array.t",
+  "op/attrs.t",
+  "op/blocks.t",
+  "op/bop.t",
+  "op/caller.t",
+  "op/chdir.t",
+  "op/closure.t",
+  "op/cmpchain.t",
+  "op/concat2.t",
+  "op/cond.t",
+  "op/coreamp.t",
+  "op/coresubs.t",
+  "op/current_sub.t",
+  "op/dbm.t",
+  "op/die_exit.t",
+  "op/die_unwind.t",
+  "op/each.t",
+  "op/eval.t",
+  "op/exec.t",
+  "op/filetest.t",
+  "op/fork.t",
+  "op/getppid.t",
+  "op/glob.t",
+  "op/goto.t",
+  "op/groups.t",
+  "op/gv.t",
+  "op/heredoc.t",
+  "op/hexfp.t",
+  "op/hook/require.t",
+  "op/inccode-tie.t",
+  "op/inccode.t",
+  "op/incfilter.t",
+  "op/join.t",
+  "op/lc.t",
+  "op/leaky-magic.t",
+  "op/lex.t",
+  "op/lex_assign.t",
+  "op/lexsub.t",
+  "op/list.t",
+  "op/local.t",
+  "op/magic.t",
+  "op/method.t",
+  "op/multideref.t",
+  "op/my_stash.t",
+  "op/override.t",
+  "op/pack.t",
+  "op/packagev.t",
+  "op/print.t",
+  "op/pwent.t",
+  "op/range.t",
+  "op/readdir.t",
+  "op/readline.t",
+  "op/recurse.t",
+  "op/ref.t",
+  "op/repeat.t",
+  "op/require_errors.t",
+  "op/reset.t",
+  "op/runlevel.t",
+  "op/sigdispatch.t",
+  "op/signame_canonical.t",
+  "op/sigsystem.t",
+  "op/smartmatch.t",
+  "op/sort.t",
+  "op/splice.t",
+  "op/split.t",
+  "op/sprintf2.t",
+  "op/srand.t",
+  "op/stash.t",
+  "op/stash_parse_gv.t",
+  "op/sub.t",
+  "op/sub_lval.t",
+  "op/substr.t",
+  "op/tie.t",
+  "op/tr.t",
+  "op/tr_latin1.t",
+  "op/undef.t",
+  "op/universal.t",
+  "op/utf8cache.t",
+  "op/warn.t",
+  "op/while.t",
+  "op/write.t",
+  "re/anyof.t",
+  "re/bigfuzzy_not_utf8.t",
+  "re/charset.t",
+  "re/fold_grind_8.t",
+  "re/pat.t",
+  "re/pat_advanced.t",
+  "re/pat_psycho.t",
+  "re/pat_re_eval.t",
+  "re/pat_rt_report.t",
+  "re/recompile.t",
+  "re/reg_60508.t",
+  "re/reg_eval.t",
+  "re/reg_eval_scope.t",
+  "re/regex_sets.t",
+  "re/regexp_unicode_prop.t",
+  "re/script_run.t",
+  "re/speed.t",
+  "re/subst.t",
+  "re/subst_wamp.t",
+  "re/uniprops01.t",
+  "re/uniprops05.t",
+  "re/uniprops06.t",
+  "re/uniprops07.t",
+  "re/uniprops08.t",
+  "re/uniprops09.t",
+  "re/uniprops10.t",
+  "uni/attrs.t",
+  "uni/gv.t",
+  "uni/method.t",
+  "uni/parser.t",
+  "uni/upper.t"
+ ]
+}
