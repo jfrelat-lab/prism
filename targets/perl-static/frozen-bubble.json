@@ -1,0 +1,67 @@
+{
+ "_": "What tools/perl-static.mjs links into Perl 5.40.1 for Frozen Bubble: paths are in corpus/.",
+ "name": "frozen-bubble",
+ "title": "Frozen Bubble 2.212, on Perl 5.40.1 and SDL-perl 2.548",
+ "fetch": "targets/perl.json; frozen-bubble-2.212 (CPAN Games-FrozenBubble), and in corpus/frozen-bubble-perl the CPAN archives SDL-2.548 with Debian's patches, Compress-Bzip2-2.28, Locale-gettext-1.07, File-ShareDir-1.118, Class-Inspector-1.36, Tie-Simple-1.04, Alien-SDL-1.446, Capture-Tiny-0.50 and Debian's libfile-which-perl-1.27; then node tools/perl-static.mjs frozen-bubble",
+ "modules": [
+  {
+   "xs": "frozen-bubble-perl/SDL-2.548/src",
+   "typemap": "frozen-bubble-perl/SDL-2.548/typemap",
+   "version": "2.548"
+  },
+  {
+   "xs": "frozen-bubble-2.212/lib/Games/FrozenBubble/CStuff.xs",
+   "typemap": "frozen-bubble-2.212/typemap",
+   "version": "2.212"
+  },
+  {
+   "xs": "frozen-bubble-perl/Locale-gettext-1.07/gettext.xs",
+   "version": "1.07"
+  },
+  {
+   "xs": "frozen-bubble-perl/Compress-Bzip2-2.28/Bzip2.xs",
+   "out": "Compress_Bzip2",
+   "typemap": "frozen-bubble-perl/Compress-Bzip2-2.28/typemap",
+   "version": "2.28",
+   "_copy": "its constants, which its Makefile.PL copies where ExtUtils::Constant is missing",
+   "copy": {
+    "const-c.inc": "fallback/const-c.inc",
+    "const-xs.inc": "fallback/const-xs.inc"
+   }
+  }
+ ],
+ "loadedAs": { "SDL": "SDL_perl" },
+ "autosplit": [ "frozen-bubble-perl/Compress-Bzip2-2.28/lib/Compress/Bzip2.pm" ],
+ "include": [
+  "frozen-bubble-perl/SDL-2.548/src",
+  "frozen-bubble-2.212/lib/Games/FrozenBubble",
+  "frozen-bubble-perl/Compress-Bzip2-2.28",
+  "frozen-bubble-perl/Compress-Bzip2-2.28/bzlib-src"
+ ],
+ "env": [
+  "sdl12",
+  "sdlimage12png"
+ ],
+ "lib": [
+  "frozen-bubble-perl/SDL-2.548/lib",
+  "frozen-bubble-2.212/lib",
+  "frozen-bubble-perl/Compress-Bzip2-2.28/lib",
+  "frozen-bubble-perl/File-ShareDir-1.118/lib",
+  "frozen-bubble-perl/Class-Inspector-1.36/lib",
+  "frozen-bubble-perl/Tie-Simple-1.04/lib",
+  "frozen-bubble-perl/Alien-SDL-1.446/lib",
+  "frozen-bubble-perl/Capture-Tiny-0.50/lib",
+  "frozen-bubble-perl/libfile-which-perl-1.27/lib"
+ ],
+ "files": {
+  "lib/Locale/gettext.pm": "frozen-bubble-perl/Locale-gettext-1.07/gettext.pm",
+  "bin/frozen-bubble": "frozen-bubble-2.212/bin/frozen-bubble"
+ },
+ "configData": [
+  "SDL",
+  "Alien::SDL"
+ ],
+ "share": {
+  "Games-FrozenBubble": "frozen-bubble-2.212/share"
+ }
+}

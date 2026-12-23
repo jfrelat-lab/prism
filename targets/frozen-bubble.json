@@ -1,0 +1,1175 @@
+{
+ "name": "frozen-bubble",
+ "title": "Frozen Bubble 2.212, on Perl 5.40.1 and SDL-perl 2.548",
+ "dir": "corpus",
+ "fetch": "targets/perl.json; frozen-bubble-2.212 (CPAN Games-FrozenBubble), and in corpus/frozen-bubble-perl the CPAN archives SDL-2.548 with Debian's patches, Compress-Bzip2-2.28, Locale-gettext-1.07, File-ShareDir-1.118, Class-Inspector-1.36, Tie-Simple-1.04, Alien-SDL-1.446, Capture-Tiny-0.50 and Debian's libfile-which-perl-1.27; then node tools/perl-static.mjs frozen-bubble",
+ "_build": "Written by tools/perl-static.mjs from targets/perl-static/frozen-bubble.json.",
+ "units": {
+  "list": [
+   "perl-5.40.1/op.c",
+   "perl-5.40.1/perl.c",
+   "perl-5.40.1/universal.c",
+   "perl-5.40.1/av.c",
+   "perl-5.40.1/builtin.c",
+   "perl-5.40.1/caretx.c",
+   "perl-5.40.1/class.c",
+   "perl-5.40.1/deb.c",
+   "perl-5.40.1/doio.c",
+   "perl-5.40.1/doop.c",
+   "perl-5.40.1/dquote.c",
+   "perl-5.40.1/dump.c",
+   "perl-5.40.1/globals.c",
+   "perl-5.40.1/gv.c",
+   "perl-5.40.1/hv.c",
+   "perl-5.40.1/keywords.c",
+   "perl-5.40.1/locale.c",
+   "perl-5.40.1/mathoms.c",
+   "perl-5.40.1/mg.c",
+   "perl-5.40.1/mro_core.c",
+   "perl-5.40.1/numeric.c",
+   "perl-5.40.1/pad.c",
+   "perl-5.40.1/peep.c",
+   "perl-5.40.1/perlio.c",
+   "perl-5.40.1/perly.c",
+   "perl-5.40.1/pp.c",
+   "perl-5.40.1/pp_ctl.c",
+   "perl-5.40.1/pp_hot.c",
+   "perl-5.40.1/pp_pack.c",
+   "perl-5.40.1/pp_sort.c",
+   "perl-5.40.1/pp_sys.c",
+   "perl-5.40.1/reentr.c",
+   "perl-5.40.1/regcomp.c",
+   "perl-5.40.1/regcomp_debug.c",
+   "perl-5.40.1/regcomp_invlist.c",
+   "perl-5.40.1/regcomp_study.c",
+   "perl-5.40.1/regcomp_trie.c",
+   "perl-5.40.1/regexec.c",
+   "perl-5.40.1/run.c",
+   "perl-5.40.1/scope.c",
+   "perl-5.40.1/sv.c",
+   "perl-5.40.1/taint.c",
+   "perl-5.40.1/time64.c",
+   "perl-5.40.1/toke.c",
+   "perl-5.40.1/utf8.c",
+   "perl-5.40.1/util.c",
+   "perl-generated/ext/DynaLoader/DynaLoader.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/Bzip2.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/blocksort.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/bzlib.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/compress.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/crctable.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/decompress.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/huffman.c",
+   "perl-generated/cpan/Compress-Raw-Bzip2/randtable.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/Zlib.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/adler32.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/compress.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/crc32.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/deflate.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/infback.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/inffast.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/inflate.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/inftrees.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/trees.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/uncompr.c",
+   "perl-generated/cpan/Compress-Raw-Zlib/zutil.c",
+   "perl-generated/cpan/Digest-MD5/MD5.c",
+   "perl-generated/cpan/Digest-SHA/SHA.c",
+   "perl-generated/cpan/Encode/Byte/Byte.c",
+   "perl-generated/cpan/Encode/Byte/byte_t.c",
+   "perl-generated/cpan/Encode/CN/CN.c",
+   "perl-generated/cpan/Encode/CN/cp_00_t.c",
+   "perl-generated/cpan/Encode/CN/eu_01_t.c",
+   "perl-generated/cpan/Encode/CN/gb_02_t.c",
+   "perl-generated/cpan/Encode/CN/gb_03_t.c",
+   "perl-generated/cpan/Encode/CN/ir_04_t.c",
+   "perl-generated/cpan/Encode/CN/ma_05_t.c",
+   "perl-generated/cpan/Encode/EBCDIC/EBCDIC.c",
+   "perl-generated/cpan/Encode/EBCDIC/ebcdic_t.c",
+   "perl-generated/cpan/Encode/JP/JP.c",
+   "perl-generated/cpan/Encode/JP/cp_00_t.c",
+   "perl-generated/cpan/Encode/JP/eu_01_t.c",
+   "perl-generated/cpan/Encode/JP/ji_02_t.c",
+   "perl-generated/cpan/Encode/JP/ji_03_t.c",
+   "perl-generated/cpan/Encode/JP/ji_04_t.c",
+   "perl-generated/cpan/Encode/JP/ma_05_t.c",
+   "perl-generated/cpan/Encode/JP/sh_06_t.c",
+   "perl-generated/cpan/Encode/KR/KR.c",
+   "perl-generated/cpan/Encode/KR/cp_00_t.c",
+   "perl-generated/cpan/Encode/KR/eu_01_t.c",
+   "perl-generated/cpan/Encode/KR/jo_02_t.c",
+   "perl-generated/cpan/Encode/KR/ks_03_t.c",
+   "perl-generated/cpan/Encode/KR/ma_04_t.c",
+   "perl-generated/cpan/Encode/Encode.c",
+   "perl-generated/cpan/Encode/def_t.c",
+   "perl-generated/cpan/Encode/encengine.c",
+   "perl-generated/cpan/Encode/Symbol/Symbol.c",
+   "perl-generated/cpan/Encode/Symbol/symbol_t.c",
+   "perl-generated/cpan/Encode/TW/TW.c",
+   "perl-generated/cpan/Encode/TW/bi_00_t.c",
+   "perl-generated/cpan/Encode/TW/bi_01_t.c",
+   "perl-generated/cpan/Encode/TW/cp_02_t.c",
+   "perl-generated/cpan/Encode/TW/ma_03_t.c",
+   "perl-generated/cpan/Encode/Unicode/Unicode.c",
+   "perl-generated/cpan/Filter-Util-Call/Call.c",
+   "perl-generated/cpan/MIME-Base64/Base64.c",
+   "perl-generated/cpan/Math-BigInt-FastCalc/FastCalc.c",
+   "perl-generated/cpan/Scalar-List-Utils/ListUtil.c",
+   "perl-generated/cpan/Socket/Socket.c",
+   "perl-generated/cpan/Sys-Syslog/Syslog.c",
+   "perl-generated/cpan/Time-Piece/Piece.c",
+   "perl-generated/cpan/Unicode-Collate/Collate.c",
+   "perl-generated/dist/Data-Dumper/Dumper.c",
+   "perl-generated/dist/IO/IO.c",
+   "perl-generated/dist/IO/poll.c",
+   "perl-generated/dist/PathTools/Cwd.c",
+   "perl-generated/dist/Storable/Storable.c",
+   "perl-generated/dist/Time-HiRes/HiRes.c",
+   "perl-generated/dist/Unicode-Normalize/Normalize.c",
+   "perl-generated/dist/threads-shared/shared.c",
+   "perl-generated/dist/threads/threads.c",
+   "perl-generated/ext/B/B.c",
+   "perl-generated/ext/Devel-Peek/Peek.c",
+   "perl-generated/ext/DynaLoader/DynaLoader.c",
+   "perl-generated/ext/Fcntl/Fcntl.c",
+   "perl-generated/ext/File-DosGlob/DosGlob.c",
+   "perl-generated/ext/File-Glob/bsd_glob.c",
+   "perl-generated/ext/File-Glob/Glob.c",
+   "perl-generated/ext/Hash-Util-FieldHash/FieldHash.c",
+   "perl-generated/ext/Hash-Util/HashUtil.c",
+   "perl-generated/ext/I18N-Langinfo/Langinfo.c",
+   "perl-generated/ext/Opcode/Opcode.c",
+   "perl-generated/ext/POSIX/POSIX.c",
+   "perl-generated/ext/PerlIO-encoding/encoding.c",
+   "perl-generated/ext/PerlIO-mmap/mmap.c",
+   "perl-generated/ext/PerlIO-via/via.c",
+   "perl-generated/ext/SDBM_File/SDBM_File.c",
+   "perl-generated/ext/SDBM_File/hash.c",
+   "perl-generated/ext/SDBM_File/pair.c",
+   "perl-generated/ext/SDBM_File/sdbm.c",
+   "perl-generated/ext/Sys-Hostname/Hostname.c",
+   "perl-generated/ext/attributes/attributes.c",
+   "perl-generated/ext/mro/mro.c",
+   "perl-generated/ext/re/re.c",
+   "perl-generated/ext/re/re_comp.c",
+   "perl-generated/ext/re/re_comp_invlist.c",
+   "perl-generated/ext/re/re_comp_study.c",
+   "perl-generated/ext/re/re_comp_trie.c",
+   "perl-generated/ext/re/re_comp_debug.c",
+   "perl-generated/ext/re/re_exec.c",
+   "../src/env/wide.c",
+   "frozen-bubble-generated/perlmain.c",
+   "frozen-bubble-generated/Core_Audio.c",
+   "frozen-bubble-generated/Core_CDROM.c",
+   "frozen-bubble-generated/Core_Events.c",
+   "frozen-bubble-generated/Core_Joystick.c",
+   "frozen-bubble-generated/Core_Mouse.c",
+   "frozen-bubble-generated/Core_MultiThread.c",
+   "frozen-bubble-generated/Core_Time.c",
+   "frozen-bubble-generated/Core_Video.c",
+   "frozen-bubble-generated/Core_objects_AudioCVT.c",
+   "frozen-bubble-generated/Core_objects_AudioSpec.c",
+   "frozen-bubble-generated/Core_objects_CD.c",
+   "frozen-bubble-generated/Core_objects_CDTrack.c",
+   "frozen-bubble-generated/Core_objects_Color.c",
+   "frozen-bubble-generated/Core_objects_Cursor.c",
+   "frozen-bubble-generated/Core_objects_Event.c",
+   "frozen-bubble-generated/Core_objects_Overlay.c",
+   "frozen-bubble-generated/Core_objects_Palette.c",
+   "frozen-bubble-generated/Core_objects_PixelFormat.c",
+   "frozen-bubble-generated/Core_objects_RWOps.c",
+   "frozen-bubble-generated/Core_objects_Rect.c",
+   "frozen-bubble-generated/Core_objects_Surface.c",
+   "frozen-bubble-generated/Core_objects_Version.c",
+   "frozen-bubble-generated/Core_objects_VideoInfo.c",
+   "frozen-bubble-generated/Core_objects_keysym.c",
+   "frozen-bubble-generated/GFX_BlitFunc.c",
+   "frozen-bubble-generated/GFX_FPSManager.c",
+   "frozen-bubble-generated/GFX_Framerate.c",
+   "frozen-bubble-generated/GFX_GFX.c",
+   "frozen-bubble-generated/GFX_ImageFilter.c",
+   "frozen-bubble-generated/GFX_Primitives.c",
+   "frozen-bubble-generated/GFX_Rotozoom.c",
+   "frozen-bubble-generated/Image.c",
+   "frozen-bubble-generated/Mixer_Channels.c",
+   "frozen-bubble-generated/Mixer_Effects.c",
+   "frozen-bubble-generated/Mixer_Groups.c",
+   "frozen-bubble-generated/Mixer_Mixer.c",
+   "frozen-bubble-generated/Mixer_Music.c",
+   "frozen-bubble-generated/Mixer_Samples.c",
+   "frozen-bubble-generated/Mixer_objects_MixChunk.c",
+   "frozen-bubble-generated/Mixer_objects_MixMusic.c",
+   "frozen-bubble-generated/Pango_Pango.c",
+   "frozen-bubble-generated/Pango_objects_Context.c",
+   "frozen-bubble-generated/SDL.c",
+   "frozen-bubble-generated/SDLx_Controller_Interface.c",
+   "frozen-bubble-generated/SDLx_Controller_State.c",
+   "frozen-bubble-generated/SDLx_Layer.c",
+   "frozen-bubble-generated/SDLx_LayerManager.c",
+   "frozen-bubble-generated/SDLx_SFont.c",
+   "frozen-bubble-generated/SDLx_Surface.c",
+   "frozen-bubble-generated/SDLx_Timer.c",
+   "frozen-bubble-generated/SDLx_Validate.c",
+   "frozen-bubble-generated/SMPEG.c",
+   "frozen-bubble-generated/SMPEG_Info.c",
+   "frozen-bubble-generated/TTF_TTF.c",
+   "frozen-bubble-generated/TTF_objects_Font.c",
+   "frozen-bubble-generated/CStuff.c",
+   "frozen-bubble-generated/gettext.c",
+   "frozen-bubble-generated/Compress_Bzip2.c"
+  ]
+ },
+ "include": [
+  "perl-generated",
+  "perl-5.40.1",
+  "perl-generated/cpan/Compress-Raw-Zlib/zlib-src",
+  "perl-generated/cpan/Encode/Encode",
+  "frozen-bubble-perl/SDL-2.548/src",
+  "frozen-bubble-2.212/lib/Games/FrozenBubble",
+  "frozen-bubble-perl/Compress-Bzip2-2.28",
+  "frozen-bubble-perl/Compress-Bzip2-2.28/bzlib-src"
+ ],
+ "defines": {
+  "_GNU_SOURCE": "1",
+  "__linux__": "1"
+ },
+ "unitDefines": {
+  "perl-5.40.1/op.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/perl.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/universal.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/av.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/builtin.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/caretx.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/class.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/deb.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/doio.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/doop.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/dquote.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/dump.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/globals.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/gv.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/hv.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/keywords.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/locale.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/mathoms.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/mg.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/mro_core.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/numeric.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pad.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/peep.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/perlio.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/perly.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp_ctl.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp_hot.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp_pack.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp_sort.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/pp_sys.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/reentr.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regcomp.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regcomp_debug.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regcomp_invlist.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regcomp_study.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regcomp_trie.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/regexec.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/run.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/scope.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/sv.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/taint.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/time64.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/toke.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/utf8.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-5.40.1/util.c": {
+   "PERL_CORE": "1"
+  },
+  "perl-generated/ext/dynaloader/dynaloader.c": {
+   "VERSION": "\"1.56\"",
+   "XS_VERSION": "\"1.56\"",
+   "LIBC": "\"/lib/i386-linux-gnu/libc.so.6\""
+  },
+  "perl-generated/cpan/compress-raw-bzip2/bzip2.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/blocksort.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/bzlib.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/compress.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/crctable.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/decompress.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/huffman.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-bzip2/randtable.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "BZ_NO_STDIO": "1"
+  },
+  "perl-generated/cpan/compress-raw-zlib/zlib.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/adler32.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/compress.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/crc32.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/deflate.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/infback.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/inffast.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/inflate.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/inftrees.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/trees.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/uncompr.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/compress-raw-zlib/zutil.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\"",
+   "NO_VIZ": "1",
+   "Z_SOLO": "1",
+   "Z_PREFIX": "1",
+   "GZIP_OS_CODE": "3",
+   "Perl_crz_BUILD_ZLIB": "1",
+   "register": ""
+  },
+  "perl-generated/cpan/digest-md5/md5.c": {
+   "VERSION": "\"2.58_01\"",
+   "XS_VERSION": "\"2.58_01\""
+  },
+  "perl-generated/cpan/digest-sha/sha.c": {
+   "VERSION": "\"6.04\"",
+   "XS_VERSION": "\"6.04\""
+  },
+  "perl-generated/cpan/encode/byte/byte.c": {
+   "VERSION": "\"2.04\"",
+   "XS_VERSION": "\"2.04\""
+  },
+  "perl-generated/cpan/encode/byte/byte_t.c": {
+   "VERSION": "\"2.04\"",
+   "XS_VERSION": "\"2.04\""
+  },
+  "perl-generated/cpan/encode/cn/cn.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/cp_00_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/eu_01_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/gb_02_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/gb_03_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/ir_04_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/cn/ma_05_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/ebcdic/ebcdic.c": {
+   "VERSION": "\"2.02\"",
+   "XS_VERSION": "\"2.02\""
+  },
+  "perl-generated/cpan/encode/ebcdic/ebcdic_t.c": {
+   "VERSION": "\"2.02\"",
+   "XS_VERSION": "\"2.02\""
+  },
+  "perl-generated/cpan/encode/jp/jp.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/cp_00_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/eu_01_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/ji_02_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/ji_03_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/ji_04_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/ma_05_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/jp/sh_06_t.c": {
+   "VERSION": "\"2.05\"",
+   "XS_VERSION": "\"2.05\""
+  },
+  "perl-generated/cpan/encode/kr/kr.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/kr/cp_00_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/kr/eu_01_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/kr/jo_02_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/kr/ks_03_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/kr/ma_04_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/encode.c": {
+   "VERSION": "\"3.21\"",
+   "XS_VERSION": "\"3.21\""
+  },
+  "perl-generated/cpan/encode/def_t.c": {
+   "VERSION": "\"3.21\"",
+   "XS_VERSION": "\"3.21\""
+  },
+  "perl-generated/cpan/encode/encengine.c": {
+   "VERSION": "\"3.21\"",
+   "XS_VERSION": "\"3.21\""
+  },
+  "perl-generated/cpan/encode/symbol/symbol.c": {
+   "VERSION": "\"2.02\"",
+   "XS_VERSION": "\"2.02\""
+  },
+  "perl-generated/cpan/encode/symbol/symbol_t.c": {
+   "VERSION": "\"2.02\"",
+   "XS_VERSION": "\"2.02\""
+  },
+  "perl-generated/cpan/encode/tw/tw.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/tw/bi_00_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/tw/bi_01_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/tw/cp_02_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/tw/ma_03_t.c": {
+   "VERSION": "\"2.03\"",
+   "XS_VERSION": "\"2.03\""
+  },
+  "perl-generated/cpan/encode/unicode/unicode.c": {
+   "VERSION": "\"2.20\"",
+   "XS_VERSION": "\"2.20\""
+  },
+  "perl-generated/cpan/filter-util-call/call.c": {
+   "VERSION": "\"1.64\"",
+   "XS_VERSION": "\"1.64\""
+  },
+  "perl-generated/cpan/mime-base64/base64.c": {
+   "VERSION": "\"3.16_01\"",
+   "XS_VERSION": "\"3.16_01\""
+  },
+  "perl-generated/cpan/math-bigint-fastcalc/fastcalc.c": {
+   "VERSION": "\"0.5018\"",
+   "XS_VERSION": "\"0.5018\""
+  },
+  "perl-generated/cpan/scalar-list-utils/listutil.c": {
+   "VERSION": "\"1.63\"",
+   "XS_VERSION": "\"1.63\"",
+   "PERL_EXT": "1"
+  },
+  "perl-generated/cpan/socket/socket.c": {
+   "VERSION": "\"2.038\"",
+   "XS_VERSION": "\"2.038\""
+  },
+  "perl-generated/cpan/sys-syslog/syslog.c": {
+   "VERSION": "\"0.36\"",
+   "XS_VERSION": "\"0.36\""
+  },
+  "perl-generated/cpan/time-piece/piece.c": {
+   "VERSION": "\"1.3401_01\"",
+   "XS_VERSION": "\"1.3401_01\""
+  },
+  "perl-generated/cpan/unicode-collate/collate.c": {
+   "VERSION": "\"1.31\"",
+   "XS_VERSION": "\"1.31\""
+  },
+  "perl-generated/dist/data-dumper/dumper.c": {
+   "VERSION": "\"2.189\"",
+   "XS_VERSION": "\"2.189\""
+  },
+  "perl-generated/dist/io/io.c": {
+   "VERSION": "\"1.55\"",
+   "XS_VERSION": "\"1.55\""
+  },
+  "perl-generated/dist/io/poll.c": {
+   "VERSION": "\"1.55\"",
+   "XS_VERSION": "\"1.55\""
+  },
+  "perl-generated/dist/pathtools/cwd.c": {
+   "VERSION": "\"3.91\"",
+   "XS_VERSION": "\"3.91\"",
+   "DOUBLE_SLASHES_SPECIAL": "0"
+  },
+  "perl-generated/dist/storable/storable.c": {
+   "VERSION": "\"3.32\"",
+   "XS_VERSION": "\"3.32\""
+  },
+  "perl-generated/dist/time-hires/hires.c": {
+   "VERSION": "\"1.9777\"",
+   "XS_VERSION": "\"1.9777\"",
+   "TIME_HIRES_NANOSLEEP": "1",
+   "TIME_HIRES_CLOCKID_T": "1",
+   "TIME_HIRES_CLOCK_GETTIME": "1",
+   "TIME_HIRES_CLOCK_GETRES": "1",
+   "TIME_HIRES_CLOCK_NANOSLEEP": "1",
+   "TIME_HIRES_CLOCK": "1",
+   "HAS_FUTIMENS": "1",
+   "HAS_UTIMENSAT": "1",
+   "TIME_HIRES_UTIME": "1",
+   "TIME_HIRES_STAT_XTIM": "1",
+   "TIME_HIRES_STAT": "4"
+  },
+  "perl-generated/dist/unicode-normalize/normalize.c": {
+   "VERSION": "\"1.32\"",
+   "XS_VERSION": "\"1.32\""
+  },
+  "perl-generated/dist/threads-shared/shared.c": {
+   "VERSION": "\"1.69\"",
+   "XS_VERSION": "\"1.69\""
+  },
+  "perl-generated/dist/threads/threads.c": {
+   "VERSION": "\"2.40\"",
+   "XS_VERSION": "\"2.40\""
+  },
+  "perl-generated/ext/b/b.c": {
+   "VERSION": "\"1.89\"",
+   "XS_VERSION": "\"1.89\""
+  },
+  "perl-generated/ext/devel-peek/peek.c": {
+   "VERSION": "\"1.34\"",
+   "XS_VERSION": "\"1.34\""
+  },
+  "perl-generated/ext/fcntl/fcntl.c": {
+   "VERSION": "\"1.18\"",
+   "XS_VERSION": "\"1.18\""
+  },
+  "perl-generated/ext/file-dosglob/dosglob.c": {
+   "VERSION": "\"1.12\"",
+   "XS_VERSION": "\"1.12\""
+  },
+  "perl-generated/ext/file-glob/bsd_glob.c": {
+   "VERSION": "\"1.42\"",
+   "XS_VERSION": "\"1.42\""
+  },
+  "perl-generated/ext/file-glob/glob.c": {
+   "VERSION": "\"1.42\"",
+   "XS_VERSION": "\"1.42\""
+  },
+  "perl-generated/ext/hash-util-fieldhash/fieldhash.c": {
+   "VERSION": "\"1.27\"",
+   "XS_VERSION": "\"1.27\""
+  },
+  "perl-generated/ext/hash-util/hashutil.c": {
+   "VERSION": "\"0.32\"",
+   "XS_VERSION": "\"0.32\"",
+   "PERL_EXT": "1"
+  },
+  "perl-generated/ext/i18n-langinfo/langinfo.c": {
+   "VERSION": "\"0.24\"",
+   "XS_VERSION": "\"0.24\""
+  },
+  "perl-generated/ext/opcode/opcode.c": {
+   "VERSION": "\"1.65\"",
+   "XS_VERSION": "\"1.65\""
+  },
+  "perl-generated/ext/posix/posix.c": {
+   "STRUCT_TM_HASZONE": "1",
+   "HINT_SC_EXIST": "1",
+   "VERSION": "\"2.20\"",
+   "XS_VERSION": "\"2.20\""
+  },
+  "perl-generated/ext/perlio-encoding/encoding.c": {
+   "VERSION": "\"0.31\"",
+   "XS_VERSION": "\"0.31\""
+  },
+  "perl-generated/ext/perlio-mmap/mmap.c": {
+   "VERSION": "\"0.017\"",
+   "XS_VERSION": "\"0.017\""
+  },
+  "perl-generated/ext/perlio-via/via.c": {
+   "VERSION": "\"0.19\"",
+   "XS_VERSION": "\"0.19\""
+  },
+  "perl-generated/ext/sdbm_file/sdbm_file.c": {
+   "VERSION": "\"1.17\"",
+   "XS_VERSION": "\"1.17\"",
+   "SDBM": "1",
+   "DUFF": "1"
+  },
+  "perl-generated/ext/sdbm_file/hash.c": {
+   "VERSION": "\"1.17\"",
+   "XS_VERSION": "\"1.17\"",
+   "SDBM": "1",
+   "DUFF": "1"
+  },
+  "perl-generated/ext/sdbm_file/pair.c": {
+   "VERSION": "\"1.17\"",
+   "XS_VERSION": "\"1.17\"",
+   "SDBM": "1",
+   "DUFF": "1"
+  },
+  "perl-generated/ext/sdbm_file/sdbm.c": {
+   "VERSION": "\"1.17\"",
+   "XS_VERSION": "\"1.17\"",
+   "SDBM": "1",
+   "DUFF": "1"
+  },
+  "perl-generated/ext/sys-hostname/hostname.c": {
+   "VERSION": "\"1.25\"",
+   "XS_VERSION": "\"1.25\""
+  },
+  "perl-generated/ext/attributes/attributes.c": {
+   "VERSION": "\"0.36\"",
+   "XS_VERSION": "\"0.36\""
+  },
+  "perl-generated/ext/mro/mro.c": {
+   "VERSION": "\"1.29\"",
+   "XS_VERSION": "\"1.29\""
+  },
+  "perl-generated/ext/re/re.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_comp.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_comp_invlist.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_comp_study.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_comp_trie.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_comp_debug.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "perl-generated/ext/re/re_exec.c": {
+   "VERSION": "\"0.47\"",
+   "XS_VERSION": "\"0.47\"",
+   "PERL_EXT_RE_BUILD": "1",
+   "PERL_EXT_RE_DEBUG": "1",
+   "PERL_EXT": "1",
+   "PERL_EXT_RE_STATIC": "1"
+  },
+  "../src/env/wide.c": {},
+  "frozen-bubble-generated/perlmain.c": {
+   "PERL_CORE": "1"
+  },
+  "frozen-bubble-generated/core_audio.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_cdrom.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_events.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_joystick.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_mouse.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_multithread.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_time.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_video.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_audiocvt.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_audiospec.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_cd.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_cdtrack.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_color.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_cursor.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_event.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_overlay.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_palette.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_pixelformat.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_rwops.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_rect.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_surface.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_version.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_videoinfo.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/core_objects_keysym.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_blitfunc.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_fpsmanager.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_framerate.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_gfx.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_imagefilter.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_primitives.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/gfx_rotozoom.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/image.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_channels.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_effects.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_groups.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_mixer.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_music.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_samples.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_objects_mixchunk.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/mixer_objects_mixmusic.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/pango_pango.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/pango_objects_context.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdl.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_controller_interface.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_controller_state.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_layer.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_layermanager.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_sfont.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_surface.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_timer.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/sdlx_validate.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/smpeg.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/smpeg_info.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/ttf_ttf.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/ttf_objects_font.c": {
+   "VERSION": "\"2.548\"",
+   "XS_VERSION": "\"2.548\""
+  },
+  "frozen-bubble-generated/cstuff.c": {
+   "VERSION": "\"2.212\"",
+   "XS_VERSION": "\"2.212\""
+  },
+  "frozen-bubble-generated/gettext.c": {
+   "VERSION": "\"1.07\"",
+   "XS_VERSION": "\"1.07\""
+  },
+  "frozen-bubble-generated/compress_bzip2.c": {
+   "VERSION": "\"2.28\"",
+   "XS_VERSION": "\"2.28\""
+  }
+ },
+ "env": [
+  "stdio",
+  "getopt",
+  "tz",
+  "environ",
+  "fnmatch",
+  "sdl12",
+  "sdlimage12png"
+ ],
+ "host": "console",
+ "compile": {
+  "memory": 256,
+  "longDouble": 64
+ }
+}

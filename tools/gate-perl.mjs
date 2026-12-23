@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { sh } from './oracle.mjs';
 import { hubImage, mirageCopy } from './mirage-image.mjs';
-import { prismHash } from '../src/build-cache.js';
+import { perlExe } from './perl-exe.mjs';
 import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -56,13 +56,7 @@ if (!existsSync(join(tree, 'done'))) {
 const SRC = join(tree, 'usr/src/perl'), T = join(SRC, 't');
 
 // ---- Perl by this PRISM
-const hash = prismHash(), exe = join(WORK, 'perl.hle'), stampFile = join(WORK, 'perl.hle.prism');
-const target = createHash('sha256').update(readFileSync(join(ROOT, 'targets/perl.json'))).update(hash).digest('hex');
-if (!existsSync(exe) || !existsSync(stampFile) || readFileSync(stampFile, 'utf8') !== target) {
-  const r = spawnSync(process.execPath, ['--stack-size=7000', join(ROOT, 'tools/hle.mjs'), 'build', join(ROOT, 'targets/perl.json'), '-o', exe], { encoding: 'utf8' });
-  if (r.status !== 0) { console.log(`FAIL Perl does not build: ${r.stderr.slice(-600)}`); process.exit(1); }
-  writeFileSync(stampFile, target);
-}
+const exe = perlExe();
 
 // ---- which files
 const all = ['base', 'cmd', 'comp', 'io', 're', 'op', 'op/hook', 'uni', 'mro', 'lib', 'class']
