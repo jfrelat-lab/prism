@@ -3548,6 +3548,21 @@ int main(void)
 }
 `);
 
+C('a string leaves zeros after it in a local array', `
+#include <stdio.h>
+#include <string.h>
+struct S { int a; char s[7]; int z; };
+int dirty(int c) { char x[400]; memset(x, c, sizeof x); return x[c]; }
+int count(const char *b, int n) { int i, k = 0; for (i = 0; i < n; i++) k += b[i] != 0; return k; }
+int a(void) { char h[64], b[9] = "", c[5] = "ab", d[3] = "abc", e[300] = "long"; h[0] = 0; return count(b, 9) * 1000 + count(c, 5) * 100 + count(d, 3) * 10 + count(e, 300); }
+int b(void) { char b[9] = { "xy" }; char m[3][6] = { "one", "", "three" }; return count(b, 9) * 100 + count(m[0], 18); }
+int c(void) { struct S s = { 1, "abc", 2 }, t[2] = { { 3, "", 4 }, { 5, "z", 6 } }; return count(s.s, 7) * 10 + count(t[0].s, 7) + count(t[1].s, 7) + s.z * 100; }
+int main(void) {
+    dirty(3); printf("%d ", a()); dirty(5); printf("%d ", b()); dirty(7); printf("%d\\n", c());
+    return 0;
+}
+`);
+
 const active = cases.filter(c => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-run: ${active.length} cases\n`);

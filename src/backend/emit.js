@@ -1211,18 +1211,23 @@ export class FunctionEmitter {
     try { fn(); } finally { this.locals = outer; }
   }
 
-  #initDynamic(addr, type, init) {
+  #initDynamic(addr, type, init, zeroed = false) {
     if (init.n === 'init') {
       const isAggregate = type.k === 'array' || T.isRecord(type);
       if (isAggregate) {
         // `struct box c = b;` and `char s[8] = "abc";` are copies, not stores.
-        if (init.expr.n === 'str') {
-          const src = this.#stringAddr(init.expr);
-          const wideAll = init.expr.parts.some(pp => isWideLiteral(pp.v));
+        let str = init.expr;
+        while (type.k === 'array' && str.n === 'cast') str = str.expr;      // a member's string comes converted to its type
+        if (str.n === 'str') {
+          const src = this.#stringAddr(str);
+          const wideAll = str.parts.some(pp => isWideLiteral(pp.v));
           const elem = wideAll ? 4 : 1;
           let n = 0;
-          for (const part of init.expr.parts) n += literalBytes(part.v, wideAll).bytes.length;
-          this.out.push(`M.copy(${addr},${src},${Math.min(n + elem, type.size)});`);
+          for (const part of str.parts) n += literalBytes(part.v, wideAll).bytes.length;
+          const len = Math.min(n + elem, type.size);
+          // What the string leaves of the array is zero, as a brace leaves it (C99 6.7.8p21).
+          if (len < type.size && !zeroed) this.out.push(`${zeroDone(`(${addr}+${len}|0)`, type.size - len)};`);
+          this.out.push(`M.copy(${addr},${src},${len});`);
           return;
         }
         // A COMPLEX initialiser is an expression, not a place: `_Complex double z = 3.0 + 4.0i;`
@@ -1292,7 +1297,7 @@ export class FunctionEmitter {
         && init.items.length === 1 && !init.items[0].designators) {
       let e = init.items[0].value?.expr;
       while (e && e.n === 'cast') e = e.expr;
-      if (e && e.n === 'str') { this.#initDynamic(addr, type, { n: 'init', expr: e }); return; }
+      if (e && e.n === 'str') { this.#initDynamic(addr, type, { n: 'init', expr: e }, true); return; }
     }
     if (type.k === 'array') {
       let idx = 0;
@@ -1400,8 +1405,8 @@ export class FunctionEmitter {
           else if (T.isRecord(t.type) || t.type.k === 'array') {
             const vt = it.value.expr?.type;
             if (vt && (T.isRecord(vt) || vt.k === 'array')) {
-              const src = this.#lval(it.value.expr);
-              this.out.push(`M.copy(${off},${src.addr},${t.type.size});`);
+              // a copy, or the member's string, shorter than the member
+              this.#initDynamic(off, t.type, it.value);
             } else {
               /*
                * A DESIGNATED aggregate given a bare scalar: `struct { int c; pthread_mutex_t m; } r
@@ -4741,6 +4746,7 @@ function evalConstNumber(ty, e) {
       return evalConstNumber(ty, e.cond) !== 0
         ? evalConstNumber(ty, e.then ?? e.cond)
         : evalConstNumber(ty, e.els);
+    case 'alignoftype': return e.target.align;
     case 'sizeoftype': return e.target.size;
     case 'sizeofexpr': return e.expr.type?.size ?? 0;
   }
