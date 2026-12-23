@@ -31,6 +31,8 @@
 // same events (made in the page by the same sdl2.js), same tolerance.
 //
 //   node tools/gate-imgui.mjs [--tour] [--only=Basic] [--write] [--gl3]
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { refCached } from './ref-cache.mjs';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, cpSync, readdirSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 import { createServer } from 'node:http';
@@ -156,18 +158,30 @@ function readPpm(buf) {
   const head = buf.subarray(0, 32).toString('latin1').match(/^P6\s+(\d+)\s+(\d+)\s+255\s/);
   return { w: +head[1], h: +head[2], rgb: new Uint8Array(buf.subarray(head[0].length)) };
 }
-function nativeRun(sc, pushes) {
+/*
+ * The reference's pictures of a scenario, drawn by Mesa once: kept (ref-cache.mjs) under the native binary, the
+ * command and the events, so that anything that could change them draws them again. PRISM_REF_CACHE=0 always does.
+ * Deflated: the tour's are 788 of 3 MB.
+ */
+async function nativeRun(sc, pushes) {
   nativeBuild();
-  const dir = join(SCRATCH, NATIVE);
-  for (const f of readdirSync(dir)) if (/^imgui-frame-\d+\.ppm$/.test(f)) rmSync(join(dir, f));
-  writeFileSync(join(dir, 'events.txt'), pushes.join('\n') + '\n');
+  const dir = join(SCRATCH, NATIVE), events = pushes.join('\n') + '\n';
   const mesa = GL3 ? 'MESA_GL_VERSION_OVERRIDE=3.0 MESA_GLSL_VERSION_OVERRIDE=130 ' : '';
-  const r = sh(`cd /work/${NATIVE} && ${mesa}SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy EVENTS=events.txt SCISSOR_LOG=${SCISSOR} FRAMES=${sc.last} PPM=${sc.at.join(',')} HOME=/tmp ./imgui_native 2>/dev/null`, { timeout: 1200000 });
-  if (SCISSOR) for (const l of r.stdout.split('\n')) if (l.startsWith('scissor')) console.log(`native ${l}`);
-  const frames = [...r.stdout.matchAll(/^frame (\d+) [0-9a-f]{8}$/gm)].length;
-  const pictures = {};
-  for (const n of sc.at) { const p = join(dir, `imgui-frame-${n}.ppm`); if (existsSync(p)) { pictures[n] = readPpm(readFileSync(p)); rmSync(p); } }
-  return { pictures, frames };
+  const run = `cd /work/${NATIVE} && ${mesa}SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy EVENTS=events.txt SCISSOR_LOG=${SCISSOR} FRAMES=${sc.last} PPM=${sc.at.join(',')} HOME=/tmp ./imgui_native 2>/dev/null`;
+  const draw = () => {
+    for (const f of readdirSync(dir)) if (/^imgui-frame-\d+\.ppm$/.test(f)) rmSync(join(dir, f));
+    writeFileSync(join(dir, 'events.txt'), events);
+    const r = sh(run, { timeout: 1200000 });
+    if (SCISSOR) for (const l of r.stdout.split('\n')) if (l.startsWith('scissor')) console.log(`native ${l}`);
+    const frames = [...r.stdout.matchAll(/^frame (\d+) [0-9a-f]{8}$/gm)].length;
+    if (frames !== sc.last) throw new Error(`the reference ran ${frames} of ${sc.last} frames`);
+    const pictures = {};
+    for (const n of sc.at) { const p = join(dir, `imgui-frame-${n}.ppm`); const { w, h, rgb } = readPpm(readFileSync(p)); pictures[n] = { w, h, z: new Uint8Array(deflateRawSync(rgb, { level: 1 })) }; rmSync(p); }
+    return { pictures };
+  };
+  const ref = SCISSOR ? { ...draw(), cached: false } : await refCached(['imgui', readFileSync(join(dir, 'imgui_native')), run, events], draw);
+  for (const p of Object.values(ref.pictures)) p.rgb = new Uint8Array(inflateRawSync(p.z));
+  return ref;
 }
 
 /*
@@ -301,8 +315,7 @@ for (const sc of scenarios()) {
   const t0 = performance.now();
   let ours, ref;
   // A run that throws -- an IM_ASSERT abort()ing on one side -- fails its scenario, and the next one runs.
-  try { ours = prismRun(sc); ref = nativeRun(sc, ours.pushes); } catch (e) { report(false, `${sc.name}: ${e.message.split("\n")[0]}`); continue; }
-  if (ref.frames !== sc.last) { report(false, `${sc.name}: the reference ran ${ref.frames} of ${sc.last} frames`); continue; }
+  try { ours = prismRun(sc); ref = await nativeRun(sc, ours.pushes); } catch (e) { report(false, `${sc.name}: ${e.message.split("\n")[0]}`); continue; }
   const bad = [], same = [];
   let max = 0, fringe = 0;
   for (const n of sc.at) {
