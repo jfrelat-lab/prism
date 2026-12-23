@@ -659,6 +659,17 @@ function makeLibc(M) {
    * is the one property this allocator promises.
    */
   const freeBySize = new Map();   // rounded size -> [addr, ...]
+  // The same pools of the small sizes, by size / 16: a program that allocates small nodes by the million
+  // looks a pool up twice for each, and an array element costs less than a hash.
+  const SMALL = 1024, smallPools = new Array(SMALL / 16 + 1).fill(undefined);
+  const poolOf = (size) => (size <= SMALL ? smallPools[size >> 4] : freeBySize.get(size));
+  const giveBack = (addr, size) => {
+    let pool = poolOf(size);
+    if (pool === undefined) { freeBySize.set(size, pool = []); if (size <= SMALL) smallPools[size >> 4] = pool; }
+    pool.push(addr);
+  };
+  // `n` bytes and the header, in sixteens; past 2^31 the sum is no int
+  const rounded = (n) => (n < 0x7fffffe0 ? (n + 23) & ~15 : Math.ceil((n + 8) / 16) * 16);
   // 16-bit layouts only: freed blocks by the address they END at, so a heap giving its top back can
   // keep going down through neighbours freed earlier (see free).
   const freedByEnd = new Map();   // end address -> addr
@@ -678,13 +689,12 @@ function makeLibc(M) {
   };
   const putFreed = (addr, size) => {
     dv().setUint32(addr - 8, size - 8, true); dv().setUint32(addr - 4, 0, true);
-    const pool = freeBySize.get(size);
-    if (pool) pool.push(addr); else freeBySize.set(size, [addr]);
+    giveBack(addr, size);
     if (M.mod.layout?.heapMargin !== undefined) freedByEnd.set(addr - 8 + size, addr);
   };
   const joinFreed = () => {
     const all = [...freeBySize].flatMap(([s, pool]) => pool.map((addr) => [addr, s])).sort((a, b) => a[0] - b[0]);
-    freeBySize.clear(); freedByEnd.clear();
+    freeBySize.clear(); smallPools.fill(undefined); freedByEnd.clear();
     for (let i = 0; i < all.length;) {
       let [addr, size] = all[i++];
       while (i < all.length && all[i][0] === addr + size) size += all[i++][1];
@@ -710,13 +720,12 @@ function makeLibc(M) {
      */
     if (n > M.mod.size) return 0;
     if (n === 0) n = 1;
-    const size = Math.ceil((n + 8) / 16) * 16;
-    const pool = freeBySize.get(size);
-    if (pool && pool.length) {
+    const size = rounded(n), pool = poolOf(size), D = M.mod.dv;
+    if (pool !== undefined && pool.length) {
       const addr = pool.pop();
-      freedByEnd.delete(addr - 8 + size);
-      dv().setUint32(addr - 8, n, true);
-      dv().setUint32(addr - 4, tagOf(addr), true);
+      if (freedByEnd.size) freedByEnd.delete(addr - 8 + size);
+      D.setUint32(addr - 8, n, true);
+      D.setInt32(addr - 4, addr ^ TAG, true);
       return addr;
     }
     let addr = 0;
@@ -738,7 +747,7 @@ function makeLibc(M) {
     if (!owned(p)) return;
     const n = dv().getUint32(p - 8, true);
     dv().setUint32(p - 4, 0, true);
-    const size = Math.ceil((n + 8) / 16) * 16;
+    const size = rounded(n);
     /*
      * Under a 16-bit layout the TOPMOST block goes back to the frontier, as Borland's heap gives it
      * back: coreleft() reports the space between the heap's top and the stack, and a program that
@@ -758,8 +767,7 @@ function makeLibc(M) {
       }
       return;
     }
-    const pool = freeBySize.get(size);
-    if (pool) pool.push(p); else freeBySize.set(size, [p]);
+    giveBack(p, size);
     if (sixteen) freedByEnd.set(p - 8 + size, p);
   };
 

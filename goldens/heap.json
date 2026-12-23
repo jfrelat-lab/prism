@@ -1,0 +1,26 @@
+{
+ "i386 1": {
+  "hash": "8e4977a6a079cb04fa108b34e2decc19",
+  "refused": 138
+ },
+ "i386 7": {
+  "hash": "efba8f9079bd973702d83e8b19dd4cde",
+  "refused": 142
+ },
+ "i386 42": {
+  "hash": "c90903abd850ad90a278ba757dcd9f95",
+  "refused": 131
+ },
+ "dos16l 1": {
+  "hash": "2465176715ecf80cfdfa7cf180b56329",
+  "refused": 144
+ },
+ "dos16l 7": {
+  "hash": "da407ce51ec93fccee4912d8312b67f2",
+  "refused": 146
+ },
+ "dos16l 42": {
+  "hash": "6c02da35671efc3e4b0859210d1d9584",
+  "refused": 141
+ }
+}
