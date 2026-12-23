@@ -43,6 +43,8 @@ import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DEC
  * without that check would simply have run out of stack.
  */
 const FRAME_RESTORE = '\u0000FRAME_RESTORE\u0000';
+/** A frame that called fork is left: a child still on its way to an exec cannot go further (src/env/kernel.js). */
+const FORK_LEFT = 'M.rt.__prism_fork_left(_fp);';
 
 /*
  * Temporaries share variables. Every `_tN` the emitter asks for is a `var` of its own, and V8 gives
@@ -856,6 +858,7 @@ export class FunctionEmitter {
         this.curSegment = k;
         for (const item of seg.items) this.#item(item, escaped);
       }
+      if (this.hasFork) this.out.push(FORK_LEFT);
       if (this.hasSetjmp) {
         // A longjmp aimed at THIS frame resumes; anything else keeps unwinding. The stack pointer is
         // put back to this frame's base, because everything the abandoned path pushed is gone.
@@ -1004,6 +1007,7 @@ export class FunctionEmitter {
     walk(body.items);
     const names = flat.filter(x => x.mark).map(x => x.mark);
     this.hasSetjmp = flat.some(x => x.sj);
+    this.hasFork = flat.some((x) => x.sj && this.ctx.builtins.get(x.sj.fn.name)?.fork);
     if (!names.length && !this.hasSetjmp) {
       // A goto with no TOP-LEVEL label means the label is nested inside a block or loop, which needs
       // real control-flow flattening. Say that, rather than the misleading "no label in this
@@ -2095,6 +2099,7 @@ export class FunctionEmitter {
           // call still happens. Dropped with the value, Rosetta Code's Named parameters printed
           // nothing for its wrapper.
           if (s.expr) this.out.push(this.#rval(s.expr).js + ';');
+          if (this.hasFork) this.out.push(FORK_LEFT);
           this.out.push(FRAME_RESTORE);
           this.out.push('return;');
           return;
@@ -2114,6 +2119,7 @@ export class FunctionEmitter {
         const t = this.newTmp(); this.#declareTmp(t);
         if (this.xferOut != null) { this.out.push(`_xr=${v};break _xo;`); return; }
         this.out.push(`${t}=${v};`);
+        if (this.hasFork) this.out.push(FORK_LEFT);
         this.out.push(FRAME_RESTORE);
         this.out.push(`return ${t};`);
         return;

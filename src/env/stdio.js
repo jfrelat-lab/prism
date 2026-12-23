@@ -839,6 +839,7 @@ export function installStdio(M, {
       h.buf = m; h.bufSize = (size >>> 0) || 8192;
       return 0;
     },
+    setlinebuf: (fp) => { api.setvbuf(fp, 0, 1, 8192); },
     setbuf: (fp, bufPtr) => { api.setvbuf(fp, bufPtr, bufPtr ? 0 : 2, 8192); },
 
     unlink: (namePtr) => { const k = find(M.mod.cstr(namePtr)); if (k) store.delete(k); return k ? 0 : -1; },
@@ -1422,6 +1423,13 @@ export function installStdio(M, {
      */
     fdopen: (fd) => (fileOf(fd) ? (fd | 0) : 0),
 
+    truncate: (namePtr, len) => {
+      const h = api.fopen(namePtr, M.mod.intern([0x72, 0x2b, 0x62, 0]));   // "r+b"
+      if (!h) return -1;
+      const r = api.ftruncate(h, len);
+      api.fclose(h);
+      return r;
+    },
     ftruncate: (fd, len) => {
       const h = fileOf(fd);
       if (!h) return -1;
@@ -1697,6 +1705,7 @@ export function installStdio(M, {
       if (Object.prototype.hasOwnProperty.call(environment, name) && !overwrite) return 0;
       environment[name] = M.mod.cstr(valPtr); interned.delete(name); return 0;
     },
+    clearenv: () => { for (const k of Object.keys(environment)) delete environment[k]; interned.clear(); return 0; },
     unsetenv: (namePtr) => { const name = M.mod.cstr(namePtr); delete environment[name]; interned.delete(name); return 0; },
     /*
      * putenv takes ONE string, "NAME=value", and the POSIX version keeps the caller's storage rather
@@ -1986,6 +1995,9 @@ export function installStdio(M, {
       M.u8.fill(0, d.buf + 260, d.buf + 264);
       return d.buf;
     },
+    telldir: (handle) => dirs[(handle | 0) - DIR_BASE]?.i ?? -1,
+    seekdir: (handle, pos) => { const d = dirs[(handle | 0) - DIR_BASE]; if (d) d.i = Math.max(0, pos | 0); },
+    dirfd: () => (setErrno(95), -1),                     // no descriptor stands for a directory of the store
     rewinddir: (handle) => { const d = dirs[(handle | 0) - DIR_BASE]; if (d) d.i = 0; },
     closedir: (handle) => {
       const d = dirs[(handle | 0) - DIR_BASE];

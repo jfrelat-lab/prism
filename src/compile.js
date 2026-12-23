@@ -11,6 +11,7 @@ import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
 import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, loadExpr } from './backend/emit.js';
 import { promoteStatics } from './backend/promote.js';
+import { unwrapForks } from './backend/forkwrap.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
 import { HEADERS } from './env/headers.js';
 import { allegroBuiltins } from './env/allegro.js';
@@ -638,6 +639,14 @@ export const BUILTINS = new Map(Object.entries({
   listen: { ret: I, params: [I, I] }, connect: { ret: I, params: [I, P, U] },
   gethostbyaddr: { ret: P, params: [P, U, I] }, getservbyname: { ret: P, params: [P, P] },
   cfgetispeed: { ret: U, params: [P] }, cfgetospeed: { ret: U, params: [P] }, cfsetispeed: { ret: I, params: [P, U] }, cfsetospeed: { ret: I, params: [P, U] },
+  memrchr: { ret: P, params: [P, I, U] }, memmem: { ret: P, params: [P, U, P, U] }, clearenv: { ret: I, params: [] },
+  setlinebuf: { ret: V, params: [P] }, truncate: { ret: I, params: [P, I] },
+  telldir: { ret: T.LONG, params: [P] }, seekdir: { ret: V, params: [P, T.LONG] }, dirfd: { ret: I, params: [P] },
+  towupper: { ret: U, params: [U] }, towlower: { ret: U, params: [U] },
+  scalbn: { ret: D, params: [D, I] }, scalbln: { ret: D, params: [D, T.LONG] }, logb: { ret: D, params: [D] }, ilogb: { ret: I, params: [D] },
+  remquo: { ret: D, params: [D, D, P] }, nexttoward: { ret: D, params: [D, D] }, llrint: { ret: T.LLONG, params: [D] }, llround: { ret: T.LLONG, params: [D] },
+  __fpclassify: { ret: I, params: [D] }, __fpclassifyf: { ret: I, params: [FLT] }, __signbit: { ret: I, params: [D] },
+  fegetround: { ret: I, params: [] }, fesetround: { ret: I, params: [I] },
   tcflush: { ret: I, params: [I, I] }, tcdrain: { ret: I, params: [I] },
   strtod: { ret: D, params: [P, P] }, strtof: { ret: FLT, params: [P, P] },
   localeconv: { ret: P, params: [] }, setlocale: { ret: P, params: [I, P] },
@@ -673,7 +682,7 @@ export const BUILTINS = new Map(Object.entries({
   strncmp: { ret: I, params: [P, P, U] },
   strchr: { ret: P, params: [P, I] },
   strncat: { ret: P, params: [P, P, U] },
-  strcoll: { ret: I, params: [P, P] },
+  strcoll: { ret: I, params: [P, P] }, strxfrm: { ret: U, params: [P, P, U] },
   strdup: { ret: P, params: [P] },
   strndup: { ret: P, params: [P, U] },
   basename: { ret: P, params: [P] },
@@ -1693,6 +1702,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     }
   }
 
+  if ([...envTable.values()].some((b) => b.fork)) unwrapForks(parsed.map((p) => p.unit.decls), (name) => !!envTable.get(name)?.fork);
   for (const p of parsed) {
     const seen = visible.get(p.module ?? MAIN);
     const ctx = {

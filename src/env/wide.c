@@ -105,6 +105,18 @@ size_t wcstombs(char *dst, const wchar_t *src, size_t n)
     return i;
 }
 
+int mbtowc(wchar_t *pwc, const char *s, size_t n)
+{
+    if (!s) return 0;                    /* no shift states */
+    if (!n) return -1;
+    return (int)mbrtowc(pwc, s, n, 0);
+}
+
+int wctomb(char *s, wchar_t wc)
+{
+    return s ? (int)wcrtomb(s, wc, 0) : 0;
+}
+
 int iswprint(wint_t c)
 {
     return c >= 0x20 && c < 0x7F;

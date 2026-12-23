@@ -1431,6 +1431,8 @@ function makeLibc(M) {
     getrlimit: (_r, p) => { M.mod.dv.setUint32(p, 0xffffffff, true); M.mod.dv.setUint32(p + 4, 0xffffffff, true); return 0; },
     setrlimit: () => 0,
     strcoll: (a, b) => lib.strcmp(a, b),
+    strxfrm: (d, s, n) => { const len = lib.strlen(s); if (n >>> 0) { const k = Math.min(len, (n >>> 0) - 1); u8().copyWithin(d, s, s + k); u8()[d + k] = 0; } return len; },
+    towupper: (c) => (c >= 97 && c <= 122 ? c - 32 : c), towlower: (c) => (c >= 65 && c <= 90 ? c + 32 : c),
     strncat: (d, s, n) => {
       const e = d + strlenAt(d);
       let i = 0;
@@ -1471,9 +1473,9 @@ function makeLibc(M) {
     /** The C locale's own lconv, in guest memory, filled once. */
     localeconv: () => {
       if (!M.__lconv) {
-        const SIZE = 10 * M.abi.ptr + 8;
+        const SIZE = 10 * M.abi.ptr + 14;
         M.__lconv = M.rt.malloc(SIZE);
-        M.u8.fill(0, M.__lconv, M.__lconv + SIZE);
+        M.u8.fill(127, M.__lconv, M.__lconv + SIZE);     // the numeric members: CHAR_MAX, "not available"
         const dot = M.mod.intern([0x2e, 0]);          // "."
         const empty = M.mod.intern([0]);
         M.storePtr(M.__lconv, dot);                   // decimal_point
@@ -1946,6 +1948,19 @@ function makeLibc(M) {
      * on the same store as stdio (see src/env/stdio.js), so a file written through a descriptor is
      * readable through `fopen` — which is what a program that mixes the two expects.
      */
+    memrchr: (p, c, n) => { c &= 0xff; for (let i = (n >>> 0) - 1; i >= 0; i--) if (u8()[p + i] === c) return p + i; return 0; },
+    memmem: (h, hn, p, n) => {
+      hn >>>= 0; n >>>= 0;
+      if (!n) return h;
+      const b = u8(), first = b[p], last = h + hn - n;
+      for (let i = h; i <= last; i++) {
+        i = b.indexOf(first, i);
+        if (i < 0 || i > last) return 0;
+        let k = 1; while (k < n && b[i + k] === b[p + k]) k++;
+        if (k === n) return i;
+      }
+      return 0;
+    },
     memchr: (p, c, n) => { c &= 0xff; for (let i = 0; i < n; i++) if (u8()[p + i] === c) return p + i; return 0; },
 
     /**
@@ -2213,6 +2228,31 @@ function makeLibc(M) {
     // To nearest, ties to even: the default rounding mode, and the only one (PRISM has no fesetround).
     rint: (x) => roundTiesEven(x), nearbyint: (x) => roundTiesEven(x),
     remainder,
+    scalbn: (x, n) => scalbn(x, n), scalbln: (x, n) => scalbn(x, n),
+    logb: (x) => (x === 0 ? -Infinity : x - x !== 0 ? x * x : exponentOf(x)),
+    ilogb: (x) => { if (x === 0 || x !== x) { lib.__setErrno(33); return -0x80000000; } if (x - x !== 0) { lib.__setErrno(33); return 0x7fffffff; } return exponentOf(x); },
+    // The quotient's sign and low three bits: C99 asks for three at least, and x87's fprem1 gives three.
+    remquo: (x, y, q) => {
+      const r = remainder(x, y);
+      let n = 0;
+      if (r - r === 0 && y - y === 0) {
+        // the quotient rounded to even, modulo 8, from the exact remainder by 8y
+        const ax = Math.abs(x), ay = Math.abs(y), m = ay * 8 < Infinity ? ax % (ay * 8) : ax;
+        let rest = m;
+        for (const k of [4, 2, 1]) if (ay * k <= rest) { rest -= ay * k; n += k; }
+        if (rest * 2 > ay || (rest * 2 === ay && (n & 1))) n++;
+        n &= 7;
+        if ((x < 0) !== (y < 0)) n = -n;
+      }
+      M.storeInt(q, n);
+      return r;
+    },
+    nexttoward: (x, y) => lib.nextafter(x, y),
+    llrint: (x) => toLlong(roundTiesEven(x)), llround: (x) => toLlong(Math.sign(x) * (Math.floor(Math.abs(x)) + (Math.abs(x) % 1 >= 0.5 ? 1 : 0))),
+    __fpclassify: (x) => (x !== x ? 0 : x - x !== 0 ? 1 : x === 0 ? 2 : Math.abs(x) < 2.2250738585072014e-308 ? 3 : 4),
+    __fpclassifyf: (x) => (x !== x ? 0 : x - x !== 0 ? 1 : x === 0 ? 2 : Math.abs(x) < 1.1754943508222875e-38 ? 3 : 4),
+    __signbit: (x) => (Object.is(x, -0) || x < 0 ? 1 : 0),          // a NaN's sign is not kept in a JavaScript number
+    fegetround: () => 0, fesetround: (mode) => (mode === 0 ? 0 : 1),
     fma: (x, y, z) => x * y + z,
     floorf: (x) => Math.fround(Math.floor(x)), ceilf: (x) => Math.fround(Math.ceil(x)),
     // Ties to even; out of range or NaN is the x86 "integer indefinite" 0x80000000, as cvtss2si gives.
@@ -2281,6 +2321,15 @@ function mathErrno(lib, r, a, b, under) {
  * power of two (2^1100 is infinity, and 0 * infinity NaN) nor an intermediate product can overflow
  * or underflow on the way. The last multiply is the only one that rounds.
  */
+/** A finite nonzero double's binary exponent, a subnormal's true one included. */
+function exponentOf(x) {
+  X64[0] = Math.abs(x) < 2.2250738585072014e-308 ? x * 2 ** 54 : x;
+  return Number((X64B[0] >> 52n) & 0x7ffn) - 1023 - (X64[0] === x ? 0 : 54);
+}
+const X64 = new Float64Array(1), X64B = new BigInt64Array(X64.buffer);
+/** A rounded double as a long long: x86's "integer indefinite" when it holds none. */
+const toLlong = (x) => (x >= -(2 ** 63) && x < 2 ** 63 ? BigInt(x) : -(2n ** 63n));
+
 function scalbn(x, n) {
   n |= 0;
   let y = x;

@@ -35,7 +35,7 @@ export const SYS = Object.freeze({
   read: 3, write: 4, open: 5, close: 6, unlink: 10, chdir: 12, time: 13, lseek: 19, getpid: 20,
   access: 33, rename: 38, mkdir: 39, rmdir: 40, dup: 41, pipe: 42, ioctl: 54, dup2: 63, getppid: 64,
   gettimeofday: 78, readlink: 85, fsync: 118, nanosleep: 162, pread64: 180, pwrite64: 181,
-  getcwd: 183, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
+  getcwd: 183, truncate64: 193, ftruncate64: 194, stat64: 195, lstat64: 196, fstat64: 197, getdents64: 220, fcntl64: 221, clock_gettime: 265,
   getuid32: 199, getgid32: 200, kill: 37, socketcall: 102, wait4: 114, _newselect: 142, poll: 168,
 });
 /**
@@ -530,6 +530,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     lseek: (fd, off, whence) => ret(sys(SYS.lseek, fd, off | 0, whence)),
     pread: (fd, dst, n, off) => ret(scope(() => { const want = Math.min(n >>> 0, CHUNK), va = alloc(want); const r = sys(SYS.pread64, fd, va, want, off | 0, (off | 0) < 0 ? -1 : 0); if (r > 0) bytesOut(va, dst, r); return r; })),
     pwrite: (fd, src, n, off) => ret(scope(() => { const want = Math.min(n >>> 0, CHUNK); return sys(SYS.pwrite64, fd, bytesIn(src, want), want, off | 0, (off | 0) < 0 ? -1 : 0); })),
+    truncate: (p, len) => ret(scope(() => sys(SYS.truncate64, cstrIn(p), len | 0, (len | 0) < 0 ? -1 : 0))),
     ftruncate: (fd, len) => ret(sys(SYS.ftruncate64, fd, len | 0, (len | 0) < 0 ? -1 : 0)),
     fsync: (fd) => ret(sys(SYS.fsync, fd)),
     fdatasync: (fd) => ret(sys(SYS.fsync, fd)),
@@ -612,10 +613,15 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       M.u8.set(name, d.ent + L.name);
       M.u8[d.ent + L.type] = b[at + DIRENT64.type];
       if (L.ino != null) M.u8.set(b.subarray(at + DIRENT64.ino, at + DIRENT64.ino + 4), d.ent + L.ino);
+      d.off = b[at + DIRENT64.off] | (b[at + DIRENT64.off + 1] << 8) | (b[at + DIRENT64.off + 2] << 16) | (b[at + DIRENT64.off + 3] << 24);
       d.pos += reclen || b.length;
       return d.ent;
     },
-    rewinddir: (dp) => { const d = dirs.get(dp >>> 0); if (d) { sys(SYS.lseek, d.fd, 0, SEEK_SET); d.bytes = null; d.pos = 0; } },
+    rewinddir: (dp) => { const d = dirs.get(dp >>> 0); if (d) { sys(SYS.lseek, d.fd, 0, SEEK_SET); d.bytes = null; d.pos = 0; d.off = 0; } },
+    // The kernel's own cookie: the d_off of the last entry read, which lseek on the directory takes back.
+    telldir: (dp) => { const d = dirs.get(dp >>> 0); if (!d) { setErrno(EBADF); return -1; } return d.off ?? 0; },
+    seekdir: (dp, pos) => { const d = dirs.get(dp >>> 0); if (d) { sys(SYS.lseek, d.fd, pos | 0, SEEK_SET); d.bytes = null; d.pos = 0; d.off = pos | 0; } },
+    dirfd: (dp) => { const d = dirs.get(dp >>> 0); if (!d) { setErrno(EBADF); return -1; } return d.fd; },
     closedir: (dp) => {
       const d = dirs.get(dp >>> 0);
       if (!d) { setErrno(EBADF); return -1; }
@@ -650,6 +656,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
       if (environment.has(name) && !overwrite) return 0;
       environment.set(name, utf8At(valPtr)); interned.delete(name); return 0;
     },
+    clearenv: () => { environment.clear(); interned.clear(); return 0; },
     unsetenv: (namePtr) => { const name = M.mod.cstr(namePtr); environment.delete(name); interned.delete(name); return 0; },
     putenv: (strPtr) => {
       const kv = utf8At(strPtr), eq = kv.indexOf('=');
@@ -718,6 +725,8 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
    * spawns the program with that table (SPAWN) and resumes the parent at its fork with the pid. A child
    * that ends without an exec (_exit, exit) resumes the parent with -1 and the last exec's errno: the
    * fork "failed", which a parent handles. What the child writes to memory the parent sees, as vfork.
+   * So does a child that returns from the function that called fork, whose frame the parent needs: Perl's
+   * own `fork` operator, whose child goes on interpreting. Its fork fails with ENOSYS.
    */
   let child = null;
   const resumeParent = (val) => {
@@ -725,8 +734,11 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     for (const fd of c.opened) sys(SYS.close, fd);
     throw { __prismJmp: c.fp, pc: c.pc, sp: c.sp, val };
   };
-  const childFree = () => { let i = 0; while (child.fds[i] !== undefined && child.fds[i] >= 0) i++; return i; };
-  const childFd = (fd) => { const p = child.fds[fd | 0]; return p === undefined || p < 0 ? -1 : p; };
+  const childFree = () => { let i = 0; while (child.fds[i] === undefined ? flagsOf(i) >= 0 : child.fds[i] >= 0) i++; return i; };
+  // A descriptor the child has not touched is the parent's: open in the child, and past its exec unless it is close-on-exec.
+  const childFd = (fd) => { const p = child.fds[fd | 0]; return p === undefined ? fd | 0 : p; };
+  const flagsOf = (fd) => sys(SYS.fcntl64, fd, 1 /* F_GETFD */, 0);
+  const pastExec = (fd) => { if (child?.onExec.has(fd)) return -1; const p = child?.fds[fd]; if (p !== undefined) return p; const f = flagsOf(fd); return f < 0 || f & 1 ? -1 : fd; };
   /** Strings in the window as a NULL-ended array of their addresses. */
   const strIn = (str) => { const b = new TextEncoder().encode(`${str}\0`), a = alloc(b.length); kb.set(b, a - BASE); return a; };
   const stringsIn = (list) => {
@@ -742,19 +754,26 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     for (let i = 0; i < n; i++) k.setInt32(4 * i, map[i], true);
     return sys(SPAWN, strIn(path), stringsIn(argv), stringsIn(envp), 0, m, n);
   });
-  const spawnOne = (path, argv, envp) => spawnMap(path, argv, envp, child.fds.map((_, i) => childFd(i)));
+  const spawnOne = (path, argv, envp) => spawnMap(path, argv, envp, Array.from({ length: child ? child.fds.length : 32 }, (_, i) => pastExec(i)));
   /** exec in the child: spawn, then resume the parent; with `search`, execvp's walk of PATH. */
   const exec = (file, argv, envp, search) => {
-    if (!child) { setErrno(ENOSYS); return -1; }        // an exec with no fork before it would replace this process
     const dirs = search && !file.includes('/') ? (environment.get('PATH') ?? '/usr/local/bin:/usr/bin:/bin').split(':').map((d) => `${d || '.'}/${file}`) : [file];
     let err = -2;
     for (const path of dirs) {
       const r = spawnOne(path, argv, envp);
-      if (r > 0) resumeParent(r);
+      if (r > 0 && child) resumeParent(r);
+      /*
+       * No fork before it: the program takes this process's place. A worker cannot become another program, so this
+       * one waits for it with nothing more run, and ends as it ended (a signal as a shell says it, 128 + n).
+       */
+      if (r > 0) {
+        const status = scope(() => { const va = alloc(4); let w; do w = sys(SYS.wait4, r, va, 0, 0); while (w === -4); return w < 0 ? 0xff00 : kview(va, 4).getInt32(0, true); });
+        api._exit(status & 0x7f ? 128 + (status & 0x7f) : (status >> 8) & 0xff);
+      }
       err = r;
       if (r !== -2 && r !== -20 && r !== -13) break;   // ENOENT, ENOTDIR, EACCES: the next directory
     }
-    child.err = -err;
+    if (child) child.err = -err;
     setErrno(-err); return -1;
   };
   const envList = () => [...environment].map(([k, v]) => `${k}=${v}`);
@@ -767,9 +786,10 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   Object.assign(api, {
     __prism_fork: (fp, pc) => {
       if (child) { setErrno(11); return -1; }           // EAGAIN: one child at a time is being set up
-      child = { fp, pc, sp: M.sp, fds: [0, 1, 2], opened: [], err: ENOSYS };
+      child = { fp, pc, sp: M.sp, fds: [0, 1, 2], opened: [], onExec: new Set(), err: ENOSYS };
       return 0;
     },
+    __prism_fork_left: (fp) => { if (child && child.fp === fp) resumeParent((setErrno(ENOSYS), -1)); },
     execvp: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), true),
     execv: (f, argv) => exec(utf8At(f), ptrList(argv), envList(), false),
     execve: (f, argv, envp) => exec(utf8At(f), ptrList(argv), ptrList(envp), false),
@@ -822,11 +842,20 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     sys = s.call;
     Object.assign(api, s.api);
   }
+  const { fcntl } = api;
   // The descriptor calls a child makes before its exec: its own table, the parent's untouched.
   const inChild = {
     close: (fd) => { if (childFd(fd) < 0) { setErrno(EBADF); return -1; } child.fds[fd | 0] = -1; return 0; },
     fclose: (fp) => { const st = S(fp); if (st) child.fds[st.fd] = -1; return 0; },
-    dup2: (fd, to) => { const p = childFd(fd); if (p < 0) { setErrno(EBADF); return -1; } child.fds[to | 0] = p; return to | 0; },
+    // the descriptor flags of the child's own table: what it dups or opens is kept past the exec, the rest is asked of the parent's
+    fcntl: (fd, cmd, rest) => {
+      const p = childFd(fd);
+      if (p < 0) { setErrno(EBADF); return -1; }
+      if (cmd === 1) return child.onExec.has(fd | 0) ? 1 : child.fds[fd | 0] === undefined ? flagsOf(p) : 0;
+      if (cmd === 2) { child.fds[fd | 0] = p; if (vaFirst(rest) & 1) child.onExec.add(fd | 0); else child.onExec.delete(fd | 0); return 0; }
+      return fcntl(p, cmd, rest);
+    },
+    dup2: (fd, to) => { const p = childFd(fd); if (p < 0) { setErrno(EBADF); return -1; } child.fds[to | 0] = p; child.onExec.delete(to | 0); return to | 0; },
     dup: (fd) => { const p = childFd(fd); if (p < 0) { setErrno(EBADF); return -1; } const i = childFree(); child.fds[i] = p; return i; },
     open: (namePtr, flags, rest) => {
       const p = openPath(namePtr, flags | 0, (flags & O_CREAT) ? vaFirst(rest) : 0);

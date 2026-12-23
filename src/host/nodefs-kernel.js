@@ -264,7 +264,7 @@ export function nodeFsKernel({
     13(tva) { const t = Math.floor(clock()); if (tva) view.setInt32(at(tva), t, true); return t; },   // time
     19(fd, off, whence) {                                                // lseek
       const f = fdOf(fd);
-      if (f.kind === 'dir') { if (whence === 0 && off === 0) { f.pos = 0; f.entries = null; return 0; } return -E.EINVAL; }
+      if (f.kind === 'dir') { if (whence !== 0 || off < 0) return -E.EINVAL; f.pos = off; if (!off) f.entries = null; return off; }
       if (f.kind !== 'file') return -E.ESPIPE;
       const p = (whence === 0 ? 0 : whence === 1 ? f.pos : whence === 2 ? Number(fs.fstatSync(f.hfd).size) : NaN) + (off | 0);
       if (!(p >= 0)) return -E.EINVAL;
@@ -320,6 +320,7 @@ export function nodeFsKernel({
       const b = fs.readlinkSync(hostPath(resolve(rdStr(pva))), { encoding: 'buffer' });
       const r = Math.min(b.length, n); buf.set(b.subarray(0, r), at(va)); return r;
     },
+    193(p, lo, hi) { const n = (hi | 0) * 4294967296 + (lo >>> 0); return n < 0 ? -E.EINVAL : (fs.truncateSync(hostPath(resolve(rdStr(p))), n), 0); },
     194(fd, lo, hi) { const f = fdOf(fd); if (f.kind !== 'file' || !f.wr) return -E.EINVAL; const n = (hi | 0) * 4294967296 + (lo >>> 0); if (n < 0) return -E.EINVAL; fs.ftruncateSync(f.hfd, n); return 0; },   // ftruncate64
     118(fd) { const f = fdOf(fd); if (f.kind === 'file') fs.fsyncSync(f.hfd); return 0; },      // fsync
     162(rva) {                                                           // nanosleep

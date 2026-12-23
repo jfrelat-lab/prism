@@ -146,6 +146,8 @@ const WCTYPE_H = `
 #include <stddef.h>
 int iswprint(wint_t c);
 int iswspace(wint_t c);
+wint_t towupper(wint_t c);
+wint_t towlower(wint_t c);
 #endif
 `;
 
@@ -279,6 +281,7 @@ int fileno(FILE *stream);
 FILE *fdopen(int fd, const char *mode);
 void perror(const char *s);
 void setbuf(FILE *stream, char *buf);
+void setlinebuf(FILE *stream);
 int setvbuf(FILE *stream, char *buf, int mode, size_t size);
 FILE *popen(const char *cmd, const char *mode);
 int pclose(FILE *stream);
@@ -380,6 +383,9 @@ static __inline__ div_t div(int n, int d) { div_t r; r.quot = n / d; r.rem = n %
 static __inline__ ldiv_t ldiv(long n, long d) { ldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
+int clearenv(void);
+int mbtowc(wchar_t *pwc, const char *s, size_t n);
+int wctomb(char *s, wchar_t wc);
 /* src/env/wide.c, for a target that lists it: the C locale, one byte per character. */
 size_t mbstowcs(wchar_t *dst, const char *src, size_t n);
 size_t wcstombs(char *dst, const wchar_t *src, size_t n);
@@ -448,6 +454,9 @@ void explicit_bzero(void *s, size_t n);
 char *strerror_r(int errnum, char *buf, size_t n);   /* the GNU one, which returns the text */
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstring> names them) */
 void *memchr(const void *s, int c, size_t n);
+void *memrchr(const void *s, int c, size_t n);
+void *memmem(const void *hay, size_t haylen, const void *needle, size_t needlelen);
+size_t strxfrm(char *dst, const char *src, size_t n);
 size_t strcspn(const char *s, const char *reject);
 size_t strspn(const char *s, const char *accept);
 char *strstr(const char *haystack, const char *needle);
@@ -599,6 +608,42 @@ double rint(double x);
 double nearbyint(double x);
 double remainder(double x, double y);
 double fma(double x, double y, double z);
+double scalbn(double x, int n);
+double scalbln(double x, long n);
+double logb(double x);
+int ilogb(double x);
+double remquo(double x, double y, int *quo);
+/* its second argument is a long double in C99; the 80-bit one is not kept here (compile.longDouble) */
+double nexttoward(double x, double y);
+long long llrint(double x);
+long long llround(double x);
+#define FP_ILOGB0 (-2147483647 - 1)
+#define FP_ILOGBNAN (-2147483647 - 1)
+/* C99's classification (7.12.3), glibc's values. A float is classified as a float: a subnormal one is a normal double. */
+#define FP_NAN 0
+#define FP_INFINITE 1
+#define FP_ZERO 2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL 4
+int __fpclassify(double x);
+int __fpclassifyf(float x);
+int __signbit(double x);
+#define fpclassify(x) (sizeof(x) == sizeof(float) ? __fpclassifyf(x) : __fpclassify(x))
+#define isnormal(x) (fpclassify(x) == FP_NORMAL)
+#define signbit(x) __signbit(x)
+#endif
+`;
+
+/* C99's <fenv.h>: one rounding mode, to nearest, and no exception flags; what asks for another is told no. */
+const FENV = `
+#ifndef _PRISM_FENV_H
+#define _PRISM_FENV_H
+#define FE_TONEAREST 0
+#define FE_DOWNWARD 0x400
+#define FE_UPWARD 0x800
+#define FE_TOWARDZERO 0xc00
+int fegetround(void);
+int fesetround(int mode);
 #endif
 `;
 
@@ -1069,6 +1114,7 @@ int errno;
 #define EIO     5
 #define ENXIO   6
 #define E2BIG   7
+#define ENOEXEC 8
 #define EBADF   9
 #define ECHILD  10
 #define EAGAIN  11
@@ -1198,6 +1244,9 @@ DIR *opendir(const char *path);
 struct dirent *readdir(DIR *d);
 int closedir(DIR *d);
 void rewinddir(DIR *d);
+long telldir(DIR *d);
+void seekdir(DIR *d, long pos);
+int dirfd(DIR *d);
 int scandir(const char *path, struct dirent ***list, int (*filter)(const struct dirent *), int (*compar)(const struct dirent **, const struct dirent **));
 int alphasort(const struct dirent **a, const struct dirent **b);
 #endif
@@ -1287,6 +1336,7 @@ struct lconv {
     char *mon_grouping, *positive_sign, *negative_sign;
     char int_frac_digits, frac_digits, p_cs_precedes, p_sep_by_space;
     char n_cs_precedes, n_sep_by_space, p_sign_posn, n_sign_posn;
+    char int_p_cs_precedes, int_p_sep_by_space, int_n_cs_precedes, int_n_sep_by_space, int_p_sign_posn, int_n_sign_posn;
 };
 char *setlocale(int category, const char *locale);
 struct lconv *localeconv(void);
@@ -1317,6 +1367,7 @@ int setreuid(int r, int e); int setregid(int r, int e);
 char *getcwd(char *buf, size_t size);
 char *_getcwd(char *buf, int size);   /* MSVC's spelling; see _stricmp above. */
 int ftruncate(int fd, off_t len);
+int truncate(const char *path, off_t len);
 int fchmod(int fd, mode_t mode);
 int fchown(int fd, uid_t owner, gid_t group);
 int rmdir(const char *path);
@@ -3557,6 +3608,7 @@ int connect(int fd, const struct sockaddr *addr, unsigned int len);
 #define AF_UNIX 1
 #endif
 #define PF_INET 2
+#define PF_UNSPEC 0
 #define PF_UNIX 1
 #define PF_LOCAL 1
 #define AF_LOCAL 1
@@ -3598,7 +3650,9 @@ struct sockaddr_storage { unsigned short ss_family; char __ss_padding[122]; unsi
 #define _PRISM_NETINET_IN_H
 /* glibc's reaches size_t through <sys/socket.h>; a unit may include this first. */
 #include <stddef.h>
-struct in_addr { unsigned int s_addr; };
+typedef unsigned int in_addr_t;
+typedef unsigned short in_port_t;
+struct in_addr { in_addr_t s_addr; };
 struct sockaddr_in { unsigned short sin_family; unsigned short sin_port; struct in_addr sin_addr; char sin_zero[8]; };
 /* glibc's i386 layout (28 bytes). Nothing here opens an IPv6 socket; programs name the type. */
 struct in6_addr { union { unsigned char __u6_addr8[16]; unsigned short __u6_addr16[8]; unsigned int __u6_addr32[4]; } __in6_u; };
@@ -3987,7 +4041,26 @@ typedef unsigned long sigset_t[32];
  * handler shares sa_handler's place, as glibc lays the union out and names its members by macro (Doom 3's
  * Sys_FPE_handler, installed through sa_sigaction).
  */
-typedef struct { int si_signo, si_errno, si_code; int __pad[29]; } siginfo_t;
+union sigval { int sival_int; void *sival_ptr; };
+typedef union sigval sigval_t;
+typedef struct {
+    int si_signo, si_errno, si_code;
+    union {
+        int __pad[29];
+        struct { int si_pid; unsigned int si_uid; union { int si_status; int si_int; void *si_ptr; union sigval si_sigval; } __third; } __sent;
+        void *si_addr;
+        struct { long si_band; int si_fd; } __poll;
+    } __sifields;
+} siginfo_t;
+#define si_pid __sifields.__sent.si_pid
+#define si_uid __sifields.__sent.si_uid
+#define si_status __sifields.__sent.__third.si_status
+#define si_value __sifields.__sent.__third.si_sigval
+#define si_int __sifields.__sent.__third.si_int
+#define si_ptr __sifields.__sent.__third.si_ptr
+#define si_addr __sifields.si_addr
+#define si_band __sifields.__poll.si_band
+#define si_fd __sifields.__poll.si_fd
 struct sigaction {
     union { __sighandler_t sa_handler; void (*sa_sigaction)(int, siginfo_t *, void *); } __sigaction_handler;
     sigset_t sa_mask;
@@ -4380,6 +4453,7 @@ char *if_indextoname(unsigned int index, char *name);
   'sys/utsname.h': "#ifndef _PRISM_SYS_UTSNAME_H\n#define _PRISM_SYS_UTSNAME_H\n/* glibc's layout: six 65-byte fields. */\nstruct utsname { char sysname[65]; char nodename[65]; char release[65]; char version[65]; char machine[65]; char domainname[65]; };\nint uname(struct utsname *u);\n#endif\n",
   'grp.h': "#ifndef _PRISM_GRP_H\n#define _PRISM_GRP_H\n/* There is no group database: both lookups find nothing. */\nstruct group { char *gr_name; char *gr_passwd; unsigned int gr_gid; char **gr_mem; };\nstruct group *getgrnam(const char *name);\nstruct group *getgrgid(unsigned int gid);\nvoid endgrent(void);\n#endif\n",
   'locale.h': LOCALE_H,
+  'fenv.h': FENV,
   'inttypes.h': INTTYPES,
   'wchar.h': WCHAR_H,
   'wctype.h': WCTYPE_H,
