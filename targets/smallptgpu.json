@@ -1,0 +1,12 @@
+{
+  "name": "smallptgpu",
+  "title": "SMALLPTGPU (David Bucciarelli, 1.6, 2010: a path tracer in OpenCL, after Kevin Beason's smallpt)",
+  "dir": "corpus/smallptgpu-1.6",
+  "fetch": "github.com/tigrazone/smallptgpu1.6 at the commit in corpus/smallptgpu-1.6/COMMIT, without its .exe, .dll and .bat files. MIT",
+  "_build": "Makefile.linux-mac: smallptGPU.c and displayfunc.c with -DSMALLPT_GPU, -lglut -lOpenCL. <CL/cl.h> is the one it ships.",
+  "units": { "list": ["smallptGPU.c", "displayfunc.c"] },
+  "include": ["."],
+  "defines": { "SMALLPT_GPU": "1", "__linux__": "1" },
+  "compile": { "memory": 64, "collect": true },
+  "env": ["stdio", "gl", "glut", "opencl"]
+}

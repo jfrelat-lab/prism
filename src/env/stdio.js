@@ -1951,15 +1951,17 @@ export function installStdio(M, {
      * MAP_PRIVATE|MAP_ANONYMOUS and calls Sys_Error if it comes back -1, which is where a build with
      * this stubbed out stopped: 'unable to virtual allocate 16777216 bytes'.
      *
-     * A FILE mapping still fails, and that is not laziness -- the file layer here has no address for
-     * a file's contents to live at, and a caller that gets -1 for one has a read() path to fall back
-     * on. SQLite takes exactly that path.
+     * A PRIVATE file mapping (MAP_PRIVATE, 2) is a copy: the program's writes never reach the file, and
+     * whether the file's later writes show through is unspecified. A SHARED one still fails: a file's
+     * contents have no address here, and SQLite, which asks for one, falls back to read().
      */
-    mmap: (addr, length, _prot, _flags, fd, _off) => {
-      if ((fd | 0) !== -1) return -1;                 // a file mapping, which this cannot serve
+    mmap: (addr, length, _prot, flags, fd, off) => {
+      const h = (fd | 0) === -1 ? null : fileOf(fd);
+      if ((fd | 0) !== -1 && (!h?.key || !(flags & 2))) return -1;
       const p = pages.take(addr >>> 0, length >>> 0);
       if (!p) { setErrno(12); return -1; }
-      M.u8.fill(0, p, p + (length >>> 0));            // an anonymous mapping reads as zeroes
+      M.u8.fill(0, p, p + (length >>> 0));            // an anonymous mapping, and what is past a file's end, read as zeroes
+      if (h) M.u8.set(h.bytes.subarray(off >>> 0, (off >>> 0) + (length >>> 0)), p);
       return p;
     },
     /*

@@ -1,0 +1,10 @@
+{
+  "name": "llama2",
+  "title": "LLAMA2.C (Andrej Karpathy, 2023: a Llama 2 language model's inference in one file of C)",
+  "dir": "corpus/llama2.c",
+  "fetch": "curl -sL https://github.com/karpathy/llama2.c/archive/refs/heads/master.tar.gz | tar -xz -C corpus, renamed corpus/llama2.c. MIT. Its models: huggingface.co/karpathy/tinyllamas, stories260K/stories260K.bin and tok512.bin (1 MB) and stories15M.bin (61 MB), in corpus/tinyllamas",
+  "_build": "Makefile's `make run` without its OpenMP: run.c alone. The model is mapped privately (mmap), then read as floats.",
+  "units": { "list": ["run.c"] },
+  "compile": { "memory": 256, "collect": true },
+  "env": ["stdio"]
+}

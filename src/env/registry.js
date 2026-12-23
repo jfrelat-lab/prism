@@ -60,6 +60,7 @@ import { installWsock } from './wsock.js';
 import { installGL, glBuiltins } from './gl.js';
 import { installGlut, glutBuiltins } from './glut.js';
 import { installGlfw, glfwBuiltins } from './glfw.js';
+import { installOpenCL, openclBuiltins } from './opencl.js';
 import { GLUT_C } from './glut-c.js';
 import { GLU_C } from './glu-c.js';
 import { installGlu, gluBuiltins } from './glu.js';
@@ -278,6 +279,8 @@ export const ENV = {
    * is the program's, from the copy its source bundles (Craft's deps/glfw/include).
    */
   glfw: { needs: ['gl'], install: (M, _c, o) => installGlfw(M, o), builtins: glfwBuiltins(T) },
+  // OpenCL 1.1 on a CPU device: kernels compiled by PRISM itself (src/env/opencl.js). <CL/cl.h> is the program's.
+  opencl: { needs: ['stdio'], install: (M, _c, o) => installOpenCL(M, o), builtins: openclBuiltins(T) },
   // GLU over that GL (src/env/glu.js): the projection helper, quadric spheres, mipmap building.
   /*
    * The tessellator is GLU 9's libtess as C (glu-c.js), compiled only into a program that calls it and
