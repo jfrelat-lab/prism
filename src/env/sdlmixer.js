@@ -49,6 +49,9 @@ char *Mix_GetError(void);
 void Mix_SetPostMix(void (*mix_func)(void *udata, Uint8 *stream, int len), void *arg);
 void Mix_HookMusic(void (*mix_func)(void *udata, Uint8 *stream, int len), void *arg);
 int Mix_SetMusicPosition(double position);
+int Mix_FadeInMusicPos(Mix_Music *music, int loops, int ms, double position);
+int Mix_SetSynchroValue(int value);
+int Mix_GetSynchroValue(void);
 int Mix_UnregisterAllEffects(int channel);
 const SDL_version *Mix_Linked_Version(void);
 #define MIX_CHANNEL_POST -2
@@ -309,7 +312,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
    * module, `active` what Mix_PauseMusic clears. Its thread answers Mix_HaltMusic at the next buffer, and the
    * caller waits for it; here it is done at once.
    */
-  const FADING_OUT = 1, NO_FADING = 0;
+  const FADING_OUT = 1, FADING_IN = 2, NO_FADING = 0;
   const modFunc = (name) => M.mod?.funcs?.get(name);
   const mod = (name, ...args) => M.icall(modFunc(name).addr, args);
   const hasMusic = () => !!modFunc('prism_mod_write')?.fn;
@@ -325,6 +328,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     if (mu.fading !== NO_FADING) state.musicVolume = mu.fadeVolume;
     mu.fading = NO_FADING; mu.playing = 0; mu.active = 0; mu.loops = 0;
   };
+  const fadeSteps = (ms) => Math.trunc((ms | 0) / Math.max(1, Math.trunc((state.chunkFrames * 1000) / state.freq)));
   const musicVolume = (v) => {
     state.musicVolume = Math.max(0, Math.min(v, MIX_MAX_VOLUME));
     if (state.music?.playing) mod('prism_mod_volume', state.musicVolume);
@@ -333,8 +337,9 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     const mu = state.music;
     if (!mu?.playing || !mu.active) return;
     if (mu.fading !== NO_FADING) {
-      if (mu.fadeStep++ < mu.fadeSteps) musicVolume(Math.trunc((mu.fadeVolume * (mu.fadeSteps - mu.fadeStep)) / mu.fadeSteps));
-      else { musicHalt(); return; }
+      if (mu.fadeStep++ < mu.fadeSteps) musicVolume(Math.trunc((mu.fadeVolume * (mu.fading === FADING_IN ? mu.fadeStep : mu.fadeSteps - mu.fadeStep)) / mu.fadeSteps));
+      else if (mu.fading === FADING_OUT) { musicHalt(); return; }
+      else { musicVolume(mu.fadeVolume); mu.fading = NO_FADING; }
     }
     if (!mod('prism_mod_active')) {
       // `if (music_loops && --music_loops)`: -1 goes on for ever. Rewound, then started as from the beginning.
@@ -666,6 +671,15 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       Object.assign(mu, { playing: m >>> 0, active: 1, loops: loops | 0, fading: NO_FADING });
       return 0;
     },
+    Mix_FadeInMusicPos: (m, loops, ms, position) => {
+      if (position > 0) { setError('Position not implemented for music type'); return -1; }
+      const r = api.Mix_PlayMusic(m, loops), mu = state.music;
+      if (r === 0 && mu?.playing) {
+        Object.assign(mu, { fading: FADING_IN, fadeVolume: state.musicVolume, fadeStep: 0, fadeSteps: fadeSteps(ms) });
+        musicVolume(0);
+      }
+      return r;
+    },
     Mix_PlayingMusic: () => (state.music?.playing ? (mod('prism_mod_active') ? 1 : 0) : state.musicPlaying ? 1 : 0),
     Mix_HaltMusic: () => { state.musicPlaying = false; if (state.music) musicHalt(); return 0; },
     Mix_PauseMusic: () => { if (state.music?.playing) state.music.active = 0; },
@@ -676,7 +690,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       const mu = state.music;
       if (!mu) return 1;
       if (!mu.playing || mu.fading !== NO_FADING || state.musicVolume <= 0) return 0;
-      Object.assign(mu, { fading: FADING_OUT, fadeVolume: state.musicVolume, fadeStep: 0, fadeSteps: Math.trunc((ms | 0) / Math.max(1, Math.trunc((state.chunkFrames * 1000) / state.freq))) });
+      Object.assign(mu, { fading: FADING_OUT, fadeVolume: state.musicVolume, fadeStep: 0, fadeSteps: fadeSteps(ms) });
       return 1;
     },
     // Called when a piece ends by itself, its loops done.
@@ -687,6 +701,7 @@ export function mixerApi(M, state, { readRW = null } = {}) {
       return was;
     },
     Mix_SetMusicCMD: () => 0,
+    Mix_SetSynchroValue: () => -1, Mix_GetSynchroValue: () => -1,      // "no longer supported" in music.c
   };
   return api;
 }
@@ -714,7 +729,7 @@ export function mixerBuiltins(T) {
     Mix_QuerySpec: f(I, P, P, P),
     Mix_GetError: f(P),
     Mix_SetPostMix: f(V, P, P), Mix_HookMusic: f(V, P, P), Mix_UnregisterAllEffects: f(I, I), Mix_Linked_Version: f(P),
-    Mix_SetMusicPosition: f(I, T.DOUBLE),
+    Mix_SetMusicPosition: f(I, T.DOUBLE), Mix_FadeInMusicPos: f(I, P, I, I, T.DOUBLE), Mix_SetSynchroValue: f(I, I), Mix_GetSynchroValue: f(I),
     Mix_RegisterEffect: f(I, I, P, P, P), Mix_QuickLoad_RAW: f(P, P, T.UINT),
     Mix_LoadWAV_RW: f(P, P, I),
     Mix_FreeChunk: f(V, P),

@@ -386,6 +386,7 @@ SDL_Surface *SDL_ConvertSurface(SDL_Surface *src, SDL_PixelFormat *fmt, Uint32 f
 
 SDL_Surface *SDL_SetVideoMode(int width, int height, int bpp, Uint32 flags);
 SDL_Surface *SDL_GetVideoSurface(void);
+#define SDL_AllocSurface SDL_CreateRGBSurface
 SDL_Surface *SDL_CreateRGBSurface(Uint32 flags, int width, int height, int depth,
                                   Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask);
 void SDL_FreeSurface(SDL_Surface *surface);
@@ -414,6 +415,13 @@ Uint32 SDL_MapRGB(const SDL_PixelFormat *format, Uint8 r, Uint8 g, Uint8 b);
 Uint32 SDL_MapRGBA(const SDL_PixelFormat *format, Uint8 r, Uint8 g, Uint8 b, Uint8 a);
 int SDL_ShowCursor(int toggle);
 void SDL_WM_SetCaption(const char *title, const char *icon);
+void SDL_WM_GetCaption(char **title, char **icon);
+SDL_Surface *SDL_DisplayFormat(SDL_Surface *surface);
+SDL_Surface *SDL_DisplayFormatAlpha(SDL_Surface *surface);
+SDL_bool SDL_SetClipRect(SDL_Surface *surface, const SDL_Rect *rect);
+void SDL_GetClipRect(SDL_Surface *surface, SDL_Rect *rect);
+int SDL_SetGammaRamp(const Uint16 *red, const Uint16 *green, const Uint16 *blue);
+int SDL_GetGammaRamp(Uint16 *red, Uint16 *green, Uint16 *blue);
 int SDL_SetGamma(float red, float green, float blue);
 void SDL_WM_SetIcon(SDL_Surface *icon, Uint8 *mask);
 int SDL_WM_ToggleFullScreen(SDL_Surface *surface);
@@ -449,6 +457,9 @@ typedef struct SDL_VideoInfo {
 const SDL_VideoInfo *SDL_GetVideoInfo(void);
 SDL_Rect **SDL_ListModes(SDL_PixelFormat *format, Uint32 flags);
 char *SDL_VideoDriverName(char *namebuf, int maxlen);
+char *SDL_AudioDriverName(char *namebuf, int maxlen);
+int SDL_GL_LoadLibrary(const char *path);
+#define SDL_getenv getenv
 /* YUV overlays: there is no overlay hardware here, so SDL_CreateYUVOverlay answers NULL. */
 #define SDL_YV12_OVERLAY 0x32315659
 #define SDL_IYUV_OVERLAY 0x56555949
@@ -750,6 +761,9 @@ int SDL_JoystickNumBalls(SDL_Joystick *joystick);
 int SDL_JoystickNumHats(SDL_Joystick *joystick);
 int SDL_JoystickNumButtons(SDL_Joystick *joystick);
 Uint8 SDL_JoystickGetHat(SDL_Joystick *joystick, int hat);
+int SDL_JoystickOpened(int device_index);
+int SDL_JoystickIndex(SDL_Joystick *joystick);
+int SDL_JoystickGetBall(SDL_Joystick *joystick, int ball, int *dx, int *dy);
 void SDL_JoystickUpdate(void);
 int SDL_JoystickEventState(int state);
 #define SDL_HAT_CENTERED  0x00
@@ -765,6 +779,8 @@ int SDL_JoystickEventState(int state);
 void SDL_LockAudio(void);
 void SDL_UnlockAudio(void);
 void SDL_PauseAudio(int pause_on);
+typedef enum { SDL_AUDIO_STOPPED = 0, SDL_AUDIO_PLAYING, SDL_AUDIO_PAUSED } SDL_audiostatus;
+SDL_audiostatus SDL_GetAudioStatus(void);
 void SDL_CloseAudio(void);
 
 #endif

@@ -84,6 +84,9 @@ const MUTATIONS = {
   'the display\'s masks for a surface asked for with none': ['const m = standard ? standardMasks(depth) : masks ?? DEFAULT_MASKS[depth]', 'const m = !standard && masks ? masks : DEFAULT_MASKS[depth]'],
   'SDL_MapRGBA alpha not masked': ['<< fi.shifts[3]) & fi.masks[3])) >>> 0;', '<< fi.shifts[3]))) >>> 0;'],
   '565 opaque pixels blended': ['if (alpha === 31) {', 'if (alpha === 32) {'],
+  "the display's alpha channel in SDL_DisplayFormat": ['formatLike(G.get8(at + F_BITS), [...masks, 0])', 'formatLike(G.get8(at + F_BITS), [...masks, G.get32(at + F_RMASK + 12)])'],
+  'an event type\'s state not kept': ['k.wanted = to === 1 ? k.wanted | bits : k.wanted & ~bits;', ''],
+  'a clip rectangle not cut to the surface': ['Math.max(Math.min(x + rw, w) - x0, 0)', 'rw'],
   'alpha not copied between alpha formats': ['const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];', 'const copyAlpha = false;'],
 };
 const src = readFileSync(SDL12, 'utf8');

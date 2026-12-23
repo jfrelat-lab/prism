@@ -216,5 +216,66 @@ int main(void) {
         SDL_FreeSurface(t); SDL_FreeSurface(u);
       }
   }
+  /* Conversions to the display's layout, clip rectangles, and what the display keeps: SDL's own display has no alpha
+     channel, so a pixel's alpha is not looked at after SDL_DisplayFormat. */
+  {
+    static const int modes[2] = { 16, 32 };
+    static Uint16 ramp[3][256];
+    char *title = NULL, *icon = NULL;
+    int k, how, key, alpha, i;
+#ifndef __PRISM__
+    SDL_putenv("SDL_AUDIODRIVER=dummy");
+    SDL_putenv("SDL_VIDEODRIVER=dummy");      /* this build of SDL keeps an environment of its own */
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) printf("init: %s\n", SDL_GetError());
+    printf("no display: %d\n", SDL_DisplayFormat(SDL_CreateRGBSurface(SDL_SWSURFACE, 4, 4, 32, 0xff0000, 0xff00, 0xff, 0)) == NULL);
+    for (k = 0; k < 2; k++) {
+      SDL_SetVideoMode(64, 48, modes[k], SDL_SWSURFACE);
+      for (how = 0; how < 4; how++) for (key = 0; key < 2; key++) for (alpha = 0; alpha < 2; alpha++) {
+        SDL_Surface *t = SDL_CreateRGBSurface(SDL_SWSURFACE, 19, 13, 32, 0xff0000, 0xff00, 0xff, how & 1 ? 0xff000000 : 0), *c;
+        unsigned h = 2166136261u;
+        fill(t, 700 + how);
+        /* a byte no mask names is copied or not by the display's own order of colours, which is not the same on both */
+        if (!(how & 1)) for (i = 0; i < 19 * 13; i++) ((Uint32 *)t->pixels)[i] &= 0xffffff;
+        for (i = 0; i < 19; i++) ((Uint32 *)t->pixels)[i * 3] = 0x00336699;
+        if (key) SDL_SetColorKey(t, SDL_SRCCOLORKEY, 0x00336699);
+        if (alpha) SDL_SetAlpha(t, SDL_SRCALPHA, 90);
+        c = how & 2 ? SDL_DisplayFormatAlpha(t) : SDL_DisplayFormat(t);
+        for (i = 0; i < c->w * c->h; i++) {
+          const Uint8 *at = (Uint8 *)c->pixels + (i / c->w) * c->pitch + (i % c->w) * c->format->BytesPerPixel;
+          Uint8 r, g, b, a;
+          SDL_GetRGBA(c->format->BytesPerPixel == 2 ? *(const Uint16 *)at : *(const Uint32 *)at, c->format, &r, &g, &b, &a);
+          h = (((h ^ r) * 16777619u ^ g) * 16777619u ^ b) * 16777619u;
+          if (how & 2) h = (h ^ a) * 16777619u;
+        }
+        printf("display %d %s key %d alpha %d: %d bits, flags %x, alpha %d, %08x\n", modes[k], how & 2 ? "with alpha" : "as it is", key, alpha,
+               c->format->BitsPerPixel, (unsigned)(c->flags & (SDL_SRCALPHA | SDL_SRCCOLORKEY)), c->format->alpha, h);
+        SDL_FreeSurface(t); SDL_FreeSurface(c);
+      }
+    }
+    {
+      static const SDL_Rect rects[5] = { { 2, 3, 5, 6 }, { -4, -5, 10, 10 }, { 60, 40, 20, 20 }, { 70, 2, 5, 5 }, { 3, 3, 0, 4 } };
+      SDL_Surface *s = SDL_GetVideoSurface();
+      SDL_Rect got;
+      for (i = 0; i < 6; i++) {
+        const int r = SDL_SetClipRect(s, i < 5 ? &rects[i] : NULL);
+        SDL_GetClipRect(s, &got);
+        printf("clip %d: %d, %d %d %d %d\n", i, r, got.x, got.y, got.w, got.h);
+      }
+    }
+    SDL_WM_SetCaption("one", NULL); SDL_WM_SetCaption("two", "small");
+    SDL_WM_GetCaption(&title, &icon);
+    printf("caption %s / %s\n", title, icon);
+    printf("ramp %d", SDL_GetGammaRamp(ramp[0], ramp[1], ramp[2])); printf(" %04x %04x\n", ramp[0][7], ramp[2][255]);
+    ramp[1][9] = 0x1234;
+    printf("set %d", SDL_SetGammaRamp(NULL, ramp[1], NULL)); ramp[1][9] = 0;
+    printf(" %d", SDL_GetGammaRamp(NULL, ramp[1], NULL)); printf(" %04x\n", ramp[1][9]);
+    printf("events %d", SDL_EventState(SDL_KEYDOWN, SDL_QUERY)); printf(" %d", SDL_EventState(SDL_KEYDOWN, SDL_IGNORE));
+    printf(" %d %d", SDL_EventState(SDL_KEYDOWN, SDL_QUERY), SDL_EventState(SDL_SYSWMEVENT, SDL_QUERY));
+    printf(" %d", SDL_EventState(0xFF, SDL_IGNORE)); printf(" %d", SDL_EventState(0xFF, SDL_ENABLE)); printf(" %d\n", SDL_EventState(SDL_SYSWMEVENT, SDL_QUERY));
+    printf("subsystems %x %x", (unsigned)SDL_WasInit(0), (unsigned)SDL_WasInit(SDL_INIT_CDROM));
+    SDL_InitSubSystem(SDL_INIT_AUDIO); printf(" %x", (unsigned)SDL_WasInit(0)); SDL_QuitSubSystem(SDL_INIT_AUDIO); printf(" %x\n", (unsigned)SDL_WasInit(0));
+    printf("audio %d\n", SDL_GetAudioStatus());
+  }
   return 0;
 }

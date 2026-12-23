@@ -89,6 +89,7 @@ const DEFAULT_MASKS = {
   32: [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000],
 };
 const CD_ERROR = -1;
+const SDL_INIT_ALL = 0x331, SDL_SYSWMEVENT = 13, INPUT_EVENTS = 0x7c;   // timer, audio, video, CD, joystick; events 2 to 6
 const SDL_SRCALPHA = 0x00010000, SDL_SRCCOLORKEY = 0x00001000;
 const SDL_MUTEX_TIMEDOUT = 1;
 
@@ -169,7 +170,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
    * its pixels, SDL_GetError's text ('' until one is set), the key array, the two static answers, the key
    * names, the files open. `state` reads and writes the running program's.
    */
-  const kept = perSpace(G, () => ({ surface: 0, pixels: 0, error: 0, noError: 0, keyArray: 0, linkedVersion: 0, videoInfo: 0, videoInfoFormat: 0, keyNames: null, rwFiles: new Map() }));
+  const kept = perSpace(G, () => ({ surface: 0, pixels: 0, error: 0, noError: 0, keyArray: 0, linkedVersion: 0, videoInfo: 0, videoInfoFormat: 0, keyNames: null, rwFiles: new Map(),
+    initialized: 0, wanted: ~(1 << SDL_SYSWMEVENT), formats: new Map(), caption: [0, 0], gamma: [0, 1, 2].map(() => new Uint8Array(512).map((_, i) => i >> 1)) }));
   for (const k of ['surface', 'pixels', 'keyArray', 'linkedVersion', 'videoInfo', 'videoInfoFormat', 'keyNames']) {
     Object.defineProperty(state, k, { enumerable: true, get: () => kept()[k], set: (v) => { kept()[k] = v; } });
   }
@@ -218,6 +220,13 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   const standardMasks = (depth) => {
     const n = Math.min(depth, 24), c = Math.floor(n / 3), g = c + (n % 3);
     return [((1 << c) - 1) << (g + c), ((1 << g) - 1) << c, (1 << c) - 1, 0];
+  };
+
+  /** An SDL_PixelFormat of these masks to convert to: one kept per layout. */
+  const formatLike = (depth, masks) => {
+    const k = `${depth},${masks}`, { formats } = kept();
+    if (!formats.has(k)) formats.set(k, surfaceFormat(makeSurface(1, 1, depth, { masks })));
+    return formats.get(k);
   };
 
   /** A surface plus its format, laid out where the header says. Returns the surface's address. */
@@ -557,9 +566,10 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   };
   const api = {
     // ---- lifecycle -------------------------------------------------------------------------
-    SDL_Init: () => 0,
-    SDL_InitSubSystem: () => 0,
-    SDL_Quit: () => 0,
+    SDL_Init: (flags) => { kept().initialized |= flags & SDL_INIT_ALL; return 0; },
+    SDL_InitSubSystem: (flags) => { kept().initialized |= flags & SDL_INIT_ALL; return 0; },
+    SDL_WasInit: (flags) => kept().initialized & (flags || SDL_INIT_ALL),
+    SDL_Quit: () => { kept().initialized = 0; return 0; },
     SDL_GetError: () => state.error,
     SDL_SetError: (fmt, va) => { state.setError(format(M, fmt, va ?? [])); },
     SDL_ClearError: () => { state.setError(''); },
@@ -730,6 +740,27 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       }
       return out;
     },
+    /* SDL_video.c: the display's layout, less the alpha channel PRISM's own has and SDL's display does not. */
+    SDL_DisplayFormat: (src) => {
+      if (!state.surface) { state.setError('No video mode has been set'); return 0; }
+      const at = surfaceFormat(state.surface), masks = [0, 1, 2].map((i) => G.get32(at + F_RMASK + 4 * i));
+      const like = G.get8(at + F_BITS) === 8 ? at : formatLike(G.get8(at + F_BITS), [...masks, 0]);
+      return api.SDL_ConvertSurface(src, like, G.get32(src) & (SDL_SRCCOLORKEY | SDL_SRCALPHA));
+    },
+    /* ...and 32 bits with an alpha channel, red low where the display has it low. */
+    SDL_DisplayFormatAlpha: (src) => {
+      if (!state.surface) { state.setError('No video mode has been set'); return 0; }
+      const D = info(state.surface), low = D.bytes === 2 ? D.masks[0] === 0x1f && (D.masks[2] === 0xf800 || D.masks[2] === 0x7c00) : D.masks?.[0] === 0xff && D.masks[2] === 0xff0000;
+      return api.SDL_ConvertSurface(src, formatLike(32, low ? [0xff, 0xff00, 0xff0000, 0xff000000] : [0xff0000, 0xff00, 0xff, 0xff000000]), G.get32(src) & SDL_SRCALPHA);
+    },
+    SDL_SetClipRect: (s, rect) => {
+      if (!s) return 0;
+      const w = G.get32(s + S_W), h = G.get32(s + S_H), [x, y, rw, rh] = rectOf(rect, w, h);
+      const x0 = Math.max(x, 0), y0 = Math.max(y, 0), cw = Math.max(Math.min(x + rw, w) - x0, 0), ch = Math.max(Math.min(y + rh, h) - y0, 0);
+      [x0, y0, cw, ch].forEach((v, i) => G.set16(s + S_CLIP + 2 * i, v & 0xffff));
+      return !rect || (cw && ch) ? 1 : 0;
+    },
+    SDL_GetClipRect: (s, rect) => { if (s && rect) G.move(rect, s + S_CLIP, 8); },
     SDL_SetAlpha: (surf, flag, alpha) => {
       if (!surf) return -1;
       const fmt = G.get32(surf + 4);
@@ -743,7 +774,26 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_GetWMInfo: () => 0,
     // ...nor gamma: SDL_SetGamma fails there, and here.
     SDL_SetGamma: () => { state.setError('Gamma ramp manipulation not supported'); return -1; },
-    SDL_WM_SetCaption: () => 0,
+    // The table is kept as if set, though no display takes it (SDL_gamma.c).
+    SDL_SetGammaRamp: (r, g, b) => {
+      if (!state.surface) { state.setError('No video mode has been set'); return -1; }
+      [r, g, b].forEach((p, i) => { if (p) kept().gamma[i] = G.copyIn(p, 512); });
+      state.setError('Gamma ramp manipulation not supported');
+      return -1;
+    },
+    SDL_GetGammaRamp: (r, g, b) => { [r, g, b].forEach((p, i) => { if (p) G.copyOut(p, kept().gamma[i]); }); return 0; },
+    SDL_WM_SetCaption: (title, icon) => {
+      const { caption } = kept();
+      [title, icon].forEach((p, i) => {
+        if (!p) return;
+        let n = 0; while (G.get8(p + n)) n++;
+        const copy = M.rt.malloc(n + 1);
+        G.move(copy, p, n + 1);
+        if (caption[i]) M.rt.free(caption[i]);
+        caption[i] = copy;
+      });
+    },
+    SDL_WM_GetCaption: (title, icon) => { [title, icon].forEach((p, i) => { if (p) G.set32(p, kept().caption[i]); }); },
     SDL_WM_SetIcon: () => 0,
     SDL_WM_ToggleFullScreen: () => 0,   // 0 = refused, which the program treats as "stay windowed"
     /* SDL_mouse.c: the answer is what it was before. */
@@ -1029,15 +1079,24 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      */
     SDL_SetEventFilter: (fn) => { state.filter = fn; },
     SDL_GetEventFilter: () => state.filter ?? 0,
+    /* Whether events of a type (0xFF: any) are made at all; a new state empties the queue. */
+    SDL_EventState: (type, to) => {
+      const k = kept(), bits = (type & 0xff) === 0xff ? ~0 : 1 << type, was = k.wanted & bits ? 1 : 0;
+      if (bits !== ~0 && to !== 0 && to !== 1) return was;
+      k.wanted = to === 1 ? k.wanted | bits : k.wanted & ~bits;
+      while (api.SDL_PollEvent(0)) api.SDL_PollEvent(k.bitbucket ||= M.rt.malloc(E_SIZE));
+      return was;
+    },
     SDL_PollEvent: (ev) => {
-      if (!state.filter) return nextEvent(ev);
+      const { wanted } = kept();
+      if (!state.filter && (wanted & INPUT_EVENTS) === INPUT_EVENTS) return nextEvent(ev);
       for (;;) {
         gatherMouse();
         if (queue[0]?.raw) return nextEvent(ev);
         const at = M.rt.malloc(E_SIZE);
         try {
           if (!nextEvent(at)) return 0;
-          if (!M.icall(state.filter, [at])) continue;
+          if (!((wanted >>> G.get8(at)) & 1) || (state.filter && !M.icall(state.filter, [at]))) continue;
           const raw = G.copyIn(at, E_SIZE);
           if (ev) G.copyOut(ev, raw); else queue.unshift({ type: raw[0], raw });
           return 1;
@@ -1054,6 +1113,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_JoystickName: () => { void state.error; return kept().noError; },
     SDL_JoystickNumAxes: () => 0, SDL_JoystickNumBalls: () => 0, SDL_JoystickNumHats: () => 0, SDL_JoystickNumButtons: () => 0,
     SDL_JoystickGetHat: () => 0,
+    SDL_JoystickOpened: () => 0, SDL_JoystickIndex: () => -1, SDL_JoystickGetBall: () => -1,
     SDL_JoystickUpdate: () => {},
     // SDL_QUERY (-1) asks; anything else is the new state, which SDL answers back.
     SDL_JoystickEventState: (st) => ((st | 0) === -1 ? (state.joyEvents ?? 0) : (state.joyEvents = st | 0)),
@@ -1110,11 +1170,13 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       return vi;
     },
     SDL_VideoDriverName: (buf, max) => { const t = 'prism'; if (!buf || (max | 0) <= 0) return 0; const k = Math.min(t.length, (max | 0) - 1); for (let i = 0; i < k; i++) G.set8(buf + i, t.charCodeAt(i)); G.set8(buf + k, 0); return buf; },
+    SDL_AudioDriverName: (buf, max) => api.SDL_VideoDriverName(buf, max),
+    SDL_GL_LoadLibrary: () => 0,
 
     // YUV overlays: none here. DOSBox's output=overlay then falls back to a surface, as on a display without them.
     SDL_CreateYUVOverlay: () => { state.setError('SDL_CreateYUVOverlay: no YUV overlays'); return 0; },
     SDL_LockYUVOverlay: () => -1, SDL_UnlockYUVOverlay: () => {}, SDL_DisplayYUVOverlay: () => -1, SDL_FreeYUVOverlay: () => {},
-    SDL_QuitSubSystem: () => {},
+    SDL_QuitSubSystem: (flags) => { kept().initialized &= ~flags; },
 
     /*
      * ---- audio ----------------------------------------------------------------------------
@@ -1250,6 +1312,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       if (state.onAudioOpen) state.onAudioOpen(state);
       return 0;
     },
+    // STOPPED 0, PLAYING 1, PAUSED 2
+    SDL_GetAudioStatus: () => (state.mixerDevice && state.audioOpen ? (state.devicePaused ? 2 : 1) : state.audioOpen ? 1 : state.postMix && !state.mixerDevice ? 2 : 0),
     SDL_CloseAudio: () => {
       if (state.audioOpen && state.onAudioOpen) { state.audioOpen = false; state.onAudioOpen(state); }
       state.audioOpen = false; state.postMix = 0;
@@ -1347,7 +1411,7 @@ export function sdl12Builtins(T) {
   const f = (ret, ...params) => ({ ret, params });
   return {
     SDL_Init: f(I, U),
-    SDL_InitSubSystem: f(I, U),
+    SDL_InitSubSystem: f(I, U), SDL_WasInit: f(U, U), SDL_EventState: f(T.UCHAR, T.UCHAR, I),
     SDL_Quit: f(V),
     SDL_GetError: f(P), SDL_ClearError: f(V),
     SDL_Delay: f(V, U),
@@ -1391,7 +1455,9 @@ export function sdl12Builtins(T) {
     SDL_MapRGB: f(U, P, B, B, B),
     SDL_MapRGBA: f(U, P, B, B, B, B),
     SDL_ShowCursor: f(I, I),
-    SDL_WM_SetCaption: f(V, P, P),
+    SDL_WM_SetCaption: f(V, P, P), SDL_WM_GetCaption: f(V, P, P), SDL_SetGammaRamp: f(I, P, P, P), SDL_GetGammaRamp: f(I, P, P, P),
+    SDL_DisplayFormat: f(P, P), SDL_DisplayFormatAlpha: f(P, P), SDL_SetClipRect: f(I, P, P), SDL_GetClipRect: f(V, P, P),
+    SDL_JoystickOpened: f(I, I), SDL_JoystickIndex: f(I, P), SDL_JoystickGetBall: f(I, P, I, P, P), SDL_GetAudioStatus: f(I),
     SDL_WM_SetIcon: f(V, P, P),
     SDL_WM_ToggleFullScreen: f(I, P),
 
@@ -1419,7 +1485,7 @@ export function sdl12Builtins(T) {
     SDL_JoystickNumAxes: f(I, P), SDL_JoystickNumBalls: f(I, P), SDL_JoystickNumHats: f(I, P), SDL_JoystickNumButtons: f(I, P),
     SDL_JoystickGetHat: f(B, P, I), SDL_JoystickUpdate: f(V), SDL_JoystickEventState: f(I, I),
     SDL_PeepEvents: f(I, P, I, I, U), SDL_SetPalette: f(I, P, I, P, I, I),
-    SDL_GetVideoInfo: f(P), SDL_VideoDriverName: f(P, P, I),
+    SDL_GetVideoInfo: f(P), SDL_VideoDriverName: f(P, P, I), SDL_AudioDriverName: f(P, P, I), SDL_GL_LoadLibrary: f(I, P),
     SDL_CreateYUVOverlay: f(P, I, I, U, P), SDL_LockYUVOverlay: f(I, P), SDL_UnlockYUVOverlay: f(V, P),
     SDL_DisplayYUVOverlay: f(I, P, P), SDL_FreeYUVOverlay: f(V, P), SDL_QuitSubSystem: f(V, U),
 
