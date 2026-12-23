@@ -365,6 +365,15 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   const dirs = new Map();
   const DIRENT_WINDOW = 32768;
 
+  const { mmap: anonymous, munmap: unmap } = M.rt;
+  const mapped = new Map();              // the shared, writable file mappings: address -> { n: bytes of the file, at, fd }
+  const writeBack = (p, { n, at, fd }) => scope(() => {
+    for (let done = 0; done < n;) {
+      const k = Math.min(CHUNK - 64, n - done), r = sys(SYS.pwrite64, fd, bytesIn(p + done, k), k, at + done, 0);
+      if (r <= 0) return;
+      done += r;
+    }
+  });
   const api = {
     // ---- stdio over the streams
     fopen: (namePtr, modePtr) => {
@@ -549,7 +558,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     pipe: (fds) => ret(scope(() => { const va = alloc(8); const r = sys(SYS.pipe, va); if (r === 0) bytesOut(va, fds, 8); return r; })),
     fcntl: (fd, cmd, rest) => {
       // the integer commands go to the kernel; record locks are granted (no two processes share a file yet)
-      if ((cmd | 0) >= 0 && (cmd | 0) <= 4) return ret(sys(SYS.fcntl64, fd, cmd, vaFirst(rest)));
+      if (((cmd | 0) >= 0 && (cmd | 0) <= 4) || (cmd | 0) === 1030) return ret(sys(SYS.fcntl64, fd, cmd, vaFirst(rest)));
       return 0;
     },
     isatty: (fd) => { const r = scope(() => sys(SYS.ioctl, fd, TCGETS, alloc(KERNEL_TERMIOS))); return r < 0 ? (setErrno(-r), 0) : 1; },
@@ -667,6 +676,27 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     syscall: (n) => ((n | 0) === 224 ? sys(SYS.getpid) : (setErrno(ENOSYS), -1)),
     getppid: () => sys(SYS.getppid),
 
+    // A file mapping is a copy of the file, read here; a shared, writable one goes back at msync, munmap and exit.
+    mmap: (addr, length, prot, flags, fd, off) => {
+      if ((flags & 0x20) || (fd | 0) === -1) return anonymous(addr, length, prot, flags, -1, 0);
+      const at = off >>> 0, n = length >>> 0;
+      if (!n || at & 4095) { setErrno(EINVAL); return -1; }
+      const p = anonymous(addr, n, prot, flags, -1, 0);
+      if (p === -1) return -1;
+      const got = scope(() => {
+        const va = alloc(CHUNK - 64);
+        for (let done = 0; ;) {
+          const k = done < n ? sys(SYS.pread64, fd, va, Math.min(CHUNK - 64, n - done), at + done, 0) : 0;
+          if (k <= 0) return k || done;
+          bytesOut(va, p + done, k); done += k;
+        }
+      });
+      if (got < 0) { unmap(p, n); return ret(got); }
+      if ((flags & 1) && (prot & 2)) mapped.set(p, { n: got, at, fd: sys(SYS.fcntl64, fd, 1030, 0) });
+      return p;
+    },
+    msync: (addr, length) => { for (const [p, m] of mapped) if (p < (addr >>> 0) + (length >>> 0) && (addr >>> 0) < p + m.n) writeBack(p, m); return 0; },
+    munmap: (addr, length) => { const m = mapped.get(addr >>> 0); if (m) { writeBack(addr >>> 0, m); sys(SYS.close, m.fd); mapped.delete(addr >>> 0); } return unmap(addr, length); },
     fchdir: (fd) => ret(sys(SYS.fchdir, fd)),
     getenv: (namePtr) => {
       const name = M.mod.cstr(namePtr);
@@ -877,6 +907,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
     fcntl: (fd, cmd, rest) => {
       const p = childFd(fd);
       if (p < 0) { setErrno(EBADF); return -1; }
+      if (cmd === 0 || cmd === 1030) { let to = vaFirst(rest); while (child.fds[to] === undefined ? flagsOf(to) >= 0 : child.fds[to] >= 0) to++; child.fds[to] = p; if (cmd) child.onExec.add(to); return to; }
       if (cmd === 1) return child.onExec.has(fd | 0) ? 1 : child.fds[fd | 0] === undefined ? flagsOf(p) : 0;
       if (cmd === 2) { child.fds[fd | 0] = p; if (vaFirst(rest) & 1) child.onExec.add(fd | 0); else child.onExec.delete(fd | 0); return 0; }
       return fcntl(p, cmd, rest);
@@ -904,7 +935,7 @@ export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout
   // Output written through the runtime's own console path lands on stdout, the stream.
   M.write = (s) => { out(stdout, bytesOf(String(s))); };
   // exit and a return from main flush every stream (src/compile.js leave()).
-  M.flushAll = () => { flushAll(); };
+  M.flushAll = () => { flushAll(); for (const [p, m] of mapped) writeBack(p, m); };
   M.files = null;
   /*
    * WHOLE FILES for an environment written in JavaScript (sdl2.js: SDL_RWFromFile, IMG_Load), which

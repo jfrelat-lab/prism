@@ -35,9 +35,9 @@ export function prismCommit() {
 export const hleEnv = (env = ['stdio']) => ['kernel', ...envNames(env).filter((n) => n !== 'stdio' && n !== 'popen' && n !== 'kernel')];
 
 /** An executable from C sources ({ file, source }). */
-export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {}, resolve: find = (base) => base } = {}) {
+export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 << 20, defines = {}, resolve: find = (base) => base, shared = env.includes('pthread') } = {}) {
   const given = units.map((u) => ({ yields: yieldedBy(u.file, env), ...u }));
-  const program = compileProgram(given, { resolve: find(builtinHeaderResolver(envHeaders(env))), memory, extraBuiltins: envBuiltins(env), defines, safepoints: 'signals' });
+  const program = compileProgram(given, { resolve: find(builtinHeaderResolver(envHeaders(env))), memory, shared, extraBuiltins: envBuiltins(env), defines, safepoints: 'signals' });
   // the host's own windows answer at run time (src/env/win32-display.js)
   const missing = program.undefined.filter((u) => !(env.includes('win32') && WIN32_NAMES.has(u.name)));
   if (missing.length) throw new Error(`${name}: unresolved ${missing.map((u) => u.name).join(' ')}`);
@@ -45,7 +45,7 @@ export function buildHle(units, { name = 'prog', env = ['kernel'], memory = 16 <
 }
 
 /** An executable from a target description. */
-export async function buildHleTarget(target) {
+export async function buildHleTarget(target, { failures = [] } = {}) {
   const { buildTarget, assemblyOf } = await import('../src/target.js');
   const env = hleEnv(target.env);
   // An environment's options (Doom 3's GL extensions) go to the build and, for the run, into the header.
@@ -55,7 +55,7 @@ export async function buildHleTarget(target) {
   // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
   const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
-  buildTarget({ ...target, compile: { ...target.compile, safepoints: target.compile?.safepoints || 'signals' }, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); }, onHeader: (p) => opened.add(p) });
+  buildTarget({ ...target, compile: { ...target.compile, safepoints: target.compile?.safepoints || 'signals' }, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); failures.push(...p.failures, ...p.undefined.map((u) => ({ unit: 'link', fn: u.name, message: 'defined nowhere' }))); }, onHeader: (p) => opened.add(p) });
   // Relative to the target's directory, as __FILE__ is (src/target.js), sorted: the same build writes the same
   // header, and nothing in it names where the tree was laid out (an absolute path, or one relative to PRISM's
   // root, put the builder's directories into the header).
@@ -77,16 +77,23 @@ if (process.argv[1] === SELF) {
     const mem = rest.find((a) => a.startsWith('--memory='));
     if (!out || !inputs.length) { console.error('usage: node tools/hle.mjs build <file.c>...|targets/<name>.json -o <out>'); process.exit(2); }
     let bytes;
+    const failures = [];
     const target = inputs.length === 1 && /^(.*\.json)(?::(.+))?$/.exec(inputs[0]);
     if (target) {
       const { loadTarget, dataObjectsFrom } = await import('../src/target.js');
       const t = loadTarget(resolve(target[1]), target[2] ?? null), own = rest.find((a) => a.startsWith('--static='));
-      bytes = await buildHleTarget(own ? { ...t, dataObjects: dataObjectsFrom(t, resolve(own.slice(9))) } : t);
+      bytes = await buildHleTarget(own ? { ...t, dataObjects: dataObjectsFrom(t, resolve(own.slice(9))) } : t, { failures });
     } else {
       bytes = buildHle(inputs.map((f) => ({ file: basename(f), source: readFileSync(f, 'utf8') })),
         { name: basename(out), memory: mem ? Number(mem.slice(9)) << 20 : 16 << 20 });
     }
     if (rest.includes('--dos')) { const { dosExe } = await import('../src/hle.js'); bytes = dosExe(bytes); }
+    // A target built with `collect` has a stub for each function PRISM could not compile, which throws when called.
+    if (failures.length) {
+      console.error(`${failures.length} functions did not compile, and throw if they are called:`);
+      for (const f of failures.slice(0, 20)) console.error(`  ${f.unit}: ${f.fn}: ${f.message}`);
+      if (failures.length > 20) console.error(`  ... and ${failures.length - 20} more`);
+    }
     writeFileSync(out, bytes);
     chmodSync(out, 0o755);
     console.log(`${out}: ${bytes.length} bytes, PRISM ${prismHash().slice(0, 12)}`);

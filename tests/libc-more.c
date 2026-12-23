@@ -11,6 +11,13 @@
 #include <errno.h>
 #include <locale.h>
 #include <dirent.h>
+#include <endian.h>
+#include <netdb.h>
+#include <stdalign.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <fcntl.h>
 #include <time.h>
 #include <utime.h>
@@ -147,4 +154,38 @@ static void digits(void)
     printf("%.800g\n%.1100e\n", 5e-324, 2.2250738585072014e-308);
 }
 
-int main(void) { maths(); strings(); files(); attributes(); calendar(); digits(); return 0; }
+static const long aligns[] = { _Alignof(char), _Alignof(int), _Alignof(double), alignof(long long) };
+
+static void format(void)
+{
+    static const char *conv[] = { "%C %D %e %F %g %G %h %I %k %l %n%P %r %R %t %T %u %U %V %W %w %j", "%c|%x|%X|%p|%s|%z|%Z|%y|%%|%Ey|%Od|%Q", "%-d|%_H|%03d|%10Y|%^a|%#Z|%^B|%#p|%-I|%_5m|%_j|%-j|%012s|%5a|%e|%_e|%0e" };
+    static const time_t at[] = { 1784041445, 0, 1104537600, 1230768000, 1262304000, 1293840000, 1325376000, 951782400, 978220800, -86400 };
+    char buf[400];
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1); tzset();
+    for (int i = 0; i < 10; i++) for (int k = 0; k < 3; k++) { strftime(buf, sizeof buf, conv[k], localtime(&at[i])); puts(buf); }
+    printf("%d %d\n", (int)strftime(buf, 5, "%Y", gmtime(&at[0])), (int)strftime(buf, 4, "%Y", gmtime(&at[0])));
+}
+
+static void more(void)
+{
+    char h[64], s[16], b[9] = "", *m;
+    struct sockaddr_in a = { 0 };
+    int fd, k;
+    printf("align %ld %ld %ld %ld\n", aligns[0], aligns[1], aligns[2], aligns[3]);
+    printf("endian %x %x %x %llx %llx %x\n", htobe16(0x1234), htobe32(0x12345678), htole32(0x12345678), htobe64(0x123456789abcdef0ULL), htole64(5ULL), be16toh(0xff01));
+    for (double x = -7; x < 30; x += 0.61) printf("%.13g %.13g|", erf(x), erfc(x));
+    printf("%g %g %g %g\n", erf(0.0), erf(1e-310), erfc(INFINITY), erf(-INFINITY));
+    a.sin_family = AF_INET; a.sin_port = htons(80); a.sin_addr.s_addr = htonl(0x7f000001);
+    k = getnameinfo((struct sockaddr *)&a, sizeof a, h, sizeof h, s, sizeof s, NI_NUMERICHOST | NI_NUMERICSERV); printf("name %d %s %s", k, h, s);
+    k = getnameinfo((struct sockaddr *)&a, sizeof a, h, sizeof h, s, sizeof s, 0); printf(" %d %s %s", k, h, s);
+    printf(" %d", getnameinfo((struct sockaddr *)&a, sizeof a, h, 4, NULL, 0, NI_NUMERICHOST));
+    struct hostent *e = gethostbyname("localhost"); printf(" %s %d %d %s", e->h_name, e->h_addrtype, e->h_length, inet_ntoa(*(struct in_addr *)e->h_addr));
+    e = gethostbyname("10.1.2.3"); printf(" %s %s\n", e->h_name, inet_ntoa(*(struct in_addr *)e->h_addr_list[0]));
+    fd = open("map", O_RDWR | O_CREAT, 0600); write(fd, "mapped file", 11);
+    m = mmap(NULL, 11, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); printf("mmap %.11s", m); m[0] = 'M'; msync(m, 11, MS_SYNC); pread(fd, b, 8, 0); printf(" %s", b);
+    munmap(m, 11); m = mmap(NULL, 100, PROT_READ, MAP_PRIVATE, fd, 0); printf(" %s %d", m, m[50]); printf(" %d", mmap(NULL, 5, PROT_READ, MAP_PRIVATE, fd, 3) == MAP_FAILED); printf(" %d", errno);
+    printf(" %d", mmap(NULL, 5, PROT_READ, MAP_PRIVATE, 77, 0) == MAP_FAILED); printf(" %d\n", errno);
+    k = fcntl(fd, F_DUPFD, 20); printf("dupfd %d", k); printf(" %d", fcntl(k, F_GETFD)); k = fcntl(fd, F_DUPFD_CLOEXEC, 30); printf(" %d %d\n", k, fcntl(k, F_GETFD));
+}
+
+int main(void) { maths(); strings(); files(); attributes(); calendar(); digits(); format(); more(); return 0; }

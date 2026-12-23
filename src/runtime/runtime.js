@@ -8,6 +8,7 @@ import { Module, isFuncPtr, funcIndex } from '../link/module.js';
 import { MODELS, argShape, ARG_FLOAT, ARG_DOUBLE, ARG_LONG, ARG_OTHER } from '../sema/abi.js';
 import { makeX86, sig24 } from '../asm/msvc-rt.js';
 import * as T from '../sema/types.js';
+import { erf, erfc } from './erf.js';
 import { zoneAt, tzName } from './posix-tz.js';
 
 /*
@@ -1554,44 +1555,81 @@ function makeLibc(M) {
     strftime: (dst, max, fmt, tmPtr) => {
       tmIsI386(M, 'strftime');
       const d = M.mod.dv, g = (o) => d.getInt32(tmPtr + o * 4, true), tz = M.envTZ();
-      const date = new Date(Date.UTC(g(5) + 1900, g(4), g(3), g(2), g(1), g(0)));
-      const p2 = (n) => String(n).padStart(2, '0');
       const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       const MONS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
                     'September', 'October', 'November', 'December'];
-      const out = M.cstr(fmt).replace(/%(.)/g, (_, c) => {
+      const day = DAYS[g(6)] ?? '?', month = MONS[g(4)] ?? '?', year = g(5) + 1900, hour12 = g(2) % 12 || 12;
+      /** The ISO 8601 year and week: a week belongs to the year its Thursday is in. */
+      const iso = () => {
+        const wday = (g(6) + 6) % 7;                                     // Monday is 0
+        const length = (y) => (Date.UTC(y + 1, 0, 1) - Date.UTC(y, 0, 1)) / 864e5;
+        let y = year, thursday = g(7) - wday + 3;
+        if (thursday < 0) thursday += length(--y); else if (thursday >= length(y)) thursday -= length(y++);
+        return { y, week: Math.floor(thursday / 7) + 1 };
+      };
+      // Each conversion is [value, width] for a number (and ' ' when padded with spaces), or text.
+      const conv = (c) => {
         switch (c) {
-          case 'Y': return String(date.getUTCFullYear());
-          case 'y': return p2(date.getUTCFullYear() % 100);
-          case 'm': return p2(date.getUTCMonth() + 1);
-          case 'd': return p2(date.getUTCDate());
-          case 'H': return p2(date.getUTCHours());
-          case 'M': return p2(date.getUTCMinutes());
-          case 'S': return p2(date.getUTCSeconds());
-          case 'j': return String(g(7) + 1).padStart(3, '0');
-          /*
-           * %w, the weekday as a NUMBER, 0 = Sunday. Missing until Lua's own test suite named it,
-           * and missing loudly rather than quietly: files.lua builds a Lua CHUNK out of a formatted
-           * date -- `D.wday==%w+1` -- so an unexpanded %w does not read oddly, it makes the chunk a
-           * syntax error. load() then returns nil and the failure lands on the call site four lines
-           * later with nothing at all to say why.
-           */
-          case 'w': return String(date.getUTCDay());
-          case 'a': return DAYS[date.getUTCDay()].slice(0, 3);
-          case 'A': return DAYS[date.getUTCDay()];
-          case 'b': return MONS[date.getUTCMonth()].slice(0, 3);
-          case 'B': return MONS[date.getUTCMonth()];
-          case 'p': return date.getUTCHours() < 12 ? 'AM' : 'PM';
-          case 'c': return date.toUTCString();
-          case 'x': return `${p2(date.getUTCMonth() + 1)}/${p2(date.getUTCDate())}/` +
-            p2(date.getUTCFullYear() % 100);
-          case 'X': return `${p2(date.getUTCHours())}:${p2(date.getUTCMinutes())}:` +
-            p2(date.getUTCSeconds());
+          case 'Y': return [year, 1];
+          case 'C': return [Math.floor(year / 100), 2];
+          case 'y': return [((year % 100) + 100) % 100, 2];
+          case 'm': return [g(4) + 1, 2];
+          case 'd': return [g(3), 2];
+          case 'e': return [g(3), 2, ' '];
+          case 'H': return [g(2), 2];
+          case 'k': return [g(2), 2, ' '];
+          case 'I': return [hour12, 2];
+          case 'l': return [hour12, 2, ' '];
+          case 'M': return [g(1), 2];
+          case 'S': return [g(0), 2];
+          case 'j': return [g(7) + 1, 3];
+          case 'u': return [g(6) || 7, 1];
+          case 'w': return [g(6), 1];
+          case 'U': return [Math.floor((g(7) - g(6) + 7) / 7), 2];
+          case 'W': return [Math.floor((g(7) - (g(6) + 6) % 7 + 7) / 7), 2];
+          case 'V': return [iso().week, 2];
+          case 'G': return [iso().y, 1];
+          case 'g': return [((iso().y % 100) + 100) % 100, 2];
+          case 's': { M.__tmCopy ??= M.rt.malloc(44); M.u8.copyWithin(M.__tmCopy, tmPtr, tmPtr + 44); return String(M.rt.mktime(M.__tmCopy)); }      // text, as glibc pads it: %012s of -86400 is 000000-86400
+          case 'a': return day.slice(0, 3);
+          case 'A': return day;
+          case 'b': case 'h': return month.slice(0, 3);
+          case 'B': return month;
+          case 'p': return g(2) < 12 ? 'AM' : 'PM';
+          case 'P': return g(2) < 12 ? 'am' : 'pm';
+          case 'c': return expand('%a %b %e %H:%M:%S %Y');
+          case 'D': case 'x': return expand('%m/%d/%y');
+          case 'F': return expand('%Y-%m-%d');
+          case 'R': return expand('%H:%M');
+          case 'T': case 'X': return expand('%H:%M:%S');
+          case 'r': return expand('%I:%M:%S %p');
+          case 'n': return '\n';
+          case 't': return '\t';
           case 'Z': return tz !== null ? tzName(tz, g(8) > 0) : M.tzName(g(8) > 0);     // tm_isdst, the struct's ninth int
+          case 'z': {                                                    // tm_gmtoff, its tenth, or nothing when the time's zone is unknown
+            if (g(8) < 0) return '';
+            const min = Math.trunc(Math.abs(g(9)) / 60);
+            return `${g(9) < 0 ? '-' : '+'}${String(Math.floor(min / 60) * 100 + (min % 60)).padStart(4, '0')}`;
+          }
           case '%': return '%';
-          default: return '%' + c;      // left as written, which is what a C library may also do
+          default: return null;
         }
+      };
+      // glibc's flags (_ spaces, 0 zeros, - no padding, ^ capitals, # the other case), a width, and the E and O of other locales.
+      const expand = (text) => text.replace(/%([_0^#-]*)(\d*)([EO]?)([^])/g, (all, flags, width, _mod, c) => {
+        const v = conv(c);
+        if (v === null) return all;
+        const pad = /[_0-]/.exec(flags.replace(/[\^#]/g, '').slice(-1))?.[0];
+        let s;
+        if (Array.isArray(v)) {
+          const fill = pad === '_' ? ' ' : pad === '0' ? '0' : v[2] ?? '0', want = pad === '-' ? 0 : Math.max(v[1], +width || 0);
+          const digits = String(Math.abs(v[0])), sign = v[0] < 0 ? '-' : '';
+          s = fill === ' ' ? (sign + digits).padStart(want) : sign + digits.padStart(want - sign.length, '0');
+        } else s = pad === '-' ? v : v.padStart(+width || 0, pad === '0' ? '0' : ' ');
+        if (flags.includes('#')) return c === 'Z' || c === 'p' ? s.toLowerCase() : s.toUpperCase();
+        return flags.includes('^') ? s.toUpperCase() : s;
       });
+      const out = expand(M.cstr(fmt));
       const bytes = [...new TextEncoder().encode(out)];
       if (bytes.length + 1 > (max >>> 0)) return 0;   // strftime's own failure answer
       M.u8.set(bytes, dst);
@@ -2224,6 +2262,7 @@ function makeLibc(M) {
     powf: (x, y) => Math.fround(cPow(x, y)),
     // C99's additions, double and float. cbrt is not pow(x, 1/3): that is NaN below zero and off in
     // the last bit for perfect cubes; Math.cbrt is neither.
+    erf, erfc, erff: (x) => Math.fround(erf(x)), erfcf: (x) => Math.fround(erfc(x)),
     cbrt: Math.cbrt, cbrtf: (x) => Math.fround(Math.cbrt(x)),
     // fmin/fmax ignore a NaN argument (the other one is the answer), which Math.min/max do not.
     fmin: (x, y) => (Number.isNaN(x) ? y : Number.isNaN(y) ? x : Math.min(x, y)),

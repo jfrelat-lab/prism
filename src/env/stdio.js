@@ -611,7 +611,17 @@ export function installStdio(M, {
     return M.__tm;
   };
 
-  let hErrnoAt = 0;
+  let hostAt = 0;
+  // gethostbyname's one static struct hostent, with its name, an empty list of aliases and one address after it.
+  const hostent = (name, a) => {
+    if (hostAt) M.rt.free(hostAt);
+    const p = hostAt = M.rt.malloc(36 + name.length + 1), dv = M.mod.dv;
+    [p + 36, p + 20, 2, 4, p + 24, 0, p + 32, 0, a].forEach((v, i) => dv.setUint32(p + 4 * i, v >>> 0, true));
+    for (let i = 0; i < name.length; i++) M.u8[p + 36 + i] = name.charCodeAt(i);
+    M.u8[p + 36 + name.length] = 0;
+    return p;
+  };
+  let hErrnoAt = 0, groupRead = false;
   // A string the library returns and keeps (nl_langinfo, ctermid(NULL)): made once, never freed.
   const kept = new Map();
   let tempnamCount = 0;
@@ -1061,7 +1071,7 @@ export function installStdio(M, {
     const name = node ? M.mod.cstr(node) : null;
     if (name === null) addr = flags & AI_PASSIVE ? [0, 0, 0, 0] : [127, 0, 0, 1];
     else {
-      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+      const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(!(flags & 4) && name === 'localhost' ? '127.0.0.1' : name);      // /etc/hosts' one line
       if (!m || m.slice(1).some((x) => +x > 255)) return -2;                      // a name: not resolved here
       addr = m.slice(1).map(Number);
     }
@@ -1546,7 +1556,26 @@ export function installStdio(M, {
     setsockopt: () => 0,
     // Nothing was ever connected, so there is nothing to shut down: a socket says so (ENOTCONN), anything else is not one (ENOTSOCK).
     shutdown: (fd) => (setErrno(handles.get(fd)?.socket ? 107 : 88), -1),
-    gethostbyname: () => { M.mod.dv.setInt32(api.__h_errno_location(), 1, true); return 0; },      // HOST_NOT_FOUND
+    gethostbyname: (namePtr) => {
+      const name = M.mod.cstr(namePtr), a = name === 'localhost' ? 0x0100007f : inetAton(name);
+      if (a === null) { M.mod.dv.setInt32(api.__h_errno_location(), 1, true); return 0; }        // HOST_NOT_FOUND
+      return hostent(name, a);
+    },
+    gethostbyaddr: (addr, len, type) => {
+      if ((type | 0) === 2 && (len | 0) === 4 && M.u8[addr] === 127 && M.mod.dv.getUint32(addr, true) === 0x0100007f) return hostent('localhost', 0x0100007f);
+      M.mod.dv.setInt32(api.__h_errno_location(), 1, true);
+      return 0;
+    },
+    /** Names when there is one to give (localhost), numbers otherwise, as glibc with no resolver and no services file. */
+    getnameinfo: (sa, salen, host, hostlen, serv, servlen, flags) => {
+      if (M.mod.dv.getUint16(sa, true) !== 2 || (salen >>> 0) < 16) return -6;                  // EAI_FAMILY
+      const put = (s, to, room) => { if (s.length + 1 > (room >>> 0)) return false; for (let i = 0; i < s.length; i++) M.u8[to + i] = s.charCodeAt(i); M.u8[to + s.length] = 0; return true; };
+      const ip = [...M.u8.subarray(sa + 4, sa + 8)].join('.'), port = (M.u8[sa + 2] << 8) | M.u8[sa + 3];
+      if (!(host && hostlen) && !(serv && servlen)) return -2;                                  // EAI_NONAME
+      const name = !(flags & 1) && ip === '127.0.0.1' ? 'localhost' : null;
+      if (host && hostlen) { if (name === null && (flags & 8)) return -2; if (!put(name ?? ip, host, hostlen)) return -12; }
+      return serv && servlen && !put(String(port), serv, servlen) ? -12 : 0;                    // EAI_OVERFLOW
+    },
     __h_errno_location: () => (hErrnoAt ||= (() => { const p = M.rt.malloc(4); M.mod.dv.setInt32(p, 0, true); return p; })()),
     // The reentrant lookups find nothing either: no result, HOST_NOT_FOUND.
     gethostbyname_r: (_n, _r, _b, _l, result, herr) => { if (result) M.mod.dv.setUint32(result, 0, true); if (herr) M.mod.dv.setInt32(herr, 1, true); return 0; },
@@ -1752,7 +1781,7 @@ export function installStdio(M, {
       for (let k = 0; k <= text.length; k++) M.u8[at + k] = k < text.length ? text.charCodeAt(k) : 0;
       return at;
     },
-    mknod: () => (setErrno(38), -1), mkfifo: () => (setErrno(38), -1), endgrent: () => {},
+    mknod: () => (setErrno(38), -1), mkfifo: () => (setErrno(38), -1), endgrent: () => { groupRead = false; }, setgrent: () => { groupRead = false; }, getgrent: () => { if (groupRead) return 0; groupRead = true; return api.getgrgid(ids().gid); },
     recv: () => (setErrno(88), -1), send: () => (setErrno(88), -1), accept: () => (setErrno(88), -1),
     /*
      * What a page has no kernel for. Each fails the way the call fails where the facility is absent,
@@ -1775,7 +1804,7 @@ export function installStdio(M, {
     getgrnam: () => 0, getgrgid: () => 0, getpwent: () => 0, setpwent: () => {}, endpwent: () => {},
     getsockopt: () => (setErrno(88), -1), getpeername: () => (setErrno(88), -1), getsockname: () => (setErrno(88), -1),
     listen: () => (setErrno(88), -1), connect: () => (setErrno(88), -1),
-    gethostbyaddr: () => 0, getservbyname: () => 0,
+    getservbyname: () => 0,
     cfgetispeed: () => 0, cfgetospeed: () => 0, cfsetispeed: () => 0, cfsetospeed: () => 0,
     tcflush: () => (setErrno(25), -1), tcdrain: () => (setErrno(25), -1),
 

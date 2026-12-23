@@ -82,7 +82,8 @@ export function nodeFsKernel({
   const ttyOf = new Map([0, 1, 2].map((n) => [fds.get(n), !!tty[n]]));
   const lowest = (from = 0) => { let n = from; while (fds.has(n)) n++; return n; };
   const fdOf = (fd) => { const f = fds.get(fd | 0); if (!f) throw Object.assign(new Error('EBADF'), { code: 'EBADF' }); return f; };
-  const install = (f, from = 0) => { const n = lowest(from); fds.set(n, f); f.refs = (f.refs ?? 0) + 1; return n; };
+  const onExec = new Set();              // the descriptors with FD_CLOEXEC
+  const install = (f, from = 0) => { const n = lowest(from); onExec.delete(n); fds.set(n, f); f.refs = (f.refs ?? 0) + 1; return n; };
   const release = (f) => {
     if (--f.refs > 0) return;
     if (f.kind === 'file' || f.kind === 'dir') fs.closeSync(f.hfd);
@@ -378,8 +379,10 @@ export function nodeFsKernel({
     221(fd, cmd, arg) {                                                  // fcntl64
       const f = fdOf(fd);
       switch (cmd) {
-        case 0: return install(f, arg | 0);                              // F_DUPFD
-        case 1: case 2: return 0;                                        // F_GETFD, F_SETFD
+        case 0: { const n = install(f, arg | 0); onExec.delete(n); return n; }                 // F_DUPFD
+        case 1030: { const n = install(f, arg | 0); onExec.add(n); return n; }                 // F_DUPFD_CLOEXEC
+        case 1: return onExec.has(fd | 0) ? 1 : 0;                       // F_GETFD
+        case 2: if (arg & 1) onExec.add(fd | 0); else onExec.delete(fd | 0); return 0;         // F_SETFD
         case 4: if (f.kind === 'sock') f.nonblock = !!(arg & L.NONBLOCK); return 0;   // F_SETFL: O_NONBLOCK on a socket
         case 3: return (f.kind === 'file' || f.kind === 'dir' ? f.acc : f.rd && f.wr ? 2 : f.wr ? 1 : 0) | (f.append ? L.APPEND : 0) | (f.nonblock ? L.NONBLOCK : 0);   // F_GETFL
         default: return -E.EINVAL;
