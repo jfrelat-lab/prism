@@ -117,6 +117,12 @@ const cases = [
       'stream 0 3 0 12', 'draw 5 0 2', 'stream 0 4 0 12', 'draw 5 0 2',
       'rs 168 15', 'rs 185 0', 'rs 55 1', 'rs 56 3', 'rs 57 1', 'psc 0 0.0 1.0 0.0 1.0', 'stream 0 5 0 12', 'draw 5 0 2',
       'rs 57 255', 'psc 0 0.0 0.0 1.0 1.0', 'draw 5 0 2'] },
+  { name: 'ColorFill of rectangles of the back buffer, outside the viewport and the scissor, which a draw and a clear then keep to',
+    script: [...START, 'decl 1 1 0 0 2 0 0 0', 'setdecl 1', asm(1, 'vs_2_0', 'dcl_position v0', 'mov oPos, v0'),
+      asm(2, 'ps_2_0', 'mov oC0, c0'), 'setvs 1', 'setps 2', quad(3, -1, -1, 1, 1),
+      'viewport 2 2 6 8', 'scissor 4 0 16 5', 'rs 174 1',
+      'colorfill 0 0 10 3 0xffff8020', 'colorfill 9 8 16 16 0x4020c0ff',
+      'psc 0 1.0 0.0 1.0 1.0', 'stream 0 3 0 12', 'draw 5 0 2', 'viewport 0 0 16 16', 'scissor 12 6 14 10', 'clear 1 0xff00ff40 1.0 0'] },
 ];
 
 // ---- the reference ----

@@ -26,6 +26,7 @@ const OPEN = {
   test_map_synchronisation: [2, 'a race with the card D3DLOCK_NOOVERWRITE lets a program lose: here it never does'],
 };
 const MUTATIONS = {
+  color_fill_test: ['null, 1, argb, 1, 0, true)', 'null, 1, argb ^ 255, 1, 0, true)'],
   srgbtexture_test: ['const srgb = !!(st[11] & 1)', 'const srgb = false'],
   srgbwrite_format_test: ['const srgbTarget = (k) => !!rs', 'const srgbTarget = (k) => false && !!rs'],
   test_mipmap_autogen: ['if (t?.stale)', 'if (false)'],

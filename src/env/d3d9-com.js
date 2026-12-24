@@ -1425,16 +1425,7 @@ export function d3d9Com(G, host) {
       // Windows fills only the default pool, never a depth surface, and of a texture only a render target's level
       if ((r.pool ?? 0) !== 0 || (r.usage & USAGE_DEPTHSTENCIL) || (r.tex && !(r.usage & USAGE_RENDERTARGET))) return D3DERR_INVALIDCALL;
       if (blockOf(r.format) && rr && !fits(r.format, r.w, r.h, rr)) return D3DERR_INVALIDCALL;
-      if ((r.usage & USAGE_RENDERTARGET) && r.surf && !headless()) {
-        const d = D(self);
-        if (d.colorFill) return d.colorFill(r.surf, rr, argb >>> 0) || S_OK;
-        const rts = [0, 1, 2, 3].map((i) => d.getRenderTarget(i)), vp = d.getViewport(), sc = d.getScissorRect();
-        d.setRenderTarget(0, r.surf); for (let i = 1; i < 4; i++) d.setRenderTarget(i, 0);
-        d.clear(rr ? [rr] : null, 1, argb >>> 0, 1, 0, true);
-        rts.forEach((hd, i) => d.setRenderTarget(i, hd));
-        d.setViewport(vp); d.setScissorRect(...sc);
-        return S_OK;
-      }
+      if ((r.usage & USAGE_RENDERTARGET) && r.surf && !headless()) return D(self).colorFill(r.surf, rr, argb >>> 0) || S_OK;
       fillRect(r, rr, argb >>> 0);
       push(r, rr && clip(r, rr));
       return S_OK;

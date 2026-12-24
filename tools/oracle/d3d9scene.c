@@ -18,6 +18,7 @@
  *   ib <id> <index...>            16-bit indices
  *   stream <n> <vb id> <offset> <stride>      indices <ib id>
  *   clear <flags> <argb> <z> <stencil>
+ *   viewport <x> <y> <w> <h>   scissor <x0> <y0> <x1> <y1>   colorfill <x0> <y0> <x1> <y1> <argb>   (of the back buffer)
  *   draw <type> <start> <count>   drawi <type> <base vertex> <min index> <vertices> <start index> <count>
  * The back buffer (X8R8G8B8) is written row 0 first as R, G, B bytes; culling starts off.
  *
@@ -214,6 +215,15 @@ int main(int argc, char **argv) {
     }
     else if (!strcmp(word, "indices")) CHECK(IDirect3DDevice9_SetIndices(dev, ibs[num(&p)]));
     else if (!strcmp(word, "clear")) { long f = num(&p); DWORD c = (DWORD)num(&p); float z = fnum(&p); CHECK(IDirect3DDevice9_Clear(dev, 0, NULL, f, c, z, (DWORD)num(&p))); }
+    else if (!strcmp(word, "viewport")) { D3DVIEWPORT9 v; v.X = num(&p); v.Y = num(&p); v.Width = num(&p); v.Height = num(&p); v.MinZ = 0; v.MaxZ = 1; CHECK(IDirect3DDevice9_SetViewport(dev, &v)); }
+    else if (!strcmp(word, "scissor")) { RECT r; r.left = num(&p); r.top = num(&p); r.right = num(&p); r.bottom = num(&p); CHECK(IDirect3DDevice9_SetScissorRect(dev, &r)); }
+    else if (!strcmp(word, "colorfill")) {
+      IDirect3DSurface9 *bb; RECT r;
+      r.left = num(&p); r.top = num(&p); r.right = num(&p); r.bottom = num(&p);
+      CHECK(IDirect3DDevice9_GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb));
+      CHECK(IDirect3DDevice9_ColorFill(dev, bb, &r, (D3DCOLOR)num(&p)));
+      IDirect3DSurface9_Release(bb);
+    }
     else if (!strcmp(word, "draw")) { long t = num(&p), s = num(&p); CHECK(IDirect3DDevice9_DrawPrimitive(dev, t, s, num(&p))); }
     else if (!strcmp(word, "drawi")) {
       long t = num(&p), bv = num(&p), mi = num(&p), nv = num(&p), si = num(&p);

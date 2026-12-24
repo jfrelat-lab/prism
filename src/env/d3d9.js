@@ -377,6 +377,12 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     return x;
   }
+  /*
+   * The D3DCOLOR elements' attributes: their B,G,R,A bytes go to GL as they are, and the vertex shader reads them
+   * .zyxw (bgraRead), so no vertex is copied for its colours.
+   */
+  const colourNames = (E) => E.filter((e) => e.color).map((e) => `prism_a_${e.usage}${e.index}`);
+  const bgraRead = (src, names) => (names.length ? src.replace(/^(?!in vec4 ).*prism_a_.*$/gm, (line) => line.replace(/\bprism_a_[a-z]+\d+\b/g, (n) => (names.includes(n) ? `${n}.zyxw` : n))) : src);
   // An FVF as vertex elements { off, size, color, usage, index } (usage as the HLSL semantic's name,
   // lower case) and its stride. D3DCOLOR elements are B,G,R,A bytes.
   const fvfLayouts = new Map();
@@ -399,12 +405,12 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (f & 0x40) el(4, 'color', 0, true);
     if (f & 0x80) el(4, 'color', 1, true);
     for (let k = 0, n = (f >> 8) & 15; k < n; k++) el([2, 3, 4, 1][(f >> (16 + 2 * k)) & 3], 'texcoord', k);
-    L = { E, stride: off, colors: E.filter((e) => e.color).map((e) => e.off) };
+    L = { E, stride: off, colours: colourNames(E) };
     fvfLayouts.set(f, L);
     return L;
   }
   // A vertex declaration's elements in the same form, each with its GL type: D3DDECLTYPE -> [components, GL type,
-  // normalised]. D3DCOLOR is B,G,R,A bytes (swapped per draw, as an FVF's); a missing component reads as GL's
+  // normalised]. D3DCOLOR is B,G,R,A bytes (swapped by the shader, as an FVF's); a missing component reads as GL's
   // (0, 0, 0, 1), which is D3D9's default too. The stride is the stream's, set by SetStreamSource.
   const DECLTYPE = { 0: [1, 'FLOAT'], 1: [2, 'FLOAT'], 2: [3, 'FLOAT'], 3: [4, 'FLOAT'], 4: [4, 'UNSIGNED_BYTE', true], 5: [4, 'UNSIGNED_BYTE'],
     6: [2, 'SHORT'], 7: [4, 'SHORT'], 8: [4, 'UNSIGNED_BYTE', true], 9: [2, 'SHORT', true], 10: [4, 'SHORT', true], 11: [2, 'UNSIGNED_SHORT', true],
@@ -418,8 +424,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const usage = DECLUSAGE[e.usage] ?? fail(`vertex declaration: usage ${e.usage}`);
       return { off: e.offset, size: t[0], glType: t[1], norm: !!t[2], color: e.type === 4, usage, index: e.usageIndex, stream: e.stream };
     });
-    // colors: stream 0's D3DCOLORs, which the draw swaps in a copy of its vertices; another stream's are swapped on their own
-    return { E, stride: null, colors: E.filter((e) => e.color && !e.stream).map((e) => e.off), streamColors: E.some((e) => e.color && e.stream) };
+    return { E, stride: null, colours: colourNames(E) };
   }
   const layout = () => (decl ? get(decl, 'decl').L : fvfLayout(fvf));
   // What a sampler read must be made into, beyond GL's own read, per draw:
@@ -562,7 +567,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const sprite = points && !!rs.get(RS.POINTSPRITEENABLE), pt = points ? `p${sprite ? 's' : ''}${rs.get(RS.POINTSCALEENABLE) ? 'c' : ''}` : '';
     const sw = rs.get(RS.SRGBWRITEENABLE) ? psObj.outputs.filter((o) => o.semantic === 'COLOR' && srgbTarget(o.index)).map((o) => o.index) : [];
     const flat = rs.get(RS.SHADEMODE) === 1 && psObj.inputs.some((i) => i.semantic === 'COLOR');
-    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}|${flat ? 'flat' : ''}|${sw.join('')}`;
+    const key = `${vsObj ? objectsKey(vsObj) : `t${decl ? `d${decl}` : fvf}`}|${objectsKey(psObj)}|${sig(psA)}|${sig(vsA)}|a${at}|f${sf ? sf.expr : ''}|${pt}|${flat ? 'flat' : ''}|${sw.join('')}|${L.colours.join()}`;
     // what the vertex stage must hand over: the pixel shader's inputs, and the fog factor when the fog after it reads one
     const psIn = sf?.varying && !psObj.inputs.some((i) => i.name === 'prism_fog') ? [...psObj.inputs, { semantic: 'FOG', index: 0, name: 'prism_fog' }] : psObj.inputs;
     let p = programs.get(key);
@@ -600,6 +605,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     if (clipExt && vsObj) vsrc = clipped(vsrc, vsObj.ffp);
     if (points) vsrc = pointSized(vsrc, vsObj, L);
     if (flat) vsrc = flatColours(vsrc, 'out', psObj.inputs);
+    vsrc = bgraRead(vsrc, L.colours);
     g.attachShader(prog, compile(g.VERTEX_SHADER, vsrc, vsObj ? 'vertex shader' : 'pretransformed vertex stage'));
     let fsrc = psA.length || at || sf || sprite ? alphaTested(((x) => (sf ? fogged(x, sf) : x))(((x) => (sprite ? sprited(x) : x))(psA.length ? adapt(psObj.glsl, 's', psA) : psObj.glsl)), at) : null;
     if (flat) fsrc = flatColours(fsrc ?? psObj.glsl, 'in', psObj.inputs);
@@ -1022,8 +1028,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     return { type: per === 2 ? 2 : 4, idx: { bytes: new Uint8Array(out.buffer), fmt: 102 }, n: out.length };
   }
-  // A buffer the program fills once and draws often stays in GL; the CPU copy serves LockRect-style reads and
-  // the D3DCOLOR swap, which a buffer holding colours still needs per draw.
+  // A buffer the program fills once and draws often stays in GL; the CPU copy serves reads through Lock.
   function makeBuffer(kind, length) {
     const buf = g.createBuffer(), target = kind === 'ib' ? g.ELEMENT_ARRAY_BUFFER : g.ARRAY_BUFFER;
     g.bindVertexArray(null);
@@ -1090,7 +1095,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     for (const [unit, loc] of p.bc) { const c = samp[unit][4]; g.uniform4f(loc, ((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255, (c >>> 24) / 255); }
     g.bindVertexArray(vao);
     let base = 0;
-    if (v.bytes) { g.bindBuffer(g.ARRAY_BUFFER, vbo); g.bufferData(g.ARRAY_BUFFER, swizzleColours(v.bytes, stride, L), g.STREAM_DRAW); }
+    if (v.bytes) { g.bindBuffer(g.ARRAY_BUFFER, vbo); g.bufferData(g.ARRAY_BUFFER, v.bytes, g.STREAM_DRAW); }
     else { g.bindBuffer(g.ARRAY_BUFFER, v.buf); base = v.base; }
     for (let k = 0; k < maxAttrib; k++) g.disableVertexAttribArray(k);
     maxAttrib = p.attrs.length;
@@ -1105,17 +1110,10 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       g.vertexAttribDivisor(a.loc, divisor(e.stream ?? 0));
       if (e.stream) {
         // another stream (a vertex declaration's Stream; Direct3D 11's input slots): its own buffer, offset and
-        // stride, from the same first vertex; its D3DCOLORs go up from its CPU copy, swapped
+        // stride, from the same first vertex
         const st = streams[e.stream], sb = get(st.vb, 'vb'), first = st.offset + (divisor(e.stream) ? 0 : (v.vbase ?? 0) * st.stride);
-        if (e.color) {
-          const tmp = streamBuf(e.stream), copy = new Uint8Array(sb.bytes.subarray(first));
-          for (let o = e.off; o + 3 < copy.length; o += st.stride) { const t = copy[o]; copy[o] = copy[o + 2]; copy[o + 2] = t; }
-          g.bindBuffer(g.ARRAY_BUFFER, tmp); g.bufferData(g.ARRAY_BUFFER, copy, g.STREAM_DRAW);
-          g.vertexAttribPointer(a.loc, e.size, g.UNSIGNED_BYTE, true, st.stride, e.off);
-        } else {
-          g.bindBuffer(g.ARRAY_BUFFER, sb.buf);
-          g.vertexAttribPointer(a.loc, e.size, g[e.glType ?? 'FLOAT'], e.norm ?? false, st.stride, first + e.off);
-        }
+        g.bindBuffer(g.ARRAY_BUFFER, sb.buf);
+        g.vertexAttribPointer(a.loc, e.size, g[e.glType ?? 'FLOAT'], e.norm ?? false, st.stride, first + e.off);
         g.bindBuffer(g.ARRAY_BUFFER, v.bytes ? vbo : v.buf);
         continue;
       }
@@ -1133,8 +1131,6 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     } else g.drawArrays(g[MODE[type]], v.first ?? 0, n);
     g.bindVertexArray(null);
   }
-  // a GL buffer per stream for the swapped D3DCOLORs of a stream other than 0
-  const streamBufs = [];
   /*
    * Instancing (SetStreamSourceFreq), for indexed draws as in D3D9: stream 0's D3DSTREAMSOURCE_INDEXEDDATA | n draws
    * n instances -- whichever stream holds the positions; Wine's stream_test sets it on an unused stream 0 to show
@@ -1142,15 +1138,6 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
    */
   const freqs = [];
   const INDEXEDDATA = 0x40000000, INSTANCEDATA = 0x80000000;
-  const streamBuf = (k) => (streamBufs[k] ??= g.createBuffer());
-  // D3DCOLOR's B,G,R,A bytes as GL's R,G,B,A: swapped in a copy of the vertices.
-  function swizzleColours(bytes, stride, L) {
-    if (!L.colors.length) return bytes;
-    const b = new Uint8Array(bytes);
-    for (let o = 0; o + stride <= b.length; o += stride) for (const off of L.colors) { const t = b[o + off]; b[o + off] = b[o + off + 2]; b[o + off + 2] = t; }
-    return b;
-  }
-
   // ---- texel uploads: D3D's bytes as GL's ----
   // a region of a block format starts on a block: its bytes are the rows of blocks that cover it
   function texels(f, bytes, w, h, pitch) {
@@ -1225,6 +1212,18 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         g.bindFramebuffer(g.FRAMEBUFFER, fb);
       }
       return OK;
+    },
+    /*
+     * ColorFill of a render target's surface (a back buffer, a texture's level, a surface of its own), or of `rect`
+     * of it: a clear of that surface alone, which leaves the device's targets, viewport and scissor as they were.
+     */
+    colorFill: (h, rect, argb) => {
+      const s = get(h, 'surface');
+      if (!s.tex) return D3DERR_INVALIDCALL;                 // a depth surface
+      const kept = [rt, depthSurface, viewport, scissor];
+      rt = [h, 0, 0, 0]; depthSurface = 0;
+      viewport = { x: 0, y: 0, width: s.w, height: s.h, minZ: 0, maxZ: 1 }; scissor = [0, 0, s.w, s.h];
+      try { return dev.clear(rect ? [rect] : null, 1, argb, 1, 0, true); } finally { [rt, depthSurface, viewport, scissor] = kept; }
     },
     /*
      * Reset, with new presentation parameters: the back buffer and the automatic depth buffer at the new size (the
@@ -1317,18 +1316,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     drawIndexedPrimitiveUP: (type, minIndex, numVertices, primCount, indexBytes, indexFmt, bytes, stride) => {
       draw(type, primCount, stride, { bytes }, { bytes: indexBytes, fmt: indexFmt }); return OK;
     },
-    // from the buffers in GL; a vertex buffer holding D3DCOLORs goes up from its CPU copy, swapped
+    // from the buffers in GL
     drawPrimitive: (type, start, primCount) => {
       const s = streams[0], b = get(s.vb, 'vb');
-      if (layout().colors.length) draw(type, primCount, s.stride, { bytes: b.bytes.subarray(s.offset + start * s.stride, s.offset + (start + COUNT[type](primCount)) * s.stride), vbase: start });
-      else draw(type, primCount, s.stride, { buf: b.buf, base: s.offset, first: start, vbase: 0 });
+      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset, first: start, vbase: 0 });
       return OK;
     },
     drawIndexedPrimitive: (type, baseVertex, minIndex, numVertices, startIndex, primCount) => {
       const s = streams[0], b = get(s.vb, 'vb'), ib = get(indices, 'ib');
       const fmt = indexFormat || ib.format, size = fmt === 102 ? 4 : 2;
-      if (layout().colors.length) draw(type, primCount, s.stride, { bytes: b.bytes.subarray(s.offset + baseVertex * s.stride), vbase: baseVertex }, { bytes: ib.bytes.slice(startIndex * size, (startIndex + COUNT[type](primCount)) * size), fmt });
-      else draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes });
+      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes });
       return OK;
     },
 

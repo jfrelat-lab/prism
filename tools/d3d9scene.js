@@ -83,6 +83,9 @@ export function playScene(dev, script, shaders, w, h) {
       case 'stream': dev.setStreamSource(n(0), id(1), n(2), n(3)); break;
       case 'indices': dev.setIndices(id(0)); break;
       case 'clear': dev.clear(null, n(0), n(1) >>> 0, n(2), n(3)); break;
+      case 'viewport': dev.setViewport({ x: n(0), y: n(1), width: n(2), height: n(3), minZ: 0, maxZ: 1 }); break;
+      case 'scissor': dev.setScissorRect(n(0), n(1), n(2), n(3)); break;
+      case 'colorfill': dev.colorFill(dev.getBackBuffer(0, 0), [n(0), n(1), n(2), n(3)], n(4) >>> 0); break;
       case 'draw': dev.drawPrimitive(n(0), n(1), n(2)); break;
       case 'drawi': dev.drawIndexedPrimitive(n(0), n(1), n(2), n(3), n(4), n(5)); break;
       default: fail('unknown call');
