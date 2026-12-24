@@ -10,7 +10,8 @@
 // 'gets' is not a picture: tests/gl/gets.c prints GL 1.1's state queries (and what the setters only they
 // see did), and PRISM must print Mesa's lines; its "bits" lines (the framebuffer's sizes through glGetIntegerv,
 // Floatv, Doublev and Booleanv) describe each side's own window and are held to gl.js's framebuffer instead.
-// CONTROLS, red: the same run with glLightiv taking its integers unconverted, and with the stencil
+// CONTROLS, red: the same run with glLightiv taking its integers unconverted, with
+// glInterleavedArrays' packed elements 8 bytes apart, and with the stencil
 // bits gl.js answers made 1 -- each must be seen.
 //
 //   node tools/gate-gl-scenes.mjs [scene ...] [--png=<dir>]   # dir: <scene>.png, PRISM | Mesa | diff
@@ -66,6 +67,9 @@ for (const scene of SCENES.filter((s) => s === 'gets')) {
   // (the framebuffer each control is held to is the unbroken run's)
   const unconverted = getsWrong(prismGets((m) => { const f = m.rt.glLightfv; m.rt.glLightiv = (l, p, v) => f(l, p, v); }), mesa, M);
   report(unconverted.length > 0, 'control: glLightiv unconverted', `${unconverted.length} lines seen`);
+  // (the same call given the stride it reads as 0: a packed element is then found at the wrong place)
+  const packed = getsWrong(prismGets((m) => { const f = m.rt.glInterleavedArrays; m.rt.glInterleavedArrays = (x, stride, p) => f(x, stride || 8, p); }), mesa, M);
+  report(packed.length > 0, 'control: glInterleavedArrays stride', `${packed.length} lines seen`);
   const stencil = getsWrong(prismGets((m) => { Object.defineProperty(m.gl.state, 'stencilBits', { get: () => 1, set() {} }); }), mesa, M);
   report(stencil.length > 0, 'control: stencil bits 1', `${stencil.length} lines seen`);
 }

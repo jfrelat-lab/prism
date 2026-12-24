@@ -116,6 +116,50 @@ static void textureMatrix(void) {
   err("texture-matrix");
 }
 
+/* Every format of glInterleavedArrays, packed and with a stride: what it enables, and its element 1 as the feedback
+   buffer (position, colour) and the current normal and coordinates give it. A format's missing arrays keep the current values set before it. */
+static GLuint listed;   /* the element drawn from this display list, when there is one */
+static void element(const char *what) {
+  GLfloat out[16], n[4], t[4]; GLint k;
+  printf("%s on %d %d %d %d", what, glIsEnabled(GL_TEXTURE_COORD_ARRAY), glIsEnabled(GL_COLOR_ARRAY), glIsEnabled(GL_NORMAL_ARRAY), glIsEnabled(GL_VERTEX_ARRAY));
+  glTexCoord4f(0.5f, 0.25f, 0.125f, 1); glColor4f(0.25f, 0.5f, 0.75f, 0.5f); glNormal3f(0, 0, 1);
+  memset(out, 0, sizeof out);
+  glFeedbackBuffer(16, GL_4D_COLOR_TEXTURE, out); glRenderMode(GL_FEEDBACK);
+  if (listed) glCallList(listed); else { glBegin(GL_POINTS); glArrayElement(1); glEnd(); }
+  k = glRenderMode(GL_RENDER); printf(" values %d", k);
+  glGetFloatv(GL_CURRENT_NORMAL, n); pf(" normal", n, 3);
+  glGetFloatv(GL_CURRENT_TEXTURE_COORDS, t); pf("  coordinates", t, 4);
+  printf("  element"); for (k = 0; k < 9; k++) printf(" %.6g", out[k]); printf("\n");   /* a window position is a quotient: its last digit is each implementation's own */
+}
+
+static void interleaved(void) {
+  static GLfloat data[64]; char name[32]; GLenum format; GLuint list; int k;
+  for (k = 0; k < 64; k++) data[k] = (k % 23 + 1) / 32.0f;
+  glViewport(0, 0, 64, 64);
+  glMatrixMode(GL_MODELVIEW); glLoadIdentity(); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW);
+  for (format = GL_V2F; format <= GL_T4F_C4F_N3F_V4F; format++) {
+    glInterleavedArrays(format, 0, data); sprintf(name, "interleaved 0x%x packed", format); element(name);
+    glInterleavedArrays(format, 68, data + 1); sprintf(name, "interleaved 0x%x stride", format); element(name);
+  }
+  /* a list keeps what the arrays held when it was compiled */
+  listed = glGenLists(1);
+  glInterleavedArrays(GL_T4F_C4F_N3F_V4F, 0, data);
+  glNewList(listed, GL_COMPILE); glBegin(GL_POINTS); glArrayElement(1); glEnd(); glEndList();
+  glInterleavedArrays(GL_V2F, 0, data); element("interleaved element in a list");
+  glDeleteLists(listed, 1); listed = 0;
+  /* client state: it runs at once inside a list being compiled, and is not in the list */
+  list = glGenLists(1);
+  glNewList(list, GL_COMPILE); glInterleavedArrays(GL_C3F_V3F, 0, data); glEndList(); element("interleaved in a list");
+  glInterleavedArrays(GL_T2F_V3F, 0, data); glCallList(list); element("interleaved list called");
+  glDeleteLists(list, 1);
+  /* the texture coordinates are the active client unit's */
+  glClientActiveTexture(GL_TEXTURE1); glInterleavedArrays(GL_V3F, 0, data); glClientActiveTexture(GL_TEXTURE0); element("interleaved unit 1");
+  glInterleavedArrays(0x2A2E, 0, data); err("interleaved bad format"); glInterleavedArrays(GL_V2F, -4, data); err("interleaved bad stride");
+  element("interleaved after errors");
+  glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisableClientState(GL_VERTEX_ARRAY);
+  err("interleaved");
+}
+
 static void texgenEnvParams(void) {
   GLfloat f[4]; GLint i[4]; GLdouble d[4];
   static const GLdouble plane[4] = { 1, 2.5, -3, 0.5 };
@@ -216,6 +260,7 @@ int main(int argc, char **argv) {
   pixelMaps();
   lights();
   textureMatrix();
+  interleaved();
   texgenEnvParams();
   mapsClipStipple();
   return 0;

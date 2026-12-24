@@ -121,6 +121,12 @@ const ARRAY = { 0x8074: 'vertex', 0x8075: 'normal', 0x8076: 'color', 0x8078: 'te
 // The size of one component of an array, by its type (GL_BYTE .. GL_FLOAT, GL_DOUBLE).
 const TYPE_BYTES = { 0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140a: 8 };
 /*
+ * glInterleavedArrays' formats, GL_V2F (0x2a20) to GL_T4F_C4F_N3F_V4F (0x2a2d): the components of the texture
+ * coordinate, colour, normal and vertex, which lie in that order in an element; 'ub' is a colour of four bytes.
+ */
+const INTERLEAVED = [[0, 0, 0, 2], [0, 0, 0, 3], [0, 'ub', 0, 2], [0, 'ub', 0, 3], [0, 3, 0, 3], [0, 0, 3, 3], [0, 4, 3, 3],
+  [2, 0, 0, 3], [4, 0, 0, 4], [2, 'ub', 0, 3], [2, 3, 0, 3], [2, 0, 3, 3], [2, 4, 3, 3], [4, 4, 3, 4]];
+/*
  * What glGetString(GL_EXTENSIONS) names: GL_EXT_compiled_vertex_array always, and those a TARGET asks
  * for (its env's gl.extensions) from the ones implemented here, entry points under their ARB names.
  * Not advertised by default: a program that sees GL_ARB_multitexture may want what is not here --
@@ -517,6 +523,15 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       case 0x140a: return G.getf64(p);
       default: throw new Error(`gl: array type 0x${a.type.toString(16)}`);
     }
+  }
+  /** Unit 0's coordinate from its array, as s.tex keeps one (IMM_SET.glTexCoord): q divided out, and kept. */
+  function unit0At(a, i) {
+    const x = arrayAt(a, i, 0, false), y = a.size > 1 ? arrayAt(a, i, 1, false) : 0;
+    if (a.size < 3) return [x, y];
+    const z = arrayAt(a, i, 2, false);
+    if (a.size < 4) return [x, y, z];
+    const q = arrayAt(a, i, 3, false);
+    return [x / q, y / q, z / q, q];
   }
   // The same component, of an array in a buffer object.
   function storedAt(a, p, norm) {
@@ -2605,20 +2620,31 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glColorPointer: (size, type, stride, ptr) => { Object.assign(s.arrays.color, { size, type, stride, ...layout(type, size, stride), ...inBuffer(ptr) }); },
     glTexCoordPointer: (size, type, stride, ptr) => { Object.assign(clientTex(), { size, type, stride, ...layout(type, size, stride), ...inBuffer(ptr) }); },
     glNormalPointer: (type, stride, ptr) => { Object.assign(s.arrays.normal, { size: 3, type, stride, ...layout(type, 3, stride), ...inBuffer(ptr) }); },
-    // One element of the enabled arrays, as if its colour, texture coordinate and vertex were given.
+    glInterleavedArrays: (format, stride, ptr) => {
+      const parts = INTERLEAVED[format - 0x2a20];
+      if (!parts || stride < 0) { s.error ||= parts ? 0x501 : 0x500; return; }
+      const bytes = (n) => (n === 'ub' ? 4 : 4 * n), step = stride || parts.reduce((sum, n) => sum + bytes(n), 0);
+      let at = ptr;
+      [clientTex(), s.arrays.color, s.arrays.normal, s.arrays.vertex].forEach((array, k) => {
+        const n = parts[k], size = n === 'ub' ? 4 : n, type = n === 'ub' ? 0x1401 : 0x1406;
+        array.on = !!n;
+        if (n) Object.assign(array, { size, type, stride: step, ...layout(type, size, step), ...inBuffer(at) });
+        at += bytes(n);
+      });
+    },
     // One element of the enabled arrays, as if its colour, texture coordinate and vertex were given.
     glArrayElement: (i) => {
       const { vertex: va, color: ca, tex: ta, normal: na } = s.arrays;
       if (na.on) s.normal = [arrayAt(na, i, 0, true), arrayAt(na, i, 1, true), arrayAt(na, i, 2, true)];
       if (ca.on) s.colour = [arrayAt(ca, i, 0, true), arrayAt(ca, i, 1, true), arrayAt(ca, i, 2, true), ca.size > 3 ? arrayAt(ca, i, 3, true) : 1];
       // r too when the array has it: Neverball's shadow takes positions as coordinates, through a matrix.
-      if (ta.on) s.tex = ta.size > 2 ? [arrayAt(ta, i, 0, false), arrayAt(ta, i, 1, false), arrayAt(ta, i, 2, false)] : [arrayAt(ta, i, 0, false), ta.size > 1 ? arrayAt(ta, i, 1, false) : 0];
+      if (ta.on) s.tex = unit0At(ta, i);
       for (let k = 1; k < UNITS; k++) {
         const a = s.units[k].array;
         // Written in place: vertex() reads it at once (unitCoord) and keeps only what it computes from it.
         if (a.on) { const c = s.units[k].coord; c[0] = arrayAt(a, i, 0, false); c[1] = a.size > 1 ? arrayAt(a, i, 1, false) : 0; c[2] = a.size > 2 ? arrayAt(a, i, 2, false) : 0; c[3] = a.size > 3 ? arrayAt(a, i, 3, false) : 1; }
       }
-      if (va.on) vertex(arrayAt(va, i, 0, false), arrayAt(va, i, 1, false), va.size > 2 ? arrayAt(va, i, 2, false) : 0);
+      if (va.on) vertex(arrayAt(va, i, 0, false), arrayAt(va, i, 1, false), va.size > 2 ? arrayAt(va, i, 2, false) : 0, va.size > 3 ? arrayAt(va, i, 3, false) : 1);
     },
     // GL_EXT_compiled_vertex_array: a lock is a promise the program makes, which nothing here relies on.
     glLockArraysEXT: () => {},
@@ -2964,12 +2990,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const e = {};
     if (na.on) e.n = [arrayAt(na, i, 0, true), arrayAt(na, i, 1, true), arrayAt(na, i, 2, true)];
     if (ca.on) e.c = [arrayAt(ca, i, 0, true), arrayAt(ca, i, 1, true), arrayAt(ca, i, 2, true), ca.size > 3 ? arrayAt(ca, i, 3, true) : 1];
-    if (ta.on) e.t = ta.size > 2 ? [arrayAt(ta, i, 0, false), arrayAt(ta, i, 1, false), arrayAt(ta, i, 2, false)] : [arrayAt(ta, i, 0, false), ta.size > 1 ? arrayAt(ta, i, 1, false) : 0];
+    if (ta.on) e.t = unit0At(ta, i);
     for (let k = 1; k < UNITS; k++) {
       const a = s.units[k].array;
       if (a.on) (e.u ??= [])[k] = [arrayAt(a, i, 0, false), a.size > 1 ? arrayAt(a, i, 1, false) : 0, a.size > 2 ? arrayAt(a, i, 2, false) : 0, a.size > 3 ? arrayAt(a, i, 3, false) : 1];
     }
-    if (va.on) e.v = [arrayAt(va, i, 0, false), arrayAt(va, i, 1, false), va.size > 2 ? arrayAt(va, i, 2, false) : 0];
+    if (va.on) e.v = [arrayAt(va, i, 0, false), arrayAt(va, i, 1, false), va.size > 2 ? arrayAt(va, i, 2, false) : 0, va.size > 3 ? arrayAt(va, i, 3, false) : 1];
     return ['__listElement', [e]];
   };
   // ...replayed as glArrayElement would have done it then.
@@ -2978,7 +3004,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (e.c) s.colour = e.c;
     if (e.t) s.tex = e.t;
     if (e.u) e.u.forEach((c, k) => { if (c) { const d = s.units[k].coord; d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = c[3]; } });
-    if (e.v) vertex(e.v[0], e.v[1], e.v[2]);
+    if (e.v) vertex(e.v[0], e.v[1], e.v[2], e.v[3]);
   };
   // The End of a recorded glDrawArrays or glDrawElements is one from arrays, as the draw's own is.
   exec.__listEndArrays = () => { s.fromArrays = true; exec.glEnd(); s.fromArrays = false; };
@@ -3099,17 +3125,22 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   }
   /*
    * The state that is a float, as glGetFloatv answers it (and glGetDoublev, widened): the widths and sizes
-   * -- what Mesa 22's llvmpipe answers, asked in the oracle -- and the current ones, CURRENT_COLOR, SCISSOR_BOX,
+   * -- what Mesa 22's llvmpipe answers, asked in the oracle -- and the current ones, CURRENT_COLOR, CURRENT_NORMAL, CURRENT_TEXTURE_COORDS, SCISSOR_BOX,
    * ZOOM_X/Y, the pixel transfer scales and biases, the colour index state, the matrices (the active unit's for GL_TEXTURE).
    */
+  const currentCoord = () => {
+    if (s.activeUnit) return s.units[s.activeUnit].coord;
+    const [x, y, z = 0, q = 1] = s.tex;                      // kept with q divided out
+    return [x * q, y * q, z * q, q];
+  };
   function floatState(p) {
     const T = s.pixelTransfer;
     const v = { 0x0b22: [1, 255], 0x0b23: [0.1], 0x846e: [1, 255], 0x0b12: [1, 255], 0x0b13: [0.1], 0x846d: [1, 255], 0x0b21: [s.lineWidth], 0x0b11: [s.pointSize],
-      0x0b00: s.colour, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
+      0x0b00: s.colour, 0x0b02: s.normal, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
       0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
       0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias], 0x0b01: [s.index], 0x0c20: [s.clearIndex],
       0x0b53: s.sceneAmbient, 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
-    return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : p === 0x0ba8 ? stackOf(TEXTURE_MATRIX).at(-1) : null);
+    return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : p === 0x0ba8 ? stackOf(TEXTURE_MATRIX).at(-1) : p === 0x0b03 ? currentCoord() : null);
   }
   Object.assign(api, {
     /** The mode left answers what it wrote: the hits, the feedback values, -1 when the buffer overflowed. */
@@ -4804,7 +4835,7 @@ export function glBuiltins(T) {
       [`glRenderbufferStorage${x}`, f(V, U, U, I, I)], [`glGenerateMipmap${x}`, f(V, U)], [`glBlitFramebuffer${x}`, f(V, I, I, I, I, I, I, I, I, U, U)],
     ])),
     glScissor: f(V, I, I, I, I), glPointSize: f(V, F), glColor3fv: f(V, P), glColor4ubv: f(V, P),
-    glEnableClientState: f(V, U), glDisableClientState: f(V, U), glVertexPointer: f(V, I, U, I, P),
+    glEnableClientState: f(V, U), glDisableClientState: f(V, U), glVertexPointer: f(V, I, U, I, P), glInterleavedArrays: f(V, U, I, P),
     glColorPointer: f(V, I, U, I, P), glTexCoordPointer: f(V, I, U, I, P), glArrayElement: f(V, I), glLockArraysEXT: f(V, I, I), glUnlockArraysEXT: f(V),
     // ARB_vertex_buffer_object, ARB_multitexture, ARB_point_parameters: by their ARB names, as GetProcAddress hands them out.
     glColor4ub: f(V, U, U, U, U), glIsEnabled: f(U, U), glGetMaterialfv: f(V, U, U, P),
