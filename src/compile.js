@@ -9,7 +9,7 @@ import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
-import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, loadExpr } from './backend/emit.js';
+import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, hardErrHandlers, loadExpr } from './backend/emit.js';
 import { promoteStatics } from './backend/promote.js';
 import { unwrapForks } from './backend/forkwrap.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
@@ -1733,6 +1733,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       compoundOrder,
       negativeShift,
       asmEntry,
+      hardErrHandlers: String(model).startsWith('dos16') ? hardErrHandlers(p.unit.decls.map((d) => d.body)) : null,
       asmKeeps,
       codeWriters,
       c89,

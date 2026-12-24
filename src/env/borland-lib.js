@@ -15,8 +15,8 @@
 //   struct date, getdate       dos.h      declared in GameFinale
 //   bioskey                    bios.h     the BIOS keyboard, answered through int 16h
 //
-// NOT here, on purpose: sys_errlist. Its strings are Borland's own wording, which is not available
-// to transcribe; a program that indexes it stays refused by name rather than printing invented text.
+//   sys_errlist                stdlib.h   the message table the error reporter indexes, holes included: read
+//                                         through its pointers in Catacomb 3-D 1.00's unpacked CAT3D.EXE
 //
 // Headers that already exist in PRISM (stdlib.h, string.h, sys/stat.h) are EXTENDED, not replaced:
 // the base text first, Borland's additions after it.
@@ -113,6 +113,7 @@ int _doserrno;
 #define ECURDIR 16
 #define ENOTSAM 17
 #define ENMFILE 18
+extern char *sys_errlist[];
 #endif
 `,
   'dir.h': `

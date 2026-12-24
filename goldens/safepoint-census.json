@@ -4402,7 +4402,7 @@
    }
   },
   "keendreams": {
-   "checked": 224,
+   "checked": 226,
    "exempt": 56,
    "notEmitted": 0,
    "functions": {
@@ -4716,6 +4716,10 @@
     ],
     "StateMachine": [
      1,
+     0
+    ],
+    "USL_HardError": [
+     2,
      0
     ],
     "US_CPrint": [
@@ -11363,7 +11367,7 @@
    }
   },
   "wolf3d": {
-   "checked": 315,
+   "checked": 317,
    "exempt": 93,
    "notEmitted": 0,
    "functions": {
@@ -12107,6 +12111,10 @@
      4,
      0
     ],
+    "USL_HardError": [
+     2,
+     0
+    ],
     "US_CPrint": [
      2,
      0
@@ -12242,7 +12250,7 @@
    }
   },
   "catacomb3d": {
-   "checked": 205,
+   "checked": 207,
    "exempt": 96,
    "notEmitted": 0,
    "functions": {
@@ -12783,6 +12791,10 @@
      0
     ],
     "TraceRay": [
+     2,
+     0
+    ],
+    "USL_HardError": [
      2,
      0
     ],

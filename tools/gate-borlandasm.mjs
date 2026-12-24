@@ -538,6 +538,9 @@ int b_bytes(void) {
 unsigned b_mask16(void) { _AX = 0x12345L; return _AX; }
 int b_mask8(void) { _AX = 0x1234; _AL = 0x1ff; return _AX; }
 int r_undef(void) { return _DI; }
+void harderr(int (far *handler)());
+int far b_harderr(void) { int di; di = _DI; return di; }
+void b_install(void) { harderr(b_harderr); }
 int r_clobber(void) { _AX = 5; b_ret16(); return _AX; }
 int r_call(void)  { asm call b_ret16 ; return 0; }
 int r_bp(void)    { asm mov ax,[bp+4] ; return 0; }
@@ -626,6 +629,10 @@ function partB() {
   }
   eq('b_bytes', 0x1399, [], '_AL and _AH are the halves of _AX');
   eq('b_mask16', 0x2345, [], '_AX keeps 16 bits of what is stored in it');
+  report(String(call('b_harderr')).includes('no critical error'), "B. harderr's handler, called without a critical error: throws by name", String(call('b_harderr')).slice(0, 60));
+  p.M.criticalError = { di: 0x5a5 };
+  eq('b_harderr', 0x5a5, [], "harderr's handler finds DI set");
+  delete p.M.criticalError;
   eq('b_mask8', 0x12ff, [], '_AL keeps 8 bits and leaves _AH alone');
   eq('b_member', 0x1234 + 0x55 + 1, [], "a structure's member, nested, static and local");
   eq('b_kept', 0x1234, [], 'a register the target says the callee keeps (compile.asmKeeps)');

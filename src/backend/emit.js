@@ -620,7 +620,13 @@ export class FunctionEmitter {
     this.asmEntry = realMode ? this.ctx.asmEntry?.[d.name] ?? null : null;
     if (realMode && (this.asm || mentionsPseudo(d.body, this.isPseudo) || callsName(d.body, 'geninterrupt'))) {
       this.usesRegs = true;
-      const entryRegs = Object.keys(this.asmEntry ?? {}).filter((k) => !k.startsWith('_'));
+      /*
+       * Borland's harderr() documents one register its handler finds set: DI, the critical error's code
+       * (id's USL_HardError reads _DI). No critical error is raised here, so there is no value to hand
+       * over yet: entering such a handler any other way throws.
+       */
+      this.isHardErr = !this.ctx.asmEntry?.[d.name] && this.ctx.hardErrHandlers?.has(d.name);
+      const entryRegs = this.isHardErr ? ['di'] : Object.keys(this.asmEntry ?? {}).filter((k) => !k.startsWith('_'));
       const why = firstUndefinedRead(d.body, { isPseudo: this.isPseudo, entryDefined: this.isInterrupt, entryRegs, keeps: this.ctx.asmKeeps });
       if (why) unsup(`a register value only Borland's code could supply: ${why}`);
     }
@@ -891,6 +897,7 @@ export class FunctionEmitter {
     if (this.frameSize && this.ty.INT.size === 2) body.push(`if(_fp<${this.mod.stackLimit})M.stackOverflow(_fp);`);
     if (this.usesRegs) body.push(REGISTER_DECLS);
     if (this.usesRegs && this.asmEntry) for (const [k, v] of Object.entries(this.asmEntry)) if (!k.startsWith('_')) body.push(`$r.${k}=${v & 0xffff};`);
+    if (this.usesRegs && this.isHardErr) body.push(`if(!M.criticalError)throw new Error(${JSON.stringify(`${d.name}: a critical-error handler entered with no critical error`)});$r.di=M.criticalError.di&65535;`);
     if (this.usesMsvcRegs) body.push(MSVC_REGISTER_DECLS);
     if (this.usesRegs && this.isInterrupt) body.push('if(M.isrRegs)for(const _k of ["ax","bx","cx","dx","si","di","bp","es"])$r[_k]=M.isrRegs[_k]&65535;');
     for (const p of pre) body.push('  ' + storeExpr(`(_fp+${p.off}|0)`, p.type, coerce(this.ty, p.from, p.type, p.type)) + ';');
@@ -4271,6 +4278,15 @@ function callsName(node, name) {
     if (v && typeof v === 'object' && callsName(v, name)) return true;
   }
   return false;
+}
+
+/** The functions a unit hands to Borland's harderr(). */
+export function hardErrHandlers(node, out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const x of node) hardErrHandlers(x, out); return out; }
+  if (node.n === 'call' && node.fn?.n === 'ident' && node.fn.name === 'harderr' && node.args[0]?.n === 'ident') out.add(node.args[0].name);
+  for (const k of Object.keys(node)) if (k !== 'type' && k !== 'loc' && k !== 'sym') hardErrHandlers(node[k], out);
+  return out;
 }
 
 /** Does this subtree contain a goto? */

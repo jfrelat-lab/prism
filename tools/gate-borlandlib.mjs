@@ -97,6 +97,10 @@ int t_find_none(void) { struct ffblk f; return findfirst("NOPE.*", &f, 0) == -1 
 int t_date(void) { struct date d; getdate(&d); return d.da_year == 1997 && d.da_mon == 1 && d.da_day == 1; }
 int t_clrscr(void) { textcolor(14); clrscr(); return 0; }
 int t_bios(void) { return (bioskey(1) == 0x1c0d) * 10 + (bioskey(0) == 0x1c0d); }
+int t_errlist(void) {
+  return !strcmp(sys_errlist[ENOENT], "No such file or directory") && sys_errlist[14] == 0 && !strcmp(sys_errlist[15], "No such device")
+    && !strcmp(sys_errlist[18], "No more files") && !strcmp(sys_errlist[33], "Math argument") && !strcmp(sys_errlist[35], "File already exists");
+}
 int t_consts(void) {
   struct ffblk f;
   return EINVFMT == 11 && ENOMEM == 8 && ENOENT == 2 && ENMFILE == 18 && S_IREAD == 0x100 && S_IWRITE == 0x80
@@ -142,6 +146,7 @@ for (const model of ['dos16m', 'dos16l']) {
     `${model}: clrscr fills B800 with the textcolor attribute`, `attr 0x${u8[0xb8001].toString(16)}`);
   eq('t_bios', 11, 'bioskey(1) answers from ZF, bioskey(0) the key');
   report(keys.join(',') === '1,0', `${model}: bioskey is int 16h with AH = cmd`, keys.join(','));
+  eq('t_errlist', 1, 'sys_errlist, its holes included');
   eq('t_consts', 1, 'errno = DOS codes; S_IREAD/S_IWRITE; ffblk offsets');
 }
 

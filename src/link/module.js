@@ -74,10 +74,10 @@ export const LAYOUTS = {
    * at 500h and everything above is trimmed to fit what Borland fitted: Keen's DGROUP is 59,770
    * bytes of statics and needs 1K of near heap (SAVENEARHEAP) with its stack. The stack is 2K rather
    * than Borland's 4K because PRISM keeps most locals in JS variables, and a 16-bit frame checks
-   * its floor (emit.js), so running out is an error by name; the string gap is 512 bytes and the
+   * its floor (emit.js), so running out is an error by name; the string gap is 256 bytes and the
    * heap stops 256 below the stack.
    */
-  dos16m: { space: 0x100000, staticBase: 0x500, dataEnd: 0x10000, stringGap: 512, stack: 2 * 1024,
+  dos16m: { space: 0x100000, staticBase: 0x500, dataEnd: 0x10000, stringGap: 256, stack: 2 * 1024,
     heapMargin: 256,
     // Far data -- objects declared `far` -- from the end of DGROUP up to the video windows.
     farBase: 0x10000, farEnd: 0xA0000 },

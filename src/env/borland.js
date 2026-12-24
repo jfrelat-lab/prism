@@ -90,6 +90,15 @@ ${DOS_DATE_ADD}
 export const BORLAND_VARS = `
 int _argc;
 char **_argv;
+/* One copy: the data segment is 64 KB, and errno.h is in every unit. */
+char *sys_errlist[] = {
+  "Error 0", "Invalid function number", "No such file or directory", "Path not found", "Too many open files",
+  "Permission denied", "Bad file number", "Memory arena trashed", "Not enough memory", "Invalid memory block address",
+  "Invalid environment", "Invalid format", "Invalid access code", "Invalid data", 0, "No such device",
+  "Attempted to remove current directory", "Not same device", "No more files", "Invalid argument", "Arg list too big",
+  "Exec format error", "Cross-device link", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "Math argument", "Result too large",
+  "File already exists"
+};
 `;
 
 /** The runtime half of <dos.h>, typed by the prototypes there (emit.js, `proto`). */
