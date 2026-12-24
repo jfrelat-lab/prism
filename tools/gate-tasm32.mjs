@@ -45,8 +45,10 @@ const DATA_C = Object.entries(EXTERNS).map(([n, s]) => (s === 1 ? `unsigned char
   : s === 4 ? `unsigned ${n};` : /^(spotvis|update)$/.test(n) ? `unsigned char ${n}[${s}];` : `unsigned ${n}[${s / 4}];`)).join('\n')
   + `\nunsigned char arena[${ARENA}];\n`;
 
-const headers = target.tasm32.aux.map((f) => readFileSync(join(DIR, f), 'latin1'));
-const modules = target.tasm32.modules.map((f) => ({ file: f, ...tasm32ToC(readFileSync(join(DIR, f), 'latin1'), { file: f, headers }) }));
+// The game's own five; its sound library's three are tools/gate-mixers.mjs's.
+const own = (f) => !f.startsWith('../');
+const headers = target.tasm32.aux.filter(own).map((f) => readFileSync(join(DIR, f), 'latin1'));
+const modules = target.tasm32.modules.filter(own).map((f) => ({ file: f, ...tasm32ToC(readFileSync(join(DIR, f), 'latin1'), { file: f, headers }) }));
 
 function build(mutate = (s) => s) {
   const units = [{ file: 'data.c', source: DATA_C }, ...modules.map((m) => ({ file: `${m.file}.c`, source: mutate(m.source) }))];
@@ -245,7 +247,7 @@ const wrong = replay(base);
 for (const proc of PROCS) say(!wrong.has(proc), `${proc}: ${PER_PROC} calls, as Turbo Assembler's object code`, wrong.get(proc)?.slice(0, 3).join(', ') ?? '');
 
 const RED = [
-  ['patched immediates left as assembled', ['DrawPost', 'R_DrawColumn', 'DrawRotRow'], (s) => s.replace(/dword ptr \[_patch_\d+\]/g, '305419896')],
+  ['patched immediates left as assembled', ['DrawPost', 'R_DrawColumn', 'DrawRotRow'], (s) => s.replace(/(^add \w+\s*,\s*)_valueof_patchd_\d+/gm, "$1305419896")],
   ['two argument registers exchanged', ['DrawRow'], (s) => s.replace(/mov edi, _arg1\nmov esi, _arg2/g, 'mov edi, _arg2\nmov esi, _arg1')],
   ['ja taken as jb', ['DrawRotRow'], (s) => s.replace(/^ja /gm, 'jb ')],
   ['SETFLAG that sets nothing', ['DrawPost'], (s) => s.replace(/^or ecx,ecx$/gm, 'cld')],

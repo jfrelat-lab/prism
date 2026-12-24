@@ -111,14 +111,22 @@ const isP = (t, v) => t && t.k === PUNCT && t.v === v;
 const lc = (t) => (t && t.k === ID ? t.v.toLowerCase() : null);
 const isMM = (r) => /^mm[0-7]$/.test(r);
 
+/**
+ * A constant the program rewrites as it runs (src/asm/tasm32.js, code that patches itself): held in a
+ * static `_patchb_N`, a sign-extended byte, or `_patchd_N`, a dword. `[ebx + _valueof_patchd_3]` adds the
+ * static's VALUE, where any other name is an address.
+ */
+const PATCHED = /^_valueof(_patch[bd]_\d+)$/;
+
 /** An address or immediate: a constant, base/index registers (one of them scaled), one C symbol. */
 function expression(toks) {
   let i = 0;
-  const pure = (x) => !x.regs.length && !x.sym;
+  const pure = (x) => !x.regs.length && !x.sym && !x.patch;
   const add = (a, b, sign) => {
     if (sign < 0 && !pure(b)) fail('subtracting a register or a symbol');
     if (a.sym && b.sym) fail('two symbols in one operand');
-    return { c: a.c + sign * b.c, regs: [...a.regs, ...b.regs], sym: a.sym ?? b.sym };
+    if (a.patch && b.patch) fail('two patched constants in one operand');
+    return { c: a.c + sign * b.c, regs: [...a.regs, ...b.regs], sym: a.sym ?? b.sym, patch: a.patch ?? b.patch };
   };
   const factor = () => {
     const t = toks[i++];
@@ -131,6 +139,8 @@ function expression(toks) {
       const r = t.v.toLowerCase();
       if (R32.includes(r)) return { c: 0, regs: [{ r, scale: 1 }], sym: null };
       if (SUB[r] || isMM(r)) fail(`'${t.v}' inside an address`);
+      const held = PATCHED.exec(t.v);
+      if (held) return { c: 0, regs: [], sym: null, patch: held[1] };
       return { c: 0, regs: [], sym: t.v };
     }
     return fail(`'${t.v}' in an operand`);
@@ -222,14 +232,14 @@ function operand(toks) {
     if (!e.sym || e.regs.length) fail('OFFSET of something other than a symbol');
     return { kind: 'offset', sym: e.sym, c: e.c };
   }
-  if (!bracket && !e.sym && !e.regs.length) return { kind: 'imm', value: e.c, size };
+  if (!bracket && !e.sym && !e.regs.length) return { kind: 'imm', value: e.c, size, patch: e.patch };
   if (e.regs.length > 2) fail('an address with more than two registers');
   if (e.regs.filter((x) => x.scale !== 1).length > 1) fail('an address with two scaled registers');
   for (const x of e.regs) {
     if (![1, 2, 4, 8].includes(x.scale)) fail(`the scale ${x.scale}`);
   }
   // A bare name with no register is either memory or a label: lowering decides, knowing the labels.
-  return { kind: 'mem', size, regs: e.regs, sym: e.sym, c: e.c, bare: !bracket };
+  return { kind: 'mem', size, regs: e.regs, sym: e.sym, patch: e.patch, c: e.c, bare: !bracket };
 }
 
 function splitOperands(toks) {
@@ -344,10 +354,13 @@ export function lowerMsvcAsm(body, { INT }) {
           items.push({ n: 'asmins', ins: { isa: 'msvc', op: 'lealabel', ops: ins.ops, label: ins.ops[1].sym, text: ins.text } });
           continue;
         }
-        for (const o of ins.ops) if (o.sym) names.add(o.sym);
+        for (const o of ins.ops) { if (o.sym) names.add(o.sym); if (o.patch) names.add(o.patch); }
         items.push({ n: 'asmins', ins: { isa: 'msvc', ...ins, ...(node.machine ? { machine: true } : {}) } });
       }
     }
+    const [ss, esp] = items.slice(-2).map((i) => i.ins);
+    const loads = (ins, name) => ins?.op === 'mov' && ins.ops[0]?.reg === name;
+    if (node.machine && loads(ss, 'ss') && loads(esp, 'esp')) ss.switchesStack = true;
     return { n: 'block', items, asm: true };
   };
   const walk = (n) => {
@@ -424,6 +437,8 @@ export function emitInstruction(ins, env) {
 }
 
 function emit(ins, op, ops, env) {
+  /** What a patched constant holds now. */
+  const patched = (n) => { const at = env.symbol(n).addr; return n.startsWith('_patchb') ? `((${env.load(at, 1)}<<24)>>24)` : `(${env.load(at, 4)}|0)`; };
   /** The linear address of a memory operand, as a JS expression. */
   const addr = (o) => {
     const parts = [];
@@ -433,6 +448,7 @@ function emit(ins, op, ops, env) {
       parts.push(s.addr);
     }
     for (const x of o.regs) parts.push(x.scale === 1 ? `$e.${x.r}` : `Math.imul($e.${x.r},${x.scale})`);
+    if (o.patch) parts.push(patched(o.patch));
     if (o.c) parts.push(String(o.c | 0));
     return parts.length ? `((${parts.join('+')})|0)` : '0';
   };
@@ -450,7 +466,7 @@ function emit(ins, op, ops, env) {
   };
   const rd = (o, w) => {
     if (o.kind === 'reg') return rdReg(o.reg);
-    if (o.kind === 'imm') return String((o.value & MASK[w]) >>> 0);
+    if (o.kind === 'imm') return o.patch ? `((${patched(o.patch)}&${MASK[w] | 0})>>>0)` : String((o.value & MASK[w]) >>> 0);
     if (o.kind === 'seg') return ins.machine ? String(FLAT_SELECTOR) : fail(`the segment register ${o.reg}`);
     if (o.kind === 'offset') return `((${env.symbol(o.sym).addr}+${o.c | 0})>>>0)`;
     if (o.kind === 'mem') {
@@ -556,6 +572,9 @@ function emit(ins, op, ops, env) {
     case 'mov': {
       need(2);
       const w = width(ops[0], ops[1]);
+      // A stack switch, a routine ending with `mov ss, _` and `mov esp, _`, changes nothing C can see: compiled code keeps
+      // its frames on M.sp and its return addresses on JavaScript's stack.
+      if (ops[0].kind === 'seg' && ops[0].reg === 'ss' && ins.switchesStack) return ';';
       return wr(ops[0], rd(ops[1], w), w);
     }
     case 'movzx': case 'movsx': {
@@ -679,7 +698,7 @@ function emit(ins, op, ops, env) {
     case 'rol': case 'ror': {
       need(2);
       const w = width(ops[0], null), bits = w * 8, mask = MASK[w];
-      const c = ops[1].kind === 'imm' ? String(ops[1].value & 31)
+      const c = ops[1].kind === 'imm' ? (ops[1].patch ? `(${patched(ops[1].patch)}&31)` : String(ops[1].value & 31))
         : ops[1].kind === 'reg' && ops[1].reg === 'cl' ? '($e.ecx&31)' : fail(`${op} by something other than an immediate or cl`);
       // The count is masked to 5 bits and THEN taken modulo the width; a masked count of zero changes
       // nothing. CF is the bit that went round: the result's low bit for rol, its high bit for ror. OF
@@ -738,7 +757,7 @@ function emit(ins, op, ops, env) {
     case 'shl': case 'sal': case 'shr': case 'sar': {
       need(2);
       const w = width(ops[0], null), bits = w * 8, mask = MASK[w], sign = w === 4 ? 0x80000000 : w === 2 ? 0x8000 : 0x80;
-      const c = ops[1].kind === 'imm' ? String(ops[1].value & 31)
+      const c = ops[1].kind === 'imm' ? (ops[1].patch ? `(${patched(ops[1].patch)}&31)` : String(ops[1].value & 31))
         : ops[1].kind === 'reg' && ops[1].reg === 'cl' ? '($e.ecx&31)' : fail(`${op} by something other than an immediate or cl`);
       const sx = 32 - bits;
       const r = op === 'shr' ? `($u>>>$v)` : op === 'sar' ? `(((($u<<${sx})>>${sx})>>$v)&${mask})>>>0`

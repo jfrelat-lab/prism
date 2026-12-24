@@ -6,11 +6,12 @@
 // translates with its flags, its labels and its refusals. EXTRN data are C externs of the size
 // the module gives them, the module's own data are statics (globals when PUBLIC).
 //
-// SELF-MODIFYING CODE, one form of it: a routine writes a step into the 32-bit immediate of an
-// `add reg,12345678h` before its loop, to keep a register free. The site is named by `OFFSET label+2`
-// or by `patch equ $+2`, and opcode 81 /0 puts the immediate at +2 for every register but EAX. The
-// immediate becomes a static dword the instruction adds and the store writes. Any other
-// instruction at such a site is refused.
+// SELF-MODIFYING CODE, one form of it: a routine writes a step, a table's address or a shift count into
+// an instruction's own constant before its loop, to keep a register free. The site is named by
+// `OFFSET label+2` or by `patch equ $+2`. The constant becomes a static the instruction reads and
+// the store writes, a byte or a dword as Turbo Assembler encoded it. constantAt() says where the
+// encoding puts the constant of each instruction that is patched; an offset anywhere else, or
+// another instruction, is refused.
 //
 // Read: MODEL/SEGMENT/ENDS/ALIGN/IDEAL/MASM/processor lines (which place code and say nothing about
 // it), `=` and EQU constants, DD/DW/DB with one number, EXTRN, PUBLIC, PROC/ENDP, REPT, @@ labels,
@@ -21,7 +22,7 @@
 
 export class Tasm32Error extends Error {}
 
-const IGNORED = /^(\.?(?:386p?|486p?|586p?|model|code|data)|ideal|masm|align|segment|ends|end|codeseg|dataseg)$/i;
+const IGNORED = /^(\.?(?:386p?|486p?|586p?|model|code|data)|p[345]86n?|ideal|masm|align|segment|ends|end|codeseg|dataseg)$/i;
 const TYPES = { byte: 'unsigned char', word: 'unsigned short', dword: 'unsigned' };
 const DATA = { db: 'byte', dw: 'word', dd: 'dword' };
 const ID = '[A-Za-z_@$?][A-Za-z0-9_@$?]*';
@@ -34,6 +35,38 @@ const number = (t) => {
   if (/^[01]+b$/.test(s)) return parseInt(s, 2);
   return /^[0-9]+d?$/.test(s) ? parseInt(s, 10) : NaN;
 };
+/**
+ * The one constant of an instruction, where its encoding holds it: { text, at, size }. An immediate or
+ * a displacement from -128 to 127 is one sign-extended byte, any other a dword; a shift's count is a
+ * byte. `add eax, dword` has a short form with the constant one byte earlier.
+ */
+const R32 = /^e([abcd]x|[sd]i|bp)$/i;
+const isByte = (v) => (v | 0) >= -128 && (v | 0) <= 127;
+function constantAt(s) {
+  const m = /^(\w+)\s+(.*)$/.exec(s), op = m?.[1].toLowerCase();
+  const ops = (m?.[2] ?? '').split(',').map((x) => x.trim());
+  if (ops.length !== 2) return null;
+  const [d, src] = ops, shift = /^(shr|sar|shl)$/.test(op);
+  if (/^[0-9]/.test(src)) {                                       // reg, constant
+    const v = number(src), wide = R32.test(d);
+    if (Number.isNaN(v) || (!wide && !(shift && /^[abcd]x$/i.test(d)))) return null;
+    if (shift) return v === 1 ? null : { operand: 1, text: src, at: wide ? 2 : 3, size: 'b' };   // C1 /n ib, after a 66h on 16 bits
+    if (op !== 'add' || (/^eax$/i.test(d) && !isByte(v))) return null;
+    return { operand: 1, text: src, at: 2, size: isByte(v) ? 'b' : 'd' };                          // 83 /0 ib, 81 /0 id
+  }
+  const k = d.includes('[') ? 0 : 1, reg = ops[1 - k];
+  const a = /^(?:(byte|word|dword)\s+ptr\s+)?\[\s*(2\s*\*\s*)?(\w+)\s*\+\s*([0-9]\w*)\s*\]$/i.exec(ops[k]);
+  if (!a || !R32.test(a[3]) || Number.isNaN(number(a[4]))) return null;
+  let at;
+  if (/^mov[sz]x$/.test(op) && k === 1 && R32.test(reg)) at = 3;     // 0F xx /r
+  else if (op === 'mov' && R32.test(reg)) at = 2;                    // 8B /r, 89 /r
+  else if (op === 'mov' && /^[abcd][lh]$/i.test(reg)) at = 2;        // 8A /r, 88 /r
+  else if (op === 'mov' && /^([abcd]x|[sd]i)$/i.test(reg)) at = 3;   // 66h before them
+  else return null;
+  // A scaled index without a base takes a SIB byte and always a dword.
+  return { operand: k, text: a[4], at: at + (a[2] ? 1 : 0), size: a[2] || !isByte(number(a[4])) ? 'd' : 'b' };
+}
+
 /** Watcom's names: data `_x` and code `x_` are both C's `x`. */
 const dataName = (n) => (n.startsWith('_') ? n.slice(1) : n);
 const codeName = (n) => (n.endsWith('_') ? n.slice(0, -1) : n);
@@ -49,6 +82,12 @@ function conventions(headers) {
     }
     // A prototype with (void) needs no pragma: there is nothing to place.
     for (const m of text.matchAll(/\b(\w+)\s*\(\s*void\s*\)\s*;/g)) if (!out.has(m[1])) out.set(m[1], { parm: [], value: null });
+    // Without a pragma, Watcom's own order (-3r to -5r), for the pointers and longs that take one register each.
+    for (const m of text.replace(/\/\*[^]*?\*\/|\/\/.*$/gm, '').matchAll(/^\s*void\s+(\w+)\s*\(([^()]*)\)\s*;/gm)) {
+      const parm = m[2].split(',').map((x) => x.trim());
+      if (out.has(m[1]) || parm.length > 4 || !parm.every((x) => /\*|\b(long|int|unsigned)\b/.test(x))) continue;
+      out.set(m[1], { parm: ['eax', 'edx', 'ebx', 'ecx'].slice(0, parm.length), value: null });
+    }
   }
   return out;
 }
@@ -129,14 +168,15 @@ export function tasm32ToC(text, { file = 'module.asm', headers = [] } = {}) {
         if (!lab || (!w[1] && lab.equ === undefined)) continue;
         const at = p.body.indexOf(lab);
         const ins = p.body.slice(at + 1).find((x) => !x.label);
-        const add = /^add\s+(ebx|ecx|edx|esi|edi|ebp)\s*,\s*([0-9][0-9a-f]*h?)$/i.exec(ins?.s ?? '');
         const off = (lab.equ ?? 0) + Number(w[3] ?? 0);
-        // A small immediate would be the one-byte form (83 /0), with no dword to patch.
-        if (!add || off !== 2 || number(add[2]) <= 127) throw new Tasm32Error(`${file}:${l.at}: ${w[2]} is patched and is not the immediate of an add: ${ins?.s ?? 'nothing'}`);
+        const c = ins && !ins.slot ? constantAt(ins.s) : ins?.slot ? ins.constant : null;
+        if (!c || off !== c.at) throw new Tasm32Error(`${file}:${l.at}: ${w[2]}+${off} is patched and is not the constant of an instruction that is read: ${ins?.s ?? 'nothing'}`);
         if (!ins.slot) {
-          ins.slot = `_patch_${slots.length}`;
-          slots.push({ name: ins.slot, init: number(add[2]) });
-          ins.s = `add ${add[1]}, dword ptr [${ins.slot}]`;
+          ins.slot = `_patch${c.size}_${slots.length}`;
+          ins.constant = c;
+          slots.push({ name: ins.slot, size: c.size, init: number(c.text) });
+          const cut = ins.s.lastIndexOf(c.text);
+          ins.s = `${ins.s.slice(0, cut)}_valueof${ins.slot}` + ins.s.slice(cut + c.text.length);
         }
         p.patches.set(lab.label.toLowerCase(), ins.slot);
       }
@@ -147,7 +187,7 @@ export function tasm32ToC(text, { file = 'module.asm', headers = [] } = {}) {
     for (const x of params) out.push(`mov ${x.r}, ${x.name}`);
     for (const l of p.body) {
       if (l.label) { if (l.equ === undefined) out.push(`${L(l.label)}:`); continue; }
-      const [, name, rest] = /^(\S+)\s*(.*)$/.exec(l.s);
+      const [, name, rest] = /^(\S+)\s*(?:short\s+)?(.*)$/i.exec(l.s);
       const op = name.toLowerCase();
       if (op === 'ret') { out.push('jmp _L__return'); continue; }
       if (/^j\w+$/.test(op)) {
@@ -155,7 +195,7 @@ export function tasm32ToC(text, { file = 'module.asm', headers = [] } = {}) {
         out.push(`${op} ${L(rest)}`);
         continue;
       }
-      let s = rest.replace(new RegExp(`(offset\\s+)?(${ID})(\\s*\\+\\s*2\\b)?`, 'gi'), (all, offs, id, plus) => {
+      let s = rest.replace(new RegExp(`(offset\\s+)?(${ID})(\\s*\\+\\s*\\d+\\b)?`, 'gi'), (all, offs, id, plus) => {
         const slot = p.patches.get(id.toLowerCase());
         return slot ? (offs ? `offset ${slot}` : slot) : all;
       });
@@ -169,6 +209,6 @@ export function tasm32ToC(text, { file = 'module.asm', headers = [] } = {}) {
     decls.push(d.extern ? `extern ${TYPES[d.type]} ${dataName(n)};`
       : `${publics.has(n) ? '' : 'static '}${TYPES[d.type]} ${dataName(n)} = ${d.init};`);
   }
-  for (const s of slots) decls.push(`static unsigned ${s.name} = ${s.init};`);
+  for (const s of slots) decls.push(`static ${s.size === 'b' ? 'signed char' : 'unsigned'} ${s.name} = ${s.init};`);
   return { source: `${decls.join('\n')}\n${out.join('\n')}\n`, procs: procs.map((p) => codeName(p.name)), slots: slots.length };
 }
