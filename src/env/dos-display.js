@@ -237,7 +237,12 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
   };
 
   const innerSp = prog.M.sp_;
-  let t0 = null, lastShow = 0;
+  /*
+   * The picture is taken on a 60 Hz GRID, not 16 ms after the last one: this runs only when an interrupt is due, and
+   * with a 140 Hz timer "at least 16 ms later" means every third stop, 47 pictures a second.
+   */
+  const SHOW_MS = 1000 / 60;
+  let t0 = null, nextShow = 0;
   prog.M.sp_ = (...a) => {
     innerSp(...a);
     if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
@@ -249,7 +254,10 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
     const ahead = virt - (now - t0);
     if (pct && ahead > 1) park(ahead);
     else if (ahead < -250) t0 = now - virt;      // a slow host: resync rather than race to catch up
-    if (now - lastShow >= 16) { lastShow = now; drainKeys(); compose(); }
+    if (now >= nextShow) {
+      nextShow = Math.max(nextShow + SHOW_MS, now - SHOW_MS);      // late by more than a picture: drop, do not catch up
+      drainKeys(); compose();
+    }
   };
 }
 
