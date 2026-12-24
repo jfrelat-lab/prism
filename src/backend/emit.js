@@ -3707,7 +3707,13 @@ export class FunctionEmitter {
       if (this.ctx.c89) {
         const where = this.ctx.undefinedCalls;
         if (where) (where.get(name) ?? where.set(name, new Set()).get(name)).add(this.ctx.unit ?? '?');
-        const args = this.#callArgs(e, null);
+        // The types that leaves on the stack, for a binding that lays them out (tasm-link). Two calls that
+        // disagree leave none: null.
+        const passed = [], args = this.#callArgs(e, null, passed), seen = this.ctx.implicitTypes;
+        if (seen) {
+          const was = seen.get(name), same = !was || (was.params.length === passed.length && was.params.every((p, i) => p.type.size === passed[i].type.size && p.type.k === passed[i].type.k));
+          if (was !== null) seen.set(name, same && !passed.some((p) => T.isRecord(p.type)) ? { ret: this.ty.INT, params: passed } : null);
+        }
         return { js: `F[${JSON.stringify(name)}](${args.join(',')})`, type: this.ty.INT };
       }
       throw new EmitError(`call to undeclared function '${name}'`);
@@ -3738,7 +3744,7 @@ export class FunctionEmitter {
    * the callee's frame is gone by the time the result is read, and C promises the callee its own
    * copy of each argument.
    */
-  #callArgs(e, ft) {
+  #callArgs(e, ft, passed = null) {
     const args = [];
     // A variadic callee receives ONLY its fixed parameters positionally; the tail travels in the
     // packed buffer. Passing both made the buffer land in the wrong JS parameter.
@@ -3748,7 +3754,7 @@ export class FunctionEmitter {
       const node = e.args[i];
       const asRecord = want && T.isRecord(want) ? want
         : (!want && node.type && T.isRecord(node.type) ? node.type : null);
-      args.push(asRecord ? this.#structArg(node, asRecord) : this.#rvalForCall(node, want));
+      args.push(asRecord ? this.#structArg(node, asRecord) : this.#rvalForCall(node, want, passed));
     }
     /*
      * RIGHT TO LEFT when the target's compiler did so and it can be seen: C leaves the order
@@ -3846,9 +3852,10 @@ export class FunctionEmitter {
     return `(${t}=(_fp+${off}|0),${copyDone(t, src.addr, type.size)},${t})`;
   }
 
-  #rvalForCall(node, want) {
+  #rvalForCall(node, want, passed = null) {
     const v = this.#rval(node);
     const from = this.ty.decay(v.type);
+    passed?.push({ type: T.isInteger(from) && T.rank(from) < 3 ? this.ty.INT : from });
     if (!want) {
       // No prototype for this parameter: the default argument promotions apply.
       if (T.isFloat(from) && from.name === 'float') return `+(${v.js})`;
@@ -4282,12 +4289,17 @@ function callsName(node, name) {
   return false;
 }
 
-/** The functions a unit hands to Borland's harderr(). */
-export function hardErrHandlers(node, out = new Set()) {
+/** The functions a unit hands to Borland's harderr(), and those that end as only such a handler may: by hardresume() or hardretn(). */
+export function hardErrHandlers(decls) {
+  const out = harderrArgs(decls.map((d) => d.body));
+  for (const d of decls) if (d.body && (callsName(d.body, 'hardresume') || callsName(d.body, 'hardretn'))) out.add(d.name);
+  return out;
+}
+function harderrArgs(node, out = new Set()) {
   if (!node || typeof node !== 'object') return out;
-  if (Array.isArray(node)) { for (const x of node) hardErrHandlers(x, out); return out; }
+  if (Array.isArray(node)) { for (const x of node) harderrArgs(x, out); return out; }
   if (node.n === 'call' && node.fn?.n === 'ident' && node.fn.name === 'harderr' && node.args[0]?.n === 'ident') out.add(node.args[0].name);
-  for (const k of Object.keys(node)) if (k !== 'type' && k !== 'loc' && k !== 'sym') hardErrHandlers(node[k], out);
+  for (const k of Object.keys(node)) if (k !== 'type' && k !== 'loc' && k !== 'sym') harderrArgs(node[k], out);
   return out;
 }
 

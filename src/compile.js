@@ -1549,6 +1549,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   const builtinRefs = new Set();
   // name -> the units that CALL it, for every name declared here and defined nowhere.
   const undefinedCalls = new Map();
+  const implicitTypes = new Map();       // C89 calls with no declaration: name -> what they pass
 
   /*
    * `#pragma aux` routines: an assembly body for a name the C declares and never defines.
@@ -1734,12 +1735,13 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       compoundOrder,
       negativeShift,
       asmEntry,
-      hardErrHandlers: String(model).startsWith('dos16') ? hardErrHandlers(p.unit.decls.map((d) => d.body)) : null,
+      hardErrHandlers: String(model).startsWith('dos16') ? hardErrHandlers(p.unit.decls) : null,
       asmKeeps,
       codeWriters,
       c89,
       builtinRefs,
       undefinedCalls,
+      implicitTypes,
       unit: basename(p.file),
       globals: overlay(seen.globals, p.globals),
       funcs: overlay(seen.funcs, p.funcs),
@@ -1896,7 +1898,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     .sort((a, b) => a.name.localeCompare(b.name));
   // The declared type of every function the main module knows, defined or not: what a binding for
   // a function another object file defines needs, to lay its arguments out as the C pushes them.
-  const funcTypes = new Map([...perModule.get(MAIN).funcs].map(([n, f]) => [n, f.type]));
+  const funcTypes = new Map([...[...implicitTypes].filter(([, t]) => t), ...[...perModule.get(MAIN).funcs].map(([n, f]) => [n, f.type])]);
   // Where each of the main module's globals lives: what an assembly file's `extern` names resolve to.
   const globalAddrs = Object.fromEntries([...perModule.get(MAIN).globals].map(([n, g]) => [n, g.addr]));
   return { M, F, src, srcUnits, mod, failures, duplicates, undefined: undefined_, undefinedVars,

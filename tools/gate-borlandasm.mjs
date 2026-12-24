@@ -564,6 +564,8 @@ int r_member(void) { asm mov ax,[gs.nothere] ; return 0; }
 int r_bits(void) { asm mov ax,[gs.bits] ; return 0; }
 int b_kept(void) { asm mov ax,0x1234 ; asm mov es,ax ; b_ret32(); return _ES; }
 int b_returned(int n) { asm mov cx,5 ; if (n) { b_ret16(); return 0; } return _CX; }
+int b_jumped(int n) { asm mov cx,5 ; if (n) { b_ret16(); goto out; } n = _CX; out: return n; }
+int r_joined(int n) { asm mov cx,5 ; if (n) { b_ret16(); goto out; } n = 1; out: return _CX; }
 int r_falls(int n) { asm mov cx,5 ; if (n) { b_ret16(); } return _CX; }
 `;
 
@@ -637,13 +639,14 @@ function partB() {
   eq('b_member', 0x1234 + 0x55 + 1, [], "a structure's member, nested, static and local");
   eq('b_kept', 0x1234, [], 'a register the target says the callee keeps (compile.asmKeeps)');
   eq('b_returned', 5, [0], 'a call in a branch that returns clobbers nothing after it');
+  eq('b_jumped', 5, [0], '...nor does one in a branch that ends in a goto, before its label');
   const pf = call('b_pushf_data');
   report(typeof pf === 'string' && pf.includes('pushf word'), 'B. a pushf word popped as data throws by name', String(pf).slice(0, 60));
   const named = {
     b_far_object: 'outside DGROUP', r_call: 'call', r_bp: 'reads bp before this function wrote it', r_std: 'std',
     r_jl: 'reads PF', r_label: 'not a label', r_nosize: 'size nothing states',
     r_undef: 'reads di before this function wrote it', r_clobber: 'after the call to b_ret16()',
-    r_member: 'no such member', r_bits: 'bit-field', r_falls: 'after the call to b_ret16()',
+    r_member: 'no such member', r_bits: 'bit-field', r_falls: 'after the call to b_ret16()', r_joined: 'after the call to b_ret16()',
   };
   for (const [fn, want] of Object.entries(named)) {
     const m = failed.get(fn) ?? '';

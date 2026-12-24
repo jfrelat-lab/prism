@@ -1,0 +1,99 @@
+{
+  "name": "catabyss",
+  "title": "The Catacomb Abyss 1.13 shareware (Softdisk, 1992; Borland C++ / DOS)",
+  "dir": "corpus/gamesrc-ver/catacomb/catacomb-adventures/catabyss-shar113",
+  "fetch": "git clone https://github.com/gamesrc-ver-recreation/catacomb.git corpus/gamesrc-ver/catacomb   (e92c519; GPL-2.0)",
+  "_doc": "Catacomb 3-D's successor on the same engine, with its recipe (targets/catacomb3d.json): Borland C++ 2.0, MODEL MEDIUM, scalers and shape routines compiled at run time. The source is the 2014 release taken back to the shareware 1.13, the one freely distributed, by gamesrc-ver-recreation; built by Borland C++ 2.0 it is CATABYSS.EXE byte for byte, by its own notes. Its data headers are in the tree. What it adds: gelib.c (saved games listed with findfirst and fnsplit), Borland's random(), and RadarBlip (C4_ASM.ASM) called with no prototype.",
+  "_units": "ABYSGAME.PRJ's own item list, in order.",
+  "units": {
+    "list": [
+      "c4_main.c",
+      "c4_game.c",
+      "c4_play.c",
+      "c4_debug.c",
+      "c4_state.c",
+      "c4_trace.c",
+      "c4_draw.c",
+      "c4_scale.c",
+      "c4_wiz.c",
+      "c4_act1.c",
+      "gelib.c",
+      "id_ca.c",
+      "id_in.c",
+      "id_mm.c",
+      "id_sd.c",
+      "id_us_1.c",
+      "id_vw.c"
+    ]
+  },
+  "caseInsensitive": true,
+  "_compile": "The options PRJCFG reads out of ABYSGAME.PRJ (goldens/borland-prj.json, gate-borland-options): -mm -a, no -K.",
+  "compile": {
+    "memory": 16,
+    "c89": true,
+    "model": "dos16m",
+    "signedChar": true,
+    "enums": "int",
+    "collect": true,
+    "safepoints": true,
+    "asmEntry": {
+      "ClearScreen": {
+        "cx": 0,
+        "_why": "As in Catacomb 3-D: its asm does mov cl,bl / rep stosw and never writes CH. Its one caller, DrawWallList, runs its own rep stosw just before the call, which leaves CX = 0 (CATABYSS.EXE 1.13, unpacked: 9b66 rep stosw, 9b69 the call, 9aef the function)."
+      }
+    },
+    "asmKeeps": {
+      "IN_ReadControl": [
+        "es"
+      ],
+      "_why": "As in Catacomb 3-D: FizzleFade loads ES once and calls IN_ReadControl every frame. In CATABYSS.EXE 1.13 (unpacked: 129f4) neither that function nor the four mouse and joystick routines it calls write ES."
+    }
+  },
+  "x86": {
+    "executor": "mirage",
+    "builders": [
+      "SetupScaling",
+      "BuildCompShape",
+      "MM_SortMem"
+    ]
+  },
+  "_x86": "As catacomb3d.json: the scalers of C4_SCALE.C run on MIRAGE's CPU (src/asm/x86-mirage.js).",
+  "env": {
+    "stdio": {},
+    "borland": {},
+    "dos": {},
+    "pcirq": {
+      "usPerEdge": 4,
+      "auto": true
+    },
+    "ega": {}
+  },
+  "_env": "usPerEdge as Catacomb 3-D's, for the same reason: the game draws as often as the simulated PC can.",
+  "tasm": [
+    "c4_asm.asm",
+    "id_us_a.asm",
+    "id_vw_a.asm"
+  ],
+  "_tasm": "The three modules ABYSGAME.PRJ builds, held to TASM 2.5 by gate-tasm-front. JABHACK.ASM is in the tree and not in the project.",
+  "dataObjects": [
+    {
+      "object": "absadict.obj"
+    },
+    {
+      "object": "absahead.obj"
+    },
+    {
+      "object": "absedict.obj"
+    },
+    {
+      "object": "absehead.obj"
+    },
+    {
+      "object": "absmhead.obj"
+    },
+    {
+      "object": "_shrware.obj"
+    }
+  ],
+  "_dataObjects": "The six data objects the project links: five headers of the game data, and _SHRWARE.OBJ, the text screen shown on leaving."
+}

@@ -46,6 +46,7 @@ export function installDos(M, { keys = [] } = {}) {
       }
       // free disk space: one disk, answered as DOSBox-X answers for a mounted directory (measured with
       // Borland's _dos_getdiskfree): 64 sectors a cluster, 61440 of 65535 clusters free, 512 bytes a sector.
+      case 0x19: r.ax = 0x1902; return;                         // current drive: C:
       case 0x36: r.ax = 64; r.bx = 61440; r.cx = 512; r.dx = 65535; return;
       case 0x30: r.ax = 0x0005; r.bx = 0; r.cx = 0; return;     // DOS 5.0
       case 0x3d: {          // open: DS:DX name, AL access

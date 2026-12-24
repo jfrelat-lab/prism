@@ -1,0 +1,56 @@
+{
+  "title": "Catacomb Abyss",
+  "target": "catabyss",
+  "platform": "borland16",
+  "subtitle": "Softdisk, 1992, shareware 1.13 · Borland C++ 2.0, MODEL MEDIUM, three TASM modules · 16-bit real mode, EGA; its run-time scalers on MIRAGE's CPU",
+  "args": "^(a@&r`",
+  "_args": "What the game's own menu program passes; without it the game says to type START.",
+  "needsData": {
+    "hint": "the shareware 1.13 (catabs13.zip): its *.ABS files",
+    "dir": "catabyss",
+    "marker": "EGAGRAPH.ABS"
+  },
+  "controls": [
+    [
+      "arrows",
+      "move"
+    ],
+    [
+      "Ctrl",
+      "fire (hold for a big one)"
+    ],
+    [
+      "Alt",
+      "strafe"
+    ],
+    [
+      "Tab",
+      "run"
+    ],
+    [
+      "Z",
+      "bolt"
+    ],
+    [
+      "X or Enter",
+      "nuke"
+    ],
+    [
+      "Space or C",
+      "potion"
+    ],
+    [
+      "1-8",
+      "read a scroll"
+    ],
+    [
+      "F3 / F4",
+      "save / restore"
+    ],
+    [
+      "Esc",
+      "options"
+    ]
+  ],
+  "_data": "Softdisk's licence allows the complete package only to be passed on: the data is not on the public site."
+}

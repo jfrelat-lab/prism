@@ -34,6 +34,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GAMES = [
   { name: 'keen', title: 'Keen Dreams', corpus: 'KeenDreams', golden: 'tasm-keen.json', files: ['id_us_a.asm', 'id_rf_a.asm', 'id_vw_a.asm'] },
   { name: 'cat3d', title: 'Catacomb 3-D', corpus: 'Catacomb3D', golden: 'tasm-cat3d.json', files: ['c3_asm.asm', 'id_us_a.asm', 'id_vw_a.asm', 'jabhack.asm'] },
+  { name: 'catabyss', title: 'Catacomb Abyss', corpus: 'gamesrc-ver/catacomb/catacomb-adventures/catabyss-shar113', golden: 'tasm-catabyss.json', files: ['c4_asm.asm', 'id_us_a.asm', 'id_vw_a.asm'] },
 ];
 const only = process.argv.find((a) => a.startsWith('--game='))?.slice(7);
 let GOLDEN, CORPUS, FILES, TITLE;

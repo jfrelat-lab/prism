@@ -30,6 +30,7 @@ const GOLDEN = join(ROOT, 'goldens', 'borland-prj.json');
 const PROJECTS = {
   keendreams: 'corpus/KeenDreams/kdreams.prj',
   catacomb3d: 'corpus/Catacomb3D/CAT3D.PRJ',
+  catabyss: 'corpus/gamesrc-ver/catacomb/catacomb-adventures/catabyss-shar113/abysgame.prj',
   hovertank3d: 'corpus/Hovertank3D/HOVER.PRJ',
   wolf3d: 'corpus/Wolf3D/WOLFSRC/WOLF3D.PRJ',
 };
@@ -91,18 +92,18 @@ const model = (k) => (g[k].find((o) => /^-m[tsmclh]$/.test(o)) ?? '-ms').slice(2
   report(model('hovertank3d') === 's' && small, 'Hovertank: small model, as its .ASM declares', `-m${model('hovertank3d')}`);
 }
 
-// 2. The Keen Dreams target declares what its project records.
-{
-  const t = JSON.parse(readFileSync(join(ROOT, 'targets/keendreams.json'), 'utf8'));
+// 2. The medium-model targets declare what their projects record.
+for (const [name, label] of [['keendreams', 'Keen'], ['catacomb3d', 'Catacomb 3-D'], ['catabyss', 'Catacomb Abyss']]) {
+  const t = JSON.parse(readFileSync(join(ROOT, `targets/${name}.json`), 'utf8'));
   const c = t.compile ?? {};
-  const wantModel = { s: 'dos16', m: 'dos16m', l: 'dos16l' }[model('keendreams')];
-  report(c.model === wantModel, `Keen: model -m${model('keendreams')} is ${wantModel}`, `target: ${c.model}`);
-  const wantSigned = !has('keendreams', '-K');
-  report(c.signedChar === wantSigned, `Keen: char ${wantSigned ? 'signed (no -K)' : 'UNSIGNED (-K)'}`, `target signedChar: ${c.signedChar}`);
-  const wantEnums = has('keendreams', '-b-') ? undefined : 'int';
-  report(c.enums === wantEnums, `Keen: enums ${wantEnums ? 'int-sized (-b, the default)' : 'by range (-b-)'}`, `target enums: ${c.enums}`);
-  const wantPack = has('keendreams', '-a') ? undefined : 1;
-  report(c.pack === wantPack, `Keen: ${wantPack ? 'byte alignment (no -a)' : 'word alignment (-a) -- the model\'s 2'}`, `target pack: ${c.pack}`);
+  const wantModel = { s: 'dos16', m: 'dos16m', l: 'dos16l' }[model(name)];
+  report(c.model === wantModel, `${label}: model -m${model(name)} is ${wantModel}`, `target: ${c.model}`);
+  const wantSigned = !has(name, '-K');
+  report(c.signedChar === wantSigned, `${label}: char ${wantSigned ? 'signed (no -K)' : 'UNSIGNED (-K)'}`, `target signedChar: ${c.signedChar}`);
+  const wantEnums = has(name, '-b-') ? undefined : 'int';
+  report(c.enums === wantEnums, `${label}: enums ${wantEnums ? 'int-sized (-b, the default)' : 'by range (-b-)'}`, `target enums: ${c.enums}`);
+  const wantPack = has(name, '-a') ? undefined : 1;
+  report(c.pack === wantPack, `${label}: ${wantPack ? 'byte alignment (no -a)' : 'word alignment (-a) -- the model\'s 2'}`, `target pack: ${c.pack}`);
 }
 
 console.log(bad ? `\n${bad} WRONG` : '\nthe targets compile with the options their own Borland projects record.');

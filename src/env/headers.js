@@ -1062,9 +1062,11 @@ time_t time(time_t *t);
  * target has to supply it — with DJGPP's real values: uclock_t is 64-bit and UCLOCKS_PER_SEC is the
  * PIT rate, 1193180, which is what a program dividing by it expects.
  */
+#ifndef __PRISM_REALMODE__
 typedef unsigned long long uclock_t;
 #define UCLOCKS_PER_SEC 1193180
 uclock_t uclock(void);
+#endif
 #endif
 #endif
 `;

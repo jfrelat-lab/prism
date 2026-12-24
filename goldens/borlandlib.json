@@ -1,0 +1,4 @@
+{
+ "_doc": "Borland C++  Version 2.0 Copyright (c) 1991 Borland International, -mm -a: tests/borlandlib/lib.c, run in DOSBox-X (tools/gate-borlandlib.mjs --capture).",
+ "stdout": "346 130 10982 1090 11656 7117 15301 24996 10921 23577 19316 10386 736 3766 8276 5672 12660 11033 16704 23097 \n32767 8\n[C:\\GAMES\\ABYSS.SAV] 30 [C:][\\GAMES\\][ABYSS][.SAV]\n[ab.sav] 6 [][][ab][.sav]\n[*.sav] 7 [][][*][.sav]\n[A:x] 20 [A:][][x][]\n[\\d\\] 8 [][\\d\\][][]\n[..] 8 [][..][][]\n[.] 8 [][.][][]\n[a.b.c] 6 [][][a.b][.c]\n[d/e.f] 14 [][d/][e][.f]\n[LONGFILENAME.EXTRA] 6 [][][LONGFILE][.EXT]\n[noext] 4 [][][noext][]\n[] 0 [][][][]\n[dir\\..] 8 [][dir\\..][][]\n[?x.t] 7 [][][?x][.t]\n[.cfg] 2 [][][][.cfg]\n[C:] 16 [C:][][][]\n30\n3 0\n"
+}

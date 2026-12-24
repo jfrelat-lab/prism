@@ -1,7 +1,9 @@
 // gate-borlandlib.mjs — the parts of Borland's runtime library Keen Dreams calls (src/env/borland-lib.js).
 //
-// No Borland library is available to diff against, so each function is held to what its manual
-// promises and what the program relies on, executed:
+// Each function is held to what its manual promises and what the program relies on, executed; and
+// those Catacomb Abyss adds (rand, random, fnsplit, struct dfree, the speaker) to what Borland C++ 2.0's
+// own library answers, tests/borlandlib/lib.c compiled by BCC and run in DOSBox-X (--capture, which
+// needs Borland C++ 2.0 at ~/Projects/borland/BC20 or --bc=).
 //
 //   * ltoa/ultoa/itoa: the digits, a minus only in base 10, and itoa at the width of a 16-bit int
 //   * the near heap: malloc(coreleft()) succeeds whole, and leaves nothing -- which is exactly how
@@ -15,6 +17,10 @@
 //     prototype as Keen calls them
 //   * bioskey through int 16h: ZF answers "is a key waiting"
 //   * the constants: errno numbers are DOS error codes, S_IREAD/S_IWRITE, ffblk's offsets
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildTarget } from '../src/target.js';
 import { compileProgram, builtinHeaderResolver } from '../src/compile.js';
 import { installStdio } from '../src/env/stdio.js';
 import { installBorland, BORLAND_DOS_H, BORLAND_VARS, BORLAND_BUILTINS } from '../src/env/borland.js';
@@ -148,6 +154,25 @@ for (const model of ['dos16m', 'dos16l']) {
   report(keys.join(',') === '1,0', `${model}: bioskey is int 16h with AH = cmd`, keys.join(','));
   eq('t_errlist', 1, 'sys_errlist, its holes included');
   eq('t_consts', 1, 'errno = DOS codes; S_IREAD/S_IWRITE; ffblk offsets');
+}
+
+{
+  const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), TEST = 'tests/borlandlib/lib.c', GOLDEN = join(ROOT, 'goldens', 'borlandlib.json');
+  if (process.argv.includes('--capture')) {
+    const { bccRun, bccVersion } = await import('./oracle-borland.mjs');
+    const bc = process.argv.find((a) => a.startsWith('--bc='))?.slice(5) ?? join(process.env.HOME ?? '', 'Projects', 'borland', 'BC20');
+    const [run] = bccRun([{ name: 'LIB', source: readFileSync(join(ROOT, TEST), 'latin1') }], { bc, options: ['-mm', '-a'] });
+    if (!run.compiled) throw new Error(`Borland did not build ${TEST}:\n${run.compileLog}`);
+    writeFileSync(GOLDEN, `${JSON.stringify({ _doc: `${bccVersion({ bc })}, -mm -a: ${TEST}, run in DOSBox-X (tools/gate-borlandlib.mjs --capture).`, stdout: run.stdout }, null, 1)}\n`);
+  }
+  let got;
+  try {
+    const { program } = buildTarget({ name: 'borlandlib', dir: '.', units: { list: [TEST] }, env: { stdio: {}, borland: {}, dos: {}, pcirq: {}, ega: {} },
+      compile: { memory: 16, c89: true, model: 'dos16m', signedChar: true, enums: 'int', collect: true, safepoints: true } }, { root: ROOT });
+    got = program.run(['D:\\LIB.EXE']).stdout;
+  } catch (e) { got = `threw: ${e.message}`; }
+  const want = JSON.parse(readFileSync(GOLDEN, 'utf8')).stdout.split('\n'), have = got.split('\n'), k = want.findIndex((l, j) => l !== have[j]);
+  report(k < 0 && want.length === have.length, "rand, random, fnsplit, dfree, the speaker: Borland 2.0's answers", k < 0 ? `${want.length - 1} lines` : `line ${k + 1}: [${have[k]}] for [${want[k]}]`);
 }
 
 console.log(bad ? `\n${bad} WRONG` : '\nBorland\'s library, as far as Keen Dreams calls it.');

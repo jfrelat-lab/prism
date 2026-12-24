@@ -173,8 +173,9 @@ export function installTasm(program, modules) {
     for (const p of mod.procs) {
       if (!mod.publics.has(p.name)) continue;
       const c = cName(mod, p.name);
-      // A public no C declares is still bound, for a C89 implicit call (`int name()`): with no
-      // prototype the arguments cannot be laid out, so one called with any is refused by name.
+      // A public no C declares is still bound, for a C89 implicit call (`int name()`), which passes what the
+      // call's own arguments promote to (compile.js implicitTypes). Two calls passing different types leave
+      // none to go by: called with any argument, it is refused by name.
       const ft = c === null ? null : program.funcTypes.get(c) ?? { params: null, ret: null, implicit: true };
       if (c === null) continue;
       const entry = lay.labels.get(p.name).addr;
@@ -186,7 +187,7 @@ export function installTasm(program, modules) {
       const isr = ownIns.some((y) => y.op === 'iret') && !ownIns.some((y) => /^ret[nf]?$/.test(y.op));
       if (isr && params.length) throw new Error(`tasm-link: ${p.name} returns with IRET and C gives it parameters`);
       const fn = (...args) => {
-        if (implicit && args.length) throw new Error(`tasm-link: ${p.name} called with arguments and no prototype in scope`);
+        if (implicit && args.length) throw new Error(`tasm-link: ${p.name} called with arguments, no prototype in scope, and calls that disagree on them`);
         const words = [];
         params.forEach((q, i) => words.push(...argWords(q.type, args[i], p.name)));
         const flags = 0x2 | (M.cpu.if << 9);

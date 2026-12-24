@@ -17217,6 +17217,597 @@
      0
     ]
    }
+  },
+  "catabyss": {
+   "checked": 221,
+   "exempt": 71,
+   "notEmitted": 0,
+   "functions": {
+    "BackTrace": [
+     1,
+     0
+    ],
+    "BuildCompScale": [
+     0,
+     2
+    ],
+    "BuildCompShape": [
+     7,
+     3
+    ],
+    "BuildShotPower": [
+     1,
+     0
+    ],
+    "BuildTables": [
+     3,
+     0
+    ],
+    "CAL_CacheSprite": [
+     0,
+     3
+    ],
+    "CAL_CarmackExpand": [
+     3,
+     0
+    ],
+    "CAL_DialogDraw": [
+     1,
+     0
+    ],
+    "CAL_DialogFinish": [
+     1,
+     0
+    ],
+    "CAL_DialogUpdate": [
+     1,
+     0
+    ],
+    "CAL_HuffExpand": [
+     5,
+     0
+    ],
+    "CAL_OptimizeNodes": [
+     0,
+     1
+    ],
+    "CAL_ReadGrChunk": [
+     1,
+     0
+    ],
+    "CAL_ShiftSprite": [
+     4,
+     0
+    ],
+    "CA_CacheGrChunk": [
+     1,
+     0
+    ],
+    "CA_CacheMap": [
+     0,
+     2
+    ],
+    "CA_CacheMarks": [
+     4,
+     2
+    ],
+    "CA_ClearMarks": [
+     0,
+     1
+    ],
+    "CA_FreeGraphics": [
+     0,
+     1
+    ],
+    "CA_LoadAllSounds": [
+     2,
+     0
+    ],
+    "CA_RLEWCompress": [
+     3,
+     0
+    ],
+    "CA_RLEWexpand": [
+     2,
+     0
+    ],
+    "CA_SetAllPurge": [
+     0,
+     3
+    ],
+    "CA_SetGrPurge": [
+     0,
+     1
+    ],
+    "CacheScaleds": [
+     1,
+     3
+    ],
+    "CalibrateJoystick": [
+     4,
+     0
+    ],
+    "CastNuke": [
+     1,
+     0
+    ],
+    "Chase": [
+     1,
+     0
+    ],
+    "ChaseThink": [
+     0,
+     2
+    ],
+    "CheckKeys": [
+     2,
+     0
+    ],
+    "ClearScreen": [
+     2,
+     0
+    ],
+    "ClipXMove": [
+     3,
+     0
+    ],
+    "ClipYMove": [
+     3,
+     0
+    ],
+    "DebugKeys": [
+     0,
+     2
+    ],
+    "DeplanePic": [
+     0,
+     3
+    ],
+    "DisplayGameList": [
+     1,
+     0
+    ],
+    "DisplayText": [
+     4,
+     0
+    ],
+    "DrawGems": [
+     0,
+     1
+    ],
+    "DrawNum": [
+     2,
+     0
+    ],
+    "DrawPlayScreen": [
+     0,
+     1
+    ],
+    "DrawRadar": [
+     1,
+     0
+    ],
+    "DrawScaleds": [
+     1,
+     2
+    ],
+    "DrawScrolls": [
+     0,
+     1
+    ],
+    "DrawVWall": [
+     1,
+     0
+    ],
+    "DrawWallList": [
+     2,
+     0
+    ],
+    "FindFile": [
+     1,
+     0
+    ],
+    "FizzleFade": [
+     1,
+     1
+    ],
+    "FollowTrace": [
+     4,
+     0
+    ],
+    "FollowWalls": [
+     1,
+     0
+    ],
+    "FreeUpMemory": [
+     2,
+     0
+    ],
+    "GE_HardError": [
+     2,
+     0
+    ],
+    "GE_LoadGame": [
+     7,
+     0
+    ],
+    "GE_SaveGame": [
+     5,
+     0
+    ],
+    "GameLoop": [
+     2,
+     0
+    ],
+    "GetKeyChoice": [
+     2,
+     0
+    ],
+    "GiveChest": [
+     3,
+     0
+    ],
+    "IN_Ack": [
+     2,
+     1
+    ],
+    "IN_AckBack": [
+     3,
+     1
+    ],
+    "IN_ClearKeysDown": [
+     0,
+     1
+    ],
+    "IN_GetJoyAbs": [
+     1,
+     0
+    ],
+    "IN_GetJoyButtonsDB": [
+     2,
+     0
+    ],
+    "IN_IsUserInput": [
+     0,
+     1
+    ],
+    "IN_ReadCursor": [
+     0,
+     1
+    ],
+    "IN_Shutdown": [
+     0,
+     1
+    ],
+    "IN_Startup": [
+     1,
+     1
+    ],
+    "IN_UserInput": [
+     1,
+     0
+    ],
+    "IN_WaitForASCII": [
+     1,
+     0
+    ],
+    "IN_WaitForKey": [
+     1,
+     0
+    ],
+    "InitGame": [
+     1,
+     3
+    ],
+    "InitObjList": [
+     0,
+     1
+    ],
+    "InitTextFile": [
+     2,
+     0
+    ],
+    "InsideCorner": [
+     1,
+     0
+    ],
+    "IntSqrt": [
+     1,
+     0
+    ],
+    "JimsShotClipMove": [
+     2,
+     0
+    ],
+    "LatchDrawPic": [
+     1,
+     0
+    ],
+    "LoadLatchMem": [
+     0,
+     7
+    ],
+    "LoadShape": [
+     1,
+     0
+    ],
+    "LoadTheGame": [
+     4,
+     0
+    ],
+    "LocationInActor": [
+     0,
+     2
+    ],
+    "MML_ClearBlock": [
+     1,
+     0
+    ],
+    "MML_SetupXMS": [
+     1,
+     0
+    ],
+    "MML_ShutdownXMS": [
+     1,
+     0
+    ],
+    "MML_UseSpace": [
+     1,
+     0
+    ],
+    "MM_FreePtr": [
+     1,
+     0
+    ],
+    "MM_GetPtr": [
+     3,
+     0
+    ],
+    "MM_MapEMS": [
+     1,
+     0
+    ],
+    "MM_SetLock": [
+     1,
+     0
+    ],
+    "MM_SetPurge": [
+     1,
+     0
+    ],
+    "MM_SortMem": [
+     2,
+     0
+    ],
+    "MM_Startup": [
+     3,
+     0
+    ],
+    "MM_TotalFree": [
+     1,
+     0
+    ],
+    "MM_UnusedMemory": [
+     1,
+     0
+    ],
+    "PlayLoop": [
+     3,
+     0
+    ],
+    "PrintPropText": [
+     3,
+     0
+    ],
+    "ReadGameList": [
+     1,
+     0
+    ],
+    "ReadScroll": [
+     1,
+     0
+    ],
+    "RedrawStatusWindow": [
+     0,
+     1
+    ],
+    "SD_Startup": [
+     1,
+     1
+    ],
+    "SD_WaitSoundDone": [
+     1,
+     0
+    ],
+    "SaveTheGame": [
+     2,
+     0
+    ],
+    "ScaleShape": [
+     8,
+     0
+    ],
+    "ScanInfoPlane": [
+     2,
+     0
+    ],
+    "ScanText": [
+     1,
+     1
+    ],
+    "SetupGameLevel": [
+     3,
+     0
+    ],
+    "SetupScaleWall": [
+     0,
+     2
+    ],
+    "SetupScaling": [
+     1,
+     0
+    ],
+    "ShotClipMove": [
+     3,
+     0
+    ],
+    "SpawnWallSkeleton": [
+     0,
+     1
+    ],
+    "T_Bat": [
+     1,
+     0
+    ],
+    "T_BatPast": [
+     1,
+     0
+    ],
+    "T_Gate": [
+     1,
+     0
+    ],
+    "T_Pshot": [
+     1,
+     0
+    ],
+    "T_ShootPlayer": [
+     1,
+     0
+    ],
+    "ThreeDRefresh": [
+     1,
+     0
+    ],
+    "TraceRay": [
+     2,
+     0
+    ],
+    "USL_HardError": [
+     2,
+     0
+    ],
+    "US_CPrint": [
+     2,
+     0
+    ],
+    "US_CheckParm": [
+     3,
+     0
+    ],
+    "US_DrawWindow": [
+     2,
+     0
+    ],
+    "US_LineInput": [
+     1,
+     1
+    ],
+    "US_Print": [
+     2,
+     0
+    ],
+    "US_Startup": [
+     1,
+     0
+    ],
+    "UnpackEGAShapeToScreen": [
+     6,
+     0
+    ],
+    "VWL_MeasureString": [
+     1,
+     0
+    ],
+    "VW_Bar": [
+     2,
+     0
+    ],
+    "VW_FadeDown": [
+     0,
+     1
+    ],
+    "VW_FadeIn": [
+     0,
+     1
+    ],
+    "VW_FadeOut": [
+     0,
+     1
+    ],
+    "VW_FadeUp": [
+     0,
+     1
+    ],
+    "VW_MarkUpdateBlock": [
+     2,
+     0
+    ],
+    "VW_SetLineWidth": [
+     0,
+     1
+    ],
+    "VW_SetPalette": [
+     0,
+     1
+    ],
+    "VW_Startup": [
+     1,
+     0
+    ],
+    "WaitKeyVBL": [
+     1,
+     0
+    ],
+    "bio_fillbuffer": [
+     1,
+     0
+    ],
+    "cachein": [
+     1,
+     0
+    ],
+    "cacheout": [
+     1,
+     0
+    ],
+    "id_sd$SDL_CleanAL": [
+     0,
+     1
+    ],
+    "id_sd$SDL_Delay": [
+     1,
+     0
+    ],
+    "id_sd$SDL_DetectAdLib": [
+     0,
+     1
+    ],
+    "id_sd$SDL_InitDelay": [
+     2,
+     1
+    ],
+    "id_us_1$USL_CheckSavedGames": [
+     1,
+     0
+    ],
+    "lzwDecompressFromFile": [
+     3,
+     0
+    ],
+    "lzwDecompressFromRAM": [
+     3,
+     0
+    ],
+    "main": [
+     1,
+     0
+    ],
+    "mprintf": [
+     1,
+     0
+    ]
+   }
   }
  }
 }

@@ -35,6 +35,11 @@ const STDLIB_ADD = `
 #define __PRISM_BORLAND_STDLIB_H
 char *ltoa(long value, char *string, int radix);
 char *ultoa(unsigned long value, char *string, int radix);
+/* Borland's generator, and its macro over it (the POSIX random() declared above takes no argument). */
+#undef RAND_MAX
+#define RAND_MAX 0x7FFFU
+#define random(num) ((int)(((long)rand() * (num)) / (RAND_MAX + 1)))
+void randomize(void);
 #endif
 `;
 
@@ -137,6 +142,18 @@ struct ffblk {
 #define FA_ARCH   0x20
 int findfirst(const char *pathname, struct ffblk *ffblk, int attrib);
 int findnext(struct ffblk *ffblk);
+#define MAXPATH  80
+#define MAXDRIVE 3
+#define MAXDIR   66
+#define MAXFILE  9
+#define MAXEXT   5
+#define WILDCARDS 0x01
+#define EXTENSION 0x02
+#define FILENAME  0x04
+#define DIRECTORY 0x08
+#define DRIVE     0x10
+int fnsplit(const char *path, char *drive, char *dir, char *name, char *ext);
+int getdisk(void);
 #endif
 `,
   'bios.h': `
@@ -163,6 +180,10 @@ struct date { int da_year; char da_day; char da_mon; };
 struct time { unsigned char ti_min; unsigned char ti_hour; unsigned char ti_hund; unsigned char ti_sec; };
 void getdate(struct date *datep);
 void gettime(struct time *timep);
+struct dfree { unsigned df_avail; unsigned df_total; unsigned df_bsec; unsigned df_sclus; };
+void getdfree(unsigned char drive, struct dfree *dtable);
+void sound(unsigned frequency);
+void nosound(void);
 `;
 
 const PROTO = Object.freeze({ proto: true });
@@ -173,7 +194,7 @@ const PROTO = Object.freeze({ proto: true });
  */
 export const BORLAND_LIB_BUILTINS = {
   ...Object.fromEntries(['ltoa', 'ultoa', 'coreleft', 'farcoreleft', 'farmalloc', 'farcalloc', 'farfree',
-    '_fmemcpy', '_fmemset', 'movedata', '_fstrcpy', '_fstricmp', 'creat', '_fstrlen', '_fmemcmp', '_dos_write', 'filelength', 'findfirst', 'findnext', 'getdate', 'gettime', 'bioskey'].map((n) => [n, PROTO])),
+    '_fmemcpy', '_fmemset', 'movedata', '_fstrcpy', '_fstricmp', 'creat', '_fstrlen', '_fmemcmp', '_dos_write', 'filelength', 'findfirst', 'findnext', 'getdate', 'gettime', 'bioskey', 'fnsplit', 'getdisk', 'getdfree', 'sound', 'nosound', 'randomize'].map((n) => [n, PROTO])),
   clrscr: { ret: T.VOID, params: [] },
   textcolor: { ret: T.VOID, params: [T.INT] },
   textbackground: { ret: T.VOID, params: [T.INT] },
@@ -233,6 +254,7 @@ export function installBorlandLib(M) {
   const nearLeft = () => Math.max(0, Math.floor((M.heapTop - M.heapEnd) / 16) * 16 - 8);
 
   const conio = { attr: 0x07 };
+  let seed = 1;
 
   // A findfirst/findnext search in progress, keyed by the ffblk it fills.
   const searches = new Map();
@@ -246,12 +268,18 @@ export function installBorlandLib(M) {
     putStr(blk + 30, name);
   };
 
+  const int21 = (r) => { const regs = { ax: 0, bx: 0, cx: 0, dx: 0, si: 0, di: 0, bp: 0, ds: 0, es: 0, cf: 0, zf: 0, sf: 0, ...r }; M.interrupt(0x21, regs); return regs; };
+
   const api = {
     ltoa: (v, p, radix) => {
       v |= 0;
       const s = radix === 10 && v < 0 ? `-${digits(-v, 10)}` : digits(v >>> 0, radix);
       return putStr(p, s ?? '');
     },
+    // Borland's generator, as the shipped CATABYSS.EXE has it (unpacked: 1b8f srand, 1ba0 rand).
+    srand: (n) => { seed = n & 0xffff; },
+    rand: () => { seed = (Math.imul(seed, 0x015a4e35) + 1) | 0; return (seed >>> 16) & 0x7fff; },
+    randomize: () => { seed = M.rt.time(0) & 0xffff; },
     ultoa: (v, p, radix) => putStr(p, digits(v >>> 0, radix) ?? ''),
     // itoa at the width of THIS int: 16 bits, so itoa(-1, buf, 16) is "ffff" and not "ffffffff".
     itoa: (v, p, radix) => {
@@ -311,6 +339,28 @@ export function installBorlandLib(M) {
       fillFfblk(blk, rest.shift());
       return 0;
     },
+
+    // The parts of a path, the directory with its last separator and the extension with its dot (a last "." or ".."
+    // is the directory's); a null pointer asks for no part. The answer says which parts are there.
+    fnsplit: (path, drive, dir, name, ext) => {
+      const [, d, p, n, e] = /^([^:]:)?((?:.*[\\/])?\.{1,2}(?=$)|.*[\\/])?(.*?)(\.[^.]*)?$/.exec(cstr(path));
+      const part = (to, s, max) => { if (to) putStr(to, (s ?? '').slice(0, max - 1)); };
+      part(drive, d, 3); part(dir, p, 66); part(name, n, 9); part(ext, e, 5);
+      return (/[*?]/.test((n ?? '') + (e ?? '')) ? 1 : 0) | (e ? 2 : 0) | (n ? 4 : 0) | (p ? 8 : 0) | (d ? 16 : 0);
+    },
+    getdisk: () => int21({ ax: 0x1900 }).ax & 255,
+    // _dos_getdiskfree's question, in Borland's older structure: available, total, bytes a sector, sectors a cluster.
+    getdfree: (drive, p) => {
+      const r = int21({ ax: 0x3600, dx: drive & 255 });
+      [r.bx, r.dx, r.cx, r.ax].forEach((v, i) => dv().setUint16(p + 2 * i, v, true));
+    },
+    // The speaker on timer 2, through the ports a program would use itself.
+    sound: (hz) => {
+      const n = hz & 0xffff ? Math.min(0xffff, Math.floor(1193180 / (hz & 0xffff))) : 0xffff;
+      M.rt.outportb(0x43, 0xb6); M.rt.outportb(0x42, n & 255); M.rt.outportb(0x42, n >> 8);
+      M.rt.outportb(0x61, M.rt.inportb(0x61) | 3);
+    },
+    nosound: () => { M.rt.outportb(0x61, M.rt.inportb(0x61) & 0xfc); },
 
     /*
      * The date from PRISM's clock -- time(), which is fixed, so a run is reproducible -- as Borland's

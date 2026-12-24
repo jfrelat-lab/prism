@@ -873,8 +873,8 @@ function insEffect(ins) {
   return { reads: u(r), writes: u(w) };
 }
 
-/** Does this statement end in a `return`, on every path that reaches its end? */
-const returns = (s) => s?.n === 'return' || (s?.n === 'block' && returns((s.items ?? []).filter((x) => !isEmpty(x)).at(-1)));
+/** Does this statement end in a `return` or a `goto`, on every path that reaches its end? */
+const leaves = (s) => s?.n === 'return' || s?.n === 'goto' || (s?.n === 'block' && leaves((s.items ?? []).filter((x) => !isEmpty(x)).at(-1)));
 
 /**
  * THE RULE: a register is read only after this function wrote it, and not across a C call.
@@ -895,7 +895,8 @@ const returns = (s) => s?.n === 'return' || (s?.n === 'block' && returns((s.item
  * A target may state, from the shipped binary, that a function leaves some of those five alone
  * (compile.asmKeeps): FizzleFade loads ES once and calls IN_ReadControl every frame.
  *
- * An `if` whose branch ends in `return` hands nothing to what follows it: neither its writes nor its calls.
+ * An `if` whose branch ends in `return` or `goto` hands nothing to what follows it: neither its writes nor its
+ * calls. A `goto` hands them to its label, where only what every path wrote counts as written.
  *
  * Returns null, or a sentence naming the first offending read.
  */
@@ -904,6 +905,7 @@ export function firstUndefinedRead(body, { isPseudo, entryDefined = false, entry
   // the target states entry registers for (compile.asmEntry) starts with those.
   const written = new Set(entryDefined ? ['ds', ...GENERAL] : ['ds', ...entryRegs.flatMap((r) => UNITS[r] ?? [])]);
   let clobberedBy = null;
+  const jumps = new Map();      // label -> what is written on the way to it from the gotos seen so far
   const check = (units, what) => {
     for (const u of units) {
       if (!written.has(u)) {
@@ -959,8 +961,19 @@ export function firstUndefinedRead(body, { isPseudo, entryDefined = false, entry
         expr(e.cond);
         const before = [...written], call = clobberedBy;
         expr(e.then);
-        if (returns(e.then)) { written.clear(); for (const u of before) written.add(u); clobberedBy = call; }
+        if (leaves(e.then)) { written.clear(); for (const u of before) written.add(u); clobberedBy = call; }
         expr(e.els);
+        return;
+      }
+      case 'goto': {
+        const was = jumps.get(e.label);
+        jumps.set(e.label, was ? { regs: was.regs.filter((u) => written.has(u)), call: was.call ?? clobberedBy } : { regs: [...written], call: clobberedBy });
+        return;
+      }
+      case 'label': {
+        const from = jumps.get(e.name);
+        if (from) for (const u of [...written]) if (!from.regs.includes(u)) { written.delete(u); clobberedBy ??= from.call; }
+        expr(e.body);
         return;
       }
       case 'asmcc':
