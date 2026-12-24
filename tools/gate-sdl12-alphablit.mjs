@@ -23,7 +23,8 @@
 import { existsSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -70,6 +71,11 @@ if (n) bad++;
 // --- the controls.
 const SDL12 = join(ROOT, 'src', 'env', 'sdl12.js');
 const MUTATIONS = {
+  'one layout: a +255 it does not have': ['(Math.imul((p & 0xff00ff) - rb, A) >>> 8)', '((Math.imul((p & 0xff00ff) - rb, A) + 255) >>> 8)'],
+  'one layout: 128 taken as any other alpha': ['if (wide && A === 128)', 'if (wide && A === 129)'],
+  'one layout: 565 blended on eight bits of alpha': ['Math.imul(p - q, A5) >>> 5', 'Math.imul(p - q, A) >>> 8'],
+  'one layout: the average rounded up': ['(s[x] & d[x] & ~top & 0xffff)', '((s[x] | d[x]) & ~top & 0xffff)'],
+  'one layout: taken with a colour key too': ['if (key < 0 && sameLayoutBlend', 'if (sameLayoutBlend'],
   'no +255 in ALPHA_BLEND': ['Math.imul((s - d) >>> 0, A) + 255)', 'Math.imul((s - d) >>> 0, A) + 0)'],
   'last nearest palette colour': ['if (dist < smallest) { best = k; if (dist === 0) break; smallest = dist; }', 'if (dist <= smallest) { best = k; smallest = dist; }'],
   'colour key ignored': ['if (key >= 0 && ((p & rgbMask) >>> 0) === key) continue;', ''],
@@ -90,24 +96,31 @@ const MUTATIONS = {
   'alpha not copied between alpha formats': ['const copyAlpha = !same && !to332 && S.masks[3] && D.masks[3];', 'const copyAlpha = false;'],
 };
 const src = readFileSync(SDL12, 'utf8');
-const mutant = join(ROOT, 'src', 'env', '.gate-alphablit-sdl12.js');
-const hook = join(ROOT, 'src', '.gate-alphablit-hook.mjs'), loader = join(ROOT, 'src', '.gate-alphablit-loader.mjs');
-writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
-writeFileSync(loader, [
-  `const FROM = ${JSON.stringify(pathToFileURL(SDL12).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
-  'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
-].join('\n'));
+// Each mutant has files of its own, so several run at once; the lines are printed in the table's order.
+const files = [];
+const control = async ([name, [from, to]], n) => {
+  if (!src.includes(from)) return [false, `${name}: could not place the mutation (the source changed?)`];
+  const mutant = join(ROOT, 'src', 'env', `.gate-alphablit-sdl12-${n}.js`);
+  const hook = join(ROOT, 'src', `.gate-alphablit-hook-${n}.mjs`), loader = join(ROOT, 'src', `.gate-alphablit-loader-${n}.mjs`);
+  files.push(mutant, hook, loader);
+  writeFileSync(mutant, src.replace(from, to));
+  writeFileSync(hook, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(loader).href)});\n`);
+  writeFileSync(loader, [
+    `const FROM = ${JSON.stringify(pathToFileURL(SDL12).href)}, TO = ${JSON.stringify(pathToFileURL(mutant).href)};`,
+    'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === FROM ? { ...r, url: TO } : r; }',
+  ].join('\n'));
+  const out = await new Promise((done) => execFile(process.execPath, ['--import', pathToFileURL(hook).href, SELF, '--child'], { encoding: 'utf8', maxBuffer: 1 << 24 },
+    (_e, stdout, stderr) => done((stdout || stderr || '').trim().split('\n'))));
+  // A mutant that stops before the end differs everywhere and shows nothing about the rule it breaks.
+  const m = differ(out), ran = out.length === want.length;
+  return [m > 0 && ran, `${name}: ${!ran ? `did not run to its end: ${out.find((l) => /Error/.test(l)) ?? out.at(-1)}` : m ? `${m} lines differ, and this gate sees it` : 'went UNNOTICED'}`];
+};
 try {
-  for (const [name, [from, to]] of Object.entries(MUTATIONS)) {
-    if (!src.includes(from)) { console.log(`FAIL control ${name}: could not place the mutation (the source changed?)`); bad++; continue; }
-    writeFileSync(mutant, src.replace(from, to));
-    const out = prism(hook), m = differ(out);
-    // A mutant that stops before the end differs everywhere and shows nothing about the rule it breaks.
-    const ran = out.length === want.length;
-    console.log(`${m && ran ? 'ok  ' : 'FAIL'} control ${name}: ${!ran ? `did not run to its end: ${out.find((l) => /Error/.test(l)) ?? out.at(-1)}` : m ? `${m} lines differ, and this gate sees it` : 'went UNNOTICED'}`);
-    if (!m || !ran) bad++;
-  }
-} finally { for (const f of [mutant, hook, loader]) rmSync(f, { force: true }); }
+  const todo = Object.entries(MUTATIONS), said = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(6, availableParallelism()) }, async () => { while (next < todo.length) { const n = next++; said[n] = await control(todo[n], n); } }));
+  for (const [ok, line] of said) { console.log(`${ok ? 'ok  ' : 'FAIL'} control ${line}`); if (!ok) bad++; }
+} finally { for (const f of files) rmSync(f, { force: true }); }
 
 console.log(bad ? `\n${bad} check(s) failed` : `\nblits, creations and conversions match SDL 1.2.15 on all ${want.length}; ${Object.keys(MUTATIONS).length} controls red`);
 process.exit(bad ? 1 : 0);

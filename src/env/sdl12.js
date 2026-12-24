@@ -376,8 +376,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
    * here on purpose: a negative s-d leaves bit 24 set, which the 8-bit blitter masks off and the
    * N-to-N one shifts into the pixel exactly as SDL does. Onto 8 bits the blend is packed 3-3-2 and
    * looked up in MapNto1's table: each colour of SDL_DitherColors' palette matched in the destination's
-   * palette by SDL_FindColor. (The 565/555/RGB-to-RGB fast paths SDL picks for some formats round
-   * differently; they are not transcribed.)
+   * palette by SDL_FindColor. (Between two surfaces of one layout: sameLayoutBlend, below.)
    */
   const blend = (s, d, A) => ((((Math.imul((s - d) >>> 0, A) + 255) >>> 0) >>> 8) + d) >>> 0;
   const ditherTable = (D) => {
@@ -397,13 +396,49 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     }
     return table;
   };
-  const blendRows = (S, D, sx, sy, dx, dy, w, h, A, key, rgbMask) => {
-    // Formats SDL sends to a blitter of its own, which rounds differently: refused rather than approximated.
-    if (S.bytes === 1) throw new Error('SDL_BlitSurface: per-surface alpha from an 8-bit source (SDL_blit_1.c) is not transcribed');
-    const sameRGB = S.bytes === D.bytes && [0, 1, 2].every((i) => S.masks[i] === D.masks[i]);
-    if (sameRGB && ((S.bytes === 4 && (S.masks[0] | S.masks[1] | S.masks[2]) === 0xffffff) || (S.bytes === 2 && (D.masks[1] === 0x7e0 || D.masks[1] === 0x3e0)))) {
-      throw new Error('SDL_BlitSurface: per-surface alpha between two surfaces of one RGB layout takes SDL\'s fast blitter, which is not transcribed');
+  /*
+   * ...and the blitters SDL_CalculateAlphaBlit picks for two surfaces of ONE RGB layout with no colour key, the C
+   * ones (an i386 build may pick MMX's, which round as these do or not: not transcribed). BlitRGBtoRGBSurfaceAlpha,
+   * 32 bits: d + ((s - d) * A >> 8) a channel, no +255, the top byte set to 255; SDL blends the greens of two pixels
+   * at once, which gives each the same value. Blit565to565SurfaceAlpha and Blit555to555SurfaceAlpha: the same on
+   * five bits of alpha, >> 5. An alpha of 128 is the average, rounded down, in all three. False where it picks another.
+   */
+  const sameLayoutBlend = (S, D, sx, sy, dx, dy, w, h, A) => {
+    const rgb = [0, 1, 2].every((i) => S.masks[i] === D.masks[i]);
+    const wide = S.bytes === 4 && D.bytes === 4 && rgb && ((S.masks[0] | S.masks[1] | S.masks[2]) >>> 0) === 0xffffff;
+    const green = D.masks[1], half = S.bytes === 2 && D.bytes === 2 && rgb && S.bits === D.bits && S.masks[3] === D.masks[3] && (green === 0x7e0 || green === 0x3e0);
+    if (!wide && !half) return false;
+    const flat = G.flat, bytes = S.bytes, Row = wide ? Uint32Array : Uint16Array;
+    const apart = green === 0x7e0 ? 0x07e0f81f : 0x03e07c1f, top = green === 0x7e0 ? 0xf7de : 0xfbde, A5 = A >> 3;
+    for (let y = 0; y < h; y++) {
+      const sRow = S.pixels + (sy + y) * S.pitch + sx * bytes, dRow = D.pixels + (dy + y) * D.pitch + dx * bytes;
+      // Rows of whole pixels: the program's memory itself where it is one array and aligned, else a copy.
+      const inPlace = flat && (flat.byteOffset + sRow) % bytes === 0 && (flat.byteOffset + dRow) % bytes === 0;
+      const sB = inPlace ? null : G.copyIn(sRow, w * bytes), dB = inPlace ? null : G.copyIn(dRow, w * bytes);
+      const s = inPlace ? new Row(flat.buffer, flat.byteOffset + sRow, w) : new Row(sB.buffer, sB.byteOffset, w);
+      const d = inPlace ? new Row(flat.buffer, flat.byteOffset + dRow, w) : new Row(dB.buffer, dB.byteOffset, w);
+      if (wide && A === 128) {
+        for (let x = 0; x < w; x++) d[x] = (((s[x] & 0xfefefe) + (d[x] & 0xfefefe)) >>> 1) + (s[x] & d[x] & 0x010101) | 0xff000000;
+      } else if (wide) {
+        for (let x = 0; x < w; x++) {
+          const p = s[x], q = d[x], rb = q & 0xff00ff, g = q & 0xff00;
+          d[x] = (rb + (Math.imul((p & 0xff00ff) - rb, A) >>> 8)) & 0xff00ff | (g + (Math.imul((p & 0xff00) - g, A) >>> 8)) & 0xff00 | 0xff000000;
+        }
+      } else if (A === 128) {
+        for (let x = 0; x < w; x++) d[x] = (((s[x] & top) + (d[x] & top)) >>> 1) + (s[x] & d[x] & ~top & 0xffff);
+      } else {
+        for (let x = 0; x < w; x++) {
+          const p = (s[x] | s[x] << 16) & apart, q = (d[x] | d[x] << 16) & apart, r = (q + (Math.imul(p - q, A5) >>> 5)) & apart;
+          d[x] = r | r >>> 16;
+        }
+      }
+      if (!inPlace) G.copyOut(dRow, dB);
     }
+    return true;
+  };
+  const blendRows = (S, D, sx, sy, dx, dy, w, h, A, key, rgbMask) => {
+    if (S.bytes === 1) throw new Error('SDL_BlitSurface: per-surface alpha from an 8-bit source (SDL_blit_1.c) is not transcribed');
+    if (key < 0 && sameLayoutBlend(S, D, sx, sy, dx, dy, w, h, A)) return;
     const table = D.bits === 8 ? ditherTable(D) : null;
     if (!table && A === 0) return;   // BlitNtoNSurfaceAlpha does nothing at all (`if(sA)`); the 8-bit one blends and remaps
     const flat = G.flat, dA = D.masks[3] ? 255 : 0, pal = table ? G.copyIn(D.colors, 256 * COLOR_SIZE) : null;

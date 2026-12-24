@@ -65,6 +65,45 @@ int main(void) {
       }
 
   /*
+   * Per-surface alpha between two surfaces of ONE RGB layout: SDL's blitters for 8888, 565 and 555, at every alpha,
+   * widths odd and even, rows aligned alike and not (its 16-bit average reads two pixels at a time), with a key and without.
+   */
+  {
+    static const Uint32 lm[6][5] = {
+      { 32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0 },
+      { 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0 },
+      { 32, 0xff000000, 0x00ff0000, 0x0000ff00, 0 },      /* the top byte is red: SDL's general blitter */
+      { 16, 0xf800, 0x07e0, 0x001f, 0 },
+      { 16, 0x001f, 0x07e0, 0xf800, 0 },
+      { 15, 0x7c00, 0x03e0, 0x001f, 0 },
+    };
+    int l, A, form;
+    for (l = 0; l < 6; l++)
+      for (form = 0; form < 8; form++) {
+        SDL_Surface *ps = SDL_CreateRGBSurface(SDL_SWSURFACE, 37, 23, lm[l][0], lm[l][1], lm[l][2], lm[l][3], 0);
+        /* form & 4: onto a surface of the same layout that has an alpha channel, where there is room for one */
+        SDL_Surface *pd = SDL_CreateRGBSurface(SDL_SWSURFACE, 41, 29, form & 4 && l == 5 ? 16 : lm[l][0], lm[l][1], lm[l][2], lm[l][3],
+                                               form & 4 ? (l < 2 ? 0xff000000 : l == 2 ? 0xff : l == 5 ? 0x8000 : 0) : 0);
+        unsigned all = 2166136261u;
+        for (A = 0; A < 256; A++) {
+          SDL_Rect sr = { 3, 2, 30, 20 }, dr = { 4, 5, 0, 0 };
+          sr.x += form & 1; sr.w -= (form >> 1) & 1;
+          fill(ps, 99 + A); fill(pd, 3000 + A);
+          SDL_SetAlpha(ps, SDL_SRCALPHA, A);
+          SDL_BlitSurface(ps, &sr, pd, &dr);
+          all = (all ^ hash(pd)) * 16777619u;
+          if (A == 128 || A == 77) printf("layout %d form %d alpha %d  %08x\n", l, form, A, hash(pd));
+        }
+        printf("layout %d form %d all  %08x\n", l, form, all);
+        fill(ps, 5); fill(pd, 6);
+        { Uint32 k = 0; memcpy(&k, (Uint8 *)ps->pixels + 8 * ps->pitch + 10 * ps->format->BytesPerPixel, ps->format->BytesPerPixel); SDL_SetColorKey(ps, SDL_SRCCOLORKEY, k); }
+        SDL_SetAlpha(ps, SDL_SRCALPHA, 77);
+        SDL_BlitSurface(ps, NULL, pd, NULL);
+        printf("layout %d form %d key  %08x\n", l, form, hash(pd));
+        SDL_FreeSurface(ps); SDL_FreeSurface(pd);
+      }
+  }
+  /*
    * Per-PIXEL alpha: sources with an alpha channel under SDL_SRCALPHA (the per-surface alpha and the
    * colour key must not matter), onto every destination layout SDL_CalculateAlphaBlit tells apart;
    * then the same sources copied without SDL_SRCALPHA. Some pixels are forced fully transparent and
@@ -155,8 +194,8 @@ int main(void) {
                  (unsigned)(c->flags & seen), c->format->alpha, (unsigned)((c->flags & SDL_SRCCOLORKEY) ? c->format->colorkey : 0),
                  c->clip_rect.x, c->clip_rect.y, c->clip_rect.w, c->clip_rect.h, hash(c),
                  (unsigned)(ps->flags & seen), ps->format->alpha, (unsigned)ps->format->colorkey);
-          /* not a per-surface blend: between two surfaces of one layout SDL has blitters of its own for it, refused here */
-          if (fm[d][4] || !(c->flags & SDL_SRCALPHA)) { SDL_BlitSurface(c, NULL, pf, NULL); printf(" blit %08x", hash(pf)); }
+          SDL_BlitSurface(c, NULL, pf, NULL);
+          printf(" blit %08x", hash(pf));
           printf("\n");
           SDL_FreeSurface(c); SDL_FreeSurface(pf); SDL_FreeSurface(ps);
         }
