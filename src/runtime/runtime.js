@@ -2008,10 +2008,12 @@ function makeLibc(M) {
     memmem: (h, hn, p, n) => {
       hn >>>= 0; n >>>= 0;
       if (!n) return h;
-      const b = u8(), first = b[p], last = h + hn - n;
-      for (let i = h; i <= last; i++) {
-        i = b.indexOf(first, i);
-        if (i < 0 || i > last) return 0;
+      if (hn < n) return 0;
+      // The first byte is looked for where a match may start, not to the end of the memory: Perl searches a few bytes at a time.
+      const b = u8(), first = b[p], starts = b.subarray(h, h + hn - n + 1);
+      for (let i = h; ; i++) {
+        i = starts.indexOf(first, i - h) + h;
+        if (i < h) return 0;
         let k = 1; while (k < n && b[i + k] === b[p + k]) k++;
         if (k === n) return i;
       }

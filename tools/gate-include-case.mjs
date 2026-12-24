@@ -9,10 +9,12 @@
 //   <stdio.h>, caseInsensitive        exact spelling: resolves and is NOT reported as folded
 //   <STDIO.H>, case-sensitive target  stays missing -- nothing changes for a target that did not ask
 //   <FOO.H> with Foo.h AND FOO.h      two spellings fold to one name: never chosen between, missing
+//   #include_next <a.h> from one/a.h  the one in two/, the next directory; from two/a.h, missing; and
+//                                     <stdio.h> from the tree's own stdio.h, PRISM's
 //
 // Disable the fold in src/target.js and the first two go red; make it pick the first of several
 // spellings and the last one does.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeResolver } from '../src/target.js';
@@ -33,6 +35,15 @@ const cases = [
   ['<FOO.H>, two spellings fold to it',
     run('FOO.H', { ci: true, env: { 'Foo.h': '/* a */', 'FOO.h': '/* b */' } }), { found: false, folded: false }],
 ];
+for (const d of ['one', 'two']) mkdirSync(join(dir, d));
+for (const f of ['one/a.h', 'two/a.h', 'one/stdio.h']) writeFileSync(join(dir, f), `/* ${f} */`);
+const next = (name, from) => {
+  const missing = new Set(), hit = makeResolver(dir, { include: ['one', 'two'] }, missing, new Set())(name, true, join(dir, from), true);
+  return { found: !missing.has(name) && hit.text !== '/* one/a.h */' && hit.text !== '/* one/stdio.h */', path: hit.path, folded: false };
+};
+cases.push(['#include_next from the first', next('a.h', 'one/a.h'), { found: true, folded: false }],
+  ['#include_next from the last', next('a.h', 'two/a.h'), { found: false, folded: false }],
+  ['#include_next to PRISM\'s own', next('stdio.h', 'one/stdio.h'), { found: true, folded: false }]);
 rmSync(dir, { recursive: true, force: true });
 
 let bad = 0;

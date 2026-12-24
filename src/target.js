@@ -173,7 +173,28 @@ export function makeResolver(dir, { caseInsensitive = false, include = null, sys
     return null;
   };
 
-  return function resolver(name, angled, fromFile) {
+  /*
+   * #include_next: the search starts AFTER the directory the including file was found in, then PRISM's own
+   * headers. The directory is the one `find` joined the name to, so the file's path begins with it; the longest
+   * wins, for one include directory inside another.
+   */
+  const lookupNext = (name, fromFile) => {
+    let at = -1;
+    for (const [i, d] of dirs.entries()) if (fromFile?.startsWith(join(d, '/')) && (at < 0 || d.length > dirs[at].length)) at = i;
+    for (const d of dirs.slice(at + 1)) {
+      const p = join(d, name);
+      if (existsSync(p) && statSync(p).isFile()) return { path: p, text: readFileSync(p, 'latin1') };
+    }
+    const own = fromFile?.startsWith('<') ? undefined : envTable[name] ?? HEADERS[name];
+    return own === undefined ? null : { path: `<${name}>`, text: own };
+  };
+
+  return function resolver(name, angled, fromFile, isNext = false) {
+    if (isNext) {
+      const next = lookupNext(name, fromFile);
+      if (!next) missing.add(name);
+      return next ?? { path: `<missing:${name}>`, text: '' };
+    }
     const from = angled ? null : fromFile;
     /*
      * `systemIncludesFirst`: an ANGLED include is the compiler's own header before the program's. gcc's -I puts
@@ -385,7 +406,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
   const found = makeResolver(dir, target, missing, dosPaths, envHeaders(target.env), casePaths);
   // onHeader(path): each file of the disk a #include opened (PRISM's own headers are '<name>', not files).
   const resolve = onHeader
-    ? (name, angled, from) => { const hit = found(name, angled, from); if (hit?.path && !hit.path.startsWith('<')) onHeader(hit.path); return hit; }
+    ? (name, angled, from, isNext) => { const hit = found(name, angled, from, isNext); if (hit?.path && !hit.path.startsWith('<')) onHeader(hit.path); return hit; }
     : found;
   const options = {
     defines: target.defines ?? {},

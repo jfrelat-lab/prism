@@ -69,12 +69,12 @@ export function buildKey(target, units, options) {
   return h.digest('hex');
 }
 
-/** A resolver that records what it answered: [name, angled, from, hash of the text]. */
+/** A resolver that records what it answered: [name, angled, from, hash of the text, include_next]. */
 export function recordingResolver(resolve) {
   const seen = [];
-  const r = (name, angled, from) => {
-    const hit = resolve(name, angled, from);
-    seen.push([name, !!angled, from ?? null, hit ? sha(hit.text) : null]);
+  const r = (name, angled, from, isNext) => {
+    const hit = resolve(name, angled, from, isNext);
+    seen.push([name, !!angled, from ?? null, hit ? sha(hit.text) : null, !!isNext]);
     return hit;
   };
   r.seen = seen;
@@ -109,8 +109,8 @@ export function loadCached(root, key, resolve) {
   if (!existsSync(`${base}.json`)) return null;
   let entry;
   try { entry = JSON.parse(readFileSync(`${base}.json`, 'utf8')); } catch { return null; }
-  for (const [name, angled, from, hash] of entry.headers) {
-    const hit = resolve(name, angled, from);
+  for (const [name, angled, from, hash, isNext] of entry.headers) {
+    const hit = resolve(name, angled, from, isNext);
     if ((hit ? sha(hit.text) : null) !== hash) return null;
   }
   const now = new Date();

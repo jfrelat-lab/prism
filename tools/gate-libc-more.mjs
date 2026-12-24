@@ -44,7 +44,7 @@ if (process.argv[2] === '--child') {
       ["a week in the year of its Monday", 'src/runtime/runtime.js', 'g(7) - wday + 3;', 'g(7) - wday;'],
       ['a shared mapping never written back', 'src/env/kernel.js', 'writeBack(p, m); return 0; },', 'return 0; },'],
       ['environ left as the process began', 'src/env/kernel.js', "else writeEnviron([...list, stringOf(`${name}=${value}`)]);", ''],
-      ['memmem a byte short of the end', 'src/runtime/runtime.js', 'last = h + hn - n;', 'last = h + hn - n - 1;'],
+      ['memmem a byte short of the end', 'src/runtime/runtime.js', 'h + hn - n + 1);', 'h + hn - n);'],
       ['a tie of remquo not to even', 'src/runtime/runtime.js', '(rest * 2 === ay && (n & 1))', '(rest * 2 === ay)'],
       ["a subnormal's exponent as stored", 'src/runtime/runtime.js', '(X64[0] === x ? 0 : 54)', '0'],
       ["seekdir at the entry after", 'src/env/kernel.js', 'd.off = pos | 0; } },', 'd.off = pos | 0; api.readdir(dp); } },'],
