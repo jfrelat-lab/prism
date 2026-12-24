@@ -156,7 +156,7 @@ function expression(toks) {
   const add = (a, b, sign) => {
     if (sign < 0 && !pure(b)) fail('subtracting a register or a symbol');
     if (a.sym && b.sym) fail('two symbols in one operand');
-    return { c: a.c + sign * b.c, regs: [...a.regs, ...b.regs], sym: a.sym ?? b.sym };
+    return { c: a.c + sign * b.c, regs: [...a.regs, ...b.regs], sym: a.sym ?? b.sym, path: a.path ?? b.path };
   };
   const factor = () => {
     const t = toks[i++];
@@ -169,7 +169,10 @@ function expression(toks) {
       const r = t.v.toLowerCase();
       if (REG16.has(r)) return { c: 0, regs: [r], sym: null };
       if (REG8[r] || SREG.has(r)) fail(`'${t.v}' inside an address`);
-      return { c: 0, regs: [], sym: t.v };
+      // `gamestate.shotpower`: a member of a C record, resolved with its type (Translator.symbol).
+      const path = [];
+      while (isP(toks[i], '.') && toks[i + 1]?.k === ID) { path.push(toks[i + 1].v); i += 2; }
+      return { c: 0, regs: [], sym: t.v, ...(path.length ? { path } : {}) };
     }
     return fail(`'${t.v}' in an operand`);
   };
@@ -228,7 +231,7 @@ function operand(toks) {
   const e = expression(rest);
   if (offset) {
     if (!e.sym || e.regs.length) fail('OFFSET of something other than a symbol');
-    return { kind: 'offset', sym: e.sym, c: e.c };
+    return { kind: 'offset', sym: e.sym, path: e.path, c: e.c };
   }
   if (!bracket && !seg && !e.sym && !e.regs.length) return { kind: 'imm', value: e.c, size };
   const regs = e.regs;
@@ -236,7 +239,7 @@ function operand(toks) {
   if (bases.length + idx.length !== regs.length || bases.length > 1 || idx.length > 1) {
     fail(`the address [${regs.join('+')}], which the 8086 cannot form`);
   }
-  return { kind: 'mem', size, seg, regs, sym: e.sym, c: e.c };
+  return { kind: 'mem', size, seg, regs, sym: e.sym, path: e.path, c: e.c };
 }
 
 export { operand as parseOperand };
@@ -435,13 +438,26 @@ export function emitInstruction(ins, env) {
 class Translator {
   constructor(env) { this.env = env; }
 
+  /** The variable an operand names, or the member of it (`gamestate.body`): its address and its type. */
+  symbol(o) {
+    let s = this.env.symbol(o.sym);
+    for (const name of o.path ?? []) {
+      const f = s.type?.k === 'struct' || s.type?.k === 'union' ? s.type.fields?.find((x) => x.name === name) : null;
+      if (!f) fail(`'.${name}' of '${o.sym}', which has no such member`);
+      if (f.bitOffset !== undefined) fail(`the bit-field '${o.sym}.${name}'`);
+      const at = f.offset ?? 0;
+      s = { ...s, addr: `(${s.addr}+${at}|0)`, near: s.near === null || s.local ? s.near : s.near + at, type: f.type };
+    }
+    return s;
+  }
+
   /** Resolve a memory operand to an accessor for `size` bytes: { get, set(v) }. */
   mem(o, size) {
     const env = this.env;
     const regsum = o.regs.map((r) => `$r.${r}`).join('+');
     let segJs, near;
     if (o.sym) {
-      const s = env.symbol(o.sym);
+      const s = this.symbol(o);
       if (s.isFunc) fail(`'${o.sym}', a function`);
       if (s.near === null) fail(`'${o.sym}', which lives outside DGROUP`);
       // SS for a local, and for any address based on bp -- the 8086's rule; DS otherwise.
@@ -515,7 +531,7 @@ class Translator {
         return { get: this.segRead(o.reg), set: (v) => (o.reg === 'ss' ? fail('writing ss') : `$r.${o.reg}=(${v})&65535;`) };
       case 'imm': return { get: String(o.value & (size === 1 ? 0xff : 0xffff)), set: () => fail('writing to an immediate') };
       case 'offset': {
-        const s = this.env.symbol(o.sym);
+        const s = this.symbol(o);
         if (s.local) {
           // Borland's answer is the BP displacement in ITS frame, not an address (see emit.js).
           const disp = this.env.borlandFrameOffset?.(o.sym) ?? null;
@@ -545,7 +561,7 @@ class Translator {
     if (size === null) {
       for (const o of ops) {
         if (o.kind === 'mem' && o.sym) {
-          const s = this.env.symbol(o.sym);
+          const s = this.symbol(o);
           put(symbolSize(s.type), `'${o.sym}'`);
         }
       }
@@ -850,6 +866,9 @@ function insEffect(ins) {
   return { reads: u(r), writes: u(w) };
 }
 
+/** Does this statement end in a `return`, on every path that reaches its end? */
+const returns = (s) => s?.n === 'return' || (s?.n === 'block' && returns((s.items ?? []).filter((x) => !isEmpty(x)).at(-1)));
+
 /**
  * THE RULE: a register is read only after this function wrote it, and not across a C call.
  *
@@ -866,9 +885,14 @@ function insEffect(ins) {
  * the registers were loaded for -- undoes AX, BX, CX, DX and ES, the registers Borland's calling
  * convention does not preserve; `int` and geninterrupt leave every register defined.
  *
+ * A target may state, from the shipped binary, that a function leaves some of those five alone
+ * (compile.asmKeeps): FizzleFade loads ES once and calls IN_ReadControl every frame.
+ *
+ * An `if` whose branch ends in `return` hands nothing to what follows it: neither its writes nor its calls.
+ *
  * Returns null, or a sentence naming the first offending read.
  */
-export function firstUndefinedRead(body, { isPseudo, entryDefined = false, entryRegs = [] }) {
+export function firstUndefinedRead(body, { isPseudo, entryDefined = false, entryRegs = [], keeps = null }) {
   // An interrupt function starts with every register holding the interrupted code's value; a function
   // the target states entry registers for (compile.asmEntry) starts with those.
   const written = new Set(entryDefined ? ['ds', ...GENERAL] : ['ds', ...entryRegs.flatMap((r) => UNITS[r] ?? [])]);
@@ -919,8 +943,17 @@ export function firstUndefinedRead(body, { isPseudo, entryDefined = false, entry
         const callee = e.fn?.n === 'ident' ? e.fn.name : 'a function pointer';
         if (callee === 'geninterrupt') { for (const u of GENERAL) written.add(u); return; }
         expr(e.fn);
-        for (const u of CLOBBERED) written.delete(u);
+        const kept = (keeps?.[callee] ?? []).flatMap((r) => UNITS[r] ?? []);
+        for (const u of CLOBBERED) if (!kept.includes(u)) written.delete(u);
         clobberedBy = `${callee}()`;
+        return;
+      }
+      case 'if': {
+        expr(e.cond);
+        const before = [...written], call = clobberedBy;
+        expr(e.then);
+        if (returns(e.then)) { written.clear(); for (const u of before) written.add(u); clobberedBy = call; }
+        expr(e.els);
         return;
       }
       case 'asmcc':

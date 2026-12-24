@@ -1,0 +1,23 @@
+{
+  "title": "Catacomb 3-D",
+  "target": "catacomb3d",
+  "platform": "borland16",
+  "subtitle": "id Software / Softdisk, 1992 · Borland C++ 2.0, MODEL MEDIUM, four TASM modules · 16-bit real mode, EGA; its run-time scalers on MIRAGE's CPU",
+  "needsData": {
+    "hint": "the 1.00 release (AUDIO.C3D, EGAGRAPH.C3D, GAMEMAPS.C3D, ...) with the static/ headers tools/cat3d-static.mjs extracts from its own CAT3D.EXE",
+    "dir": "catacomb3d",
+    "marker": "EGAGRAPH.C3D"
+  },
+  "controls": [
+    ["arrows", "move"],
+    ["Ctrl", "fire (hold for a big one)"],
+    ["Alt", "strafe"],
+    ["Shift", "run"],
+    ["B", "bolt"],
+    ["Enter", "nuke"],
+    ["Space", "potion"],
+    ["1-8", "read a scroll"],
+    ["Esc", "menu"]
+  ],
+  "_data": "The source is 1.21 and the data to be found is 1.00: same maps and sound, other pictures (docs/COMPAT.md)."
+}

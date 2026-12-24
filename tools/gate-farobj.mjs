@@ -9,6 +9,9 @@
 // So: under dos16m a far object is placed from 0x10000 up, a plain one below; together they can
 // exceed 64K and still build; the far segment running out is refused by name; the far mark survives
 // an earlier `extern` declaration; and under i386, where `far` says nothing, nothing moves.
+//
+// And DGROUP keeps _DATA before _BSS: an initialised object is not the neighbour of the uninitialised array
+// declared before it, so running one past that array does not reach it (Catacomb 3-D's sintable and costable).
 import { compileProgram, builtinHeaderResolver } from '../src/compile.js';
 
 let bad = 0;
@@ -48,6 +51,15 @@ int f(void) { return big[0] + near_one[0] + later[0]; }`;
   const b = build(SRC, 'i386');
   report(!b.err && addr(b, 'big') < addr(b, 'near_one'), 'i386: far says nothing, declaration order holds',
     `${hex(addr(b, 'big'))} < ${hex(addr(b, 'near_one'))}`);
+}
+
+{
+  const order = `static int table[4], *cos = table + 1; int last; int f(void) { int i; for (i = 0; i <= 4; i++) table[i] = -1; return cos == table + 1; }`;
+  const b = build(order, 'dos16m');
+  report(!b.err && addr(b, 'f$cos') < addr(b, 'f$table'), 'dos16m: _DATA comes before _BSS', `${b.err ?? ''}${hex(addr(b, 'f$cos'))} < ${hex(addr(b, 'f$table'))}`);
+  const run = (model) => compileProgram([{ file: 'f.c', source: order }], { resolve: builtinHeaderResolver({}), memory: 8 << 20, model }).F.f();
+  report(run('dos16m') === 1, 'dos16m: one past the array spares the pointer', `f() = ${run('dos16m')}`);
+  report(run('i386') === 0, 'control: in source order the pointer is overwritten', `i386 f() = ${run('i386')}`);
 }
 
 console.log(bad ? `\n${bad} WRONG` : '\nfar objects live outside DGROUP, and only where a model has one.');

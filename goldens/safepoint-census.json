@@ -12242,8 +12242,8 @@
    }
   },
   "catacomb3d": {
-   "checked": 197,
-   "exempt": 92,
+   "checked": 205,
+   "exempt": 94,
    "notEmitted": 2,
    "functions": {
     "AddPoints": [
@@ -12370,6 +12370,14 @@
      1,
      1
     ],
+    "ClearScreen": [
+     2,
+     0
+    ],
+    "ClearShotPower": [
+     1,
+     0
+    ],
     "ClipMove": [
      3,
      0
@@ -12385,6 +12393,10 @@
     "DeplanePic": [
      0,
      3
+    ],
+    "DrawBars": [
+     3,
+     1
     ],
     "DrawHighScores": [
      3,
@@ -12409,6 +12421,10 @@
     "DrinkPotion": [
      1,
      0
+    ],
+    "FizzleFade": [
+     2,
+     1
     ],
     "FollowTrace": [
      4,

@@ -92,11 +92,11 @@ Per-program status, and what each one is checked against, is in
 | **Doom**, **Heretic**, **Hexen**, **Hexen II** | play; Doom with its sound server as a second process |
 | **ScummVM** 0.6.1 and 0.10.0, thirteen engines | 3,000 of 3,000 frames and every audio buffer equal to a native g++ build, for each of 20 game demos |
 | **Keen Dreams** (16-bit Borland C++ and TASM) | plays; its screens are the shipped KDREAMS.EXE's under DOSBox-X |
+| **Catacomb 3-D** (the same, and x86 it writes at run time) | plays, silent; its screens up to the first level are the shipped CAT3D.EXE's under DOSBox-X |
 | **OpenDUNE**, **Jump 'n Bump**, **SDLPoP**, **OpenTyrian**, **Tux Racer**, **Cube**, **Chromium B.S.U.**, **Neverball** | play; most are pinned to a reference build |
 | **Lua 5.4**, **PuTTY**, **SQLite**, Tcl 8.4 | their own test suites, or gcc's output |
 
 **What does not work yet:**
-- Catacomb 3-D builds but does not run, because it generates code at run time.
 - Several programs have no picture reference yet (Quake III, Enemy Territory, Tux Racer, Hexen II).
 - Some sound paths are unmeasured.
 - There is no optimiser: the compiler emits one literal JavaScript translation of each function.

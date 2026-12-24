@@ -17,7 +17,17 @@
   "caseInsensitive": true,
 
   "_compile": "The options PRJCFG reads out of CAT3D.PRJ (goldens/borland-prj.json, gate-borland-options): -mm -a and, unlike Keen Dreams, no -K, so plain char is SIGNED; enums are int by BCC's default.",
-  "compile": { "memory": 16, "c89": true, "model": "dos16m", "signedChar": true, "enums": "int", "collect": true, "safepoints": true },
+  "compile": { "memory": 16, "c89": true, "model": "dos16m", "signedChar": true, "enums": "int", "collect": true, "safepoints": true,
+    "asmEntry": {
+      "ClearScreen": { "cx": 0, "_why": "Its asm does mov cl,bl / rep stosw and never writes CH. Its one caller, DrawWallList, runs its own rep stosw just before the call, which leaves CX = 0, and Borland compiles nothing in between that writes it (CAT3D.EXE 1.00, unpacked: 9012 rep stosw, 9014 the call, 8fb6 the function)." }
+    },
+    "asmKeeps": {
+      "IN_ReadControl": ["es"], "_why": "FizzleFade loads ES with the screen segment once, then calls IN_ReadControl every frame. In CAT3D.EXE 1.00 (unpacked: efd1) that function writes ES in one place, the playback of a recorded demo, which no fade runs under; its keyboard, mouse and joystick paths leave it alone."
+    }
+  },
+
+  "x86": { "executor": "mirage", "builders": ["SetupScaling", "BuildCompShape", "MM_SortMem"] },
+  "_x86": "C3_SCALE.C compiles a scaler per wall height and a drawing routine per shape at run time; they run on MIRAGE's CPU (src/asm/x86-mirage.js). Every translation is dropped when a builder returns, and when the memory manager has moved its blocks. The RETF a shape plants in a scaler is written by the shape itself, which MIRAGE sees.",
 
   "env": ["stdio", "borland", "dos", "pcirq", "ega"],
   "tasm": ["C3_ASM.ASM", "ID_US_A.ASM", "ID_VW_A.ASM", "JABHACK.ASM"],

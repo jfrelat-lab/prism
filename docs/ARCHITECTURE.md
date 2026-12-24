@@ -621,7 +621,7 @@ ends the shell takes it back.
 
 Keen Dreams plays. It is compiled from id Software's unmodified 1991 C, linked against its own three
 TASM modules and its own resource objects, and it reaches the world map: text screen, title, high
-scores, control panel, "Loading The Land of Tuberia". Catacomb 3-D builds the same way. Both are
+scores, control panel, "Loading The Land of Tuberia". Catacomb 3-D plays the same way. Both are
 Borland C++ 2.0, `MODEL MEDIUM`, and neither source file was touched.
 
 This section exists because the 16-bit work forced a sharper answer to a question the 32-bit targets
@@ -667,22 +667,21 @@ says so rather than the project saying so about itself.
 
 ### What it costs, and where it stops
 
-The same property is what makes one class of program unreachable, and the boundary is worth stating
-plainly because it is not a gap to be closed later — it is structural.
-
 **PRISM reads a source file once and emits JavaScript. It has no way to express code that does not
 exist at translation time.** Catacomb 3-D's `C3_SCALE.C` writes x86 instructions into memory at run
 time — one compiled scaler per wall height, one compiled drawing routine per shape — and enters them
-with a `call far`; `BuildCompShape` even patches a `retf` into a routine and takes it back out
-afterwards. No amount of work on the translator reaches that, because the bytes are a product of the
-program's execution.
+with a `call far`; the shapes even patch a `retf` into a scaler and take it back out. Wolfenstein 3-D
+does the same. No work on the translator reaches that: the bytes are a product of the execution.
 
-This is exactly the line a binary recompiler owns: **one that recompiles x86 as it is executed has
-self-modifying code as its native case.** The division holds — an emulator owns the low level, PRISM
-the high level — and the meeting point stays the **device** boundary, not the CPU. What Catacomb's
-scalers need is a seam with the shape `(memory, registers, io) => registers`, which is deliberately
-the shape `translateTasm` already produces and the shape Unicorn already has; whoever fills it is a
-dependency decision, not a compiler one.
+It is the line a binary recompiler owns, and that is where those bytes go: `src/asm/farcall.js` routes
+a far transfer to a segment nothing translated owns to MIRAGE's CPU, on the same memory
+(`src/asm/x86-mirage.js`, a target's `x86`). A caller may be C's inline assembly or a translated
+module; Catacomb's `ScaleWalls` is one, and gets its own return address back.
+
+A second cost is that a program's own overruns land where Borland's linker put things. `BuildTables`
+writes `sintable[450]` of 450, and the source declares the pointer `*costable` right after it. In
+CAT3D.EXE the two are 0xCD00 bytes apart, one in `_DATA` and one in `_BSS`; a real-mode image keeps
+that order (`src/compile.js`, `gate-farobj`).
 
 ## Control-flow flattening (`src/backend/flatten.js`)
 

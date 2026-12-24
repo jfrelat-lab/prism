@@ -20,8 +20,10 @@
 // The A000h window goes through PRISM's VGA (M.win, src/env/ega.js), as PRISM's own stores do.
 //
 // THE RETURN. The caller left FROM_C:0 (FFFF:0) on the stack; a HLT sits at linear FFFF0, so the
-// callee's RETF lands on it and the CPU stops there. Control that leaves for anything else -- C, a
-// translated module -- is refused by name: a scaler does neither.
+// callee's RETF lands on it and the CPU stops there. A caller in a translated TASM module left its own
+// CS:IP, where memory holds no code (Catacomb 3-D's ScaleWalls): FROM_C:0 stands in for it during the
+// run, and the router gets the real one. Control that leaves for anything else is refused by name: a
+// scaler does not.
 //
 // STALE CODE. MIRAGE invalidates a translation when a write IT sees lands on its code; PRISM's C
 // writes the scalers, and MIRAGE does not see those writes. Two seams say so: `builders` are the
@@ -62,8 +64,11 @@ export async function installX86Mirage(program, { builders = [], Machine = null 
   M.codeWritten = (addr, len) => mach.rec.invalidate(addr, len);
 
   const W = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'];
-  M.x86exec = (R) => {
+  M.x86exec = (R, owners) => {
     stats.calls++;
+    const dv = M.mod.dv, top = ((R.ss << 4) + R.sp) & 0xfffff;
+    const ip = dv.getUint16(top, true), back = dv.getUint16(top + 2, true), fromModule = !!owners?.has(back);
+    if (fromModule) { dv.setUint16(top, 0, true); dv.setUint16(top + 2, FROM_C, true); }
     W.forEach((r, i) => { cpu.reg[i] = R[r] & 0xffff; });
     cpu.setSeg(0, R.es); cpu.setSeg(1, R.cs); cpu.setSeg(2, R.ss); cpu.setSeg(3, R.ds);
     cpu.eip = R.ip & 0xffff;
@@ -79,7 +84,7 @@ export async function installX86Mirage(program, { builders = [], Machine = null 
     W.forEach((r, i) => { R[r] = cpu.reg[i] & 0xffff; });
     R.es = cpu.seg[0]; R.ss = cpu.seg[2]; R.ds = cpu.seg[3];
     R.flags = (cpu.flags & 0xffff & ~0x200) | (R.flags & 0x200);
-    R.cs = FROM_C; R.ip = 0;
+    R.cs = fromModule ? back : FROM_C; R.ip = fromModule ? ip : 0;
   };
   return stats;
 }

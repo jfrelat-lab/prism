@@ -621,7 +621,7 @@ export class FunctionEmitter {
     if (realMode && (this.asm || mentionsPseudo(d.body, this.isPseudo) || callsName(d.body, 'geninterrupt'))) {
       this.usesRegs = true;
       const entryRegs = Object.keys(this.asmEntry ?? {}).filter((k) => !k.startsWith('_'));
-      const why = firstUndefinedRead(d.body, { isPseudo: this.isPseudo, entryDefined: this.isInterrupt, entryRegs });
+      const why = firstUndefinedRead(d.body, { isPseudo: this.isPseudo, entryDefined: this.isInterrupt, entryRegs, keeps: this.ctx.asmKeeps });
       if (why) unsup(`a register value only Borland's code could supply: ${why}`);
     }
 

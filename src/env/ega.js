@@ -13,7 +13,8 @@
 //   Map Mask        which planes a write reaches (sequencer index 2).
 // The CRTC's start address and offset say which part of the planes is on screen; the attribute
 // controller's sixteen palette registers and pel panning say how it looks. That is also what
-// frame() reads to make an image.
+// frame() reads to make an image. The CRTC's line compare splits the screen: below that line the
+// picture starts again at address 0, which is where Catacomb 3-D keeps its status bar.
 //
 // PRISM routes every access to the window here (src/backend/emit.js setWindow, the TASM machine's
 // rb/wb, the runtime's block copies), so a program's C, its inline assembly and its TASM modules
@@ -70,6 +71,9 @@ export function installEga(M) {
     (is200(mode) ? PALETTE_200 : PALETTE_350).forEach((v, k) => { attr[k] = v; });
     attr[0x12] = 0x0f;
     crtc[0x13] = mode === 0x0d ? 20 : 40;   // words per line: 320 pixels, or 80 text columns
+    // Line compare 3FFh, past the last scan line: its low byte, bit 8 in the overflow register, bit 9
+    // in the maximum scan line one, as a VGA BIOS leaves the double-scanned modes 0Dh and 13h.
+    if (mode === 0x0d || mode === 0x13) { crtc[0x18] = 0xff; crtc[7] = 0x1f; crtc[9] = mode === 0x0d ? 0xc0 : 0x41; }
     /*
      * MODE 13h, the VGA's 320x200 in 256 colours, as the BIOS leaves its registers: Chain-4 (every
      * byte one pixel, planes chosen by the address's low two bits), doubleword scanning, the 256-colour
@@ -161,6 +165,8 @@ export function installEga(M) {
    * x & 3 at start + y * pitch + x / 4, the pitch the CRTC offset times two; chained, a pixel is the
    * linear byte y * 320 + x through the Chain-4 mapping above.
    */
+  /** The first row of the split screen, 200 and more for none: each row is two scan lines, and the one after line compare starts at 0. */
+  const splitRow = () => ((crtc[0x18] | (crtc[7] & 0x10) << 4 | (crtc[9] & 0x40) << 3) >> 1) + 1;
   const vga256 = (into) => {
     const width = 320, height = 200;
     const pix = into ?? new Uint8Array(width * height);
@@ -168,9 +174,9 @@ export function installEga(M) {
     if (chained()) {
       for (let i = 0; i < width * height; i++) { const l = (start * 4 + i) & 0xffff; pix[i] = planes[l & 3][l & ~3]; }
     } else {
-      const pitch = crtc[0x13] * ((crtc[0x14] & 0x40) ? 8 : (crtc[0x17] & 0x40) ? 2 : 4);
+      const pitch = crtc[0x13] * ((crtc[0x14] & 0x40) ? 8 : (crtc[0x17] & 0x40) ? 2 : 4), split = splitRow();
       for (let y = 0; y < height; y++) {
-        const line = start + y * pitch;
+        const line = y < split ? start + y * pitch : (y - split) * pitch;
         for (let x = 0; x < width; x++) pix[y * width + x] = planes[x & 3][(line + (x >> 2)) & 0xffff];
       }
     }
@@ -198,9 +204,10 @@ export function installEga(M) {
       const pix = into ?? new Uint8Array(width * height);
       const start = (crtc[0x0c] << 8) | crtc[0x0d];
       const pitch = crtc[0x13] * 2;
-      const pel = attr[0x13] & 7, enable = attr[0x12];
+      const enable = attr[0x12], split = splitRow();
       for (let y = 0; y < height; y++) {
-        const line = start + y * pitch;
+        const line = y < split ? start + y * pitch : (y - split) * pitch;
+        const pel = y >= split && attr[0x10] & 0x20 ? 0 : attr[0x13] & 7;     // bit 5: the split screen does not pan
         for (let x = 0; x < width; x++) {
           const bitpos = x + pel;
           const off = (line + (bitpos >> 3)) & 0xffff, bit = 7 - (bitpos & 7);

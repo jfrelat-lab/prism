@@ -545,13 +545,30 @@ int r_std(void)   { asm std ; return 0; }
 int r_jl(void)    { asm jp here ; here: return 0; }
 int r_label(void) { asm jz nowhere ; return 0; }
 int r_nosize(void){ asm xor bx,bx ; asm mov [bx],0 ; return 0; }
+struct inner { char tag; int depth; };
+struct state { int first; struct inner in; unsigned shots; unsigned bits : 3; };
+struct state gs = { 7, { 'x', 0x55 }, 0x1234, 5 };
+int b_member(void) {
+  struct state here;
+  here.shots = 1;
+  asm mov ax,[WORD PTR gs.shots]
+  asm add ax,[gs.in.depth]
+  asm add ax,[here.shots]
+  asm mov [gs.first],ax
+  return gs.first;
+}
+int r_member(void) { asm mov ax,[gs.nothere] ; return 0; }
+int r_bits(void) { asm mov ax,[gs.bits] ; return 0; }
+int b_kept(void) { asm mov ax,0x1234 ; asm mov es,ax ; b_ret32(); return _ES; }
+int b_returned(int n) { asm mov cx,5 ; if (n) { b_ret16(); return 0; } return _CX; }
+int r_falls(int n) { asm mov cx,5 ; if (n) { b_ret16(); } return _CX; }
 `;
 
 function partB() {
   let p;
   try {
     p = compileProgram([{ file: 'probes.c', source: PROBES }],
-      { resolve: builtinHeaderResolver({}), memory: 8 << 20, collect: true, model: 'dos16m' });
+      { resolve: builtinHeaderResolver({}), memory: 8 << 20, collect: true, model: 'dos16m', asmKeeps: { b_ret32: ['es'] } });
   } catch (e) { report(false, 'B. the probes compile', e.message.split('\n')[0]); return; }
   const failed = new Map((p.failures ?? []).map((f) => [f.fn, f.message]));
   const call = (fn, ...a) => {
@@ -610,12 +627,16 @@ function partB() {
   eq('b_bytes', 0x1399, [], '_AL and _AH are the halves of _AX');
   eq('b_mask16', 0x2345, [], '_AX keeps 16 bits of what is stored in it');
   eq('b_mask8', 0x12ff, [], '_AL keeps 8 bits and leaves _AH alone');
+  eq('b_member', 0x1234 + 0x55 + 1, [], "a structure's member, nested, static and local");
+  eq('b_kept', 0x1234, [], 'a register the target says the callee keeps (compile.asmKeeps)');
+  eq('b_returned', 5, [0], 'a call in a branch that returns clobbers nothing after it');
   const pf = call('b_pushf_data');
   report(typeof pf === 'string' && pf.includes('pushf word'), 'B. a pushf word popped as data throws by name', String(pf).slice(0, 60));
   const named = {
     b_far_object: 'outside DGROUP', r_call: 'call', r_bp: 'reads bp before this function wrote it', r_std: 'std',
     r_jl: 'reads PF', r_label: 'not a label', r_nosize: 'size nothing states',
     r_undef: 'reads di before this function wrote it', r_clobber: 'after the call to b_ret16()',
+    r_member: 'no such member', r_bits: 'bit-field', r_falls: 'after the call to b_ret16()',
   };
   for (const [fn, want] of Object.entries(named)) {
     const m = failed.get(fn) ?? '';

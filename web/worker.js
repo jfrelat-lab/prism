@@ -399,7 +399,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
   const dataBytes = new Map();
   await Promise.all((program.dataObjects ?? []).map(async (o) => {
     const name = o.object ?? o.file;
-    const own = Object.entries(data || {}).find(([k]) => k.toLowerCase() === name.toLowerCase());
+    // An object file is named bare and brought in the data set's static/ (tools/cat3d-static.mjs).
+    const own = Object.entries(data || {}).find(([k]) => [name, `static/${name}`].some((n) => k.toLowerCase() === n.toLowerCase()));
     if (own) { dataBytes.set(name, new Uint8Array(own[1])); return; }
     if (!o.path) throw new Error(`data object ${name} is in neither the source tree nor the data`);
     const r = await fetch(at(o.path));
@@ -575,6 +576,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       // Registers a Borland caller leaves at entry, read off the shipped binary, and the functions whose
       // inline asm patches code an x86 executor translated (src/target.js passes both in Node).
       asmEntry: program.compile?.asmEntry ?? null,
+      asmKeeps: program.compile?.asmKeeps ?? null,
       codeWriters: program.compile?.codeWriters ?? null,
       lenientPaste: !!program.compile?.lenientPaste,
       cxx: cxxForTarget(program.compile?.cxx, program.caseInsensitive),

@@ -12,7 +12,7 @@ See [COMPAT.md](COMPAT.md) for what runs and [TESTING.md](TESTING.md) for the ga
 today.** PRISM has **one literal emitter and no optimiser**: `src/ir/` and `src/opt/` are empty
 directories (P13.2), and it is not a JIT -- runtime re-emission was reconsidered and set aside
 (P2.3). It emits for **i386 and for 16-bit real-mode DOS** (`dos16`/`dos16m`/`dos16l`, real
-segmentation, `far`/`_seg`/`huge`): Keen Dreams plays, Catacomb 3-D builds (P11). It compiles
+segmentation, `far`/`_seg`/`huge`): Keen Dreams, Catacomb 3-D and Wolfenstein 3-D play (P11). It compiles
 **C89/C99 + GNU, and a C++98 subset** through a front end that lowers to C (P14). It **translates a program's own assembly from its source** — Borland
 inline `asm`, whole TASM modules, Watcom `#pragma aux` — and emulates no CPU. Perf, measured:
 **~9.5x** off clang -O2, and Quake in the browser has **24x** the headroom it needs for its own
@@ -38,8 +38,7 @@ row. A row's story after that date is in its commit.
 | 4 | **OpenGL onto WebGL, from the small end** -- done as far as it was written (gears, GLQuake, Quake II, then Hexen II, Quake III, Enemy Territory, Tux Racer). What comes next is its own list now, from the least to the most ambitious: **P15**. | P12.5, P12.4, P15 | — |
 
 **After those, in the order they were ranked:** the far-pointer offset wrap (P11.8, the one open
-item that could be a wrong answer); a static bundle of a whole program (P13.1); Catacomb 3-D's
-run-time code seam (P11.4); an IR designed around separate objects, then WASM (P13.2, P13.3); the
+item that could be a wrong answer); a static bundle of a whole program (P13.1); an IR designed around separate objects, then WASM (P13.2, P13.3); the
 compiler's own gaps -- `long double`, wide bitfields, cheaper safepoints (N2, N1, P2b.1); and the
 default-buffering decision (P8.11).
 
@@ -319,7 +318,7 @@ has to be faithful, and [TESTING.md](TESTING.md) for each gate and its mutations
 | P11.1 | ✅ | The 16-bit id corpus, surveyed — and the number that decides is not the one I first counted. | XL | [log](LOG.md#p11-1) |
 | P11.2 | ✅ | KEEN DREAMS PLAYS. | — | [log](LOG.md#p11-2) |
 | P11.3 | ✅ | Catacomb 3-D BUILDS | — | [log](LOG.md#p11-3) |
-| P11.4 | 🔴 | Catacomb 3-D's view needs code the program WRITES AT RUN TIME, and that is a boundary rather than a gap. | M | [log](LOG.md#p11-4) |
+| P11.4 | ✅ | Catacomb 3-D's view needs code the program writes at run time: MIRAGE's CPU runs it, and the game plays. | — | [log](LOG.md#p11-4) |
 | P11.5 | 🟡 | Keen Dreams PLAYS IN THE BROWSER, by a person: `KDREAMS` on the DOS shelf, a `borland16` host that ties pcirq's virtual clock to the wall (interrupts stay where virtual time puts them), real keys through port 60h and IRQ1, the EGA composed as palette indices. Title, control panel, world map, Keen walking. Not yet: sound (PC speaker, then an OPL2 neither project has). | M | [log](LOG.md#p11-5) |
 | P11.6 | ⚪ | Keen 4-6, for the oracle nothing else gives. | L | [log](LOG.md#p11-6) |
 | P11.7 | 🟡 | The data of the other 16-bit id titles, verified against their sources by decoding (done); the targets themselves (not started) | S | [log](LOG.md#p11-7) |

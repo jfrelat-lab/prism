@@ -26,7 +26,7 @@ it. The long form of each (how it got there, what it found) follows below and in
 | **OpenDUNE** | C, Watcom DOS | DOS `DUNE2` | the real DUNE2.EXE under DOSBox-X (`gate-dune-pixels`) | — | intro pacing (P7.11) |
 | **Jump 'n Bump** | C + NASM, planar DOS; also SDL 1.2 and SDL 2 ports | DOS, Linux (two entries) | the real jumpbump.exe under DOSBox-X, 300 of 300 pages (`gate-jnb-pixels`) | DOS: — ; SDL ports: silent | |
 | **Keen Dreams** | 16-bit Borland C++ 2.0 + TASM | DOS `KDREAMS` | the shipped KDREAMS.EXE under DOSBox-X (`gate-keen-pixels`) | — | PC speaker, OPL2 |
-| Catacomb 3-D | 16-bit Borland + TASM | builds, does not run | its TASM modules against Turbo Assembler (`gate-tasm-front`) | — | run-time generated code (P11.4) |
+| **Catacomb 3-D** | 16-bit Borland C++ 2.0 + TASM | DOS `CAT3D` | the shipped CAT3D.EXE under DOSBox-X (`gate-cat3d-pixels`) | — | PC speaker, OPL2 |
 | **OpenTyrian** | C, SDL 2 | Linux `opentyrian` | nothing (same frame before and after the SDL 2 rewrite, by hand) | yes, since 2026-10-04 | a reference |
 | **SDLPoP** (Prince of Persia) | C, SDL 2 + SDL_image | Linux `prince` | itself built against the real SDL 2: 130 of 130 pictures, in order (`gate-sdlpop-pixels`) | yes (its own OPL emulator) | the reference covers the first seconds of level 1 |
 | **Tux Racer** 0.61 | C + C++, SDL 1.2 + SDL_mixer + OpenGL, Tcl 8.4 | Linux `tuxracer` | its Tcl against gcc's (`gate-tcl`), its mixer against SDL_mixer (`gate-sdl-mixer`), its title music against a recording of Debian woody's own tuxracer (`gate-sdl-music`); NO picture reference. Also a process with a display: menus and a race seen in Node, with the software rasteriser | effects and music (its .it modules, by libmikmod 3.1.8 compiled with it) | picture reference (P15.1) |
@@ -72,7 +72,7 @@ written": a row here means a gate observed it, not that the code looks capable o
 | **Quake, DOS platform** | 77 units / 51,391 lines with `sys_dos.c vid_dos.c vid_vga.c vid_ext.c vregset.c snd_dos.c snd_dma.c snd_mem.c snd_mix.c cd_audio.c in_dos.c dos_v2.c` | **DOS / DJGPP** | 🟢 **PLAYS.** Console, menu, and a started game at 320x200 in mode 13h — 3D renderer, start map, status bar. Zero functions unemitted. Three devices (0x3DA retrace, the DAC, the keyboard controller), the PIT for the clock, and `src/env/go32.js` for DJGPP's DPMI floor; `dos_v2.c` builds all of dosisms.h on top of that. The default video mode programs no VGA registers at all. |
 | **SQLite 3.53.4** (amalgamation) | ✅ **RUNS, AND AGREES WITH gcc** — 269,650 lines in ONE translation unit, 2542 functions, 5.8 MB of emitted JavaScript in **1.5 s** (~180,000 lines/second). Creates a table, inserts 200 rows and answers eight queries — aggregates, an index, ORDER BY, a self join — **byte-identical to an i386 gcc build of the same sources** (`tools/sqlite.mjs --diff`). No platform layer and no data files: where MAME and Quake test whether PRISM can HOST a program, this tests whether it can COMPILE one. |
 | **Keen Dreams** (id Software / Softdisk, 1991) | 🟢 **PLAYS** — the first 16-bit target: Borland C++ 2.0, `MODEL MEDIUM`, real segmentation. 17 units, 25,756 lines, 447 functions, **2 refusals**, and **17 routines bound out of its own three TASM modules**. Text screen → title → high scores → control panel → "Loading The Land of Tuberia" → the world map, drawn by the game's own assembly through a real EGA. Not one source file was touched. Data: shareware 1.13, supplied by the user, never fetched. | **DOS 16-bit, on the bare machine** |
-| **Catacomb 3-D** (id Software / Softdisk, 1992) | 🟡 **BUILDS** — 17 units, 29,593 lines, 433 functions, 17 TASM routines bound, 17 refusals. Its four TASM modules agree with Turbo Assembler 2.5 instruction for instruction, `JABHACK.ASM`'s `.386C` included. It does not yet draw its 3D view, and the reason is structural rather than a gap: `C3_SCALE.C` writes x86 into memory at run time and calls it (ROADMAP P11.4). | **DOS 16-bit** |
+| **Catacomb 3-D** (id Software / Softdisk, 1992) | 🟢 **PLAYS**, headless (`tools/cat3d.mjs`) and in the page (`web/?program=catacomb3d`, silent) — 17 units, 29,593 lines, 17 TASM routines bound, 3 refusals (a debug key, a critical-error handler, `sys_errlist`'s wording). Its four TASM modules agree with Turbo Assembler 2.5 instruction for instruction, `JABHACK.ASM`'s `.386C` included. The scalers and drawing routines `C3_SCALE.C` writes at run time are run by MIRAGE's CPU. Every screen it holds from the title to the first level is one the 1.00 CAT3D.EXE shows (`gate-cat3d-pixels`); motion is not compared. | **DOS 16-bit** |
 | **DOOM** (`linuxdoom-1.10`) | 🟢 **PLAYS A REAL LEVEL** — 62 units, 45,152 lines, 714 of 715 functions, 1.11 MB of JavaScript in 0.8 s. Loads `DOOM1.WAD`, draws its title, credits and order screens, and with `-warp 1 1` runs E1M1: 260 frames at ~1 ms each, 320x200, 156 distinct colours on screen, status bar and all. Compiled **entirely unmodified**, X11 and all. Its shareware demos still do not play, and Doom says why itself: `Demo is from a different game version!` — the WAD's demos predate this source. **It has sound**, and the reason it once did not was not an audio one: doomdef.h defines `SNDSERV`, so Doom delegates sound to a separate program. That program (`corpus/DOOM/sndserv`, 2,026 lines) now runs as a second process in its own worker, connected by a byte pipe (ROADMAP P9.3). |
 
 ### MAME 0.1, driver by driver
@@ -1602,7 +1602,7 @@ Two things this exercise established that are worth more than the numbers:
 ## The 16-bit id titles: which data set each source actually describes
 
 Four id/Softdisk titles of 1991-1992 are Borland C++ 16-bit programs with published source: **Keen
-Dreams** (plays), **Catacomb 3-D** (builds), **Hovertank 3D** and **Wolfenstein 3D**. For each, the
+Dreams** (plays), **Catacomb 3-D** (plays), **Hovertank 3D** and **Wolfenstein 3D**. For each, the
 question that decides whether it can run is not "does the source compile" but **"which release of
 the game data does this source describe"**, because an id title of this era compiles its graphics
 numbering into the C (`GFXV_WL6.H`, `GFXE_C3D.EQU`, `GRAPHHOV.H`) and links some of its data headers
@@ -1632,8 +1632,8 @@ Two results in that table are worth having found before anyone tried to play the
   Apogee registered data came off its own install disk by running its own `INSTALL.EXE` under
   DOSBox-X, because the archive format is Apogee's and "transcribe, don't infer" applies.
 * **Catacomb 3-D's source is newer than any data that survives**, and the gap is exactly the linked
-  headers. The same solution Keen Dreams needed applies: take them from the executable that shipped
-  with the data.
+  headers. As for Keen Dreams, they are taken from the executable that shipped with the data
+  (`tools/cat3d-static.mjs`).
 
 All of it lives outside this repository and is never fetched by it.
 

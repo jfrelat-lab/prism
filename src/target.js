@@ -358,8 +358,8 @@ function asmSourcesOf(target, dir) {
 export function dataObjectsFrom(target, staticDir) {
   const have = new Map(readdirSync(staticDir).map((f) => [f.toUpperCase(), f]));
   return (target.dataObjects ?? []).map((o) => {
-    const own = o.file && have.get(o.file.split('/').pop().toUpperCase());
-    return own ? { ...o, file: join(staticDir, own) } : o;
+    const kind = o.object ? 'object' : 'file', own = have.get(o[kind].split('/').pop().toUpperCase());
+    return own ? { ...o, [kind]: join(staticDir, own) } : o;
   });
 }
 
@@ -443,6 +443,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     // ...and, for a function whose asm reads a register Borland's caller set, what the caller's own code
     // leaves there -- read off the shipped binary, not assumed (compile.asmEntry, src/asm/borland.js).
     asmEntry: c.asmEntry ?? null,
+    // ...and which registers a C function its asm calls leaves alone, read off the same binary.
+    asmKeeps: c.asmKeeps ?? null,
     // ...and the functions whose inline asm writes into code an x86 executor has translated: each of
     // their stores is reported to M.codeWritten (compile.codeWriters, src/backend/emit.js).
     codeWriters: c.codeWriters ?? null,

@@ -1299,7 +1299,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, asmKeeps = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // 'signals', a process's build (tools/hle.mjs): safepoints for a program that installs a handler, so that
@@ -1410,6 +1410,19 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   for (const p of parsed) {
     p.weak = new Set();
     for (const d of p.unit.decls) if (d.n === 'vardecl' && d.weak && d.type?.k === 'func' && d.storage !== 'static') { weakNames.add(d.name); p.weak.add(d.name); }
+  }
+  /*
+   * A REAL-MODE IMAGE KEEPS _DATA BEFORE _BSS, as Borland's DGROUP does: every initialised near object of the
+   * program first, then the others in the order below. A program that runs one past an array depends on it:
+   * Catacomb 3-D's BuildTables writes sintable[450] of 450, and its neighbour in the source is the initialised
+   * `*costable`, which CAT3D.EXE has in the other segment, 0xCD00 bytes away.
+   */
+  if (model.startsWith('dos16')) {
+    for (const p of parsed) for (const d of p.unit.decls) {
+      if (d.n !== 'vardecl' || !d.init || d.alias || d.far || d.type.k === 'func') continue;
+      const name = (p.module ?? 'main') === MAIN ? d.name : `${p.module}$${d.name}`;
+      mod.defineGlobal(d.storage === 'static' ? `${p.tag}$${d.name}` : name, d.type, d.type.size + flexibleExtra(d.type, d.init));
+    }
   }
   for (const p of parsed) {
     p.globals = new Map();
@@ -1719,6 +1732,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       assignOrder,
       compoundOrder,
       asmEntry,
+      asmKeeps,
       codeWriters,
       c89,
       builtinRefs,
