@@ -54,5 +54,6 @@
   "arb-vbo": 20,
   "ffp-vbo": 17,
   "lists-kept": 4,
-  "glsl-wide-lines": 0
+  "glsl-wide-lines": 0,
+  "env-add-blend": 0
 }

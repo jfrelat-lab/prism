@@ -533,6 +533,47 @@ static void display(void) {
     }
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "env-add-blend")) {
+    /* GL_ADD and GL_BLEND under each base format: the colour above; below, the alpha, blended over the clear colour.
+       The last column is GL_ADD on unit 1 over a modulated unit 0. */
+    static const GLenum fmt[6] = { GL_RGB, GL_RGBA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_ALPHA, GL_INTENSITY }, mode[2] = { GL_ADD, GL_BLEND };
+    static const GLfloat envColour[4] = { 0.9f, 0.3f, 0.6f, 0.8f };
+    unsigned char img[4 * 4 * 4];
+    GLuint tx[6];
+    for (int i = 0; i < 64; i++) img[i] = (i * 37 + (i >> 2) * 11) & 255;
+    glGenTextures(6, tx);
+    for (int f = 0; f < 6; f++) {
+      glBindTexture(GL_TEXTURE_2D, tx[f]);
+      glTexImage2D(GL_TEXTURE_2D, 0, fmt[f], 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glEnable(GL_TEXTURE_2D);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, envColour);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.5f, 0.35f, 0.2f, 0.6f);
+    for (int q = 0; q < 28; q++) {
+      int col = q % 7, row = q / 7, x = 4 + col * 45, y = 4 + row * 58;
+      if (row & 1) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+      glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, col == 6 ? GL_MODULATE : mode[row / 2]);
+      glBindTexture(GL_TEXTURE_2D, tx[col == 6 ? 0 : col]);
+      if (col == 6) {
+        glActiveTextureARB(GL_TEXTURE1); glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tx[1]);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode[row / 2]);
+      }
+      glBegin(GL_QUADS);
+      for (int k = 0; k < 4; k++) {
+        int r = k == 1 || k == 2, u = k >= 2;
+        glMultiTexCoord2f(GL_TEXTURE0, r, u); glMultiTexCoord2f(GL_TEXTURE1, u, r);
+        glVertex2f(x + 40 * r, y + 52 * u);
+      }
+      glEnd();
+      if (col == 6) { glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE); glDisable(GL_TEXTURE_2D); glActiveTextureARB(GL_TEXTURE0); }
+    }
+    glDisable(GL_BLEND); glDisable(GL_TEXTURE_2D); glColor3f(1, 1, 1);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
   } else if (!strcmp(scene, "multitex-four")) {
     /* one quad by each road a vertex takes: immediate unlit, one end behind the eye, arrays, immediate lit, a kept list.
        No bitmap: Mesa gives one its own coordinates instead of the raster position's (GL 1.3, 3.7) on four units */

@@ -133,7 +133,7 @@ const INTERLEAVED = [[0, 0, 0, 2], [0, 0, 0, 3], [0, 'ub', 0, 2], [0, 'ub', 0, 3
  * Quake II and III take glMultiTexCoord2fARB and two units from it -- and would change its path.
  */
 const EXTENSIONS = 'GL_EXT_compiled_vertex_array';
-export const OPTIONAL_EXTENSIONS = new Set(['GL_ARB_multitexture', 'GL_ARB_vertex_buffer_object', 'GL_ARB_point_parameters', 'GL_ARB_point_sprite',
+export const OPTIONAL_EXTENSIONS = new Set(['GL_ARB_texture_env_add', 'GL_EXT_texture_env_add', 'GL_ARB_multitexture', 'GL_ARB_vertex_buffer_object', 'GL_ARB_point_parameters', 'GL_ARB_point_sprite',
   // GL 1.3's combiner under its ARB names, with DOT3; cube maps; and the two program extensions (glarb.js), which
   // draw on the WebGL rasteriser only
   'GL_ARB_texture_env_combine', 'GL_ARB_texture_env_dot3', 'GL_ARB_texture_cube_map', 'GL_ARB_vertex_program', 'GL_ARB_fragment_program']);
@@ -149,7 +149,7 @@ const TEX = {
   MAG: 0x2800, MIN: 0x2801, WRAP_S: 0x2802, WRAP_T: 0x2803,
   NEAREST: 0x2600, LINEAR: 0x2601, NN: 0x2700, LN: 0x2701, NL: 0x2702, LL: 0x2703,
   REPEAT: 0x2901, CLAMP: 0x2900, CLAMP_TO_EDGE: 0x812f,
-  ENV_MODE: 0x2200, MODULATE: 0x2100, REPLACE: 0x1e01, DECAL: 0x2101, COMBINE: 0x8570,
+  ENV_MODE: 0x2200, MODULATE: 0x2100, REPLACE: 0x1e01, DECAL: 0x2101, COMBINE: 0x8570, ADD: 0x0104, BLEND: 0x0be2,
 };
 /*
  * ARB_multitexture: FOUR UNITS. Unit 0's state is where it always was (s.bound, s.envMode, s.texGen,
@@ -1521,7 +1521,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
     return out;
   }
-  const oneUnit = (st) => st.length === 1 && st[0].k === 0 && st[0].env !== TEX.COMBINE;
+  // The environments the one-unit program has no code for: a batch under one is a multitexture batch, whatever its units.
+  const MULTI_ENV = new Set([TEX.COMBINE, TEX.ADD, TEX.BLEND]);
+  const oneUnit = (st) => st.length === 1 && st[0].k === 0 && !MULTI_ENV.has(st[0].env);
   // A texel as GL_COMBINE's TEXTURE source has it (table 3.15): what the base format lacks, 0 or 1.
   function texSource(base, ct) {
     if (base === 'RGB') return [ct[0], ct[1], ct[2], 1];
@@ -1549,7 +1551,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     out[3] = clamp01(fn(c.alpha, argA(0), argA(1), argA(2)) * c.scaleA);
     return out;
   }
-  function envApply(cf, ct, base, m = s.envMode) {
+  function envApply(cf, ct, base, m = s.envMode, cc = s.combine.colour) {
     const rgb = base === 'RGB' || base === 'RGBA', lum = base === 'L' || base === 'LA';
     const hasA = base === 'RGBA' || base === 'A' || base === 'LA';
     const T = base === 'I' ? [ct[0], ct[0], ct[0], ct[0]] : lum ? [ct[0], ct[0], ct[0], ct[3]] : ct;
@@ -1560,6 +1562,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (m === TEX.DECAL) {
       if (base === 'RGB') return [T[0], T[1], T[2], cf[3]];
       return [0, 1, 2].map((k) => cf[k] * (1 - T[3]) + T[k] * T[3]).concat(cf[3]);
+    }
+    // ADD (GL 1.3, table 3.23) and BLEND (GL 1.1, table 3.11), the environment's colour the one the texture mixes in
+    if (m === TEX.ADD || m === TEX.BLEND) {
+      const f = m === TEX.ADD ? (k) => clamp01(cf[k] + T[k]) : (k) => cf[k] * (1 - T[k]) + cc[k] * T[k];
+      return [...(base === 'A' ? cf.slice(0, 3) : [f(0), f(1), f(2)]), base === 'I' ? f(3) : hasA ? cf[3] * T[3] : cf[3]];
     }
     // MODULATE
     if (base === 'A') return [cf[0], cf[1], cf[2], cf[3] * T[3]];
@@ -1762,7 +1769,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
             const v = persp(l0, l1, l2, iw, P, Q, R, Pv[key][1], Qv[key][1], Rv[key][1]);
             if (S.rhoRow[qc] !== row) { S.rhoRow[qc] = row; S.rhoOf[qc] = quadRhoK(px, py, key, S.L0); }
             const ct = sample(S.t, u, v, S.rhoOf[qc]);
-            col = S.env === TEX.COMBINE ? combineApply(S.combine, S.t.base, ct, col, prim) : envApply(col, ct, S.t.base, S.env);
+            col = S.env === TEX.COMBINE ? combineApply(S.combine, S.t.base, ct, col, prim) : envApply(col, ct, S.t.base, S.env, S.combine.colour);
           }
         }
         fragment(py * W + px, z, col, fog ? persp(l0, l1, l2, iw, P, Q, R, Pv.eyeZ, Qv.eyeZ, Rv.eyeZ) : 0);
@@ -2113,7 +2120,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // A GLSL program samples the bound texture whether or not GL_TEXTURE_2D is enabled.
     const cube = cubeUnit0(), tc = cube ? s.textures.get(s.boundCube) : null, cubed = !!(tc && complete(tc));
     if (cube) {
-      if (s.units.some((u, k) => k && k < UNITS && u.caps.has(CAP.TEXTURE_2D)) || s.envMode === TEX.COMBINE) throw new Error('gl: a fixed-function cube map beside other units or GL_COMBINE is not implemented');
+      if (s.units.some((u, k) => k && k < UNITS && u.caps.has(CAP.TEXTURE_2D)) || MULTI_ENV.has(s.envMode)) throw new Error('gl: a fixed-function cube map beside other units, or under GL_COMBINE, GL_ADD or GL_BLEND, is not implemented');
       if (s.caps.has(0x0c60) || s.caps.has(0x0c61)) throw new Error('gl: texture coordinate generation on a fixed-function cube map is not implemented');
       if (cubed && tc.dirty && !tc.gpuOwned) { webgl.uploadCube(s.boundCube, tc); tc.dirty = false; }
     }
@@ -2154,7 +2161,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * base format, environment and combiner, and the texture's filters -- what apply() sends. The
    * textures of units 1 and 2 are uploaded here as unit 0's is above.
    */
-  const BASE_N = { RGB: 0, RGBA: 1, L: 2, LA: 3, A: 4, I: 5 }, ENV_N = { [TEX.MODULATE]: 0, [TEX.REPLACE]: 1, [TEX.DECAL]: 2, [TEX.COMBINE]: 3 };
+  const BASE_N = { RGB: 0, RGBA: 1, L: 2, LA: 3, A: 4, I: 5 }, ENV_N = { [TEX.MODULATE]: 0, [TEX.REPLACE]: 1, [TEX.DECAL]: 2, [TEX.COMBINE]: 3, [TEX.ADD]: 4, [TEX.BLEND]: 5 };
   function multiKey(stages) {
     return stages.map(({ k, t, env, combine: c }) => {
       const id = k ? s.units[k].bound : unit0();
@@ -2746,7 +2753,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       if (target === 0x8861 && p === 0x8862) { s.coordReplace = !!v; return; }   // GL_POINT_SPRITE, GL_COORD_REPLACE
       const u = xunit();
       if (p === TEX.ENV_MODE) {
-        if (v !== TEX.MODULATE && v !== TEX.REPLACE && v !== TEX.DECAL && v !== TEX.COMBINE) throw new Error(`gl: texture environment 0x${v.toString(16)}`);
+        if (v !== TEX.MODULATE && v !== TEX.REPLACE && v !== TEX.DECAL && !MULTI_ENV.has(v)) throw new Error(`gl: texture environment 0x${v.toString(16)}`);
         if (u) u.envMode = v; else s.envMode = v;
         return;
       }
@@ -3863,7 +3870,7 @@ precision highp float;
 in vec4 v; in vec2 uv; in float eyeZ; in vec2 uv1; in vec2 uv2; in vec2 uv3; out vec4 o;
 uniform int stipOn; uniform highp uint stip[32];
 uniform sampler2D tex0, tex1, tex2, tex3;
-// Per unit: on, base (0 RGB 1 RGBA 2 L 3 LA 4 A 5 I), environment (0 MODULATE 1 REPLACE 2 DECAL 3 COMBINE);
+// Per unit: on, base (0 RGB 1 RGBA 2 L 3 LA 4 A 5 I), environment (0 MODULATE 1 REPLACE 2 DECAL 3 COMBINE 4 ADD 5 BLEND);
 // the combiner as cA (functions RGB, alpha; RGB sources 0, 1), cB (RGB source 2; alpha sources 0-2),
 // cC (RGB operands 0-2; alpha operands packed 2 bits each), its constant colour and its two scales.
 uniform int on[4], base[4], env[4];
@@ -3905,6 +3912,10 @@ vec4 unit(int i, vec4 t, vec4 c, vec4 prim) {
   bool hasA = b == 1 || b == 3 || b == 4 || b == 5;
   if (env[i] == 1) return b == 4 ? vec4(c.rgb, t.a) : vec4(t.rgb, hasA ? t.a : c.a);
   if (env[i] == 2) return b == 0 ? vec4(t.rgb, c.a) : vec4(mix(c.rgb, t.rgb, t.a), c.a);
+  if (env[i] >= 4) {
+    vec4 r = env[i] == 4 ? min(c + t, 1.0) : mix(c, kc[i], t);
+    return vec4(b == 4 ? c.rgb : r.rgb, b == 5 ? r.a : hasA ? c.a * t.a : c.a);
+  }
   return b == 4 ? vec4(c.rgb, c.a * t.a) : vec4(c.rgb * t.rgb, hasA ? c.a * t.a : c.a);
 }
 void main() {
