@@ -21,23 +21,24 @@ const MAX_ENV = 256, MAX_LOCAL = 256, ATTRIBS = 16;
 export function makeArbPrograms(ctx) {
   const { s, M } = ctx;
   const G = guestOf(M);
-  const st = {
-    programs: new Map(), next: 1,
+  const newGroup = () => ({ programs: new Map(), next: 1 });
+  const newBindings = () => ({
     bound: { [VP]: 0, [FP]: 0 },
     env: { [VP]: new Float32Array(4 * MAX_ENV), [FP]: new Float32Array(4 * MAX_ENV) },
     attribs: null,                                  // the bound vertex array object's (below)
     errorPos: -1, errorString: '',
-    links: new Map(),
-  };
+  });
+  const st = { ...newGroup(), ...newBindings(), links: new Map(), versions: 0 };
   /*
    * Vertex array objects (OpenGL 3.0, 2.10): each holds the generic arrays' pointers and enables and the
    * element array binding. Object 0 is the default one, what a program without VAOs draws from; binding
    * another swaps the arrays and gl.js's element buffer for its own.
    */
   const newArrays = () => Array.from({ length: ATTRIBS }, () => ({ on: false, size: 4, type: 0x1406, norm: false, stride: 0, n: 4, step: 16, ptr: 0, buffer: 0, offset: 0, value: [0, 0, 0, 1] }));
-  st.attribs = newArrays();
-  const vaos = new Map([[0, { attribs: st.attribs, element: 0 }]]);
-  let vao = 0, nextVao = 1;
+  const newContext = () => { const attribs = newArrays(); return { ...newBindings(), attribs, vaos: new Map([[0, { attribs, element: 0 }]]), vao: 0, nextVao: 1 }; };
+  let vaos, vao, nextVao;
+  const setContext = (c) => { ({ vaos, vao, nextVao } = c); for (const k of ['bound', 'env', 'attribs', 'errorPos', 'errorString']) st[k] = c[k]; };
+  setContext(newContext());
   const bindVao = (id) => {
     const o = vaos.get(id);
     if (!o) throw new Error(`gl: glBindVertexArray: ${id} is not a vertex array object`);
@@ -87,7 +88,7 @@ export function makeArbPrograms(ctx) {
         const ir = parseProgram(text);
         if (ir.kind !== (target === VP ? 'vertex' : 'fragment')) throw new ArbError(`a ${ir.kind} program given to the ${target === VP ? 'vertex' : 'fragment'} target`, 0);
         const p = object(target);
-        p.ir = ir; p.version++;
+        p.ir = ir; p.version = ++st.versions;       // unlike any other program's, of the same name in another context too (linkOf)
         if (target === VP) s.vertexProgramLoaded = true;   // gl.js vertexWork
         st.errorPos = -1; st.errorString = '';
       } catch (e) {
@@ -426,5 +427,12 @@ export function makeArbPrograms(ctx) {
   }
 
   return { api, active, draw, immediateVertex, endImmediate, drawGeneric, state: st, vertexArray: () => vao,
-    errorPosition: () => st.errorPos, errorString: () => st.errorString };
+    errorPosition: () => st.errorPos, errorString: () => st.errorString,
+    // What a group of contexts shares and what is one context's own (gl.js useContext).
+    newGroup, newContext,
+    get group() { return { programs: st.programs, next: st.next }; },
+    set group(g) { st.programs = g.programs; st.next = g.next; },
+    get context() { const { bound, env, attribs, errorPos, errorString } = st; return { bound, env, attribs, errorPos, errorString, vaos, vao, nextVao }; },
+    set context(c) { setContext(c); },
+  };
 }

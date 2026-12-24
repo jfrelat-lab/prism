@@ -535,7 +535,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     return p;
   };
   const cstr = (p) => G.cstr(p);
-  const objects = new Map();                      // id -> shader { kind: 'shader', type, source, es } | program
+  let objects = new Map();                      // id -> shader { kind: 'shader', type, source, es } | program
   let next = 1, current = null, currentId = 0, version = 0;
   const get = (id) => objects.get(id >>> 0);
   const shaderOf = (id) => { const o = get(id); if (!o || o.kind !== 'shader') throw new Error(`gl: GLSL: ${id} is not a shader`); return o; };
@@ -685,6 +685,13 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     currentId: () => currentId,
     /** A key that changes whenever what a draw needs from GLSL does (the program, its uniforms). */
     key: () => (current ? version : 0),
+    // What a group of contexts shares and what is one context's own (gl.js useContext).
+    newGroup: () => ({ objects: new Map(), next: 1 }),
+    newContext: () => ({ current: null, currentId: 0 }),
+    get group() { return { objects, next }; },
+    set group(g) { ({ objects, next } = g); },
+    get context() { return { current, currentId }; },
+    set context(c) { ({ current, currentId } = c); version++; },
   };
 }
 

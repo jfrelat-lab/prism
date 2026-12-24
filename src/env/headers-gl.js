@@ -1383,6 +1383,8 @@ void glMultiTexCoord4svARB(GLenum target, const GLshort *v);
 typedef long GLsizeiptrARB;
 typedef long GLintptrARB;
 #define GL_ARRAY_BUFFER_ARB 0x8892
+#define GL_ARRAY_BUFFER_BINDING_ARB 0x8894
+#define GL_ELEMENT_ARRAY_BUFFER_BINDING_ARB 0x8895
 #define GL_ELEMENT_ARRAY_BUFFER_ARB 0x8893
 #define GL_STREAM_DRAW_ARB 0x88E0
 #define GL_STATIC_DRAW_ARB 0x88E4
@@ -1526,6 +1528,8 @@ void glProgramEnvParameter4fvARB(GLenum target, GLuint index, const GLfloat *par
 void glProgramLocalParameter4fARB(GLenum target, GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
 void glProgramLocalParameter4fvARB(GLenum target, GLuint index, const GLfloat *params);
 void glGetProgramivARB(GLenum target, GLenum pname, GLint *params);
+void glGetProgramEnvParameterfvARB(GLenum target, GLuint index, GLfloat *params);
+void glGetProgramLocalParameterfvARB(GLenum target, GLuint index, GLfloat *params);
 void glVertexAttribPointerARB(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer);
 void glEnableVertexAttribArrayARB(GLuint index);
 void glDisableVertexAttribArrayARB(GLuint index);
@@ -2062,6 +2066,23 @@ void glXWaitGL(void);
 void glXWaitX(void);
 int glXGetConfig(Display *dpy, XVisualInfo *visual, int attrib, int *value);
 GLXDrawable glXGetCurrentDrawable(void);
+/* GLX 1.3's pbuffers, and what makes one. */
+typedef struct __GLXFBConfigRec *GLXFBConfig;
+typedef unsigned long GLXPbuffer;
+#define GLX_WINDOW_BIT 1
+#define GLX_PBUFFER_BIT 4
+#define GLX_RGBA_BIT 1
+#define GLX_DRAWABLE_TYPE 0x8010
+#define GLX_RENDER_TYPE 0x8011
+#define GLX_RGBA_TYPE 0x8014
+#define GLX_PRESERVED_CONTENTS 0x801B
+#define GLX_PBUFFER_HEIGHT 0x8040
+#define GLX_PBUFFER_WIDTH 0x8041
+GLXFBConfig *glXChooseFBConfig(Display *dpy, int screen, const int *attribList, int *nitems);
+GLXContext glXCreateNewContext(Display *dpy, GLXFBConfig config, int renderType, GLXContext shareList, Bool direct);
+GLXPbuffer glXCreatePbuffer(Display *dpy, GLXFBConfig config, const int *attribList);
+void glXDestroyPbuffer(Display *dpy, GLXPbuffer pbuf);
+Bool glXMakeContextCurrent(Display *dpy, GLXDrawable draw, GLXDrawable read, GLXContext ctx);
 #endif
 `;
 export const GL_HEADERS = {

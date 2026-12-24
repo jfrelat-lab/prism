@@ -57,7 +57,7 @@ const intToFloat = (i) => Math.fround((2 * i + 1) / 4294967295);
 const floatToInt = (f) => Math.trunc(2147483647 * f) | 0;
 const LIGHT_COLOUR = new Set([0x1200, 0x1201, 0x1202]);
 // CURRENT_COLOR, CURRENT_RASTER_COLOR, LIGHT_MODEL_AMBIENT, FOG_COLOR: the glGet names whose value is a colour.
-const COLOUR_STATE = new Set([0x0b00, 0x0b04, 0x0b53, 0x0b66]);
+const COLOUR_STATE = new Set([0x0b00, 0x0b04, 0x0b53, 0x0b66, 0x0c22, 0x0b70, 0x0b73, 0x0bc2]);
 // What glEnable acts on (the rest are named in CAP): texture generation, colour material.
 const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804, 0x0bf2]);
 /*
@@ -393,7 +393,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }
     t.levels.length = lv + 1;
   }
-  const s = {
+  const newState = () => ({
     width: 0, height: 0, color: null, depth: null,
     viewport: [0, 0, 0, 0], clear: [0, 0, 0, 0], clearDepth: 1,
     mode: MODELVIEW, stacks: { [MODELVIEW]: [ident()], [PROJECTION]: [ident()], [TEXTURE_MATRIX]: [ident()] },
@@ -440,6 +440,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // ARB_multitexture: the selected server and client units; units 1 to 3 (see UNITS).
     activeUnit: 0, clientUnit: 0, units: Array.from({ length: PROGRAM_UNITS }, (_, k) => (k ? newUnit() : null)),
     boundCube: 0,                          // unit 0's GL_TEXTURE_CUBE_MAP (the others': units[k].boundCube)
+    vertexProgramLoaded: false,             // an ARB vertex program was ever given (glarb.js; see vertexWork)
     // ARB_vertex_buffer_object: a buffer is a block of the program's own memory, so an array pointer
     // into a bound buffer is an ordinary pointer once its base is added -- the arrays, glDrawArrays
     // and glDrawElements read it unchanged. id -> { ptr, size }; the two bindings by target.
@@ -465,7 +466,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     stats: { triangles: 0, culled: 0, clipped: 0, fragments: 0, gpuDraws: 0 },
     // The colour index state an RGBA window keeps and does not draw with, the edge flag, and the ten pixel maps (GL 1.1 tables 6.5, 6.17).
     index: 1, clearIndex: 0, indexMask: 0xffffffff, edgeFlag: true, pixelMaps: Array.from({ length: 10 }, () => [0]),
-  };
+  });
+  const s = newState();
   const glsl = makeGLSL(M, { ptrSize });
   const arb = makeArbPrograms({
     s, M, gpuState: () => gpuState(), rasterState: () => rasterState(), triangleIndices: (...a) => triangleIndices(...a), elementTriangles: (...a) => elementTriangles(...a), arrayRun: (...a) => arrayRun(...a),
@@ -687,40 +689,135 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   for (const name of Object.keys(fboApi)) if (name !== 'glBlitFramebuffer') fboApi[`${name}EXT`] = fboApi[name];
   fboApi.glBlitFramebufferEXT = fboApi.glBlitFramebuffer;
 
-  /** Size the framebuffer; the window system (glut.js, glx.js) calls this. */
-  function resize(w, h) {
-    s.win = { color: new Uint8Array(w * h * 4), depth: new Float32Array(w * h).fill(1), stencil: s.stencilBits ? new Uint8Array(w * h) : null, width: w, height: h,
-      accum: s.accumBits ? new Int16Array(w * h * 4) : null };
-    s.viewport = [0, 0, w, h];
-    gpuCache = null;
-    if (backend === 'webgl') { webgl = makeWebGL(w, h, s.stencilBits > 0); webgl.viewport(0, 0, w, h); for (const t of s.textures.values()) { t.dirty = true; t.gpuOwned = false; } }
-    drawTarget();
-  }
   /*
-   * A window system's DRAWABLES (glx.js: an X window a context is made current on), each with its own
-   * framebuffer -- colour, depth, stencil, accumulation -- kept while another is bound; the first binding
-   * of one, or one whose size changed, makes it as resize() does. The context's state (the viewport
-   * included) is not the drawable's and stays as it is. On the WebGL path there is one canvas: a drawable
-   * of another size than the last builds it again, as a resize does, so what was drawn into a drawable
-   * lasts only until another is bound -- a program draws a window and swaps it between its MakeCurrent
-   * calls, and GLX leaves a back buffer undefined after a swap.
+   * DRAWABLES: what a context is made current on, each with its own framebuffer -- colour, depth, stencil,
+   * accumulation -- kept while another is bound. A window system names its windows by a key of its own
+   * (glx.js: the X window); null is the one window of a system that has one; an off-screen drawable (a
+   * pbuffer) is its own key. On the WebGL path each is a framebuffer of the one WebGL context.
    */
   const drawables = new Map();
   let boundDrawable = null;
-  function bindDrawable(key, w, h) {
-    const was = s.win;
-    if (boundDrawable === key && was?.width === w && was?.height === h) return;
-    if (boundDrawable !== null && was) drawables.set(boundDrawable, was);
-    boundDrawable = key;
-    const had = drawables.get(key);
-    if (!had || had.width !== w || had.height !== h) { resize(w, h); return; }
-    s.win = had;
-    if (backend === 'webgl' && (was?.width !== w || was?.height !== h)) {
-      webgl = makeWebGL(w, h, s.stencilBits > 0); webgl.viewport(...s.viewport);
-      for (const t of s.textures.values()) { t.dirty = true; t.gpuOwned = false; }
+  const newBuffers = (w, h, stencil, alpha = false) => ({ color: new Uint8Array(w * h * 4), depth: new Float32Array(w * h).fill(1),
+    stencil: stencil ? new Uint8Array(w * h) : null, width: w, height: h, accum: s.accumBits ? new Int16Array(w * h * 4) : null, alpha });
+  /** Point drawing at drawable `win`, on the GPU too: its WebGL framebuffer is made the first time. */
+  function useBuffers(win) {
+    s.win = win;
+    if (backend === 'webgl') {
+      if (webgl && !webgl.lost) webgl.drawable(win);
+      else { webgl = makeWebGL(win); forgetGpu(); }
+      webgl.viewport(...s.viewport);
     }
     gpuCache = null;
     drawTarget();
+  }
+  const letGo = (win) => { if (win) webgl?.dropDrawable(win); };
+  /** Size the framebuffer; the window system (glut.js, glx.js) calls this. An off-screen drawable that is bound stays so. */
+  function resize(w, h) {
+    const key = boundDrawable?.offscreen ? null : boundDrawable, old = drawables.get(key), win = newBuffers(w, h, s.stencilBits > 0);
+    drawables.set(key, win);
+    if (boundDrawable === key) { context.seen = true; s.viewport = [0, 0, w, h]; useBuffers(win); }
+    letGo(old);
+  }
+  /** Bind the drawable `key`, made at w x h the first time and again when its size changed. The context's state is not the drawable's: its viewport stays. */
+  function bindDrawable(key, w, h) {
+    const had = drawables.get(key), fits = had?.width === w && had.height === h;
+    if (boundDrawable === key && fits) return;
+    boundDrawable = key;
+    if (fits) { useBuffers(had); return; }
+    const win = newBuffers(w, h, s.stencilBits > 0);
+    drawables.set(key, win);
+    if (!context.seen) { context.seen = true; s.viewport = [0, 0, w, h]; }
+    useBuffers(win);
+    letGo(had);
+  }
+  /*
+   * CONTEXTS. `s` is always the state of the current one: useContext puts its fields away and brings the
+   * other's back, so nothing else here knows there are several. Three kinds of field:
+   *   - the drawable's (OF_DRAWABLE), which stay;
+   *   - the objects' -- textures, display lists, buffers, framebuffer objects and their names -- which belong
+   *     to a GROUP, the contexts that share them (glXCreateContext's share list, wglShareLists);
+   *   - every other, one context's own.
+   * glsl.js and glarb.js divide theirs the same way. The texture objects named 0 are the group's, as Mesa has
+   * them. The context there from the start is the only one of a program that makes none.
+   */
+  const OF_DRAWABLE = new Set(['width', 'height', 'color', 'depth', 'stencil', 'win', 'stencilBits', 'accumBits', 'stats']);
+  const OF_GROUP = new Set(['textures', 'nextTexture', 'genTextures', 'default3D', 'lists', 'nextList', 'buffers', 'nextBuffer',
+    'fbos', 'nextFbo', 'rbs', 'nextRb', 'vertexProgramLoaded']);
+  const parts = () => [glsl, arb];
+  let nextGroup = 1;
+  const newGroup = (st) => ({ id: nextGroup++, contexts: 0, state: pick(st, (k) => OF_GROUP.has(k)), parts: parts().map((p) => p.newGroup()) });
+  const pick = (st, wanted) => Object.fromEntries(Object.keys(st).filter(wanted).map((k) => [k, st[k]]));
+  const ofContext = (k) => !OF_DRAWABLE.has(k) && !OF_GROUP.has(k);
+  const groups = new Set();
+  /** A context in GL's initial state; sharing the objects of `share`, or with none. */
+  function createContext(share = null) {
+    const st = newState(), group = share ? share.group : newGroup(st);
+    group.contexts++; groups.add(group);
+    return { group, state: pick(st, ofContext), parts: parts().map((p) => p.newContext()), seen: false };
+  }
+  const first = { group: { id: 0, contexts: 1, state: null, parts: null }, state: null, parts: null, seen: false };
+  groups.add(first.group);
+  let context = first;
+  function putAway() {
+    context.state = pick(s, ofContext); context.group.state = pick(s, (k) => OF_GROUP.has(k));
+    context.parts = parts().map((p) => p.context); context.group.parts = parts().map((p) => p.group);
+  }
+  /** Make `c` current on the drawable that is bound; the first time, its viewport and scissor box are the drawable's (GLX 1.4, 3.3.7). */
+  function useContext(c) {
+    const hadFbo = s.drawFbo;
+    if (c !== context) {
+      const was = context.group;
+      putAway();
+      context = c;
+      // A field only another context has set yet is unset in this one.
+      for (const k of Object.keys(s)) if (!OF_DRAWABLE.has(k)) s[k] = undefined;
+      Object.assign(s, c.group.state, c.state);
+      parts().forEach((p, i) => { p.group = c.group.parts[i]; p.context = c.parts[i]; });
+      if (was !== c.group) webgl?.useGroup(c.group.id);
+      forgetDeleted();
+    }
+    if (!c.seen && s.win) { c.seen = true; s.viewport = [0, 0, s.win.width, s.win.height]; s.scissor = [0, 0, s.win.width, s.win.height]; }
+    if (webgl) webgl.viewport(...s.viewport);
+    gpuCache = null;
+    if (s.win && (hadFbo || s.drawFbo)) drawTarget();   // from or to a framebuffer object a context has bound
+  }
+  /*
+   * An object another context of the group deleted while this one had it bound is unbound here. (GL keeps
+   * it until then, for this context to go on drawing with; no program met here does.)
+   */
+  function forgetDeleted() {
+    const has = (map, id) => (id && !map.has(id) ? 0 : id);
+    s.bound = has(s.textures, s.bound); s.bound3D = has(s.textures, s.bound3D); s.boundCube = has(s.textures, s.boundCube);
+    if (!s.textures.has(s.bound1D)) s.bound1D = D1;
+    for (const u of s.units) if (u) { u.bound = has(s.textures, u.bound); u.boundCube = has(s.textures, u.boundCube); }
+    s.arrayBuffer = has(s.buffers, s.arrayBuffer); s.elementBuffer = has(s.buffers, s.elementBuffer);
+    s.boundRb = has(s.rbs, s.boundRb); s.drawFbo = has(s.fbos, s.drawFbo); s.readFbo = has(s.fbos, s.readFbo);
+  }
+  /** A context destroyed; the last of its group takes the group's objects with it. The current one goes when it is no longer current. */
+  function deleteContext(c) {
+    if (c.deleted) return;
+    c.deleted = true;
+    if (--c.group.contexts) return;
+    groups.delete(c.group);
+    if (c !== context) webgl?.dropGroup(c.group.id);
+  }
+  /** An off-screen drawable (a pbuffer): RGBA with alpha, a depth buffer, a stencil buffer when asked for. */
+  const createDrawable = (w, h, { stencil = s.stencilBits > 0 } = {}) => {
+    const key = { offscreen: true, width: w, height: h };
+    drawables.set(key, newBuffers(w, h, stencil, true));
+    return key;
+  };
+  /** A context made current on an off-screen drawable, or on the window (null). */
+  function makeCurrent(c, drawable = null) {
+    const win = drawables.get(drawable);
+    if (!win) throw new Error(drawable ? 'gl: makeCurrent on a drawable that is gone' : 'gl: makeCurrent on the window before it has a size');
+    if (boundDrawable !== drawable) { boundDrawable = drawable; useBuffers(win); }
+    useContext(c);
+  }
+  // Everything the GPU held is gone: each group's textures are sent again from their pixels.
+  function forgetGpu() {
+    for (const gr of groups) for (const t of (gr === context.group ? s : gr.state).textures.values()) { t.dirty = true; t.gpuOwned = false; }
+    webgl.useGroup(context.group.id);
   }
   /*
    * A LOST CONTEXT, rebuilt the way a resize builds one: everything the GPU held is a copy of state
@@ -730,11 +827,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    */
   function recoverIfLost() {
     if (!webgl?.lost) return;
-    webgl = makeWebGL(s.win.width, s.win.height, s.stencilBits > 0);
-    webgl.viewport(...s.viewport);
-    for (const t of s.textures.values()) { t.dirty = true; t.gpuOwned = false; }
-    gpuCache = null;
-    drawTarget();
+    useBuffers(s.win);
     onLost?.();
   }
 
@@ -3095,7 +3188,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // The pixel store: the two alignments and the unpack row length and skips kept, the other modes 0.
     const store = p === 0x0cf5 ? [s.unpackAlign] : p === 0x0d05 ? [s.packAlign] : p === 0x0cf2 ? [s.unpackRowLength]
       : p === 0x0cf3 ? [s.unpackSkipRows] : p === 0x0cf4 ? [s.unpackSkipPixels] : (p >= 0x0cf0 && p <= 0x0cf4) || (p >= 0x0d00 && p <= 0x0d04) ? [0] : null;
-    return store ? store : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
+    return store ? store : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.win?.alpha ? (s.win.stencil ? 8 : 0) : s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
       : p === 0x84e0 ? [0x84c0 + s.activeUnit] : p === 0x84e1 ? [0x84c0 + s.clientUnit]
       // MAX_TEXTURE_COORDS and MAX_TEXTURE_IMAGE_UNITS (the program units), PROGRAM_ERROR_POSITION, MAX_CUBE_MAP_TEXTURE_SIZE
       : p === 0x8871 ? [PROGRAM_UNITS] : p === 0x8872 ? [PROGRAM_UNITS] : p === 0x864b ? [arb.errorPosition()] : p === 0x851c ? [16384]
@@ -3108,9 +3201,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       : p === 0x0be1 || p === 0x80c9 ? [s.blend[0]] : p === 0x0be0 || p === 0x80c8 ? [s.blend[1]] : p === 0x80cb ? [s.blend[2]] : p === 0x80ca ? [s.blend[3]]
       : p === 0x8009 ? [s.blendEq[0]] : p === 0x883d ? [s.blendEq[1]] : p === 0x8b8d ? [glsl.currentId()]
       // RED/GREEN/BLUE/ALPHA_BITS and DEPTH_BITS: the window glXChooseVisual answers -- 8-bit TrueColor with no
-      // alpha (the WebGL canvas is opaque), and the 24-bit depth a WebGL context has
-      : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [0] : p === 0x0d56 ? [24]
-      // MATRIX_MODE, and LOGIC_OP_MODE
+      // alpha (the WebGL canvas is opaque; an off-screen drawable has some), and the 24-bit depth a WebGL context has
+      : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [s.win?.alpha ? 8 : 0] : p === 0x0d56 ? [24]
+      // MATRIX_MODE, LOGIC_OP_MODE, DEPTH_FUNC, ALPHA_TEST_FUNC, CULL_FACE_MODE and FRONT_FACE
+      : p === 0x0b74 ? [s.depthFunc] : p === 0x0bc1 ? [s.alphaFunc] : p === 0x0b45 ? [s.cullFace] : p === 0x0b46 ? [s.frontFace]
       : p === 0x0ba0 ? [s.mode] : p === 0x0bf0 ? [s.logicOp] : p === 0x0c01 ? [s.drawBuffer] : p === 0x0c02 ? [s.readBuffer]
       // AUX_BUFFERS: the window has none; and a capability, asked as an integer, is whether it is on
       : p === 0x0c00 ? [0] : KNOWN_CAPS.has(p) || (p >= 0x4000 && p < 0x4008) || (p >= 0x3000 && p < 0x3006) ? [s.caps.has(p) ? 1 : 0]
@@ -3139,6 +3233,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       0x0b00: s.colour, 0x0b02: s.normal, 0x0c10: s.scissor, 0x0d16: [s.pixelZoom[0]], 0x0d17: [s.pixelZoom[1]],
       0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
       0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias], 0x0b01: [s.index], 0x0c20: [s.clearIndex],
+      0x0c22: s.clear, 0x0b70: s.depthRange, 0x0b73: [s.clearDepth], 0x0bc2: [s.alphaRef],
       0x0b53: s.sceneAmbient, 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
     return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : p === 0x0ba8 ? stackOf(TEXTURE_MATRIX).at(-1) : p === 0x0b03 ? currentCoord() : null);
   }
@@ -3591,9 +3686,15 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   Object.assign(M.rt, api);
 
   const gl = {
-    state: s, resize, bindDrawable,
+    state: s, resize, bindDrawable, createDrawable, createContext, useContext, makeCurrent, deleteContext,
+    /** The current context. */
+    get context() { return context; },
     /** A drawable gone (its window destroyed): its framebuffer is let go; the bound one stays until another is bound. */
-    dropDrawable(key) { drawables.delete(key); },
+    dropDrawable(key) {
+      const win = drawables.get(key);
+      drawables.delete(key);
+      if (win !== s.win) letGo(win);
+    },
     /** The drawable bound now (bindDrawable's key), or null. */
     get drawable() { return boundDrawable; },
     /** The picture, top row first, RGBA -- GL's framebuffer is bottom row first. */
@@ -3629,7 +3730,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
  * fragment pipeline in the specification's order; the state it needs travels with each batch, and a
  * batch is flushed whenever that state changes, on a clear or viewport change, and on read-back.
  */
-function makeWebGL(w, h, stencilBuffer = false) {
+function makeWebGL(win) {
+  let w = win.width, h = win.height;            // the bound drawable's
   const canvas = new OffscreenCanvas(w, h);
   // No alpha: the canvas is what present() hands the page, and a GL window is opaque -- with one, the
   // alpha the program's fragments left (gears' lit faces are below 1) showed the page through them.
@@ -3647,23 +3749,28 @@ function makeWebGL(w, h, stencilBuffer = false) {
    * is a texture, which readDepth() samples. Nothing shows the canvas itself -- every host takes the
    * frame through read() -- so this costs the picture nothing.
    */
-  const target = g.createFramebuffer();
-  g.bindFramebuffer(g.FRAMEBUFFER, target);
-  const colourBuffer = g.createRenderbuffer();
-  g.bindRenderbuffer(g.RENDERBUFFER, colourBuffer);
-  g.renderbufferStorage(g.RENDERBUFFER, g.RGBA8, w, h);
-  g.framebufferRenderbuffer(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, colourBuffer);
-  const depthTex = g.createTexture();
-  g.bindTexture(g.TEXTURE_2D, depthTex);
-  g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
-  if (stencilBuffer) {
-    g.texImage2D(g.TEXTURE_2D, 0, g.DEPTH24_STENCIL8, w, h, 0, g.DEPTH_STENCIL, g.UNSIGNED_INT_24_8, null);
-    g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.TEXTURE_2D, depthTex, 0);
-  } else {
-    g.texImage2D(g.TEXTURE_2D, 0, g.DEPTH_COMPONENT24, w, h, 0, g.DEPTH_COMPONENT, g.UNSIGNED_INT, null);
-    g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.TEXTURE_2D, depthTex, 0);
-  }
-  g.bindTexture(g.TEXTURE_2D, null);
+  const makeTarget = (win) => {
+    const { width, height } = win, fb = g.createFramebuffer();
+    g.bindFramebuffer(g.FRAMEBUFFER, fb);
+    const colour = g.createRenderbuffer();
+    g.bindRenderbuffer(g.RENDERBUFFER, colour);
+    g.renderbufferStorage(g.RENDERBUFFER, g.RGBA8, width, height);
+    g.framebufferRenderbuffer(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, colour);
+    const depth = g.createTexture();
+    g.bindTexture(g.TEXTURE_2D, depth);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
+    if (win.stencil) {
+      g.texImage2D(g.TEXTURE_2D, 0, g.DEPTH24_STENCIL8, width, height, 0, g.DEPTH_STENCIL, g.UNSIGNED_INT_24_8, null);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_STENCIL_ATTACHMENT, g.TEXTURE_2D, depth, 0);
+    } else {
+      g.texImage2D(g.TEXTURE_2D, 0, g.DEPTH_COMPONENT24, width, height, 0, g.DEPTH_COMPONENT, g.UNSIGNED_INT, null);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.TEXTURE_2D, depth, 0);
+    }
+    g.bindTexture(g.TEXTURE_2D, null);
+    return { fb, colour, depth };
+  };
+  const targets = new Map([[win, makeTarget(win)]]);   // drawable (installGL's newBuffers) -> its framebuffer here
+  let { fb: target, depth: depthTex } = targets.get(win);
   const shader = (type, src) => {
     const sh = g.createShader(type);
     g.shaderSource(sh, src); g.compileShader(sh);
@@ -3954,7 +4061,7 @@ void main() {
   g.enableVertexAttribArray(2); g.vertexAttribPointer(2, 3, g.FLOAT, false, STRIDE, 32);
   g.enableVertexAttribArray(3); g.vertexAttribPointer(3, 1, g.FLOAT, false, STRIDE, 40);
   g.disable(g.CULL_FACE);
-  const gpuTex = new Map();
+  let gpuTex = new Map();
   const MAXV = 3 * 65536, data = new Float32Array(MAXV * 11);
   let dataM_ = null;
   const dataMOf = () => (dataM_ ??= new Float32Array(MAXV * 17));   // a multitexture batch's vertices, made when first wanted
@@ -3965,7 +4072,7 @@ void main() {
   let tnlVao = null, tnlIndexBuffer = null, writeTex = null, writeFb = null;   // write(): its texture and framebuffer
   // The framebuffer drawn into: the window's (target) or a framebuffer object's (framebuffer()).
   let cur = target;
-  const fbos = new Map(), renderbuffers = new Map();
+  let fbos = new Map(), renderbuffers = new Map();
   const renderbuffer = (rb, format) => {
     const k = `${rb.id}`, want = `${rb.w}x${rb.h}:${format}`;
     let r = renderbuffers.get(k);
@@ -3986,11 +4093,12 @@ void main() {
    * touches the same WebGL state (clear, upload, readDepth) forgets the pieces it changed.
    */
   let applied = { program: 'fixed' }, culling = false;
-  const texParams = new Map();                // texture id -> its min, mag and wraps as last set
-  const gpuTex3 = new Map(), texParams3 = new Map();   // the same for GL_TEXTURE_3D (its default object is id 0)
+  let texParams = new Map();                // texture id -> its min, mag and wraps as last set
+  let gpuTex3 = new Map(), texParams3 = new Map();   // the same for GL_TEXTURE_3D (its default object is id 0)
   // ARB programs (drawProgram): cube textures, the linked programs by their pair, and their buffers
-  const gpuTexCube = new Map(), arbProgs = new Map(), arbBuffers = [];
-  const cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
+  let gpuTexCube = new Map();
+  const arbProgs = new Map(), arbBuffers = [];
+  let cubeParams = new Map();                // cube texture id -> its filters and wraps as the fixed function last set them
   let arbVao = null, arbOn = 0, arbIndexBuffer = null, genVao = null;   // arbOn: the attribute arrays on in arbVao, a bit each
   let wideVao = null; const wideBuffers = [];   // a wide line's (drawWide)
   /*
@@ -3998,7 +4106,15 @@ void main() {
    * the whole storage again when glBufferData gave it new storage (`gen`), else the bytes glBufferSubData
    * wrote since the last draw (`lo`..`hi`). A context made again starts with none and uploads each whole.
    */
-  const progBuffers = new Map();
+  let progBuffers = new Map();
+  /*
+   * The maps above are by the program's names, and two contexts that share nothing use the same names for
+   * different objects: each group of contexts (installGL's) has maps of its own, the current group's in use.
+   */
+  let group = 0;
+  const groupMaps = new Map();
+  const useMaps = (m) => { ({ gpuTex, texParams, gpuTex3, texParams3, gpuTexCube, cubeParams, progBuffers, fbos, renderbuffers } = m); };
+  const newMaps = () => Object.fromEntries(['gpuTex', 'texParams', 'gpuTex3', 'texParams3', 'gpuTexCube', 'cubeParams', 'progBuffers', 'fbos', 'renderbuffers'].map((k) => [k, new Map()]));
   function resident({ id, b }) {
     let r = progBuffers.get(id);
     if (!r) { r = { buf: g.createBuffer(), gen: -1, size: -1 }; progBuffers.set(id, r); }
@@ -4316,6 +4432,42 @@ void main() {
     if (!key || !same(st, pending) || m !== mode || n + count > MAXV) { flush(); key = true; pending = st; mode = m; }
   };
   return {
+    /** Draw into, and read, the drawable `win` from now on; made here the first time. */
+    drawable(win) {
+      flush();
+      if (!targets.has(win)) { targets.set(win, makeTarget(win)); delete applied.tex; }
+      ({ fb: target, depth: depthTex } = targets.get(win));
+      w = win.width; h = win.height;
+      cur = target;
+      g.bindFramebuffer(g.FRAMEBUFFER, cur);
+      key = null;
+    },
+    dropDrawable(win) {
+      const t = targets.get(win);
+      if (!t) return;
+      flush();
+      targets.delete(win);
+      g.deleteFramebuffer(t.fb); g.deleteRenderbuffer(t.colour); g.deleteTexture(t.depth);
+    },
+    /** The objects of another group of contexts, by the names it gave them. */
+    useGroup(id) {
+      if (id === group) return;
+      flush();
+      groupMaps.set(group, { gpuTex, texParams, gpuTex3, texParams3, gpuTexCube, cubeParams, progBuffers, fbos, renderbuffers });
+      group = id;
+      if (!groupMaps.has(id)) groupMaps.set(id, newMaps());
+      useMaps(groupMaps.get(id));
+      for (const k of ['tex', 'tex1', 'tex2', 'tex3', 'tex3D', 'texCube']) delete applied[k];
+      key = null;
+    },
+    dropGroup(id) {
+      const m = groupMaps.get(id);
+      if (!m || id === group) return;
+      groupMaps.delete(id);
+      for (const t of [m.gpuTex, m.gpuTex3, m.gpuTexCube]) for (const tx of t.values()) g.deleteTexture(tx);
+      for (const r of m.progBuffers.values()) g.deleteBuffer(r.buf);
+      for (const f of m.fbos.values()) g.deleteFramebuffer(f.fb);
+    },
     upload(id, t) {
       flush();
       let tx = gpuTex.get(id);
@@ -4614,6 +4766,7 @@ void main() {
      */
     present() {
       flush();
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       g.disable(g.SCISSOR_TEST); delete applied.scissor;
       g.bindFramebuffer(g.READ_FRAMEBUFFER, target);
       g.bindFramebuffer(g.DRAW_FRAMEBUFFER, null);

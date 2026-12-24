@@ -8,12 +8,10 @@
 // `onFrame(index, rgba, w, h, window)`), as glut.js does. Two top-level windows -- Blender's main
 // window and its render window -- each draw into their own framebuffer and are each presented, named.
 //
-// The contexts are kept apart only in their viewport and scissor box, which GLX sets to the drawable's
-// size the first time a context is made current and which a context keeps from then on; the rest of
-// gl.js's state (matrices, enables, lights) is one, seen unchanged from one context to the other. A
-// program whose contexts share their objects (GHOST shares every window's with the first) and that sets
-// what it draws with before drawing, as Blender does, cannot tell; one that relies on two contexts'
-// own matrices or enables would.
+// A context is gl.js's (createContext): a state of its own, and the textures, lists and buffers of the
+// contexts it shares with. GLX sets its viewport and scissor box to the drawable's size the first time it
+// is made current. A pbuffer (GLX 1.3) is gl.js's off-screen drawable; those entry points are here for a
+// program that links them, though the version answered stays 1.1.
 //
 // The XFree86 VidMode and DGA extensions GLQuake's platform layer names are answered "not present"
 // by their QueryVersion, which is the case the program is written to handle; their other entry points
@@ -37,7 +35,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
   if (onFlush) gl.onFrontFlush = () => onFlush(gl);
   const want = frames ? new Set(frames) : null;
   const last = frames ? Math.max(...frames) : Infinity;
-  const s = { swaps: 0, window: { w: 640, h: 480 }, sizes: new Map(), context: 0, drawable: 0, contexts: new Map(), nextContext: 1 };
+  const s = { swaps: 0, window: { w: 640, h: 480 }, sizes: new Map(), context: 0, drawable: 0, contexts: new Map(), nextContext: 1, pbuffers: new Map(), nextPbuffer: 0x7000001 };
   const G = guestOf(M);
   /*
    * A window's size: its size now in x11.js's tree (it follows XResizeWindow), else what the program's
@@ -97,23 +95,43 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
         ['bits_per_rgb', 8]]) ly.put(G, vi, 'visualInfo', f, v);
       return vi;
     },
-    // A context: its handle, and the viewport and scissor box it keeps (null until first made current).
-    glXCreateContext: () => { const id = s.nextContext++; s.contexts.set(id, null); return id; },
+    glXCreateContext: (_d, _vi, share) => { const id = s.nextContext++; s.contexts.set(id, gl.createContext(s.contexts.get(share >>> 0) ?? null)); return id; },
+    // GLX 1.3: one frame buffer configuration, the visual's, with alpha in a pbuffer.
+    glXChooseFBConfig: (_d, _screen, _attribs, countPtr) => {
+      const list = G.malloc(8);
+      G.set32(list, 1); G.set32(list + 4, 0);
+      if (countPtr) G.set32(countPtr, 1);
+      return list;
+    },
+    glXCreateNewContext: (d, _config, _type, share, direct) => M.rt.glXCreateContext(d, 0, share, direct),
+    glXCreatePbuffer: (_d, _config, attribs) => {
+      const at = {};
+      for (let p = attribs; p && G.gets32(p) !== 0; p += 8) at[G.gets32(p)] = G.gets32(p + 4);
+      const id = s.nextPbuffer++;
+      s.pbuffers.set(id, gl.createDrawable(at[0x8041] ?? 0, at[0x8040] ?? 0));          // GLX_PBUFFER_WIDTH, _HEIGHT
+      return id;
+    },
+    glXDestroyPbuffer: (_d, id) => { gl.dropDrawable(s.pbuffers.get(id >>> 0)); s.pbuffers.delete(id >>> 0); },
+    glXMakeContextCurrent: (d, draw, read, ctx) => {
+      if (draw !== read) throw new Error('glx: glXMakeContextCurrent with one drawable to draw into and another to read is not implemented');
+      return M.rt.glXMakeCurrent(d, draw, ctx);
+    },
     /*
      * The window's own framebuffer, made at its size the first time and again whenever that changed:
      * ET's vid_restart destroys its 800x600 window and context and makes a 1024x768 pair current, and
      * a framebuffer sized only once left the game drawing 1024x768 into 800x600 (its menu cut off).
      */
     glXMakeCurrent: (_d, w, ctx) => {
-      const st = gl.state;
-      if (s.contexts.has(s.context)) s.contexts.set(s.context, { viewport: [...st.viewport], scissor: [...st.scissor] });
       s.context = ctx >>> 0; s.drawable = ctx ? w >>> 0 : 0;
       if (!ctx) return 1;
-      const { w: width, h: height } = sizeOf(w), kept = s.contexts.get(ctx >>> 0);
+      const pbuffer = s.pbuffers.get(w >>> 0);
+      // A handle another implementation of glXCreateContext gave (MIRAGE's own): its objects are the current context's.
+      if (!s.contexts.has(s.context)) s.contexts.set(s.context, gl.createContext(gl.context));
+      const context = s.contexts.get(s.context);
+      if (pbuffer) { gl.makeCurrent(context, pbuffer); return 1; }
+      const { w: width, h: height } = sizeOf(w);
       gl.bindDrawable(w >>> 0, width, height);
-      // GLX 1.4, 3.3.7: the first time a context is made current, its viewport and scissor box are the drawable's size.
-      M.rt.glViewport(...(kept?.viewport ?? [0, 0, width, height]));
-      M.rt.glScissor(...(kept?.scissor ?? [0, 0, width, height]));
+      gl.useContext(context);
       return 1;
     },
     // The current drawable's picture. A swap of a window that is not current has no framebuffer bound to
@@ -124,7 +142,7 @@ export function installGlx(M, { frames = null, onFrame = null, onSwap = null, on
       if (current && onSwap) onSwap(s.swaps, gl, s.drawable);
       if (s.swaps++ >= last) throw new Error('__glx_done');
     },
-    glXDestroyContext: (_d, ctx) => { s.contexts.delete(ctx >>> 0); },
+    glXDestroyContext: (_d, ctx) => { const c = s.contexts.get(ctx >>> 0); if (c) gl.deleteContext(c); s.contexts.delete(ctx >>> 0); },
     /*
      * The rest of GLX 1.1 (<GL/glx.h> of Mesa 2.x and 3.x): the extension is there, at version 1.1 --
      * the newest whose macro those headers and PRISM's define -- with no events or errors of its own,
@@ -172,6 +190,8 @@ export function glxBuiltins(T) {
   return {
     glXGetProcAddressARB: f(P, P), glXChooseVisual: f(P, P, I, P), glXCreateContext: f(P, P, P, P, I), glXMakeCurrent: f(I, P, U, P),
     glXSwapBuffers: f(V, P, U), glXDestroyContext: f(V, P, P),
+    glXChooseFBConfig: f(P, P, I, P, P), glXCreateNewContext: f(P, P, P, I, P, I), glXCreatePbuffer: f(U, P, P, P), glXDestroyPbuffer: f(V, P, U),
+    glXMakeContextCurrent: f(I, P, U, U, P),
     glXQueryExtension: f(I, P, P, P), glXQueryVersion: f(I, P, P, P), glXIsDirect: f(I, P, P), glXCopyContext: f(V, P, P, P, U),
     glXWaitGL: f(V), glXWaitX: f(V), glXGetCurrentDrawable: f(U), glXGetConfig: f(I, P, P, I, P),
     glXGetProcAddress: f(P, P), glXGetClientString: f(P, P, I), glXQueryServerString: f(P, P, I, I), glXQueryExtensionsString: f(P, P, I),
