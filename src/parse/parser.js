@@ -90,7 +90,7 @@ const WATCOM_QUALS = new Set(['__far', '_far', '__near', '_near', '__interrupt',
 export class Parser {
   /** @param tokens pp-token stream (EOF-terminated) @param scope a T.Scope for the file scope */
   constructor(tokens, { scope = new T.Scope(), file = '<input>', pack = null, c89 = false,
-    model = 'i386', signedChar, enums, longDouble } = {}) {
+    model = 'i386', signedChar, enums, longDouble, machineAsm = false } = {}) {
     /*
      * The ABI this translation unit is compiled for. i386 unless a target says otherwise, and the
      * only thing that reads it here is the type system: sizes, the integer promotions and the
@@ -127,6 +127,8 @@ export class Parser {
     this.packStack = [];
     // Definitions a `#pragma aux` stands for (#auxFunction), handed to the translation unit after it.
     this.pendingDecls = [];
+    // Every __asm block of a Watcom program may do port I/O and touch the interrupt flag: it is DOS code.
+    this.machineAsm = machineAsm;
     this.subOpts = { file, model, signedChar, enums, longDouble, c89 };
   }
 
@@ -470,7 +472,7 @@ export class Parser {
       }
     }
     for (let at = 0; at < toks.length;) at = take(toks, at);
-    return { n: 'asmmsvc', lines: lines.filter((l) => l.length), loc: kw.loc };
+    return { n: 'asmmsvc', lines: lines.filter((l) => l.length), loc: kw.loc, ...(this.machineAsm ? { machine: true } : {}) };
   }
 
   #borlandAsm(kw) {

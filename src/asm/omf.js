@@ -1,6 +1,6 @@
 // omf.js — read an Intel OMF object file (what TASM and BCC write).
 //
-// Records read: THEADR, LNAMES, SEGDEF, GRPDEF, EXTDEF, PUBDEF, LEDATA, LIDATA (refused), FIXUPP,
+// Records read: THEADR, LNAMES, SEGDEF, GRPDEF, EXTDEF, PUBDEF, LEDATA, LIDATA, FIXUPP,
 // MODEND; COMENT and the debug records are skipped. What comes out: segments with their bytes, the
 // public symbols with their segment and offset, the external names, and the fixups by position.
 // tools/omf.mjs uses it as an oracle's reader; src/target.js to link a project's data objects.
@@ -54,7 +54,21 @@ export function readOmf(bytes, path = 'the object') {
       segs[s].bytes.set(data, off);
       lastData = { seg: segs[s], off };
     } else if (t === 0xa2) {
-      throw new Error(`omf: LIDATA in ${path} is not read`);
+      // Repeated data, TASM's ALIGN padding: blocks of (repeat count, block count, bytes or nested blocks).
+      const s = idx(q);
+      let off = wide ? u32(q.p) : u16(q.p); q.p += wide ? 4 : 2;
+      lastData = { seg: segs[s], off };
+      const block = () => {
+        const times = wide ? u32(q.p) : u16(q.p); q.p += wide ? 4 : 2;
+        const blocks = u16(q.p); q.p += 2;
+        let one = [];
+        if (!blocks) { const n = b[q.p++]; one = [...b.subarray(q.p, q.p + n)]; q.p += n; }
+        else for (let k = 0; k < blocks; k++) one.push(...block());
+        const all = [];
+        for (let k = 0; k < times; k++) all.push(...one);
+        return all;
+      };
+      while (q.p < end) { const data = block(); segs[s].bytes.set(data, off); off += data.length; }
     } else if (t === 0x9c) {
       while (q.p < end) {
         const lo = b[q.p++];

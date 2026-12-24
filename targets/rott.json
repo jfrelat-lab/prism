@@ -1,0 +1,140 @@
+{
+  "name": "rott",
+  "title": "Rise of the Triad: Dark War (Apogee, 1994-95; Watcom C / DOS4GW)",
+  "dir": "corpus/rott/rott",
+  "fetch": "git clone --depth 1 https://github.com/videogamepreservation/rott.git corpus/rott (6ab87f2)",
+  "_units": "wlink's own list, ROTT.LNK, in its order: the C files. rt_err is linked as an object with no source in the tree (RT_ERR.OBJ).",
+  "units": {
+    "list": [
+      "ISR.C",
+      "Z_ZONE.C",
+      "W_WAD.C",
+      "RT_SCALE.C",
+      "RT_DRAW.C",
+      "ENGINE.C",
+      "RT_FLOOR.C",
+      "RT_MAIN.C",
+      "RT_UTIL.C",
+      "RT_STAT.C",
+      "RT_ACTOR.C",
+      "RT_STATE.C",
+      "RT_TED.C",
+      "RT_PLAYR.C",
+      "RT_RAND.C",
+      "RT_DOOR.C",
+      "RT_MENU.C",
+      "RT_VID.C",
+      "RT_STR.C",
+      "RT_IN.C",
+      "RT_GAME.C",
+      "RT_MAP.C",
+      "RT_DEBUG.C",
+      "RT_SOUND.C",
+      "SCRIPLIB.C",
+      "RT_SWIFT.C",
+      "RT_BUILD.C",
+      "RT_COM.C",
+      "RT_VIEW.C",
+      "RT_CFG.C",
+      "RT_SPBAL.C",
+      "RT_CRC.C",
+      "RT_MSG.C",
+      "USRHOOKS.C",
+      "RT_ERROR.C",
+      "MODEXLIB.C",
+      "RT_BATTL.C",
+      "RT_NET.C",
+      "CIN_MAIN.C",
+      "CIN_EFCT.C",
+      "CIN_EVNT.C",
+      "CIN_ACTR.C",
+      "CIN_UTIL.C",
+      "CIN_GLOB.C",
+      "SBCONFIG.C",
+      "RT_DMAND.C",
+      "../audiolib/SOURCE/GMTIMBRE.C",
+      "../audiolib/SOURCE/AL_MIDI.C",
+      "../audiolib/SOURCE/AWE32.C",
+      "../audiolib/SOURCE/BLASTER.C",
+      "../audiolib/SOURCE/DEBUGIO.C",
+      "../audiolib/SOURCE/DMA.C",
+      "../audiolib/SOURCE/DPMI.C",
+      "../audiolib/SOURCE/FX_MAN.C",
+      "../audiolib/SOURCE/GUS.C",
+      "../audiolib/SOURCE/GUSMIDI.C",
+      "../audiolib/SOURCE/GUSWAVE.C",
+      "../audiolib/SOURCE/IRQ.C",
+      "../audiolib/SOURCE/LL_MAN.C",
+      "../audiolib/SOURCE/MIDI.C",
+      "../audiolib/SOURCE/MPU401.C",
+      "../audiolib/SOURCE/MULTIVOC.C",
+      "../audiolib/SOURCE/MUSIC.C",
+      "../audiolib/SOURCE/PAS16.C",
+      "../audiolib/SOURCE/PITCH.C",
+      "../audiolib/SOURCE/SNDSCAPE.C",
+      "../audiolib/SOURCE/SNDSRC.C",
+      "../audiolib/SOURCE/TASK_MAN.C",
+      "../audiolib/SOURCE/USER.C"
+    ]
+  },
+  "caseInsensitive": true,
+  "_defines": "Watcom's own identity macros. DOS is its default for a DOS4GW build.",
+  "defines": {
+    "__WATCOMC__": "1050",
+    "__386__": "1",
+    "__DOS__": "1",
+    "MSDOS": "1",
+    "cdecl": "",
+    "pascal": ""
+  },
+  "_compile": "The makefile's -mf /zp4 /5r: flat model, structs packed to 4, arguments in registers.",
+  "compile": {
+    "memory": 64,
+    "pack": 4,
+    "collect": true,
+    "safepoints": true,
+    "c89": true
+  },
+  "env": {
+    "stdio": {},
+    "crtstatus": {},
+    "vgadac": {},
+    "kbd8042": {},
+    "pit": {},
+    "watcom": {}
+  },
+  "_tasm32": "The five Turbo Assembler modules of ROTT.LNK (src/asm/tasm32.js), held to the .OBJ files shipped beside them by tools/gate-tasm32.mjs.",
+  "tasm32": {
+    "modules": [
+      "RT_DR_A.ASM",
+      "RT_FC_A.ASM",
+      "RT_VH_A.ASM",
+      "RT_SC_A.ASM",
+      "F_SCALE.ASM"
+    ],
+    "aux": [
+      "RT_DR_A.H",
+      "RT_FC_A.H",
+      "RT_VH_A.H",
+      "RT_SC_A.H",
+      "F_SCALE.H"
+    ]
+  },
+  "_dataObjects": "The text screen shown at exit, which the release has as an object file only.",
+  "dataObjects": [
+    {
+      "object": "RT_ERR.OBJ"
+    }
+  ],
+  "_headerValues": "DEVELOP.H is where 3D Realms chose a release before each build; the tree is left at the Super CD's. The shareware data needs the shareware build.",
+  "headerValues": {
+    "DEVELOP.H": {
+      "SHAREWARE": 1,
+      "SUPERROTT": 0
+    }
+  },
+  "_inline": "The Spaceball driver was linked as a library and its source was not released: no Spaceball attached.",
+  "inline": {
+    "prism-spaceball.c": "/* SPBALL.LIB, whose source was not released, with no Spaceball attached. */\nint SpwSimpleOpen(int player) { return 0; }\nint SpwSimpleGet(int player, void *data) { return 0; }\nint SpwSimpleClose(int player) { return 0; }\n"
+  }
+}

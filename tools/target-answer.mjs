@@ -39,6 +39,7 @@ export async function targetAnswer(ROOT, name, { subject = '', bundleFor = () =>
     include: (resolved.include ?? []).map(d => `${rel(dir)}/${d}`),
     caseInsensitive: !!resolved.caseInsensitive,
     compile: resolved.compile ?? {},
+    headerValues: resolved.headerValues ?? null,
     env: resolved.env ?? ['stdio'],
     /*
      * Files the INSTALLATION provides, as against the ones the player does. Quake II's

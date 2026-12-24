@@ -17,7 +17,7 @@
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { toolchainCompile } from './toolchain.js';
 import { join, basename, dirname, resolve as resolvePath, relative as relativePath } from 'node:path';
-import { foldVariant, describeTargetSync } from './target-desc.js';
+import { foldVariant, describeTargetSync, dos83, withHeaderValues } from './target-desc.js';
 import { compileProgram, bindLateBuiltins, loadSnapshot, snapshotProgram, threadImage } from './compile.js';
 import { cacheEnabled, buildKey, recordingResolver, loadCached, storeCached } from './build-cache.js';
 import { HEADERS } from './env/headers.js';
@@ -86,7 +86,7 @@ function exportsFromDef(path) {
 }
 
 /** An #include resolver over one source tree plus PRISM's own headers. */
-export function makeResolver(dir, { caseInsensitive = false, include = null, systemIncludesFirst = false } = {}, missing, dosPaths,
+export function makeResolver(dir, { caseInsensitive = false, include = null, systemIncludesFirst = false, headerValues = null } = {}, missing, dosPaths,
   envTable = {}, casePaths = null) {
   /*
    * PRISM's OWN headers, by lower-cased name, for a caseInsensitive target.
@@ -189,7 +189,8 @@ export function makeResolver(dir, { caseInsensitive = false, include = null, sys
     return own === undefined ? null : { path: `<${name}>`, text: own };
   };
 
-  return function resolver(name, angled, fromFile, isNext = false) {
+  return (...a) => withHeaderValues(resolver(...a), headerValues);
+  function resolver(name, angled, fromFile, isNext = false) {
     if (isNext) {
       const next = lookupNext(name, fromFile);
       if (!next) missing.add(name);
@@ -232,13 +233,23 @@ export function makeResolver(dir, { caseInsensitive = false, include = null, sys
       hit = lookup(posix, from);
       if (hit) dosPaths?.add(name);
     }
+    /*
+     * AN 8.3 FILE SYSTEM. DOS cut each part of a path to eight characters and three, so a program could write
+     * `#include "_rt_build.h"` for the file _RT_BUIL.H, and Rise of the Triad does. Last, and only for a tree that
+     * says it is DOS's.
+     */
+    if (!hit && caseInsensitive) {
+      const cut = dos83(name);
+      if (cut !== name) hit = lookup(cut, from);
+      if (hit) dosPaths?.add(name);
+    }
     if (hit) return hit;
 
     // Stub and record, so ONE run reports every absent header instead of dying on the first.
     // Printed by the caller, never silent.
     missing.add(name);
     return { path: `<missing:${name}>`, text: '' };
-  };
+  }
 }
 
 /*

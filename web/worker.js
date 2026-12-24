@@ -20,6 +20,7 @@ import { cxxForTarget } from '../src/cxx/index.js';
  * the DOS branch's comment states and did not follow.
  */
 import { buildEnv, envHeaders, envBuiltins, envNames, envVars } from '../src/env/registry.js';
+import { dos83, withHeaderValues } from '../src/target-desc.js';
 import { installAsm } from '../src/asm/link.js';
 import { asmText } from '../src/asm/gas.js';
 import { tasmModules, tasmExternData, installTasm, dataObjectBlocks } from '../src/asm/tasm-link.js';
@@ -210,6 +211,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
        * built without them.
        */
       compile: t.compile ?? {},
+      headerValues: t.headerValues ?? null,
       // Turbo Assembler modules and the object files the project links -- see src/asm/tasm-link.js.
       tasm: t.tasm ?? [],
       tasmFiles: t.tasmFiles ?? [],
@@ -469,7 +471,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       // cgame includes ../../etmain/ui/menudef.h).
       for (let prev = ''; prev !== key;) { prev = key; key = key.replace(/(^|\/)(?!\.\.\/)[^/]+\/\.\.\//, '$1'); }
       key = key.toLowerCase();
-      return tree.has(key) ? { path: key, text: tree.get(key) } : null;
+      return tree.has(key) ? withHeaderValues({ path: key, text: tree.get(key) }, program.headerValues) : null;
     };
     if (!angled && fromFile) {
       const hit = tryPath(dirOf(fromFile) ? `${dirOf(fromFile)}/${name}` : name);
@@ -488,6 +490,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     // A DOS path -- Keen Dreams' <SYS\STAT.H> -- is tried again with slashes, as Node's resolver does
     // (src/target.js makeResolver), and only after the name as written has missed.
     if (name.includes('\\')) return resolve(name.replace(/\\/g, '/'), angled, fromFile);
+    // ...and then as DOS's file system cut it: "_rt_build.h" is _RT_BUIL.H.
+    if (program.caseInsensitive && dos83(name) !== name) return resolve(dos83(name), angled, fromFile);
     // Stub and record, so one build reports every absent header rather than dying on the first.
     // Printed, never silent.
     missing.add(name);

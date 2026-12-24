@@ -42,6 +42,19 @@ void _dos_setdrive(unsigned drive, unsigned *total);
 /* A drive's free space, Watcom's layout. Drive C: answers a 2 GB disk with 1 GB free in 32 KB clusters. */
 struct diskfree_t { unsigned short total_clusters, avail_clusters, sectors_per_cluster, bytes_per_sector; };
 unsigned _dos_getdiskfree(unsigned drive, struct diskfree_t *df);
+/* A directory search, INT 21h AH=4Eh/4Fh: DOS's own 43-byte record, which Watcom packs to match. */
+#pragma pack(1)
+struct find_t { char reserved[21]; char attrib; unsigned short wr_time, wr_date; unsigned long size; char name[13]; };
+#pragma pack()
+unsigned _dos_findfirst(const char *path, unsigned attr, struct find_t *buf);
+unsigned _dos_findnext(struct find_t *buf);
+unsigned _dos_findclose(struct find_t *buf);
+/* The critical-error handler (INT 24h). Recorded: no drive here ever fails. */
+#define _HARDERR_IGNORE 0
+#define _HARDERR_RETRY 1
+#define _HARDERR_ABORT 2
+#define _HARDERR_FAIL 3
+void _harderr(int (*handler)(unsigned deverror, unsigned errcode, unsigned *devhdr));
 
 /*
  * The interrupt vector table. A handler is recorded rather than installed -- and recorded rather
@@ -119,6 +132,8 @@ const CONIO_H = `
 #include <pc.h>
 int getch(void);
 int kbhit(void);
+unsigned outpw(int port, unsigned value);
+unsigned inpw(int port);
 int putch(int c);
 int cprintf(const char *fmt, ...);
 #endif
@@ -256,6 +271,8 @@ export const WATCOM_I86_H = DOSH_WATCOM;
  * and I_JoystickEvents is guarded by `joystickpresent` anyway.
  */
 export const WATCOM_VARS = `
+int _argc;
+char **_argv;
 unsigned joystickx, joysticky;
 int I_ReadJoystick(void) { return 0; }
 void I_SetDivException(void) { }

@@ -46,7 +46,7 @@ const fail = (m) => { throw new MsvcAsmError(m); };
 
 const R32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const SUB = {
-  ax: ['eax', 2, 0], cx: ['ecx', 2, 0], dx: ['edx', 2, 0], bx: ['ebx', 2, 0], si: ['esi', 2, 0], di: ['edi', 2, 0],
+  ax: ['eax', 2, 0], cx: ['ecx', 2, 0], dx: ['edx', 2, 0], bx: ['ebx', 2, 0], si: ['esi', 2, 0], di: ['edi', 2, 0], bp: ['ebp', 2, 0],
   al: ['eax', 1, 0], cl: ['ecx', 1, 0], dl: ['edx', 1, 0], bl: ['ebx', 1, 0],
   ah: ['eax', 1, 8], ch: ['ecx', 1, 8], dh: ['edx', 1, 8], bh: ['ebx', 1, 8],
 };
@@ -75,8 +75,15 @@ const KNOWN = new Set([...ALU, ...MMX_BINARY, ...MMX_SHIFT, 'mov', 'movzx', 'mov
   'mul', 'div', 'idiv', 'shld', 'shrd', 'cwde', 'cbw', 'cwd', 'sahf', 'lahf', 'rdtsc',
   'movsb', 'movsw', 'movsd', 'stosb', 'stosw', 'stosd', 'rol', 'ror', 'bswap',
   // The machine's own, for Watcom's #pragma aux routines on DOS (src/parse/parser.js #auxFunction).
-  'in', 'out', 'int', 'cli', 'sti', 'cld']);
+  'in', 'out', 'int', 'cli', 'sti', 'cld', 'pushad', 'popad', 'pushfd', 'popfd']);
 const MACHINE = new Set(['in', 'out', 'int', 'cli', 'sti']);
+/*
+ * The segment registers a FLAT program sees: all four hold the one selector, 0x1F, which is what segread says
+ * (src/env/watcom.js). A Watcom routine reads them, saves them and puts them back; one that loads anything else
+ * is addressing memory this machine does not have, and throws.
+ */
+const SEGS = new Set(['cs', 'ds', 'es', 'ss']);
+const FLAT_SELECTOR = 0x1f;
 /** The x87 instructions this file translates. */
 const X87 = new Set(['fld', 'fild', 'fst', 'fstp', 'fist', 'fistp', 'fadd', 'faddp', 'fiadd', 'fsub', 'fsubp',
   'fisub', 'fsubr', 'fsubrp', 'fisubr', 'fmul', 'fmulp', 'fimul', 'fdiv', 'fdivp', 'fidiv', 'fdivr', 'fdivrp',
@@ -202,6 +209,7 @@ function operand(toks) {
     if (isMM(r)) return { kind: 'mm', n: Number(r[2]), size: 8 };
     if (/^xmm[0-7]$/.test(r)) fail(`the SSE register ${r}`);
     if (r === 'st') return { kind: 'st', i: 0 };
+    if (SEGS.has(r)) return { kind: 'seg', reg: r, size: 2 };
   }
   // st(i)
   if (rest.length === 4 && lc(rest[0]) === 'st' && isP(rest[1], '(') && rest[2].k === NUM && isP(rest[3], ')') && !bracket && !size) {
@@ -443,6 +451,7 @@ function emit(ins, op, ops, env) {
   const rd = (o, w) => {
     if (o.kind === 'reg') return rdReg(o.reg);
     if (o.kind === 'imm') return String((o.value & MASK[w]) >>> 0);
+    if (o.kind === 'seg') return ins.machine ? String(FLAT_SELECTOR) : fail(`the segment register ${o.reg}`);
     if (o.kind === 'offset') return `((${env.symbol(o.sym).addr}+${o.c | 0})>>>0)`;
     if (o.kind === 'mem') {
       const z = memSize(o, w);
@@ -459,6 +468,7 @@ function emit(ins, op, ops, env) {
       if (z !== w) fail(`a ${z}-byte memory operand where ${w} bytes are wanted`);
       return `$a=${addr(o)};` + env.store('$a', w, v) + ';';
     }
+    if (o.kind === 'seg' && ins.machine) return `if(((${v})&65535)!==${FLAT_SELECTOR})throw new Error("${o.reg} loaded with a selector that is not the flat one");`;
     return fail(`writing a ${o.kind} operand`);
   };
   /** An MMX source: a register number, after loading memory into the scratch one. */
@@ -575,6 +585,19 @@ function emit(ins, op, ops, env) {
       need(1);
       return `$u=${env.load('$e.esp', 4)};$e.esp=($e.esp+4)|0;${wr(ops[0], '$u', 4)}`;
     }
+
+    // EAX first, EDI last; the ESP pushed is the one before the first push, and popad skips it.
+    case 'pushad':
+      return '$t=$e.esp;' + ['eax', 'ecx', 'edx', 'ebx', null, 'ebp', 'esi', 'edi'].map((r, k) => env.store(`($t-${4 * (k + 1)}|0)`, 4, r ? `$e.${r}` : '$t') + ';').join('') + '$e.esp=($t-32)|0;';
+    case 'popad':
+      return '$t=$e.esp;' + ['edi', 'esi', 'ebp', null, 'ebx', 'edx', 'ecx', 'eax'].map((r, k) => (r ? `$e.${r}=${env.load(`($t+${4 * k}|0)`, 4)}|0;` : '')).join('') + '$e.esp=($t+32)|0;';
+    // The arithmetic flags in their places, bit 1, and IF where the machine has one (M.cpu, src/env/pcirq.js), else set.
+    // popfd puts IF back through the same _enable/_disable sti and cli reach.
+    case 'pushfd':
+      return `$u=$e.cf|2|($e.pf<<2)|($e.zf<<6)|($e.sf<<7)|($e.of<<11)|((M.cpu?M.cpu.if:1)<<9);$e.esp=($e.esp-4)|0;${env.store('$e.esp', 4, '$u')};`;
+    case 'popfd':
+      return `$u=${env.load('$e.esp', 4)};$e.esp=($e.esp+4)|0;$e.cf=$u&1;$e.pf=($u>>2)&1;$e.zf=($u>>6)&1;$e.sf=($u>>7)&1;$e.of=($u>>11)&1;`
+        + (ins.machine ? 'if($u&512)M.rt._enable?.();else M.rt._disable?.();' : '');
 
     // Through a function pointer: M.asmCall reads the arguments off the asm's stack (src/runtime/runtime.js).
     case 'call': return `M.asmCall(${rd(ops[0], 4)}|0,$e.esp,$e);`;

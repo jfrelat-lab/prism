@@ -1362,7 +1362,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       tokenCache,
     });
     const tokens = unitTokens(pp, u.source, u.file, cxx);
-    const { unit, scope } = parse(tokens, { file: u.file, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
+    const { unit, scope } = parse(tokens, { file: u.file, machineAsm: (defines.__WATCOMC__ ?? null) !== null, pack, c89, model, signedChar: u.signedChar ?? signedChar, enums, longDouble: u.longDouble ?? longDouble });
     // A header's static inline helpers, in every unit that includes it: src/link/prune.js.
     const { decls, pruned } = prune === false ? { decls: unit.decls, pruned: new Set() } : pruneStatics(unit.decls);
     unit.decls = decls;
@@ -2120,6 +2120,9 @@ function makeRunner(M, F, mod, model = 'i386', src = '') {
     const vec = mod.alloc(w * (ptrs.length + 1), w);
     ptrs.forEach((p, i) => M.storePtr(vec + i * w, p));
     M.storePtr(vec + ptrs.length * w, 0);
+    // The same two as globals, which DOS compilers' startup code also sets (the borland and watcom environments' data).
+    const [argcVar, argvVar] = [mod.symbols.get('_argc'), mod.symbols.get('_argv')];
+    if (argcVar && argvVar) { M.storeInt(argcVar.addr, ptrs.length); M.storePtr(argvVar.addr, vec); }
     finalizeHeap(M);
     fastRuntime(M, src);
     try {

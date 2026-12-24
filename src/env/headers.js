@@ -363,6 +363,7 @@ char *itoa(int value, char *buffer, int radix);
 /* Watcom's stdlib.h: ltoa (long is int in its flat model) and, for C, the min and max macros, which
    Duke Nukem 3D's GAME.C calls 73 times and never defines. */
 static __inline__ char *ltoa(long value, char *buffer, int radix) { return itoa((int)value, buffer, radix); }
+char *ultoa(unsigned long value, char *buffer, int radix);
 #ifndef __cplusplus
 #ifndef max
 #define max(a,b) (((a) > (b)) ? (a) : (b))
@@ -1197,6 +1198,9 @@ const FCNTL = `
 #define O_TRUNC  0x200
 #define O_APPEND 0x400
 #define O_BINARY 0
+#ifdef __WATCOMC__
+#define O_TEXT   0
+#endif
 #define O_EXCL   0x80
 #define O_NOFOLLOW 0x20000
 #define FNDELAY  O_NONBLOCK

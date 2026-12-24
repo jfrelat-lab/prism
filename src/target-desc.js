@@ -11,6 +11,7 @@
 // DESCRIPTION must cover (the headers a unit includes are read by the compiler, not here).
 import { envVars } from './env/registry.js';
 import { yieldedBy } from './env/win32-names.js';
+import { tasm32ToC } from './asm/tasm32.js';
 
 /** Posix normalisation of a root-relative path: '.' and '..' folded, no leading slash kept. */
 export function normPath(p) {
@@ -22,6 +23,29 @@ export function normPath(p) {
   return out.join('/');
 }
 const joinPath = (...ps) => normPath(ps.filter((p) => p !== '').join('/'));
+
+/** A path as an 8.3 file system keeps it: `_rt_build.h` is _RT_BUIL.H. */
+export const dos83 = (path) => path.split(/[\\/]/)
+  .map((s) => (/^\.*$/.test(s) ? s : s.replace(/^([^.]{0,8})[^.]*/, '$1').replace(/^([^.]*\.[^.]{0,3}).*$/, '$1'))).join('/');
+
+/**
+ * `headerValues`: { "DEVELOP.H": { "SHAREWARE": 1 } } -- a switch the authors set by editing a header before each
+ * build, stated in the target instead. Only the value of a `#define` the header has is taken; the file is not
+ * changed, and a name it does not define is refused.
+ */
+export function withHeaderValues(hit, headerValues) {
+  if (!headerValues || !hit) return hit;
+  const file = hit.path.replace(/^.*[\\/]/, '').toLowerCase();
+  const values = Object.entries(headerValues).find(([f]) => f.toLowerCase() === file)?.[1];
+  if (!values) return hit;
+  let text = hit.text;
+  for (const [name, v] of Object.entries(values)) {
+    const re = new RegExp(`^([ \\t]*#[ \\t]*define[ \\t]+${name}[ \\t]+)\\S+`, 'm');
+    if (!re.test(text)) throw new Error(`headerValues: ${file} does not define ${name}`);
+    text = text.replace(re, `$1${v}`);
+  }
+  return { ...hit, text };
+}
 
 /** A target object with one of its named variants folded in (`text` is the .json's text, or a parsed object). */
 export function foldVariant(text, variant = null) {
@@ -117,6 +141,21 @@ function* describe(target) {
   for (const { name, file, source, when } of envVars(target.env)) {
     if (when && !when(own)) continue;
     units.push({ file: file ? `prism-${name}-${file}` : `prism-${name}-vars.c`, source, made: true });
+  }
+  // 32-bit Turbo Assembler modules the program links, as C (src/asm/tasm32.js); `aux` names the headers whose
+  // #pragma aux lines say which registers their arguments travel in.
+  if (target.tasm32) {
+    const headers = [];
+    for (const f of target.tasm32.aux ?? []) {
+      const text = yield { read: joinPath(dir, f) };
+      if (text == null) throw new Error(`target '${target.name}': missing header ${f}`);
+      headers.push(text);
+    }
+    for (const f of target.tasm32.modules) {
+      const text = yield { read: joinPath(dir, f) };
+      if (text == null) throw new Error(`target '${target.name}': missing assembly module ${f}`);
+      units.push({ file: `prism-${f.toLowerCase()}.c`, source: tasm32ToC(text, { file: f, headers }).source, made: true });
+    }
   }
   // `inline`: a declaration short enough that a separate file would hide it rather than explain it.
   for (const [file, source] of Object.entries(target.inline ?? {})) units.push({ file, source, made: true });

@@ -113,6 +113,7 @@ export function installWatcom(M, {
     return { eax: code ? ((code & 0xff) << 8) : 0, zf: !code };
   }
 
+  const searches = new Map();        // _dos_findfirst's record -> the names still to give
   const api = {
     /**
      * A software interrupt. Only the services these games actually ask for, answered honestly;
@@ -280,12 +281,44 @@ export function installWatcom(M, {
     },
     _dos_setdate: () => 0,
     _bios_keybrd: (service) => biosKeyboard(service & 0xff).eax & 0xffff,
+    // conio's kbhit over the same BIOS keyboard, which here knows a key's scan code and not its character: no getch.
+    kbhit: () => (biosKeyboard(1).eax & 0xffff ? 1 : 0),
+    outpw: (port, v) => { M.machine.write(port, 2, v & 0xffff); return v & 0xffff; },
+    inpw: (port) => M.machine.read(port, 2) & 0xffff,
+    // Unsigned in every radix, ten included.
+    ultoa: (value, buf, radix) => {
+      const s = (value >>> 0).toString(radix);
+      for (let i = 0; i <= s.length; i++) M.u8[buf + i] = i < s.length ? s.charCodeAt(i) : 0;
+      return buf;
+    },
+    _fstricmp: (a, b) => M.rt.stricmp(a, b),             // a far pointer is a pointer in the flat model
     _dos_setdrive: (_drive, total) => { if (total) M.mod.dv.setUint32(total, 3, true); },
     _dos_getdiskfree: (_drive, df) => {
       // 65535 clusters of 64 sectors of 512 bytes: the most a FAT16 disk of the time could say.
       [65535, 32768, 64, 512].forEach((v, i) => M.mod.dv.setUint16(df + i * 2, v, true));
       return 0;
     },
+    // DOS's search record: the attribute at 21, the size at 26, the 8.3 name at 30.
+    _dos_findfirst: (pathPtr, _attrib, blk) => {
+      if (!M.files) throw new Error('_dos_findfirst: no file store (the stdio environment)');
+      let pat = '';
+      for (let c; (c = M.u8[pathPtr]); pathPtr++) pat += String.fromCharCode(c);
+      const re = new RegExp(`^${pat.replace(/^.*[\\/:]/, '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+      searches.set(blk, [...M.files.store.keys()].filter((k) => re.test(k.replace(/^.*\//, ''))).sort());
+      return api._dos_findnext(blk) && 2;                   // no such file
+    },
+    _dos_findnext: (blk) => {
+      const key = searches.get(blk)?.shift();
+      if (key === undefined) return 18;                     // no more files
+      const name = key.replace(/^.*\//, '').toUpperCase().slice(0, 12);
+      M.u8.fill(0, blk, blk + 43);
+      M.u8[blk + 21] = 0x20;                                // _A_ARCH
+      dv().setUint32(blk + 26, M.files.store.get(key)?.length ?? 0, true);
+      for (let i = 0; i < name.length; i++) M.u8[blk + 30 + i] = name.charCodeAt(i);
+      return 0;
+    },
+    _dos_findclose: (blk) => { searches.delete(blk); return 0; },
+    _harderr: (fn) => { state.harderr = fn >>> 0; },
     _dos_getvect: (num) => state.vectors.get((num | 0) & 0xff) ?? 0,
     _dos_irqenable: () => 0,
     _dos_irqdisable: () => 0,
@@ -521,8 +554,10 @@ export function watcomBuiltins(T) {
     _chain_intr: f(V, P),
     intr: f(V, I, P),
     _dos_gettime: f(V, P), _dos_settime: f(U, P), _dos_getdate: f(V, P), _dos_setdate: f(U, P),
-    _bios_keybrd: f(U, U),
+    _bios_keybrd: f(U, U), kbhit: f(I), outpw: f(U, I, U), inpw: f(U, I),
+    ultoa: f(P, U, P, I), _fstricmp: f(I, P, P),
     _dos_getvect: f(P, U),
+    _dos_findfirst: f(U, P, U, P), _dos_findnext: f(U, P), _dos_findclose: f(U, P), _harderr: f(V, P),
     _dos_irqenable: f(V, U), _dos_irqdisable: f(V, U),
     _enable: f(V), _disable: f(V),
     _dpmi_lockregion: f(I, P, U), _dpmi_unlockregion: f(I, P, U),

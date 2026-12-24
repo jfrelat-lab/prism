@@ -12877,8 +12877,8 @@
    }
   },
   "duke3d-dos": {
-   "checked": 978,
-   "exempt": 265,
+   "checked": 982,
+   "exempt": 267,
    "notEmitted": 1,
    "functions": {
     "AL_AllNotesOff": [
@@ -12936,6 +12936,10 @@
     "CONFIG_FunctionNameToNum": [
      0,
      1
+    ],
+    "CONFIG_GetSetupFilename": [
+     4,
+     2
     ],
     "CONFIG_ReadKeys": [
      0,
@@ -14480,6 +14484,2721 @@
     "xyzsound": [
      1,
      1
+    ]
+   }
+  },
+  "rott": {
+   "checked": 928,
+   "exempt": 344,
+   "notEmitted": 0,
+   "functions": {
+    "AL_AllNotesOff": [
+     1,
+     0
+    ],
+    "AL_DetectFM": [
+     0,
+     1
+    ],
+    "AL_FlushCard": [
+     0,
+     1
+    ],
+    "AL_RegisterTimbreBank": [
+     0,
+     1
+    ],
+    "AL_SendOutputToPort": [
+     0,
+     2
+    ],
+    "AL_SetPitchBend": [
+     1,
+     0
+    ],
+    "AWE32_ControlChange": [
+     0,
+     1
+    ],
+    "A_Shoot": [
+     0,
+     1
+    ],
+    "ActivateAllPushWalls": [
+     1,
+     0
+    ],
+    "ActorTryMove": [
+     0,
+     1
+    ],
+    "AddServerSubPacket": [
+     1,
+     0
+    ],
+    "AdjustAngle": [
+     0,
+     1
+    ],
+    "AllPlayersReady": [
+     1,
+     0
+    ],
+    "AnimateWalls": [
+     1,
+     1
+    ],
+    "ApogeeTitle": [
+     2,
+     0
+    ],
+    "AreClientsReady": [
+     1,
+     0
+    ],
+    "AssignTeams": [
+     1,
+     0
+    ],
+    "AutoTargetHorizon": [
+     1,
+     0
+    ],
+    "BATTLE_GetSpecials": [
+     1,
+     0
+    ],
+    "BATTLE_Init": [
+     1,
+     8
+    ],
+    "BATTLE_Shutdown": [
+     0,
+     2
+    ],
+    "BATTLE_SortPlayerRanks": [
+     4,
+     0
+    ],
+    "BLASTER_GetEnv": [
+     2,
+     0
+    ],
+    "BLASTER_ReadDSP": [
+     1,
+     0
+    ],
+    "BLASTER_ResetDSP": [
+     2,
+     0
+    ],
+    "BLASTER_WriteDSP": [
+     1,
+     0
+    ],
+    "BatAttack": [
+     5,
+     0
+    ],
+    "BattleGamePlayerSetup": [
+     1,
+     0
+    ],
+    "BattleLevelCompleted": [
+     3,
+     0
+    ],
+    "BestColor": [
+     1,
+     0
+    ],
+    "BroadcastServerPacket": [
+     1,
+     0
+    ],
+    "BuildTables": [
+     0,
+     1
+    ],
+    "CA_RLEWexpand": [
+     2,
+     0
+    ],
+    "CP_AmmoPerWeaponOptions": [
+     1,
+     0
+    ],
+    "CP_BattleMenu": [
+     1,
+     0
+    ],
+    "CP_BattleModes": [
+     1,
+     0
+    ],
+    "CP_BattleOptions": [
+     1,
+     0
+    ],
+    "CP_Control": [
+     1,
+     0
+    ],
+    "CP_ControlMenu": [
+     1,
+     0
+    ],
+    "CP_Custom": [
+     1,
+     0
+    ],
+    "CP_DangerOptions": [
+     1,
+     0
+    ],
+    "CP_DetailMenu": [
+     1,
+     0
+    ],
+    "CP_DisplayMsg": [
+     4,
+     1
+    ],
+    "CP_ErrorMsg": [
+     3,
+     0
+    ],
+    "CP_F1Help": [
+     2,
+     0
+    ],
+    "CP_GravityOptions": [
+     1,
+     0
+    ],
+    "CP_HitPointsOptions": [
+     1,
+     0
+    ],
+    "CP_Joystick": [
+     1,
+     0
+    ],
+    "CP_Keyboard": [
+     1,
+     0
+    ],
+    "CP_LevelSelectionMenu": [
+     0,
+     1
+    ],
+    "CP_LightLevelOptions": [
+     1,
+     0
+    ],
+    "CP_LoadGame": [
+     1,
+     0
+    ],
+    "CP_MainMenu": [
+     1,
+     0
+    ],
+    "CP_ModemGameMessage": [
+     0,
+     1
+    ],
+    "CP_Mouse": [
+     1,
+     0
+    ],
+    "CP_OptionsMenu": [
+     1,
+     0
+    ],
+    "CP_OrderInfo": [
+     3,
+     0
+    ],
+    "CP_PWMenu": [
+     1,
+     0
+    ],
+    "CP_PlayerSelection": [
+     1,
+     0
+    ],
+    "CP_PointGoalOptions": [
+     1,
+     0
+    ],
+    "CP_Quit": [
+     1,
+     0
+    ],
+    "CP_SaveGame": [
+     1,
+     0
+    ],
+    "CP_SoundSetup": [
+     1,
+     0
+    ],
+    "CP_SpawnControlOptions": [
+     1,
+     0
+    ],
+    "CP_SpeedOptions": [
+     1,
+     0
+    ],
+    "CP_TimeLimitOptions": [
+     1,
+     0
+    ],
+    "CP_ViolenceLevel": [
+     1,
+     0
+    ],
+    "CP_ViolenceMenu": [
+     1,
+     0
+    ],
+    "CScaleMenuBufPost": [
+     2,
+     0
+    ],
+    "CacheLumpGroup": [
+     0,
+     1
+    ],
+    "CalcPlanes": [
+     1,
+     0
+    ],
+    "CalcProjection": [
+     1,
+     0
+    ],
+    "CalcRotate": [
+     2,
+     0
+    ],
+    "CalcTics": [
+     1,
+     0
+    ],
+    "CalculateCRC": [
+     0,
+     1
+    ],
+    "CalculateSaveGameCheckSum": [
+     1,
+     0
+    ],
+    "CalibrateJoystick": [
+     5,
+     0
+    ],
+    "Cast": [
+     2,
+     0
+    ],
+    "CheatMap": [
+     2,
+     2
+    ],
+    "CheckCode": [
+     1,
+     0
+    ],
+    "CheckCommandLineParameters": [
+     1,
+     0
+    ],
+    "CheckCriticalStatics": [
+     2,
+     1
+    ],
+    "CheckDebug": [
+     0,
+     1
+    ],
+    "CheckForPacket": [
+     1,
+     0
+    ],
+    "CheckForSyncCheck": [
+     1,
+     0
+    ],
+    "CheckHighScore": [
+     4,
+     0
+    ],
+    "CheckHolidays": [
+     0,
+     1
+    ],
+    "CheckLine": [
+     1,
+     0
+    ],
+    "CheckOtherActors": [
+     4,
+     0
+    ],
+    "CheckParm": [
+     1,
+     0
+    ],
+    "CheckRegularWalls": [
+     2,
+     0
+    ],
+    "CheckStaticObjects": [
+     2,
+     0
+    ],
+    "CheckUnPause": [
+     2,
+     0
+    ],
+    "CinematicGetPalette": [
+     0,
+     1
+    ],
+    "CinematicSetPalette": [
+     0,
+     1
+    ],
+    "ClearActorat": [
+     2,
+     0
+    ],
+    "ColorMenu": [
+     1,
+     0
+    ],
+    "ConnectAreas": [
+     4,
+     0
+    ],
+    "ControlPlayerObj": [
+     1,
+     0
+    ],
+    "ConvertPasswordStringToPassword": [
+     0,
+     1
+    ],
+    "ConvertPasswordStringToString": [
+     0,
+     1
+    ],
+    "ConvertPasswordToPasswordString": [
+     0,
+     1
+    ],
+    "ConvertStringToPasswordString": [
+     0,
+     1
+    ],
+    "CountAreaTiles": [
+     0,
+     2
+    ],
+    "DB_PrintString": [
+     1,
+     0
+    ],
+    "DB_PutChar": [
+     3,
+     0
+    ],
+    "DB_printf": [
+     1,
+     0
+    ],
+    "DamageStaticObject": [
+     2,
+     0
+    ],
+    "DefaultExtension": [
+     1,
+     0
+    ],
+    "DefineKey": [
+     1,
+     0
+    ],
+    "DeleteMessage": [
+     1,
+     0
+    ],
+    "DeletePriorityMessage": [
+     0,
+     1
+    ],
+    "Died": [
+     3,
+     0
+    ],
+    "DiskAt": [
+     2,
+     0
+    ],
+    "DoAnimatedMaskedWalls": [
+     2,
+     0
+    ],
+    "DoCheckSum": [
+     0,
+     1
+    ],
+    "DoCreditScreen": [
+     0,
+     2
+    ],
+    "DoEndCinematic": [
+     0,
+     11
+    ],
+    "DoJukeBox": [
+     1,
+     0
+    ],
+    "DoLoadGameSequence": [
+     1,
+     0
+    ],
+    "DoLowMemoryConversionBackgroundPlane": [
+     2,
+     0
+    ],
+    "DoLowMemoryConversionForegroundPlane": [
+     2,
+     0
+    ],
+    "DoMap": [
+     12,
+     0
+    ],
+    "DoMicroStoryScreen": [
+     0,
+     1
+    ],
+    "DoRegisterConversionBackgroundPlane": [
+     2,
+     0
+    ],
+    "DoSharewareConversionBackgroundPlane": [
+     2,
+     0
+    ],
+    "DoSharewareConversionForegroundPlane": [
+     2,
+     0
+    ],
+    "DoSprites": [
+     2,
+     0
+    ],
+    "DoWarp": [
+     1,
+     0
+    ],
+    "DogAttack": [
+     1,
+     0
+    ],
+    "DogBlast": [
+     2,
+     0
+    ],
+    "DoorReadyToClose": [
+     2,
+     0
+    ],
+    "DrawBackground": [
+     0,
+     1
+    ],
+    "DrawBattleModes": [
+     1,
+     0
+    ],
+    "DrawBattleOptions": [
+     1,
+     0
+    ],
+    "DrawCinematicActors": [
+     1,
+     1
+    ],
+    "DrawCinematicBackdrop": [
+     2,
+     1
+    ],
+    "DrawCinematicBackground": [
+     1,
+     1
+    ],
+    "DrawCinematicMultiBackground": [
+     1,
+     1
+    ],
+    "DrawCinematicSprite": [
+     1,
+     0
+    ],
+    "DrawColoredMPPic": [
+     0,
+     3
+    ],
+    "DrawColoredMenuBufItem": [
+     1,
+     0
+    ],
+    "DrawCtlButtons": [
+     2,
+     0
+    ],
+    "DrawCustomJoystick": [
+     0,
+     2
+    ],
+    "DrawCustomKeyboard": [
+     1,
+     0
+    ],
+    "DrawCustomMouse": [
+     0,
+     2
+    ],
+    "DrawEndBonus": [
+     1,
+     0
+    ],
+    "DrawFadeout": [
+     0,
+     2
+    ],
+    "DrawFilmPost": [
+     1,
+     0
+    ],
+    "DrawFullMap": [
+     2,
+     0
+    ],
+    "DrawFullSky": [
+     1,
+     1
+    ],
+    "DrawHLine": [
+     2,
+     0
+    ],
+    "DrawHeightPost": [
+     1,
+     0
+    ],
+    "DrawHighScores": [
+     1,
+     0
+    ],
+    "DrawIMenuBufItem": [
+     1,
+     0
+    ],
+    "DrawIString": [
+     1,
+     0
+    ],
+    "DrawIntensityChar": [
+     2,
+     0
+    ],
+    "DrawIntensityString": [
+     1,
+     0
+    ],
+    "DrawKills": [
+     1,
+     1
+    ],
+    "DrawLoadSaveScreen": [
+     0,
+     1
+    ],
+    "DrawLoadSaveScreenAlt": [
+     0,
+     1
+    ],
+    "DrawMPPic": [
+     0,
+     3
+    ],
+    "DrawMap": [
+     2,
+     0
+    ],
+    "DrawMapPost": [
+     1,
+     0
+    ],
+    "DrawMap_PlayerArrow": [
+     0,
+     1
+    ],
+    "DrawMap_SkyTile": [
+     1,
+     1
+    ],
+    "DrawMap_Wall": [
+     1,
+     1
+    ],
+    "DrawMaskedRotRow": [
+     5,
+     0
+    ],
+    "DrawMenu": [
+     1,
+     0
+    ],
+    "DrawMenuBufIString": [
+     3,
+     0
+    ],
+    "DrawMenuBufItem": [
+     1,
+     0
+    ],
+    "DrawMenuBufPic": [
+     3,
+     0
+    ],
+    "DrawMenuBufPicture": [
+     0,
+     1
+    ],
+    "DrawMenuBufPropString": [
+     3,
+     0
+    ],
+    "DrawMenuPost": [
+     1,
+     0
+    ],
+    "DrawMessages": [
+     1,
+     0
+    ],
+    "DrawNormalPost": [
+     1,
+     1
+    ],
+    "DrawNormalSprite": [
+     2,
+     0
+    ],
+    "DrawNumber": [
+     1,
+     1
+    ],
+    "DrawOptionsButtons": [
+     1,
+     0
+    ],
+    "DrawPPic": [
+     0,
+     4
+    ],
+    "DrawPlanePosts": [
+     1,
+     1
+    ],
+    "DrawPlanes": [
+     6,
+     2
+    ],
+    "DrawPlayerLocation": [
+     0,
+     1
+    ],
+    "DrawPlayerSelectionMenu": [
+     1,
+     0
+    ],
+    "DrawPlayers": [
+     3,
+     0
+    ],
+    "DrawPositionedScaledSprite": [
+     2,
+     0
+    ],
+    "DrawPost": [
+     1,
+     0
+    ],
+    "DrawPostPic": [
+     1,
+     1
+    ],
+    "DrawPreviousCredits": [
+     0,
+     1
+    ],
+    "DrawRotRow": [
+     5,
+     0
+    ],
+    "DrawRotatedScreen": [
+     4,
+     0
+    ],
+    "DrawRow": [
+     1,
+     0
+    ],
+    "DrawScaledScreen": [
+     3,
+     0
+    ],
+    "DrawScaleds": [
+     3,
+     1
+    ],
+    "DrawScreenSizedSprite": [
+     2,
+     0
+    ],
+    "DrawSky": [
+     3,
+     1
+    ],
+    "DrawSkyPost": [
+     1,
+     0
+    ],
+    "DrawSpawnControlMenu": [
+     1,
+     0
+    ],
+    "DrawTMenuBufBox": [
+     0,
+     2
+    ],
+    "DrawTMenuBufHLine": [
+     2,
+     0
+    ],
+    "DrawTMenuBufItem": [
+     1,
+     0
+    ],
+    "DrawTMenuBufPic": [
+     3,
+     0
+    ],
+    "DrawTMenuBufPropString": [
+     3,
+     0
+    ],
+    "DrawTMenuBufVLine": [
+     0,
+     1
+    ],
+    "DrawTiledRegion": [
+     2,
+     1
+    ],
+    "DrawTimeXY": [
+     1,
+     0
+    ],
+    "DrawTransformedPlanes": [
+     1,
+     1
+    ],
+    "DrawUnScaledSprite": [
+     2,
+     0
+    ],
+    "DrawWalls": [
+     3,
+     1
+    ],
+    "DrawXYPic": [
+     3,
+     0
+    ],
+    "Drawpic": [
+     0,
+     3
+    ],
+    "EluderCaught": [
+     1,
+     0
+    ],
+    "EnableObject": [
+     1,
+     0
+    ],
+    "EndDemo": [
+     2,
+     0
+    ],
+    "EraseMenuBufRegion": [
+     0,
+     2
+    ],
+    "Error": [
+     3,
+     1
+    ],
+    "ExtractFileBase": [
+     2,
+     0
+    ],
+    "FindAddresses": [
+     0,
+     1
+    ],
+    "FindEGAColors": [
+     0,
+     1
+    ],
+    "FindEmptyTile": [
+     2,
+     3
+    ],
+    "FixDoorAreaNumbers": [
+     1,
+     0
+    ],
+    "FixMapSeen": [
+     0,
+     2
+    ],
+    "FixMaskedWallAreaNumbers": [
+     1,
+     0
+    ],
+    "FixTiles": [
+     2,
+     0
+    ],
+    "FixedSqrtHP": [
+     4,
+     0
+    ],
+    "FixedSqrtLP": [
+     2,
+     0
+    ],
+    "FixupPacket": [
+     1,
+     0
+    ],
+    "FlipMenuBuf": [
+     1,
+     0
+    ],
+    "GM_MemToScreen": [
+     1,
+     1
+    ],
+    "GUSMIDI_Init": [
+     0,
+     2
+    ],
+    "GUSMIDI_ReleasePatches": [
+     0,
+     1
+    ],
+    "GUSWAVE_GetNextVOCBlock": [
+     1,
+     0
+    ],
+    "GUSWAVE_KillAllVoices": [
+     2,
+     1
+    ],
+    "GUSWAVE_SetVolume": [
+     1,
+     0
+    ],
+    "GUSWAVE_Shutdown": [
+     0,
+     1
+    ],
+    "GUSWAVE_VoiceAvailable": [
+     1,
+     0
+    ],
+    "GUSWAVE_VoicesPlaying": [
+     1,
+     0
+    ],
+    "GUS_GetPatchMap": [
+     2,
+     0
+    ],
+    "GameLoop": [
+     5,
+     2
+    ],
+    "GetBonus": [
+     11,
+     0
+    ],
+    "GetCinematicTics": [
+     1,
+     0
+    ],
+    "GetDoorNumber": [
+     1,
+     0
+    ],
+    "GetFileName": [
+     1,
+     0
+    ],
+    "GetFreeMessage": [
+     0,
+     2
+    ],
+    "GetIndexForAction": [
+     0,
+     1
+    ],
+    "GetIndexForState": [
+     0,
+     1
+    ],
+    "GetMapFileInfo": [
+     0,
+     1
+    ],
+    "GetMessageOrder": [
+     1,
+     1
+    ],
+    "GetNextMap": [
+     2,
+     0
+    ],
+    "GetNextWord": [
+     2,
+     0
+    ],
+    "GetNumActive": [
+     1,
+     0
+    ],
+    "GetPalette": [
+     1,
+     0
+    ],
+    "GetPushWallNumber": [
+     1,
+     0
+    ],
+    "GetRainBoundingBox": [
+     1,
+     0
+    ],
+    "GetServerPacketSize": [
+     1,
+     0
+    ],
+    "GetShortCodeName": [
+     1,
+     0
+    ],
+    "GetSongForLevel": [
+     1,
+     0
+    ],
+    "GetStatForIndex": [
+     1,
+     0
+    ],
+    "GetStaticForIndex": [
+     1,
+     0
+    ],
+    "GetToken": [
+     4,
+     0
+    ],
+    "GetTokenEOL": [
+     4,
+     0
+    ],
+    "GetaPalette": [
+     0,
+     1
+    ],
+    "GotAllPlayerDescriptions": [
+     1,
+     0
+    ],
+    "HandleMenu": [
+     7,
+     0
+    ],
+    "HandleMultiPageCustomMenu": [
+     2,
+     1
+    ],
+    "HeatSeek": [
+     2,
+     0
+    ],
+    "HideCursor": [
+     1,
+     0
+    ],
+    "IN_Ack": [
+     1,
+     0
+    ],
+    "IN_CheckAck": [
+     1,
+     0
+    ],
+    "IN_GetScanName": [
+     1,
+     0
+    ],
+    "IN_InputUpdateKeyboard": [
+     1,
+     0
+    ],
+    "IN_Shutdown": [
+     1,
+     0
+    ],
+    "IN_StartAck": [
+     1,
+     0
+    ],
+    "IN_Startup": [
+     2,
+     0
+    ],
+    "IN_UpdateKeyboard": [
+     1,
+     0
+    ],
+    "IN_UserInput": [
+     1,
+     0
+    ],
+    "IN_WaitForKey": [
+     1,
+     0
+    ],
+    "IScaleMenuBufPost": [
+     2,
+     0
+    ],
+    "I_Delay": [
+     1,
+     0
+    ],
+    "I_SendKeyboardData": [
+     3,
+     0
+    ],
+    "I_SetKeyboardLEDs": [
+     1,
+     0
+    ],
+    "Illuminate": [
+     1,
+     0
+    ],
+    "InitAnimatedWallList": [
+     0,
+     1
+    ],
+    "Init_Tables": [
+     0,
+     4
+    ],
+    "InitialCast": [
+     3,
+     0
+    ],
+    "InitialMasterSync": [
+     4,
+     0
+    ],
+    "InitialSlaveSync": [
+     2,
+     0
+    ],
+    "InitializeGameCommands": [
+     4,
+     4
+    ],
+    "InitializeMessages": [
+     0,
+     1
+    ],
+    "InitializePlayerstates": [
+     2,
+     0
+    ],
+    "Interpolate": [
+     1,
+     0
+    ],
+    "InterpolateDoor": [
+     1,
+     1
+    ],
+    "InterpolateMaskedWall": [
+     2,
+     1
+    ],
+    "InterpolatePlane": [
+     1,
+     0
+    ],
+    "InterpolateWall": [
+     1,
+     0
+    ],
+    "JoyStick_Vals": [
+     1,
+     0
+    ],
+    "LevelCompleted": [
+     5,
+     1
+    ],
+    "LinkActor": [
+     1,
+     0
+    ],
+    "LinkElevatorDiskGroups": [
+     2,
+     2
+    ],
+    "LoadActors": [
+     2,
+     3
+    ],
+    "LoadColorMap": [
+     0,
+     3
+    ],
+    "LoadDoors": [
+     1,
+     0
+    ],
+    "LoadElevators": [
+     1,
+     0
+    ],
+    "LoadMaskedWalls": [
+     1,
+     0
+    ],
+    "LoadPushWalls": [
+     1,
+     0
+    ],
+    "LoadStatics": [
+     0,
+     1
+    ],
+    "LoadSwitches": [
+     0,
+     1
+    ],
+    "LoadTedMap": [
+     0,
+     3
+    ],
+    "LoadTheGame": [
+     1,
+     1
+    ],
+    "LoadTouchPlates": [
+     1,
+     1
+    ],
+    "LoftSprites": [
+     4,
+     0
+    ],
+    "MIDI_AllNotesOff": [
+     0,
+     1
+    ],
+    "MIDI_LoadTimbres": [
+     2,
+     0
+    ],
+    "MIDI_PlaySong": [
+     1,
+     0
+    ],
+    "MIDI_Reset": [
+     1,
+     1
+    ],
+    "MIDI_ResetUserChannelVolume": [
+     0,
+     1
+    ],
+    "MIDI_SetSongPosition": [
+     1,
+     0
+    ],
+    "MIDI_SetSongTick": [
+     1,
+     0
+    ],
+    "MIDI_SetSongTime": [
+     1,
+     0
+    ],
+    "MIDI_SetVolume": [
+     0,
+     1
+    ],
+    "MN_DrawButtons": [
+     1,
+     0
+    ],
+    "MN_GetActive": [
+     1,
+     0
+    ],
+    "MN_GetCursorLocation": [
+     1,
+     0
+    ],
+    "MN_MakeActive": [
+     1,
+     0
+    ],
+    "MPU_EnterUART": [
+     0,
+     1
+    ],
+    "MPU_Init": [
+     0,
+     1
+    ],
+    "MPU_Reset": [
+     0,
+     1
+    ],
+    "MPU_SendCommand": [
+     0,
+     1
+    ],
+    "MPU_SendMidi": [
+     0,
+     1
+    ],
+    "MUSIC_Init": [
+     0,
+     1
+    ],
+    "MU_FadeToSong": [
+     2,
+     0
+    ],
+    "MU_GetNumForType": [
+     0,
+     1
+    ],
+    "MU_JukeBoxMenu": [
+     0,
+     1
+    ],
+    "MV_CreateVolumeTable": [
+     1,
+     1
+    ],
+    "MV_Init": [
+     1,
+     1
+    ],
+    "MV_KillAllVoices": [
+     1,
+     0
+    ],
+    "MV_Shutdown": [
+     0,
+     1
+    ],
+    "MV_StartPlayback": [
+     1,
+     0
+    ],
+    "MV_StopPlayback": [
+     1,
+     0
+    ],
+    "MV_TestPlayback": [
+     1,
+     0
+    ],
+    "MV_VoiceAvailable": [
+     1,
+     0
+    ],
+    "MV_VoicesPlaying": [
+     1,
+     0
+    ],
+    "MakeSkyData": [
+     0,
+     1
+    ],
+    "MakeSkyTile": [
+     0,
+     2
+    ],
+    "MakeWideDoorVisible": [
+     2,
+     0
+    ],
+    "MenuBufCPrint": [
+     2,
+     0
+    ],
+    "MenuBufPrint": [
+     2,
+     0
+    ],
+    "Message": [
+     1,
+     0
+    ],
+    "MissileAutoTarget": [
+     1,
+     0
+    ],
+    "MissileTryMove": [
+     6,
+     0
+    ],
+    "ModemMessageDeleteChar": [
+     1,
+     0
+    ],
+    "MoveDoors": [
+     1,
+     0
+    ],
+    "MovePWalls": [
+     1,
+     0
+    ],
+    "Move_Player_From_Exit_To_Start": [
+     1,
+     0
+    ],
+    "NumberOfTeams": [
+     1,
+     0
+    ],
+    "Number_of_Empty_Tiles_In_Area_Around": [
+     2,
+     3
+    ],
+    "OpenSpaceBall": [
+     1,
+     0
+    ],
+    "ParseBattleFile": [
+     0,
+     1
+    ],
+    "ParseCinematicScript": [
+     1,
+     0
+    ],
+    "ParseHex": [
+     1,
+     0
+    ],
+    "PauseLoop": [
+     1,
+     0
+    ],
+    "PlayLoop": [
+     2,
+     0
+    ],
+    "PlayMovie": [
+     2,
+     0
+    ],
+    "PlaybackDemoQuery": [
+     2,
+     0
+    ],
+    "PlayerMissileAttack": [
+     0,
+     1
+    ],
+    "PollAssassin": [
+     2,
+     0
+    ],
+    "PollControls": [
+     0,
+     1
+    ],
+    "PollCyberman": [
+     1,
+     0
+    ],
+    "PollJoystickButtons": [
+     1,
+     0
+    ],
+    "PollKeyboard": [
+     1,
+     0
+    ],
+    "PollKeyboardButtons": [
+     0,
+     1
+    ],
+    "PollMouseButtons": [
+     1,
+     0
+    ],
+    "PreCache": [
+     5,
+     0
+    ],
+    "PreCacheGroup": [
+     1,
+     1
+    ],
+    "PreCacheLump": [
+     1,
+     0
+    ],
+    "PreCachePlayers": [
+     1,
+     0
+    ],
+    "PreCacheStaticFrames": [
+     1,
+     1
+    ],
+    "PrecacheCinematic": [
+     1,
+     0
+    ],
+    "PrecacheCinematicSprite": [
+     1,
+     0
+    ],
+    "PrepareBackground": [
+     0,
+     1
+    ],
+    "PrintTileStats": [
+     12,
+     48
+    ],
+    "ProcessElevators": [
+     1,
+     0
+    ],
+    "ProcessServer": [
+     3,
+     0
+    ],
+    "ProfileDisplay": [
+     1,
+     1
+    ],
+    "ProfileMachine": [
+     0,
+     1
+    ],
+    "PushWallMove": [
+     1,
+     0
+    ],
+    "PutBytes": [
+     1,
+     1
+    ],
+    "QueueLetterInput": [
+     1,
+     0
+    ],
+    "QuickSaveGame": [
+     2,
+     0
+    ],
+    "QuickSpaceCheck": [
+     3,
+     0
+    ],
+    "QuitGame": [
+     2,
+     1
+    ],
+    "R_DrawClippedColumn": [
+     1,
+     0
+    ],
+    "R_DrawColumn": [
+     1,
+     0
+    ],
+    "R_DrawFilmColumn": [
+     1,
+     0
+    ],
+    "R_DrawSolidColumn": [
+     1,
+     0
+    ],
+    "R_DrawWallColumn": [
+     1,
+     0
+    ],
+    "R_TransColumn": [
+     1,
+     0
+    ],
+    "RaiseSprites": [
+     0,
+     2
+    ],
+    "RayShoot": [
+     1,
+     0
+    ],
+    "ReadROTTMap": [
+     0,
+     1
+    ],
+    "ReadSETUPFiles": [
+     1,
+     2
+    ],
+    "RecordDemoQuery": [
+     2,
+     0
+    ],
+    "RecursiveConnect": [
+     0,
+     1
+    ],
+    "Refresh": [
+     1,
+     0
+    ],
+    "RefreshClear": [
+     2,
+     0
+    ],
+    "RefreshMenuBuf": [
+     1,
+     0
+    ],
+    "RequestPacket": [
+     2,
+     0
+    ],
+    "ResendLocalPackets": [
+     1,
+     1
+    ],
+    "ResendServerPackets": [
+     1,
+     1
+    ],
+    "ResetClientCommands": [
+     0,
+     1
+    ],
+    "ResolveDoorSpace": [
+     1,
+     0
+    ],
+    "RespawnEluder": [
+     1,
+     0
+    ],
+    "RespawnPlayerobj": [
+     1,
+     0
+    ],
+    "RestoreMessageBackground": [
+     0,
+     1
+    ],
+    "RotatePlane": [
+     1,
+     0
+    ],
+    "RotationFun": [
+     1,
+     0
+    ],
+    "SD_PreCacheSoundGroup": [
+     1,
+     0
+    ],
+    "SD_Startup": [
+     0,
+     1
+    ],
+    "SD_WaitSound": [
+     2,
+     0
+    ],
+    "SS_16BitDMAMenu": [
+     1,
+     0
+    ],
+    "SS_8BitDMAMenu": [
+     1,
+     0
+    ],
+    "SS_ChannelMenu": [
+     1,
+     0
+    ],
+    "SS_IrqMenu": [
+     1,
+     0
+    ],
+    "SS_MusicMenu": [
+     1,
+     0
+    ],
+    "SS_PortMenu": [
+     1,
+     0
+    ],
+    "SS_SBTypeMenu": [
+     1,
+     0
+    ],
+    "SS_SetupSoundCardMenu": [
+     1,
+     0
+    ],
+    "SS_SoundMenu": [
+     1,
+     0
+    ],
+    "SS_TestSoundSource": [
+     1,
+     1
+    ],
+    "SS_VoiceMenu": [
+     1,
+     0
+    ],
+    "SafeRead": [
+     1,
+     0
+    ],
+    "SafeWrite": [
+     1,
+     0
+    ],
+    "SaveActors": [
+     2,
+     0
+    ],
+    "SaveDoors": [
+     1,
+     0
+    ],
+    "SaveElevators": [
+     1,
+     0
+    ],
+    "SaveMaskedWalls": [
+     1,
+     0
+    ],
+    "SavePushWalls": [
+     1,
+     0
+    ],
+    "SaveScreen": [
+     2,
+     0
+    ],
+    "SaveStatics": [
+     1,
+     0
+    ],
+    "SaveSwitches": [
+     0,
+     1
+    ],
+    "SaveTheGame": [
+     1,
+     0
+    ],
+    "SaveTouchPlates": [
+     2,
+     0
+    ],
+    "SbConfigGetButton": [
+     1,
+     0
+    ],
+    "SbConfigGetButtonNumber": [
+     1,
+     0
+    ],
+    "SbConfigGetWarpRange": [
+     1,
+     0
+    ],
+    "SbConfigParse": [
+     3,
+     0
+    ],
+    "SbFxConfigWarp": [
+     1,
+     0
+    ],
+    "ScaleAndRotateBuffer": [
+     1,
+     0
+    ],
+    "ScaleClippedPost": [
+     1,
+     0
+    ],
+    "ScaleFilmPost": [
+     1,
+     0
+    ],
+    "ScaleMaskedPost": [
+     1,
+     0
+    ],
+    "ScaleMenuBufPost": [
+     2,
+     0
+    ],
+    "ScaleShape": [
+     5,
+     0
+    ],
+    "ScaleSolidMaskedPost": [
+     1,
+     0
+    ],
+    "ScaleSolidShape": [
+     2,
+     0
+    ],
+    "ScaleTransparentClippedPost": [
+     1,
+     0
+    ],
+    "ScaleTransparentPost": [
+     1,
+     0
+    ],
+    "ScaleTransparentShape": [
+     2,
+     0
+    ],
+    "ScaleWeapon": [
+     2,
+     0
+    ],
+    "ScanForSavedGames": [
+     1,
+     0
+    ],
+    "SelectChaseDir": [
+     3,
+     0
+    ],
+    "SelectDodgeDir": [
+     0,
+     1
+    ],
+    "SelectDoorDir": [
+     1,
+     0
+    ],
+    "SendFullServerPacket": [
+     2,
+     0
+    ],
+    "SendGameDescription": [
+     1,
+     0
+    ],
+    "ServerLoop": [
+     3,
+     0
+    ],
+    "SetActorat": [
+     2,
+     0
+    ],
+    "SetBattleDefaultValues": [
+     0,
+     1
+    ],
+    "SetGameDescription": [
+     1,
+     0
+    ],
+    "SetMessage": [
+     1,
+     0
+    ],
+    "SetPlaneViewSize": [
+     0,
+     1
+    ],
+    "SetTime": [
+     4,
+     2
+    ],
+    "SetUpControlPanel": [
+     2,
+     0
+    ],
+    "SetWhoHaveWeapons": [
+     1,
+     0
+    ],
+    "SetaPalette": [
+     0,
+     1
+    ],
+    "SetupActors": [
+     2,
+     0
+    ],
+    "SetupAnimatedWall": [
+     1,
+     0
+    ],
+    "SetupAnimatedWalls": [
+     2,
+     0
+    ],
+    "SetupClocks": [
+     2,
+     0
+    ],
+    "SetupDoorLinks": [
+     3,
+     0
+    ],
+    "SetupDoors": [
+     2,
+     0
+    ],
+    "SetupElevators": [
+     5,
+     0
+    ],
+    "SetupFullMap": [
+     1,
+     0
+    ],
+    "SetupGameLevel": [
+     0,
+     2
+    ],
+    "SetupGameMaster": [
+     2,
+     0
+    ],
+    "SetupGamePlayer": [
+     2,
+     0
+    ],
+    "SetupInanimateActors": [
+     6,
+     0
+    ],
+    "SetupLights": [
+     2,
+     0
+    ],
+    "SetupMaskedWalls": [
+     4,
+     0
+    ],
+    "SetupPlanes": [
+     0,
+     1
+    ],
+    "SetupPlayScreen": [
+     1,
+     2
+    ],
+    "SetupPlayers": [
+     4,
+     0
+    ],
+    "SetupPushWallLinks": [
+     2,
+     0
+    ],
+    "SetupPushWalls": [
+     2,
+     0
+    ],
+    "SetupRandomActors": [
+     3,
+     1
+    ],
+    "SetupStatics": [
+     2,
+     0
+    ],
+    "SetupSwitches": [
+     2,
+     0
+    ],
+    "SetupTeams": [
+     6,
+     0
+    ],
+    "SetupWalls": [
+     2,
+     1
+    ],
+    "SetupWindows": [
+     2,
+     0
+    ],
+    "ShowCursor": [
+     1,
+     0
+    ],
+    "ShowDeaths": [
+     1,
+     4
+    ],
+    "ShowEndScore": [
+     1,
+     2
+    ],
+    "ShowKills": [
+     1,
+     4
+    ],
+    "ShutdownCinematicActors": [
+     1,
+     0
+    ],
+    "ShutdownClientControls": [
+     1,
+     0
+    ],
+    "ShutdownEvents": [
+     1,
+     0
+    ],
+    "ShutdownGameCommands": [
+     3,
+     4
+    ],
+    "SingleDrawPPic": [
+     0,
+     4
+    ],
+    "SliderMenu": [
+     1,
+     0
+    ],
+    "SortVisibleList": [
+     0,
+     1
+    ],
+    "SpawnBlade": [
+     1,
+     0
+    ],
+    "SpawnCrushingColumn": [
+     1,
+     0
+    ],
+    "SpawnDoor": [
+     0,
+     1
+    ],
+    "SpawnFirebomb": [
+     1,
+     0
+    ],
+    "SpawnFirejet": [
+     1,
+     0
+    ],
+    "SpawnFirewall": [
+     2,
+     0
+    ],
+    "SpawnMaskedWall": [
+     0,
+     1
+    ],
+    "SpawnParticles": [
+     0,
+     1
+    ],
+    "SpawnSlowParticles": [
+     1,
+     0
+    ],
+    "SpawnSpear": [
+     1,
+     0
+    ],
+    "SpawnSuperFatalityGibs": [
+     1,
+     0
+    ],
+    "StartupClientControls": [
+     7,
+     0
+    ],
+    "StartupRotateBuffer": [
+     0,
+     3
+    ],
+    "StatRotate": [
+     2,
+     0
+    ],
+    "StopWind": [
+     1,
+     0
+    ],
+    "StringLength": [
+     1,
+     0
+    ],
+    "StringsNotEqual": [
+     0,
+     1
+    ],
+    "SyncTime": [
+     8,
+     0
+    ],
+    "TS_Dispatch": [
+     1,
+     0
+    ],
+    "TS_Terminate": [
+     1,
+     0
+    ],
+    "TScaleMenuBufPost": [
+     2,
+     0
+    ],
+    "T_AutoPath": [
+     1,
+     0
+    ],
+    "T_AutoRealign": [
+     1,
+     0
+    ],
+    "T_CollectorFindDoor": [
+     1,
+     0
+    ],
+    "T_CollectorWander": [
+     1,
+     0
+    ],
+    "T_Count": [
+     3,
+     0
+    ],
+    "T_CrushDown": [
+     1,
+     0
+    ],
+    "T_CrushUp": [
+     1,
+     0
+    ],
+    "T_Explosion": [
+     4,
+     0
+    ],
+    "T_Path": [
+     1,
+     0
+    ],
+    "T_Spears": [
+     1,
+     0
+    ],
+    "T_Spring": [
+     1,
+     0
+    ],
+    "T_Tag": [
+     1,
+     0
+    ],
+    "Teleport": [
+     2,
+     0
+    ],
+    "TextBox": [
+     2,
+     0
+    ],
+    "TextFrame": [
+     0,
+     6
+    ],
+    "TokenAvailable": [
+     1,
+     0
+    ],
+    "TransformDoors": [
+     1,
+     1
+    ],
+    "TransformPushWalls": [
+     1,
+     1
+    ],
+    "TriggerStuff": [
+     6,
+     0
+    ],
+    "TurnActorIntoSprite": [
+     1,
+     0
+    ],
+    "UL_ChangeDirectory": [
+     1,
+     0
+    ],
+    "UL_ColorBox": [
+     0,
+     2
+    ],
+    "UL_DisplayMemoryError": [
+     0,
+     1
+    ],
+    "UL_DriveError": [
+     4,
+     0
+    ],
+    "UL_GeneralError": [
+     4,
+     0
+    ],
+    "UL_GetPath": [
+     1,
+     0
+    ],
+    "UL_printf": [
+     1,
+     0
+    ],
+    "USER_CheckParameter": [
+     1,
+     0
+    ],
+    "USER_GetText": [
+     1,
+     0
+    ],
+    "US_BufPrint": [
+     2,
+     0
+    ],
+    "US_CPrint": [
+     2,
+     0
+    ],
+    "US_CheckParm": [
+     3,
+     0
+    ],
+    "US_ClippedPrint": [
+     2,
+     0
+    ],
+    "US_DrawWindow": [
+     2,
+     0
+    ],
+    "US_LineInput": [
+     1,
+     1
+    ],
+    "US_MeasureStr": [
+     2,
+     0
+    ],
+    "US_Print": [
+     2,
+     0
+    ],
+    "US_lineinput": [
+     1,
+     1
+    ],
+    "UnTargetActor": [
+     1,
+     0
+    ],
+    "UpdateCinematicActors": [
+     1,
+     0
+    ],
+    "UpdateCinematicEvents": [
+     1,
+     0
+    ],
+    "UpdateClientControls": [
+     1,
+     0
+    ],
+    "UpdateGameObjects": [
+     3,
+     0
+    ],
+    "UpdateMaskedWall": [
+     2,
+     0
+    ],
+    "UpdateMessages": [
+     0,
+     1
+    ],
+    "UpdateModemMessage": [
+     1,
+     0
+    ],
+    "UpdatePlayerObj": [
+     0,
+     1
+    ],
+    "UpdatePlayers": [
+     1,
+     0
+    ],
+    "UtilizeDoor": [
+     2,
+     0
+    ],
+    "VH_UpdateScreen": [
+     2,
+     0
+    ],
+    "VL_Bar": [
+     2,
+     0
+    ],
+    "VL_CopyBufferToAll": [
+     0,
+     1
+    ],
+    "VL_CopyPlanarPage": [
+     0,
+     1
+    ],
+    "VL_CopyPlanarPageToMemory": [
+     1,
+     2
+    ],
+    "VL_DecompressLBM": [
+     3,
+     1
+    ],
+    "VL_DrawLine": [
+     0,
+     1
+    ],
+    "VL_FadeIn": [
+     1,
+     1
+    ],
+    "VL_FadeOut": [
+     1,
+     1
+    ],
+    "VL_FadeToColor": [
+     1,
+     1
+    ],
+    "VL_FillPalette": [
+     0,
+     1
+    ],
+    "VL_GetPalette": [
+     0,
+     1
+    ],
+    "VL_MemToScreen": [
+     1,
+     1
+    ],
+    "VL_NormalizePalette": [
+     0,
+     1
+    ],
+    "VL_SetLineWidth": [
+     0,
+     1
+    ],
+    "VL_SetPalette": [
+     0,
+     1
+    ],
+    "VL_TBar": [
+     2,
+     0
+    ],
+    "VL_THlin": [
+     1,
+     0
+    ],
+    "VL_TVlin": [
+     1,
+     0
+    ],
+    "VL_Vlin": [
+     1,
+     0
+    ],
+    "VWL_MeasureIntensityString": [
+     1,
+     0
+    ],
+    "VWL_MeasureString": [
+     1,
+     0
+    ],
+    "VW_DrawClippedString": [
+     3,
+     0
+    ],
+    "VW_DrawIPropString": [
+     3,
+     0
+    ],
+    "VW_DrawPropString": [
+     3,
+     0
+    ],
+    "VW_MarkUpdateBlock": [
+     2,
+     0
+    ],
+    "V_ReDrawBkgnd": [
+     1,
+     2
+    ],
+    "Vicious_Annihilation": [
+     1,
+     0
+    ],
+    "W_AddFile": [
+     1,
+     0
+    ],
+    "W_CheckNumForName": [
+     1,
+     0
+    ],
+    "W_InitMultipleFiles": [
+     1,
+     0
+    ],
+    "WaitKeyUp": [
+     1,
+     0
+    ],
+    "WaitVBL": [
+     2,
+     0
+    ],
+    "WallCheck": [
+     2,
+     0
+    ],
+    "WarpCreditString": [
+     2,
+     0
+    ],
+    "WarpSprite": [
+     1,
+     0
+    ],
+    "WarpString": [
+     1,
+     0
+    ],
+    "WriteBattleConfig": [
+     0,
+     1
+    ],
+    "WriteLBMfile": [
+     0,
+     1
+    ],
+    "WritePCX": [
+     1,
+     2
+    ],
+    "Z_CheckHeap": [
+     2,
+     0
+    ],
+    "Z_DumpHeap": [
+     2,
+     0
+    ],
+    "Z_FreeTags": [
+     2,
+     0
+    ],
+    "Z_LevelMalloc": [
+     1,
+     0
+    ],
+    "Z_Malloc": [
+     1,
+     0
+    ],
+    "Z_UsedHeap": [
+     1,
+     0
+    ],
+    "Z_UsedLevelHeap": [
+     1,
+     0
+    ],
+    "Z_UsedStaticHeap": [
+     1,
+     0
+    ],
+    "ZoomDeathOkay": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_AL_MIDI$AL_CalcPitchInfo": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_AL_MIDI$AL_GetVoice": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_AL_MIDI$AL_ResetVoices": [
+     0,
+     2
+    ],
+    "audiolib_SOURCE_AL_MIDI$AL_SetChannelVolume": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_AWE32$ShutdownMPU": [
+     2,
+     4
+    ],
+    "audiolib_SOURCE_DEBUGIO$myutoa": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_GUSWAVE$GUSWAVE_AllocVoice": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_GUSWAVE$GUSWAVE_GetVoice": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_GUSWAVE$GUSWAVE_InitVoices": [
+     0,
+     3
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_AdvanceTick": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_InitEMIDI": [
+     5,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_InterpretControllerInfo": [
+     0,
+     2
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_MetaEvent": [
+     0,
+     1
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_ProcessNextTick": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_ReadDelta": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_ReadNumber": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_ResetTracks": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_SendChannelVolumes": [
+     0,
+     1
+    ],
+    "audiolib_SOURCE_MIDI$_MIDI_ServiceRoutine": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_AllocVoice": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_CalcPanTable": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_CalcVolume": [
+     1,
+     2
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_GetNextVOCBlock": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_GetVoice": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_Mix": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_PlayVoice": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_MULTIVOC$MV_ServiceVoc": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_SNDSCAPE$parse": [
+     2,
+     1
+    ],
+    "audiolib_SOURCE_SNDSCAPE$tdelay": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_SNDSRC$SS_ServiceInterrupt": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_TASK_MAN$TS_AddTask": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_TASK_MAN$TS_FreeTaskList": [
+     1,
+     0
+    ],
+    "audiolib_SOURCE_TASK_MAN$TS_ServiceSchedule": [
+     2,
+     0
+    ],
+    "audiolib_SOURCE_TASK_MAN$TS_SetTimerToMaxTaskRate": [
+     1,
+     0
+    ],
+    "getASCII": [
+     0,
+     1
+    ],
+    "hsort": [
+     2,
+     0
+    ],
+    "markgetch": [
+     2,
+     1
+    ],
+    "myprintf": [
+     1,
+     0
+    ],
+    "myputch": [
+     3,
+     0
+    ],
+    "printstring": [
+     1,
+     0
+    ],
+    "rott_RT_BATTL$BATTLE_StartRound": [
+     1,
+     1
+    ],
+    "rott_RT_SPBAL$SPW_SingleAxisFilter": [
+     1,
+     0
+    ],
+    "rott_RT_UTIL$newsift_down": [
+     1,
+     0
+    ],
+    "rott_SBCONFIG$GetWarp": [
+     2,
+     0
+    ],
+    "rott_SBCONFIG$GetWarpLevels": [
+     3,
+     0
+    ],
+    "rott_SBCONFIG$StrToFx1616": [
+     3,
+     0
     ]
    }
   }
