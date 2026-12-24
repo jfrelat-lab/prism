@@ -750,6 +750,7 @@ export function installStdio(M, {
     fseek: (fp, off, whence) => {
       const h = fileOf(fp);
       if (!h) return -1;
+      if (whence !== SEEK_CUR && whence !== SEEK_END && whence !== 0) { setErrno(22); return -1; }   // EINVAL
       const base = whence === SEEK_CUR ? h.pos : whence === SEEK_END ? h.bytes.length : 0;
       const p = base + (off | 0);
       if (p < 0) return -1;
@@ -1687,6 +1688,7 @@ export function installStdio(M, {
       // anything else unknown is not a descriptor (EBADF). Tcl tells them apart to decide whether
       // stdout is there at all -- with errno left stale it concluded there was none, and `puts` was mute.
       if (!h) { setErrno(fd >= 0 && fd <= 2 ? 29 : 9); return -1; }
+      if (whence !== SEEK_CUR && whence !== SEEK_END && whence !== 0) { setErrno(22); return -1; }
       const base = whence === SEEK_CUR ? h.pos : whence === SEEK_END ? h.bytes.length : 0;
       const p = base + (off | 0);
       if (p < 0) { setErrno(22); return -1; }

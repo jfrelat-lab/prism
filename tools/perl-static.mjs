@@ -10,7 +10,7 @@
 // The tree is what Perl loads at run time: perl -I<perl's lib> -Icorpus/<name>-tree/lib corpus/<name>-tree/bin/<name>
 import { writeFileSync, copyFileSync, readFileSync, existsSync, mkdirSync, readdirSync, symlinkSync, statSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename, relative } from 'node:path';
+import { join, dirname, basename, relative, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { perlExe } from './perl-exe.mjs';
@@ -19,7 +19,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), CORPUS = join(ROO
 const name = process.argv[2], recipeFile = join(ROOT, `targets/perl-static/${name}.json`);
 if (!name || !existsSync(recipeFile)) { console.error('usage: node tools/perl-static.mjs <name> [--check]   (targets/perl-static/<name>.json)'); process.exit(1); }
 const R = JSON.parse(readFileSync(recipeFile, 'utf8')), GEN = `${name}-generated`, TREE = `${name}-tree`;
-for (const d of [PERL, 'perl-generated', ...R.lib, ...R.modules.map((m) => m.xs)]) if (!existsSync(join(CORPUS, d))) { console.error(`no corpus/${d}: ${R.fetch}`); process.exit(1); }
+for (const d of [PERL, 'perl-generated', ...R.lib, ...R.modules.map((m) => m.xs), ...(R.libraries ?? []).map((l) => l.dir)]) if (!existsSync(join(CORPUS, d))) { console.error(`no corpus/${d}: ${R.fetch}`); process.exit(1); }
 const walk = (dir) => readdirSync(join(CORPUS, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`])).sort();
 
 // ---- Perl, as tools/gate-perl.mjs builds it
@@ -75,14 +75,17 @@ const base = JSON.parse(readFileSync(join(ROOT, 'targets/perl.json'), 'utf8'));
 const unitDefines = { ...base.unitDefines, [`${GEN}/perlmain.c`]: { PERL_CORE: '1' } };
 delete unitDefines['perl-generated/perlmain.c'];
 for (const m of modules) unitDefines[`${GEN}/${m.out}.c`.toLowerCase()] = { VERSION: `"${m.version}"`, XS_VERSION: `"${m.version}"`, ...m.defines };
+// A library the modules call, compiled in: { dir, units, include, defines }, its paths under its directory
+const libs = (R.libraries ?? []).map((l) => ({ ...l, units: l.units.map((u) => `${l.dir}/${u}`), include: (l.include ?? []).map((i) => posix.join(l.dir, i)) }));
+for (const l of libs) for (const u of l.units) if (l.defines) unitDefines[u.toLowerCase()] = l.defines;
 text[`targets/${name}.json`] = `${JSON.stringify({
   name,
   title: R.title,
   dir: 'corpus',
   fetch: R.fetch,
   _build: `Written by tools/perl-static.mjs from targets/perl-static/${name}.json.`,
-  units: { list: [...base.units.list.filter((u) => u !== 'perl-generated/perlmain.c'), `${GEN}/perlmain.c`, ...modules.map((m) => `${GEN}/${m.out}.c`)] },
-  include: [...base.include, ...R.include],
+  units: { list: [...base.units.list.filter((u) => u !== 'perl-generated/perlmain.c'), `${GEN}/perlmain.c`, ...modules.map((m) => `${GEN}/${m.out}.c`), ...libs.flatMap((l) => l.units)] },
+  include: [...base.include, ...R.include, ...libs.flatMap((l) => l.include)],
   defines: base.defines,
   unitDefines,
   env: [...base.env, ...R.env],

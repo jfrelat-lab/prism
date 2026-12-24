@@ -51,6 +51,7 @@ import { installSDL2GL, sdl2glBuiltins, SDL2GL_VARS } from './sdl2gl.js';
 import { SDL2_HEADERS } from './headers-sdl2.js';
 import { SDL12_HEADERS } from './headers-sdl12.js';
 import { installSDL12, sdl12Builtins } from './sdl12.js';
+import { SDL12_RWOPS_C, RWOPS_USED } from './sdl12-rwops.js';
 import { MIXER_HEADERS, mixerApi, mixerBuiltins, MIXER_STATE } from './sdlmixer.js';
 import * as T from '../sema/types.js';
 import { installSvgalib } from './svgalib.js';
@@ -265,6 +266,8 @@ export const ENV = {
     install: (M, _c, o) => installSDL12(M, o),
     headers: { ...SDL12_HEADERS, ...MIXER_HEADERS },
     builtins: { ...sdl12Builtins(T), ...mixerBuiltins(T) },
+    // SDL_RWops as a structure, for a program that calls its functions
+    vars: SDL12_RWOPS_C, when: (units) => units.some((u) => RWOPS_USED.test(u.source)),
   },
 
   /*

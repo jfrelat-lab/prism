@@ -529,10 +529,10 @@ export function mixerApi(M, state, { readRW = null } = {}) {
     },
 
     // ---- sound effects ---------------------------------------------------------------------
-    Mix_LoadWAV_RW: (rw, _freesrc) => {
+    Mix_LoadWAV_RW: (rw, freesrc) => {
       if (!rw) { setError('Mix_LoadWAV_RW with NULL src'); return 0; }
       if (!state.audioOpen) { setError('Audio device hasn\'t been opened'); return 0; }
-      const bytes = readRW ? readRW(rw) : null;
+      const bytes = readRW ? readRW(rw, !!freesrc) : null;
       if (!bytes) { setError('Mix_LoadWAV_RW: nothing to read from'); return 0; }
       const wav = parseWav(bytes);
       if (wav.error) { setError(wav.error); return 0; }

@@ -58,6 +58,11 @@ int main(void)
 
     OFF(SDL_Palette, ncolors); OFF(SDL_Palette, colors);
 
+    SZ(SDL_RWops); OFF(SDL_RWops, seek); OFF(SDL_RWops, read); OFF(SDL_RWops, write); OFF(SDL_RWops, close); OFF(SDL_RWops, type);
+    OFF(SDL_RWops, hidden.stdio.autoclose); OFF(SDL_RWops, hidden.stdio.fp); OFF(SDL_RWops, hidden.mem.base);
+    OFF(SDL_RWops, hidden.mem.here); OFF(SDL_RWops, hidden.mem.stop); OFF(SDL_RWops, hidden.unknown.data1);
+    VAL(RW_SEEK_SET); VAL(RW_SEEK_CUR); VAL(RW_SEEK_END); VAL(SDL_SwapBE64(0x0102030405060708ull)); VAL(SDL_SwapBE64(0x0102030405060708ull) >> 32);
+
     OFF(SDL_Event, type);
     OFF(SDL_Event, key.state); OFF(SDL_Event, key.keysym);
     OFF(SDL_Event, key.keysym.sym); OFF(SDL_Event, key.keysym.unicode);

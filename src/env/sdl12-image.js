@@ -22,8 +22,8 @@ const HEAD = `
 #include <SDL.h>
 #include <SDL_image.h>
 
-/* From sdl12.js: an RWops' bytes (the handle consumed), and a PNG's surface. */
-unsigned char *prism_RW_bytes(SDL_RWops *src, int *len);
+/* From sdl12.js: an RWops' bytes (the stream closed if freesrc), and a PNG's surface. */
+unsigned char *prism_RW_bytes(SDL_RWops *src, int *len, int freesrc);
 SDL_Surface *prism_IMG_LoadPNG(const unsigned char *data, int len);
 
 `;
@@ -124,9 +124,8 @@ SDL_Surface *IMG_Load_RW(SDL_RWops *src, int freesrc)
     int len = 0;
     unsigned char *data;
     SDL_Surface *s;
-    (void)freesrc;
     if (!src) { SDL_SetError("Passed a NULL data source"); return NULL; }
-    data = prism_RW_bytes(src, &len);
+    data = prism_RW_bytes(src, &len, freesrc);
     if (!data) return NULL;
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) s = prism_IMG_LoadJPG(data, len);
     else s = prism_IMG_LoadPNG(data, len);

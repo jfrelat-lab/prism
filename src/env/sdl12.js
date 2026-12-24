@@ -186,10 +186,22 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
 
   /* Files opened by SDL_RWFromFile: the handle is a guest block, so it is non-NULL and its own. */
   const rwFiles = { get: (rw) => kept().rwFiles.get(rw), set: (rw, b) => kept().rwFiles.set(rw, b), delete: (rw) => kept().rwFiles.delete(rw) };
-  const readRW = (rw) => {
-    const bytes = rwFiles.get(rw) ?? null;
-    if (rwFiles.delete(rw)) M.rt.free(rw);
-    return bytes;
+  /*
+   * What a stream still has to give, the stream closed unless the caller keeps it. One that is not a handle of
+   * SDL_RWFromFile's below is the program's structure (src/env/sdl12-rwops.js, or its own): read through its functions.
+   */
+  const readRW = (rw, close = true) => {
+    const bytes = rwFiles.get(rw);
+    if (bytes) { if (close && rwFiles.delete(rw)) M.rt.free(rw); return bytes; }
+    if (!rw) return null;
+    const fn = (at, ...args) => M.icall(G.get32(rw + at), [rw, ...args]) | 0;
+    const from = fn(0, 0, 1), end = fn(0, 0, 2), n = end - from;
+    if (from < 0 || n < 0) return null;
+    fn(0, from, 0);
+    const p = M.rt.malloc(Math.max(n, 1)), got = n ? fn(4, p, 1, n) : 0, out = G.copyIn(p, Math.max(got, 0));
+    M.rt.free(p);
+    if (close) fn(12);
+    return out;
   };
 
   /* Mouse events are made here, from the difference between two polls of the host's pointer. */
@@ -590,8 +602,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     // ---- SDL_image 1.2: the kind of surface IMG_png.c makes of a PNG (src/env/sdl2-image.js) ----
     //      IMG_Load itself is C (src/env/sdl12-image.js, the `sdlimage12` env), over libjpeg; it asks
     //      here for an RWops' bytes, and for a PNG's surface.
-    prism_RW_bytes: (rw, lenp) => {
-      const bytes = readRW(rw);
+    prism_RW_bytes: (rw, lenp, freesrc) => {
+      const bytes = readRW(rw, !!freesrc);
       if (!bytes) { state.setError('Couldn\'t read the data source'); return 0; }
       const p = M.rt.malloc(Math.max(bytes.length, 1));
       G.copyOut(p, bytes);
@@ -612,8 +624,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * masks are the file's byte order (B, G, R from the low byte up); rows bottom-up unless the
      * height is negative, each padded to four bytes. The rest fail with SDL's own messages.
      */
-    SDL_LoadBMP_RW: (rw, _freesrc) => {
-      const b = rw ? readRW(rw) : null;
+    SDL_LoadBMP_RW: (rw, freesrc) => {
+      const b = rw ? readRW(rw, !!freesrc) : null;
       if (!b) { state.setError('Couldn\'t read the data source'); return 0; }
       if (b.length < 54 || b[0] !== 0x42 || b[1] !== 0x4d) { state.setError('File is not a Windows BMP file'); return 0; }
       const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -950,8 +962,10 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
      * the samples in a block of the program's heap, which SDL_FreeWAV gives back.
      */
     SDL_LoadWAV_RW: (rw, freesrc, spec, bufp, lenp) => {
-      const bytes = freesrc ? readRW(rw) : (rwFiles.get(rw) ?? null);
+      let bytes = readRW(rw, !!freesrc);
       if (!bytes) { state.setError('Couldn\'t read the data source'); return 0; }
+      // A caller may have read the "RIFF" already, to see what it had (SDL_mixer's Mix_LoadWAV_RW)
+      if (bytes.length > 8 && String.fromCharCode(...bytes.subarray(4, 8)) === 'WAVE') { const whole = new Uint8Array(bytes.length + 4); whole.set([0x52, 0x49, 0x46, 0x46]); whole.set(bytes, 4); bytes = whole; }
       const wav = parseWav(bytes);
       if (wav.error) { state.setError(wav.error); return 0; }
       G.fill(spec, A_BYTES, 0);
@@ -1417,7 +1431,7 @@ export function sdl12Builtins(T) {
     SDL_Delay: f(V, U),
     SDL_GetTicks: f(U),
     SDL_SetError: { ret: V, params: [P], variadic: true },
-    SDL_RWFromFile: f(P, P, P), SDL_LoadWAV_RW: f(P, P, I, P, P, P), SDL_FreeWAV: f(V, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P), prism_IMG_LoadPNG: f(P, P, I),
+    SDL_RWFromFile: f(P, P, P), SDL_LoadWAV_RW: f(P, P, I, P, P, P), SDL_FreeWAV: f(V, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P, I), prism_IMG_LoadPNG: f(P, P, I),
 
     SDL_SetVideoMode: f(P, I, I, I, U),
     SDL_GetVideoSurface: f(P),

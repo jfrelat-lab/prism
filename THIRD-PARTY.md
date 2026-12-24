@@ -19,6 +19,7 @@ fetched into `corpus/`, which git ignores; see each `targets/*.json`.
 | `src/env/sdlmixer.js`, `src/env/sdlmixer-mikmod.c` | The music's state machine (`music_mixer`, `lowlevel_play`, `lowlevel_halt`, fading out) and libmikmod's settings and "SDL" driver table, read in Debian woody's binary | SDL_mixer 1.2.1, `music.c`, and its libmikmod driver | LGPL-2 (SDL_mixer before 1.2.12's zlib licence; libmikmod) |
 | `src/env/sdl2-surface.js` | The clipping of `SDL_UpperBlit` | SDL 2, `src/video/SDL_surface.c` | zlib licence |
 | `src/env/sdl12.js` | The key-name strings of `SDL_GetKeyName` | SDL 1.2, `src/events/SDL_keyboard.c` | LGPL-2.1 |
+| `src/env/sdl12-rwops.js` | The clamping, item counting and error texts of the memory and file streams | SDL 1.2.15, `src/file/SDL_rwops.c` | **LGPL-2.1** |
 | `src/runtime/runtime.js` | `rand`/`random`: the additive-feedback generator and its seeding | 4.3BSD `random(3)`, as glibc and DJGPP's libc carry it | BSD (algorithm), glibc LGPL-2.1 |
 | `src/vendor/mirage/` (copied by `tools/vendor-mirage.mjs`; the commit is in its `VENDOR.json`) | MIRAGE's CPU core -- the x86 CPU, its dynamic recompiler, memory, FPU, SSE and MMX -- that runs code a program writes at run time (`src/asm/x86-mirage.js`) | MIRAGE, PRISM's sibling project, [jfrelat-lab/mirage](https://github.com/jfrelat-lab/mirage) | MIT, its `LICENSE` beside it |
 | `src/runtime/runtime.js`, `src/asm/pragma-aux.js` | `FixedMul`, `FixedDiv2`: the instruction sequences of Heretic and Hexen's `#pragma aux` | Raven's `DOOMDEF.H` | GPL-2.0 (a few instructions) |
@@ -49,7 +50,7 @@ released under the GNU GPL version 2, and so is that object code.
 
 ## GNU Lesser General Public License 2.1
 
-Applies to the routines of `src/env/sdlmixer.js` and `src/env/sdl12.js` listed above as LGPL-2.1. The
+Applies to the routines of `src/env/sdlmixer.js`, `src/env/sdl12.js` and `src/env/sdl12-rwops.js` listed above as LGPL-2.1. The
 full text is [LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt).
 
 ## SGI Free Software License B 2.0

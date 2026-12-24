@@ -65,6 +65,47 @@ typedef signed short Sint16;
 typedef unsigned int Uint32;
 typedef enum { SDL_FALSE = 0, SDL_TRUE = 1 } SDL_bool;
 typedef signed int Sint32;
+typedef unsigned long long Uint64;
+typedef signed long long Sint64;
+#define SDL_HAS_64BIT_TYPE 1
+/* On Linux these are the C library's own. */
+#define SDL_malloc malloc
+#define SDL_calloc calloc
+#define SDL_realloc realloc
+#define SDL_free free
+#define SDL_stack_alloc(type, count) (type *)SDL_malloc(sizeof (type) * (count))
+#define SDL_stack_free(data) SDL_free(data)
+#define SDL_getenv getenv
+#define SDL_putenv putenv
+#define SDL_qsort qsort
+#define SDL_abs abs
+#define SDL_min(x, y) (((x) < (y)) ? (x) : (y))
+#define SDL_max(x, y) (((x) > (y)) ? (x) : (y))
+#define SDL_isdigit(X) isdigit(X)
+#define SDL_isspace(X) isspace(X)
+#define SDL_toupper(X) toupper(X)
+#define SDL_tolower(X) tolower(X)
+#define SDL_memset memset
+#define SDL_memcpy memcpy
+#define SDL_memmove memmove
+#define SDL_memcmp memcmp
+#define SDL_strlen strlen
+#define SDL_strdup strdup
+#define SDL_strchr strchr
+#define SDL_strrchr strrchr
+#define SDL_strstr strstr
+#define SDL_strcmp strcmp
+#define SDL_strncmp strncmp
+#define SDL_strcasecmp strcasecmp
+#define SDL_strncasecmp strncasecmp
+#define SDL_strtol strtol
+#define SDL_strtoul strtoul
+#define SDL_strtod strtod
+#define SDL_atoi atoi
+#define SDL_atof atof
+#define SDL_sscanf sscanf
+#define SDL_snprintf snprintf
+#define SDL_vsnprintf vsnprintf
 #endif
 `;
 
@@ -82,12 +123,16 @@ const SDL_ENDIAN_12 = `
 #define SDL_Swap32(x) ((Uint32)(((Uint32)(x) << 24) | (((Uint32)(x) << 8) & 0x00FF0000) | (((Uint32)(x) >> 8) & 0x0000FF00) | ((Uint32)(x) >> 24)))
 #define SDL_SwapBE16(x) SDL_Swap16(x)
 #define SDL_SwapBE32(x) SDL_Swap32(x)
+#define SDL_Swap64(x) (((Uint64)SDL_Swap32((Uint32)(x)) << 32) | SDL_Swap32((Uint32)((Uint64)(x) >> 32)))
+#define SDL_SwapLE64(x) (x)
+#define SDL_SwapBE64(x) SDL_Swap64(x)
 #endif
 `;
 
 const SDL_MUTEX_12 = `
 #ifndef _SDL_mutex_h
 #define _SDL_mutex_h
+#include "SDL_stdinc.h"
 struct SDL_mutex;
 typedef struct SDL_mutex SDL_mutex;
 struct SDL_semaphore;
@@ -165,6 +210,7 @@ SDL_Surface *IMG_Load_RW(SDL_RWops *src, int freesrc);
 const SDL_THREAD_12 = `
 #ifndef _SDL_thread_h
 #define _SDL_thread_h
+#include "SDL_stdinc.h"
 struct SDL_Thread;
 typedef struct SDL_Thread SDL_Thread;
 SDL_Thread *SDL_CreateThread(int (*fn)(void *), void *data);
@@ -191,12 +237,46 @@ const SDL_MAIN_12 = `
 #define SDL_INIT_NOPARACHUTE 0x00100000
 #define SDL_INIT_EVERYTHING 0x0000FFFF
 
-/* A file as SDL reads one. Opaque here: the only use is to hand one to a loader. */
-typedef struct SDL_RWops SDL_RWops;
+/* A stream of bytes, SDL_rwops.h's structure. Its functions are src/env/sdl12-rwops.js's, linked into a program that
+   names one of these but the first and the third; for any other, SDL_RWFromFile's result is a handle to give a loader. */
+typedef struct SDL_RWops {
+    int (*seek)(struct SDL_RWops *context, int offset, int whence);
+    int (*read)(struct SDL_RWops *context, void *ptr, int size, int maxnum);
+    int (*write)(struct SDL_RWops *context, const void *ptr, int size, int num);
+    int (*close)(struct SDL_RWops *context);
+    Uint32 type;
+    union {
+        struct { int autoclose; FILE *fp; } stdio;
+        struct { Uint8 *base; Uint8 *here; Uint8 *stop; } mem;
+        struct { void *data1; } unknown;
+    } hidden;
+} SDL_RWops;
 SDL_RWops *SDL_RWFromFile(const char *file, const char *mode);
-/* A macro calling ctx->close in SDL; the struct is opaque here, so it is a function. */
-int SDL_RWclose(SDL_RWops *ctx);
+SDL_RWops *SDL_RWFromFP(FILE *fp, int autoclose);
 SDL_RWops *SDL_RWFromMem(void *mem, int size);
+SDL_RWops *SDL_RWFromConstMem(const void *mem, int size);
+SDL_RWops *SDL_AllocRW(void);
+void SDL_FreeRW(SDL_RWops *area);
+#define RW_SEEK_SET 0
+#define RW_SEEK_CUR 1
+#define RW_SEEK_END 2
+#define SDL_RWseek(ctx, offset, whence) (ctx)->seek(ctx, offset, whence)
+#define SDL_RWtell(ctx) (ctx)->seek(ctx, 0, RW_SEEK_CUR)
+#define SDL_RWread(ctx, ptr, size, n) (ctx)->read(ctx, ptr, size, n)
+#define SDL_RWwrite(ctx, ptr, size, n) (ctx)->write(ctx, ptr, size, n)
+#define SDL_RWclose(ctx) (ctx)->close(ctx)
+Uint16 SDL_ReadLE16(SDL_RWops *src);
+Uint16 SDL_ReadBE16(SDL_RWops *src);
+Uint32 SDL_ReadLE32(SDL_RWops *src);
+Uint32 SDL_ReadBE32(SDL_RWops *src);
+Uint64 SDL_ReadLE64(SDL_RWops *src);
+Uint64 SDL_ReadBE64(SDL_RWops *src);
+int SDL_WriteLE16(SDL_RWops *dst, Uint16 value);
+int SDL_WriteBE16(SDL_RWops *dst, Uint16 value);
+int SDL_WriteLE32(SDL_RWops *dst, Uint32 value);
+int SDL_WriteBE32(SDL_RWops *dst, Uint32 value);
+int SDL_WriteLE64(SDL_RWops *dst, Uint64 value);
+int SDL_WriteBE64(SDL_RWops *dst, Uint64 value);
 
 #define AUDIO_U8     0x0008
 #define AUDIO_S8     0x8008
@@ -313,6 +393,7 @@ Uint32 SDL_WasInit(Uint32 flags);
 char *SDL_GetError(void);
 void SDL_SetError(const char *fmt, ...);
 void SDL_ClearError(void);
+#define SDL_OutOfMemory() SDL_SetError("Out of memory")
 void SDL_Delay(Uint32 ms);
 Uint32 SDL_GetTicks(void);
 
@@ -459,7 +540,6 @@ SDL_Rect **SDL_ListModes(SDL_PixelFormat *format, Uint32 flags);
 char *SDL_VideoDriverName(char *namebuf, int maxlen);
 char *SDL_AudioDriverName(char *namebuf, int maxlen);
 int SDL_GL_LoadLibrary(const char *path);
-#define SDL_getenv getenv
 /* YUV overlays: there is no overlay hardware here, so SDL_CreateYUVOverlay answers NULL. */
 #define SDL_YV12_OVERLAY 0x32315659
 #define SDL_IYUV_OVERLAY 0x56555949
@@ -849,7 +929,12 @@ export const SDL12_HEADERS = {
   // SDL 1.2 declares the CD-ROM in its own header, which SDL.h includes: here SDL.h holds it.
   'SDL_net.h': SDL_NET_12,
   'SDL/SDL_net.h': SDL_NET_12,
-  'SDL_joystick.h': '#include "SDL.h"\n',
+  // SDL's headers for one subject each: a library over SDL includes those it needs (SDL_mixer.h itself does). SDL.h holds them all here.
+  ...Object.fromEntries(['joystick', 'rwops', 'audio', 'timer', 'version', 'error', 'video', 'events', 'keyboard', 'keysym', 'mouse', 'active', 'config', 'platform']
+    .map((n) => [`SDL_${n}.h`, '#include "SDL.h"\n'])),
+  'begin_code.h': '#include "SDL_stdinc.h"\n',
+  'close_code.h': '',
+  'SDL_loadso.h': '#include "SDL_stdinc.h"\nvoid *SDL_LoadObject(const char *sofile);\nvoid *SDL_LoadFunction(void *handle, const char *name);\nvoid SDL_UnloadObject(void *handle);\n',
   'SDL_cdrom.h': '#include "SDL.h"\n',
   'SDL_syswm.h': SDL_SYSWM_12,
   'SDL/SDL_syswm.h': SDL_SYSWM_12,
