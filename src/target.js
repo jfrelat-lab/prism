@@ -447,6 +447,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
     // ...and which side of an assignment it designated first (see backend/emit.js #assign).
     assignOrder: c.assignOrder,
     compoundOrder: c.compoundOrder,
+    // ...and what it made of a shift by a negative constant: 'reverse', or absent, the processor's masking.
+    negativeShift: c.negativeShift,
     // ...and whether it sized enums as ints (Borland's -b) or by their constants (the model's rule).
     enums: c.enums,
     // ...and, for a compiler that could answer sizeof inside #if, the sizes it would have given.

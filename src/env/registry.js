@@ -337,7 +337,7 @@ export function buildEnv(M, spec, extra = {}) {
     if (!entry) throw new Error(`unknown environment '${name}' (have: ${Object.keys(ENV).join(' ')})`);
     if (stack.includes(name)) throw new Error(`environment cycle: ${[...stack, name].join(' -> ')}`);
     for (const dep of entry.needs ?? []) install(dep, [...stack, name]);
-    const opts = { ...(wanted[name] ?? {}), ...(extra[name] ?? {}) };
+    const opts = { ...(name === 'stdio' && wanted.watcom ? { dosHandles: true } : {}), ...(wanted[name] ?? {}), ...(extra[name] ?? {}) };
     out[name] = entry.install(M, { machine: M.machine, ...out }, opts);
     done.add(name);
   };

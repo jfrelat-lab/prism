@@ -42,12 +42,12 @@ const SCAN_ASCII = { 0x01: 27, 0x1c: 13, 0x39: 32, 0x0e: 8, 0x0f: 9,
   ...Object.fromEntries([...'asdfghjkl'].map((c, k) => [0x1e + k, c.charCodeAt(0)])),
   ...Object.fromEntries([...'zxcvbnm'].map((c, k) => [0x2c + k, c.charCodeAt(0)])) };
 
-export function installPcIrq(M, { usPerEdge = 1, keys = [] } = {}) {
+export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {}) {
   const machine = M.machine;
   if (!machine) throw new Error('pcirq: no port seam (installPorts) on this machine');
   const dv = () => M.mod.dv;
   M.cpu ??= { if: 1 };
-  const clock = M.vclock = { us: 0, usPerEdge };
+  const clock = M.vclock = { us: 0, usPerEdge, auto };   // `auto`: a page may adjust it (governor, src/env/dos-display.js)
   const pic = { imr: 0, irr: 0, isr: 0 };
   const pit = { reload: 0x10000, access: 3, hiNext: false, readHi: false, lo: 0, latched: -1 };
   const periodUs = () => pit.reload * 1e6 / PIT_HZ;

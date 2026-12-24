@@ -312,6 +312,11 @@ export function installStdio(M, {
   stdinPending = () => false,
   /* The directory the program starts in, as a wrapper script's `cd` leaves it (Debian's Abuse). */
   cwd: startDir = '',
+  /*
+   * Descriptors numbered as DOS numbers handles, the lowest free from 5 (buildEnv says so for a Watcom program).
+   * Rise of the Triad's checksum of its data covers the table its lumps' handles are written in.
+   */
+  dosHandles = false,
 } = {}) {
   const u8 = () => M.u8;
   const enc = new TextEncoder();
@@ -482,10 +487,12 @@ export function installStdio(M, {
     if (i && o && e) { STDIN = i; STDOUT = o; STDERR = e; }
   }
   const handles = new Map();
+  const dos = small || dosHandles;
+  if (dos) FIRST = STD16.FIRST;
   let next = FIRST;
   // The next descriptor: DOS hands out the lowest free one; i386 keeps counting up, as before.
   const take = () => {
-    if (!small) return next++;
+    if (!dos) return next++;
     let h = FIRST;
     while (handles.has(h)) h++;
     if (h > 0xffff) throw new Error('stdio: out of 16-bit handles');

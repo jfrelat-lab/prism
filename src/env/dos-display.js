@@ -135,6 +135,29 @@ export function attachPlanarDisplay(prog, { views, keyboard, reader, pace, host:
 }
 
 /**
+ * THE SPEED OF THE SIMULATED PC, chosen by the page (pcirq's `auto`): the virtual microseconds a loop iteration costs,
+ * from the share of the time the worker sleeps. A host at rest simulates a faster PC, down to FASTEST, about a
+ * Pentium's; one that falls behind simulates a slower one, so the game drops pictures instead of running late. The
+ * band between the two thresholds is wide so that a step never calls for the opposite one. Headless runs keep the
+ * target's own figure: their interrupts have to fall in the same places each time.
+ */
+export const GOVERNOR = { FASTEST: 0.25, SLOWEST: 16, IDLE: 0.10, BUSY: 0.70, STEP: 1.25, WINDOW_MS: 500 };
+export function governor(clock) {
+  const g = GOVERNOR;
+  let from = null, slept = 0;
+  return (now, sleptMs, late = false) => {
+    if (from === null) from = now;
+    slept += sleptMs;
+    const span = now + sleptMs - from;
+    if (!late && span < g.WINDOW_MS) return;
+    const busy = late ? 1 : 1 - slept / span;
+    if (busy > g.BUSY) clock.usPerEdge = Math.min(g.SLOWEST, clock.usPerEdge * g.STEP);
+    else if (busy < g.IDLE) clock.usPerEdge = Math.max(Math.min(g.FASTEST, clock.usPerEdge), clock.usPerEdge / g.STEP);
+    from = null; slept = 0;
+  };
+}
+
+/**
  * A 16-BIT PROGRAM ON THE BARE MACHINE: the EGA's planes or mode 13h (src/env/ega.js), the keyboard as IRQ1, and
  * the virtual clock of src/env/pcirq.js held to the wall. Keen Dreams, Wolf3D. With `font` (the VGA ROM's 8x16
  * glyphs) a text screen is drawn as pixels too; without it the page is told TEXTMODE and draws 0xB8000 itself.
@@ -243,6 +266,7 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
    */
   const SHOW_MS = 1000 / 60;
   let t0 = null, nextShow = 0;
+  const govern = clock.auto ? governor(clock) : null;
   prog.M.sp_ = (...a) => {
     innerSp(...a);
     if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
@@ -252,8 +276,8 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
     const virt = clock.us / 1000 * (pct ? 100 / pct : 0);
     if (t0 === null) t0 = now - virt;
     const ahead = virt - (now - t0);
-    if (pct && ahead > 1) park(ahead);
-    else if (ahead < -250) t0 = now - virt;      // a slow host: resync rather than race to catch up
+    if (pct && ahead > 1) { park(ahead); if (pct === 100) govern?.(now, performance.now() - now); }
+    else if (ahead < -250) { t0 = now - virt; if (pct === 100) govern?.(now, 0, true); }      // a slow host: resync rather than race to catch up
     if (now >= nextShow) {
       nextShow = Math.max(nextShow + SHOW_MS, now - SHOW_MS);      // late by more than a picture: drop, do not catch up
       drainKeys(); compose();

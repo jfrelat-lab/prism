@@ -249,7 +249,12 @@ export function installWatcom(M, {
      * masked off before storing. Keeping it would file the handler under 0x8009 and leave
      * deliverKeyboard looking for a vector 9 that was never there.
      */
-    _dos_setvect: (num, fn) => { state.vectors.set((num | 0) & 0xff, fn >>> 0); return 0; },
+    _dos_setvect: (num, fn) => {
+      state.vectors.set((num | 0) & 0xff, fn >>> 0);
+      // On the virtual PC (src/env/pcirq.js) interrupts are delivered through the table in low memory.
+      if (M.vclock) dv().setUint32(((num | 0) & 0xff) * 4, fn >>> 0, true);
+      return 0;
+    },
     _dos_getdrive: (drive) => { if (drive) M.mod.dv.setUint32(drive, 3, true); },
     /*
      * _chain_intr: the previous handler runs instead of a return. Here a vector holds either a
@@ -319,11 +324,12 @@ export function installWatcom(M, {
     },
     _dos_findclose: (blk) => { searches.delete(blk); return 0; },
     _harderr: (fn) => { state.harderr = fn >>> 0; },
-    _dos_getvect: (num) => state.vectors.get((num | 0) & 0xff) ?? 0,
+    _dos_getvect: (num) => (M.vclock ? dv().getUint32(((num | 0) & 0xff) * 4, true) : state.vectors.get((num | 0) & 0xff) ?? 0),
     _dos_irqenable: () => 0,
     _dos_irqdisable: () => 0,
-    _enable: () => 0,
-    _disable: () => 0,
+    // The interrupt flag, where there is a machine to hold it: STI delivers what waited.
+    _enable: () => { if (M.vclock) { M.cpu.if = 1; M.irqPoll(); } return 0; },
+    _disable: () => { if (M.vclock) M.cpu.if = 0; return 0; },
 
     // Page locking, for a host with no paging to defeat.
     _dpmi_lockregion: () => 0,
@@ -393,6 +399,8 @@ export function installWatcom(M, {
   /** INT 10h AH=00h. 13h is 320x200 linear at 0xa0000, where the game will write: nothing to program. */
   function setVideoMode(al) {
     state.mode = al;
+    M.ega?.setMode(al & 0x7f, !(al & 0x80));
+    if ((al & 0x7f) === 0x13) M.dac?.loadBios?.();
     if (al === 0x13) { state.width = 320; state.height = 200; state.pixels = 0xa0000; }
     publishGeometry();
   }

@@ -46,7 +46,7 @@ const fail = (m) => { throw new MsvcAsmError(m); };
 
 const R32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const SUB = {
-  ax: ['eax', 2, 0], cx: ['ecx', 2, 0], dx: ['edx', 2, 0], bx: ['ebx', 2, 0], si: ['esi', 2, 0], di: ['edi', 2, 0], bp: ['ebp', 2, 0],
+  ax: ['eax', 2, 0], cx: ['ecx', 2, 0], dx: ['edx', 2, 0], bx: ['ebx', 2, 0], si: ['esi', 2, 0], di: ['edi', 2, 0], bp: ['ebp', 2, 0], sp: ['esp', 2, 0],
   al: ['eax', 1, 0], cl: ['ecx', 1, 0], dl: ['edx', 1, 0], bl: ['ebx', 1, 0],
   ah: ['eax', 1, 8], ch: ['ecx', 1, 8], dh: ['edx', 1, 8], bh: ['ebx', 1, 8],
 };
@@ -75,8 +75,8 @@ const KNOWN = new Set([...ALU, ...MMX_BINARY, ...MMX_SHIFT, 'mov', 'movzx', 'mov
   'mul', 'div', 'idiv', 'shld', 'shrd', 'cwde', 'cbw', 'cwd', 'sahf', 'lahf', 'rdtsc',
   'movsb', 'movsw', 'movsd', 'stosb', 'stosw', 'stosd', 'rol', 'ror', 'bswap',
   // The machine's own, for Watcom's #pragma aux routines on DOS (src/parse/parser.js #auxFunction).
-  'in', 'out', 'int', 'cli', 'sti', 'cld', 'pushad', 'popad', 'pushfd', 'popfd']);
-const MACHINE = new Set(['in', 'out', 'int', 'cli', 'sti']);
+  'in', 'out', 'int', 'cli', 'sti', 'cld', 'pushad', 'popad', 'pushfd', 'popfd', 'lar', 'bt']);
+const MACHINE = new Set(['in', 'out', 'int', 'cli', 'sti', 'lar']);
 /*
  * The segment registers a FLAT program sees: all four hold the one selector, 0x1F, which is what segread says
  * (src/env/watcom.js). A Watcom routine reads them, saves them and puts them back; one that loads anything else
@@ -688,6 +688,17 @@ function emit(ins, op, ops, env) {
       const hi = `(($t>>>${bits - 1})&1)`;
       const flags = op === 'rol' ? `$e.cf=$t&1;if($w===1)$e.of=${hi}^$e.cf;` : `$e.cf=${hi};if($w===1)$e.of=${hi}^(($t>>>${bits - 2})&1);`;
       return `$u=${rd(ops[0], w)};$w=${c};$v=$w%${bits};if($w){$t=(${r})>>>0;${flags}${wr(ops[0], '$t', w)}}`;
+    }
+    // The access rights of the one flat selector (SEGS): a present ring-3 data segment, 32-bit, in pages. Rise of the
+    // Triad's fixebp asks bit 22, whether its stack is a 32-bit one.
+    case 'lar': {
+      need(2);
+      return `if(((${rd(ops[1], ops[1].size ?? 4)})&65535)===${FLAT_SELECTOR}){$e.zf=1;${wr(ops[0], '12645120', 4)}}else $e.zf=0;`;
+    }
+    case 'bt': {
+      need(2);
+      if (ops[0].kind !== 'reg' || ops[0].size !== 4 || ops[1].kind !== 'imm') fail('bt other than of a 32-bit register at a constant');
+      return `$e.cf=($e.${ops[0].reg}>>>${Number(ops[1].value) & 31})&1;`;
     }
     case 'bswap': {
       need(1);

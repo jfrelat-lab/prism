@@ -12243,8 +12243,8 @@
   },
   "catacomb3d": {
    "checked": 205,
-   "exempt": 94,
-   "notEmitted": 2,
+   "exempt": 96,
+   "notEmitted": 0,
    "functions": {
     "AddPoints": [
      0,
@@ -12675,6 +12675,10 @@
      0
     ],
     "OverheadRefresh": [
+     0,
+     2
+    ],
+    "PicturePause": [
      0,
      2
     ],

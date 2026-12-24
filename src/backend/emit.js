@@ -3079,7 +3079,22 @@ export class FunctionEmitter {
     throw new EmitError(`unary '${e.op}'`);
   }
 
+  /**
+   * A shift by a constant negative count, which C leaves undefined, under compile.negativeShift 'reverse': the shift
+   * the other way, as Watcom C 10 compiled Rise of the Triad's `height << (10-6-8)` to `sar eax,4`. Open Watcom
+   * and gcc leave the count to the processor, which masks it (the default).
+   */
+  #reversedShift(op, count) {
+    if (this.ctx.negativeShift !== 'reverse' || !/^(<<|>>)=?$/.test(op)) return null;
+    let n;
+    try { n = Number(evalConstNumber(this.ty, count)); } catch { return null; }
+    if (!(n < 0)) return null;
+    return { op: (op[0] === '<' ? '>>' : '<<') + op.slice(2), count: { n: 'num', value: BigInt(-n), type: this.ty.INT } };
+  }
+
   #binary(e) {
+    const rev = this.#reversedShift(e.op, e.b);
+    if (rev) return this.#binary({ ...e, op: rev.op, b: rev.count });
     const op = e.op;
     /*
      * && and || FIRST, before either operand is emitted as a value. They used to come after
@@ -3217,6 +3232,8 @@ export class FunctionEmitter {
    * assignment still READS its lvalue after the right side; that part is not negotiable (below).
    */
   #assign(e) {
+    const rev = this.#reversedShift(e.op, e.rhs);
+    if (rev) return this.#assign({ ...e, op: rev.op, rhs: rev.count });
     const l = this.#lval(e.lhs);
     if (l.bitfield) return this.#assignBitfield(l, e);
     const rhsType = l.type;
@@ -3566,18 +3583,22 @@ export class FunctionEmitter {
          * its signatures in the shared i386 types, where an int is four bytes, so it declares the
          * functions in its own header and lets the model the program was compiled for type them.
          */
-        if (!f?.type?.params) unsup(`calling ${name} with no prototype in scope`);
+        // Called undeclared, as C89 allows (Catacomb 3-D's bioskey(0), bios.h not included): the arguments go as they
+        // are and the result is an int. Only integers: a pointer's width is the prototype's to say.
+        const undeclared = !f?.type?.params;
+        if (undeclared && !e.args.every((a) => a.type && T.isInteger(this.ty.decay(a.type)))) unsup(`calling ${name} with no prototype in scope`);
+        const proto = undeclared ? { params: [], ret: this.ty.INT } : f.type;
         // A far pointer crosses into the environment as the ADDRESS it names, and a far pointer the
         // environment returns (farmalloc's block) comes back as segment:offset.
         const args = e.args.map((a, i) => {
-          const t = f.type.params[i]?.type, v = this.#rvalForCall(a, t);
+          const t = proto.params[i]?.type, v = this.#rvalForCall(a, t);
           // ...and an integer at its parameter's width, as a callee's own parameter would read it.
           return isSegOff(t) ? `M.lin(${v})` : t && T.isInteger(t) ? fitToWidth(t, v) : v;
         });
         const call = `M.rt.${rt.impl ?? name}(${args.join(',')})`;
         // The runtime returns a plain number, fitted here to the prototype's width: the 16-bit
         // conversions are not yet truncated anywhere else, and an int that reads 0xBEEF must be -16657.
-        return { js: isSegOff(f.type.ret) ? `M.far(${call})` : fitToWidth(f.type.ret, call), type: f.type.ret };
+        return { js: isSegOff(proto.ret) ? `M.far(${call})` : fitToWidth(proto.ret, call), type: proto.ret };
       }
       if (rt) {
         // The table types in i386; the program's prototype types in its model. Under a 16-bit model an

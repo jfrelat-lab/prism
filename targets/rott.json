@@ -87,20 +87,25 @@
     "cdecl": "",
     "pascal": ""
   },
-  "_compile": "The makefile's -mf /zp4 /5r: flat model, structs packed to 4, arguments in registers.",
+  "_compile": "The makefile's -mf /zp4 /5r: flat model, structs packed to 4, arguments in registers. Plain char is unsigned, Watcom's default (the makefile has no /j). negativeShift: RT_DRAW.C scales its masked walls with height<<(10-HEIGHTFRACTION-DHEIGHTFRACTION), a shift by -4, which the shipped ROTT.EXE does as `sar eax,4` at both places.",
   "compile": {
     "memory": 64,
     "pack": 4,
     "collect": true,
     "safepoints": true,
-    "c89": true
+    "c89": true,
+    "signedChar": false,
+    "negativeShift": "reverse"
   },
   "env": {
     "stdio": {},
-    "crtstatus": {},
+    "ports": {},
     "vgadac": {},
-    "kbd8042": {},
-    "pit": {},
+    "pcirq": {
+      "usPerEdge": 0.25,
+      "auto": true
+    },
+    "ega": {},
     "watcom": {}
   },
   "_tasm32": "The five Turbo Assembler modules of ROTT.LNK (src/asm/tasm32.js), held to the .OBJ files shipped beside them by tools/gate-tasm32.mjs.",
@@ -136,5 +141,11 @@
   "_inline": "The Spaceball driver was linked as a library and its source was not released: no Spaceball attached.",
   "inline": {
     "prism-spaceball.c": "/* SPBALL.LIB, whose source was not released, with no Spaceball attached. */\nint SpwSimpleOpen(int player) { return 0; }\nint SpwSimpleGet(int player, void *data) { return 0; }\nint SpwSimpleClose(int player) { return 0; }\n"
+  },
+  "host": "borland16",
+  "_env": "The whole PC: the game hooks the timer and the keyboard, programs the PIT and draws on the VGA's four planes with the latches (mode 13h unchained, src/env/ega.js), so it runs on the virtual clock of src/env/pcirq.js. usPerEdge is the simulated PC's speed: at 0.25 the game draws its full 35 pictures a second and loads the first level in about two seconds; at 4, Catacomb 3-D's, it drew 11 and loaded in twenty. In the page `auto` lets the host's own load move it (src/env/dos-display.js governor).",
+  "_files": "What SNDSETUP.EXE writes, with no sound card: the game refuses to start without it.",
+  "files": {
+    "SOUND.ROT": "Version 14\nMusicMode 0\nFXMode 0\nMusicVolume 196\nFXVolume 196\nNumVoices 4\nNumChannels 1\nNumBits 8\nMidiAddress $330\nStereoReverse 0\nSBType 0\nSBPort $220\nSBIrq 7\nSBDma8 1\nSBDma16 5\nSBMidi $330\nSBEmu $620\n"
   }
 }

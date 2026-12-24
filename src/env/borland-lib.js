@@ -27,6 +27,7 @@
 // in from memory: a program that names one is refused by name instead of compared against a guess.
 // (PRISM's file layer does not set errno yet, in any model; findfirst below is the one that does.)
 import { HEADERS } from './headers.js';
+import { PROCESS_H } from './headers-watcom.js';
 import * as T from '../sema/types.js';
 
 const STDLIB_ADD = `
@@ -60,6 +61,7 @@ const STAT_ADD = `
 `;
 
 export const BORLAND_LIB_HEADERS = {
+  'process.h': PROCESS_H,
   'stdlib.h': HEADERS['stdlib.h'] + STDLIB_ADD,
   'string.h': HEADERS['string.h'] + STRING_ADD,
   // Borland's O_TEXT is a mode this file layer never translates in, as O_BINARY is (both 0 here).

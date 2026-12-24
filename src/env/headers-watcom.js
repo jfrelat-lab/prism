@@ -202,7 +202,18 @@ void TSM_Remove(void);
 #endif
 `;
 
+export const PROCESS_H = `
+#ifndef __PRISM_PROCESS_H
+#define __PRISM_PROCESS_H
+void exit(int status);
+void abort(void);
+int system(const char *command);
+int getpid(void);
+#endif
+`;
 export const WATCOM_HEADERS = {
+  /* What this machine answers of it: there is one program, and no other to spawn. */
+  'process.h': PROCESS_H,
   /* Watcom's C++ String class header, which brings <string.h>: that is all Abuse's doscall.c takes from it (memset). */
   'string.hpp': '#include <string.h>\n',
   /* The BIOS keyboard through Watcom's _bios_keybrd: INT 16h AH=0 (read), 1 (ready), 2 (shift state). */

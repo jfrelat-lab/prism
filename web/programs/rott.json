@@ -1,0 +1,22 @@
+{
+  "title": "Rise of the Triad",
+  "target": "rott",
+  "platform": "borland16",
+  "subtitle": "Apogee Software, 1995 · Watcom C 10 / DOS4GW, five 32-bit TASM modules · mode X, its own keyboard and timer interrupts; no sound",
+  "needsData": {
+    "hint": "the shareware release 1.3, The HUNT Begins (HUNTBGIN.WAD, HUNTBGIN.RTC, HUNTBGIN.RTL, REMOTE1.RTS)",
+    "dir": "rott",
+    "marker": "HUNTBGIN.WAD"
+  },
+  "controls": [
+    ["arrows", "move and turn"],
+    ["Ctrl", "fire"],
+    ["Alt", "strafe"],
+    ["Shift", "run"],
+    ["Space", "open, use"],
+    ["1-4", "weapon"],
+    ["Enter", "swap weapon"],
+    ["Esc", "menu"]
+  ],
+  "_data": "The source is 1.4 and the shareware to be found is 1.3; the game's own checksum of the data accepts it."
+}
