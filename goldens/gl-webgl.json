@@ -55,5 +55,6 @@
   "ffp-vbo": 17,
   "lists-kept": 4,
   "glsl-wide-lines": 0,
-  "env-add-blend": 0
+  "env-add-blend": 0,
+  "large-primitive": 0
 }

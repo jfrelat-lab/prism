@@ -533,6 +533,37 @@ static void display(void) {
     }
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "large-primitive")) {
+    /* one lit glBegin of more vertices than a batch of the WebGL path holds (65,536): small triangles over the
+       window, then a strip as long, both also through a display list */
+    static const GLfloat lpos[4] = { 0.3f, 0.5f, 1, 0 };
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_TEXTURE_2D);
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+    glEnable(GL_COLOR_MATERIAL); glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass) glNewList(70, GL_COMPILE);
+      glPushMatrix(); glTranslatef(0, pass * 120, 0);
+      glBegin(GL_TRIANGLES);
+      for (int i = 0; i < 24000; i++) {
+        int x = i % 160, y = i / 160;
+        glColor3f(x / 160.0f, y / 150.0f, pass ? 0.8f : 0.1f); glNormal3f(x / 160.0f - 0.5f, y / 150.0f - 0.5f, 0.7f);
+        glVertex2f(x, y * 0.7f); glVertex2f(x + 1, y * 0.7f); glVertex2f(x, y * 0.7f + 0.7f);
+      }
+      glEnd();
+      glBegin(GL_TRIANGLE_STRIP);
+      for (int i = 0; i < 70000; i++) {
+        int row = i / 700, k = i % 700;
+        glColor3f(row / 100.0f, 0.2f, k / 700.0f); glNormal3f(0, row / 100.0f, 0.5f);
+        glVertex2f(165 + k * 0.21f, row + (k & 1));
+      }
+      glEnd();
+      glPopMatrix();
+      if (pass) { glEndList(); glCallList(70); }
+    }
+    glDisable(GL_COLOR_MATERIAL); glDisable(GL_LIGHTING); glColor3f(1, 1, 1);
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
   } else if (!strcmp(scene, "env-add-blend")) {
     /* GL_ADD and GL_BLEND under each base format: the colour above; below, the alpha, blended over the clear colour.
        The last column is GL_ADD on unit 1 over a modulated unit 0. */

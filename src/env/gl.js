@@ -4323,6 +4323,28 @@ void main() {
   let imm = null, immVao = null, immBuffer = null, immIndexBuffer = null, immData_ = null, immIdx_ = null;
   const immArrays = () => { immData_ ??= new Float32Array(IMMV * IMM); immIdx_ ??= new Uint32Array(IMMI); };
   /*
+   * A primitive with more vertices or indices than a batch holds: its triangles in several, in order, each
+   * with the vertices it names. One glBegin(GL_TRIANGLES) of a whole scene (Chaos Theory's) is this.
+   */
+  function largePrimitive(st, progKey, vu, cull, verts, nv, tri) {
+    let from = 0, used = [];
+    const part = [], local = new Int32Array(nv).fill(-1);
+    const send = () => {
+      const own = new Float32Array(used.length * IMM);
+      used.forEach((v, i) => { own.set(verts.subarray(v * IMM, (v + 1) * IMM), i * IMM); local[v] = -1; });
+      const q = batch(st, progKey, vu, cull, used.length, part.length, null, 0, null);
+      immData_.set(own, q.n * IMM);
+      for (let i = 0; i < part.length; i++) immIdx_[q.ni + i] = q.n + part[i];
+      q.n += used.length; q.ni += part.length;
+      used = []; part.length = 0;
+    };
+    for (; from < tri.length; from += 3) {
+      if (used.length + 3 > IMMV || part.length + 3 > IMMI) send();
+      for (let k = 0; k < 3; k++) { const v = tri[from + k]; if (local[v] < 0) { local[v] = used.length; used.push(v); } part.push(local[v]); }
+    }
+    if (part.length) send();
+  }
+  /*
    * The vertices of display lists (installGL's drawMesh), in pages of PAGEV: meshes that follow one another
    * in a frame are mostly a few triangles each, so what counts is that they can be ONE draw, and that
    * takes one buffer. A batch of them (`imm` with a page) is indices into its page. A page's room is
@@ -4705,6 +4727,7 @@ void main() {
      * flush() like the batches of transformed triangles.
      */
     primitive(st, progKey, vu, cull, verts, nv, tri) {
+      if (nv > IMMV || tri.length > IMMI) { largePrimitive(st, progKey, vu, cull, verts, nv, tri); return; }
       const q = batch(st, progKey, vu, cull, nv, tri.length, null, 0, null);
       immData_.set(verts, q.n * IMM);
       for (let i = 0; i < tri.length; i++) immIdx_[q.ni + i] = q.n + tri[i];
