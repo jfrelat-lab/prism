@@ -137,6 +137,10 @@
  *   generate-mipmap  an 8x8 texture given as GL_FLOAT texels (some below 0, some above 1) to a texture
  *                 with GL_GENERATE_MIPMAP, drawn GL_NEAREST_MIPMAP_NEAREST in three bands that read
  *                 levels 1, 2 and 3 -- levels the program never gave
+ *   level-range   GL_TEXTURE_BASE_LEVEL and GL_TEXTURE_MAX_LEVEL: a chain that stops short of 1x1, complete
+ *                 only by its maximum level, both ends of a range, the range moved with no texel written,
+ *                 GL_GENERATE_MIPMAP from a base level that is not 0, and a range over levels copied from
+ *                 the framebuffer; each square is drawn at 1/8, 1/2 and 4 pixels a texel
  *
  * And what Doom 3's ARB path asks for (the WebGL rasteriser's: gate-gl-webgl only):
  *
@@ -2181,6 +2185,61 @@ static void display(void) {
       glTexCoord2f(320 * r, 80 * r); glVertex2f(320, y1);
       glTexCoord2f(0, 80 * r); glVertex2f(0, y1);
       glEnd();
+    }
+    glDisable(GL_TEXTURE_2D);
+    glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "level-range")) {
+    static const GLubyte tint[5][3] = { { 255, 40, 40 }, { 40, 255, 40 }, { 60, 60, 255 }, { 255, 255, 40 }, { 255, 40, 255 } };
+    static GLubyte px[16 * 16 * 3];
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, 320, 0, 240, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST);
+    glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (int c = 0; c < 8; c++) {
+      /* cases 0-5: levels of a 16x16 texture, each its own colour; 0 and 1 are given levels 0 and 1 only */
+      int copied = c >= 6, last = c < 2 ? 1 : 4;
+      glBindTexture(GL_TEXTURE_2D, 100 + c);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, c == 1 ? GL_LINEAR_MIPMAP_LINEAR : c == 3 ? GL_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      if (c < 2) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+      if (c == 5) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1); glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE); }
+      if (copied) {
+        for (int l = 0; l < 2; l++) {
+          glDisable(GL_TEXTURE_2D);
+          glColor3ubv(tint[l + 2]); glRectf(0, 0, 8, 16);
+          glColor3ub(255, 255, 255); glRectf(8, 0, 16, 16);
+          glCopyTexImage2D(GL_TEXTURE_2D, l, GL_RGB, 0, 0, 16 >> l, 16 >> l, 0);
+        }
+        glColor3f(0, 0, 0); glRectf(0, 0, 16, 16);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+      } else for (int l = 0; l <= last; l++) {
+        int n = 16 >> l;
+        for (int k = 0; k < n * n * 3; k++) px[k] = tint[l][k % 3] / (((k / 3 % n) ^ (k / 3 / n)) & 1 ? 2 : 1);
+        if (c == 5 && l > 1) break;
+        glTexImage2D(GL_TEXTURE_2D, l, GL_RGB, n, n, 0, GL_RGB, GL_UNSIGNED_BYTE, px);
+      }
+      if (c == 2) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 2); }
+      if (c == 3) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2);
+      for (int pass = 0; pass < 2; pass++) {
+        /* the second pass moves the range of a texture already drawn */
+        if (pass && (c == 0 || c == 1)) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, c ? 0 : 1000);   /* 1000: incomplete */
+        if (pass && c == 4) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 3);
+        if (pass && c == 6) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 1);
+        if (pass && c == 7) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glEnable(GL_TEXTURE_2D);
+        for (int b = 0; b < 3; b++) {
+          float x = 40 * c + 2, y = 120 * pass + 40 * b + 2, r = 36 / 16.0f * (b == 0 ? 8 : b == 1 ? 2 : 0.25f);
+          glColor3f(0.5f, 0.5f, 0.5f);
+          glBegin(GL_QUADS);
+          float o = 0.02f, e = r + o;      /* off the texels' edges, where either neighbour may be taken */
+          glTexCoord2f(o, o); glVertex2f(x, y); glTexCoord2f(e, o); glVertex2f(x + 36, y);
+          glTexCoord2f(e, e); glVertex2f(x + 36, y + 36); glTexCoord2f(o, e); glVertex2f(x, y + 36);
+          glEnd();
+        }
+      }
     }
     glDisable(GL_TEXTURE_2D);
     glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);

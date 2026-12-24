@@ -193,6 +193,15 @@ static void texgenEnvParams(void) {
   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, i); pi("texparam-wrap-s", i, 1);
   glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, f); pf("texparam-border", f, 4);
   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, i); pi("texparam-border-i", i, 4);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 2); glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 5);
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, i); pi("texparam-base-level", i, 1);
+  glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, f); pf("texparam-max-level", f, 1);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, -1); err("texparam-base-level -1");
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1000);
+  glGetIntegerv(GL_LIST_INDEX, i); glGetIntegerv(GL_LIST_MODE, i + 1); pi("list-none", i, 2);
+  glNewList(7, GL_COMPILE); glGetIntegerv(GL_LIST_INDEX, i); glGetIntegerv(GL_LIST_MODE, i + 1); glEndList(); pi("list-compile", i, 2);
+  glNewList(9, GL_COMPILE_AND_EXECUTE); glGetIntegerv(GL_LIST_INDEX, i); glGetIntegerv(GL_LIST_MODE, i + 1); glEndList(); pi("list-execute", i, 2);
+  glGetIntegerv(GL_LIST_INDEX, i); glGetIntegerv(GL_LIST_MODE, i + 1); pi("list-ended", i, 2);
   glGetTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, f); pf("texparam-priority", f, 1);
   glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_RESIDENT, i); pi("texparam-resident", i, 1);
   { GLfloat v = 1.0f; glPixelStoref(GL_UNPACK_ALIGNMENT, v); glGetIntegerv(GL_UNPACK_ALIGNMENT, i); pi("pixelstoref", i, 1); }

@@ -344,7 +344,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       { mode: 0x2400, object: [0, 0, 0, 0], eye: [0, 0, 0, 0] }, { mode: 0x2400, object: [0, 0, 0, 0], eye: [0, 0, 0, 0] }],   // S T R Q
     matrix: [ident()], caps: new Set(), coord: [0, 0, 0, 1], array: { on: false },
   });
-  const newTexture = () => ({ levels: [], base: 'RGBA', min: TEX.NL, mag: TEX.LINEAR, wrapS: TEX.REPEAT, wrapT: TEX.REPEAT, wrapR: TEX.REPEAT, gpu: null, dirty: true });
+  const newTexture = () => ({ levels: [], base: 'RGBA', min: TEX.NL, mag: TEX.LINEAR, wrapS: TEX.REPEAT, wrapT: TEX.REPEAT, wrapR: TEX.REPEAT, gpu: null, dirty: true,
+    baseLevel: 0, maxLevel: 1000 });   // GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL (GL 1.2)
   /*
    * GL_TEXTURE_3D (GL 1.2) is a second binding beside GL_TEXTURE_2D, with its own default object. Only
    * a GLSL program samples it (a sampler3D, on the WebGL path): the fixed function's 3D texturing is
@@ -355,12 +356,12 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * GL_GENERATE_MIPMAP (GL 1.4, SGIS_generate_mipmap): a texture object's flag that makes every write
    * to its level 0 make the levels below again. Each level is the one above halved in every dimension
    * greater than 1, each texel the rounded mean of the 2, 4 or 8 above it -- the box filter Mesa uses.
+   * They start below the base level and stop at the maximum one; the levels outside stay as given.
    */
   const GENERATE_MIPMAP = 0x8191;
   function generateMipmaps(t) {
-    let A = t.levels[0];
-    t.levels.length = 1;
-    for (let lv = 1; A.w > 1 || A.h > 1 || (A.d ?? 1) > 1; lv++) {
+    let A = t.levels[t.baseLevel], lv = t.baseLevel + 1;
+    for (; lv <= t.maxLevel && (A.w > 1 || A.h > 1 || (A.d ?? 1) > 1); lv++) {
       const w = Math.max(1, A.w >> 1), h = Math.max(1, A.h >> 1), d = Math.max(1, (A.d ?? 1) >> 1);
       const sx = A.w > 1 ? 2 : 1, sy = A.h > 1 ? 2 : 1, sz = (A.d ?? 1) > 1 ? 2 : 1, n = sx * sy * sz;
       const data = new Uint8Array(w * h * d * 4), S = A.data;
@@ -375,23 +376,24 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       }
       A = t.levels[lv] = A.d ? { w, h, d, data } : { w, h, data };
     }
+    if (lv <= t.maxLevel) t.levels.length = lv;
     t.dirty = true;
   }
-  // After a write to a level: the chain made again when it was level 0 of a texture that asks for it.
-  const written = (t, level) => { if (level === 0 && t.generate) generateMipmaps(t); };
+  // After a write to a level: the chain made again when it was the base level of a texture that asks for it.
+  const written = (t, level) => { if (level === t.baseLevel && t.generate) generateMipmaps(t); };
   /*
    * A GPU-owned texture's mipmap levels as this side keeps them: their sizes, for complete(), with
    * texels left as they were (stale: the GPU's are the texture's). An array is reused while its size
    * holds, so a texture copied and mipmapped every frame allocates nothing.
    */
   function gpuMipLevels(t) {
-    let { w, h } = t.levels[0], lv = 0;
-    while (w > 1 || h > 1) {
+    let { w, h } = t.levels[t.baseLevel], lv = t.baseLevel;
+    while (lv < t.maxLevel && (w > 1 || h > 1)) {
       w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); lv++;
       const L = t.levels[lv];
       if (!L || L.w !== w || L.h !== h || L.float || L.d) t.levels[lv] = { w, h, data: new Uint8Array(w * h * 4) };
     }
-    t.levels.length = lv + 1;
+    if (lv < t.maxLevel) t.levels.length = lv + 1;
   }
   const newState = () => ({
     width: 0, height: 0, color: null, depth: null,
@@ -658,13 +660,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         depth: depth ? new Float32Array(w * h).fill(1) : null, stencil: stencil ? new Uint8Array(w * h) : null });
       if (s.drawFbo) drawTarget();
     },
-    // Level 0 made into the levels below: on the GPU when the GPU has the texture's pixels.
+    // The base level made into the levels below: on the GPU when the GPU has the texture's pixels.
     glGenerateMipmap: () => {
       const id = s.activeUnit ? s.units[s.activeUnit].bound : s.bound, t = s.textures.get(id);
-      if (!t?.levels[0]) return;
-      if (webgl && t.gpuOwned && !t.levels[0].d) { gpuMipLevels(t); t.dirty = false; webgl.generateMipmap(id); gpuCache = null; return; }
+      if (!t?.levels[t.baseLevel]) return;
+      if (webgl && t.gpuOwned && !t.levels[t.baseLevel].d) { gpuMipLevels(t); t.dirty = false; webgl.generateMipmap(id, t); gpuCache = null; return; }
       generateMipmaps(t);
-      if (webgl && t.gpuOwned) { t.dirty = false; webgl.generateMipmap(id); }
+      if (webgl && t.gpuOwned) { t.dirty = false; webgl.generateMipmap(id, t); }
       gpuCache = null;
     },
     glBlitFramebuffer: (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter) => {
@@ -1472,31 +1474,34 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   const FILTER_A = [0, 0, 0, 0], FILTER_B = [0, 0, 0, 0];
   const mipmapped = (f) => f === TEX.NN || f === TEX.LN || f === TEX.NL || f === TEX.LL;
   function complete(t) {
-    if (!t.levels[0]) return false;
+    const L0 = t.levels[t.baseLevel];
+    if (!L0) return false;
     if (!mipmapped(t.min)) return true;
-    let w = t.levels[0].w, h = t.levels[0].h, d = t.levels[0].d ?? 1, lv = 0;
+    if (t.baseLevel > t.maxLevel) return false;
+    let w = L0.w, h = L0.h, d = L0.d ?? 1, lv = t.baseLevel;
     for (;;) {
       const L = t.levels[lv];
       if (!L || L.w !== w || L.h !== h || (L.d ?? 1) !== d) return false;
-      if (w === 1 && h === 1 && d === 1) return true;
+      if ((w === 1 && h === 1 && d === 1) || lv === t.maxLevel) return true;
       w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); d = Math.max(1, d >> 1); lv++;
     }
   }
-  /** The texture colour at (u, v) with scale factor rho (texels of level 0 per pixel), by the spec's rules -- in an array
+  /** The texture colour at (u, v) with scale factor rho (texels of the base level per pixel), by the spec's rules -- in an array
    *  that the next call reuses: envApply reads it at once. */
   function sample(t, u, v, rho) {
     const lambda = Math.log2(rho);
     const c = t.mag === TEX.LINEAR && (t.min === TEX.NN || t.min === TEX.NL) ? 0.5 : 0;
-    if (lambda <= c) return filter(t, 0, u, v, t.mag === TEX.LINEAR, FILTER_A);
-    if (!mipmapped(t.min)) return filter(t, 0, u, v, t.min === TEX.LINEAR, FILTER_A);
-    const q = t.levels.length - 1, linear = t.min === TEX.LN || t.min === TEX.LL;
+    const base = t.baseLevel;
+    if (lambda <= c) return filter(t, base, u, v, t.mag === TEX.LINEAR, FILTER_A);
+    if (!mipmapped(t.min)) return filter(t, base, u, v, t.min === TEX.LINEAR, FILTER_A);
+    const L0 = t.levels[base], q = Math.min(31 - Math.clz32(Math.max(L0.w, L0.h)), t.maxLevel - base), linear = t.min === TEX.LN || t.min === TEX.LL;
     if (t.min === TEX.NN || t.min === TEX.LN) {
       const d = lambda <= 0.5 ? 0 : Math.min(q, Math.ceil(lambda + 0.5) - 1);
-      return filter(t, d, u, v, linear, FILTER_A);
+      return filter(t, base + d, u, v, linear, FILTER_A);
     }
-    if (lambda >= q) return filter(t, q, u, v, linear, FILTER_A);
+    if (lambda >= q) return filter(t, base + q, u, v, linear, FILTER_A);
     const d1 = Math.floor(lambda), fr = lambda - d1;
-    const a = filter(t, d1, u, v, linear, FILTER_A), b = filter(t, d1 + 1, u, v, linear, FILTER_B);
+    const a = filter(t, base + d1, u, v, linear, FILTER_A), b = filter(t, base + d1 + 1, u, v, linear, FILTER_B);
     for (let k = 0; k < 4; k++) a[k] = (1 - fr) * a[k] + fr * b[k];
     return a;
   }
@@ -1508,7 +1513,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   function textureStages() {
     const out = [];
     const compareRefused = (t) => {
-      if (t.compareMode && t.levels[0]?.depth && !s.caps.has(0x8804)) throw new Error('gl: a depth texture compared with R by the fixed function (ARB_shadow) is not implemented');
+      if (t.compareMode && t.levels[t.baseLevel]?.depth && !s.caps.has(0x8804)) throw new Error('gl: a depth texture compared with R by the fixed function (ARB_shadow) is not implemented');
     };
     const id0 = unit0();
     if (id0 !== null) { const t = s.textures.get(id0); if (t && complete(t)) { compareRefused(t); out.push({ k: 0, key: 'tex', t, env: s.envMode, combine: s.combine }); } }
@@ -1707,9 +1712,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
      * takes it: all four pixels of a quad share it, so it is computed once a quad and kept by quad
      * column for the row pair.
      */
-    const L0 = textured ? t.levels[0] : null, qc0 = x0 >> 1, quads = (x1 >> 1) - qc0 + 1;
+    const L0 = textured ? t.levels[t.baseLevel] : null, qc0 = x0 >> 1, quads = (x1 >> 1) - qc0 + 1;
     const rhoOf = textured ? new Float64Array(quads) : null, rhoRow = textured ? new Int32Array(quads).fill(-1) : null;
-    if (multi) for (const S of multi) { S.L0 = S.t.levels[0]; S.rhoOf = new Float64Array(quads); S.rhoRow = new Int32Array(quads).fill(-1); }
+    if (multi) for (const S of multi) { S.L0 = S.t.levels[S.t.baseLevel]; S.rhoOf = new Float64Array(quads); S.rhoRow = new Int32Array(quads).fill(-1); }
     const texAtK = (cx, cy, key, k) => {
       const l0 = eQ(cx, cy) / ar, l1 = eR(cx, cy) / ar, l2 = eP(cx, cy) / ar;
       const iw = l0 * P.iw + l1 * Q.iw + l2 * R.iw;
@@ -2695,7 +2700,15 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         t.base = baseFormat(v);
       } else if (p === 0x884c) t.compareMode = v;            // GL_TEXTURE_COMPARE_MODE (ARB_shadow): see compareRefused
       else if (p === 0x884d) t.compareFunc = v;              // kept: used by the comparison only
-      else if (p === GENERATE_MIPMAP) { t.generate = !!v; if (t.generate && t.levels[0]) generateMipmaps(t); }
+      else if (p === GENERATE_MIPMAP) { t.generate = !!v; if (t.generate && t.levels[t.baseLevel]) generateMipmaps(t); }
+      else if (p === 0x813c || p === 0x813d) {               // GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL
+        if (v < 0) { s.error ||= 0x0501; return; }
+        const which = p === 0x813c ? 'baseLevel' : 'maxLevel', n = Math.round(v);
+        if (t[which] === n) return;
+        t[which] = n;
+        // The GPU's own copy is not uploaded again, so it is told here.
+        if (webgl && t.gpuOwned && !t.cube) webgl.levelRange(s.activeUnit ? s.units[s.activeUnit].bound : s.bound, t);
+      }
       else throw new Error(`gl: glTexParameter 0x${p.toString(16)}`);
       t.dirty = true;
     },
@@ -3212,6 +3225,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [s.win?.alpha ? 8 : 0] : p === 0x0d56 ? [24]
       // MATRIX_MODE, LOGIC_OP_MODE, DEPTH_FUNC, ALPHA_TEST_FUNC, CULL_FACE_MODE and FRONT_FACE
       : p === 0x0b74 ? [s.depthFunc] : p === 0x0bc1 ? [s.alphaFunc] : p === 0x0b45 ? [s.cullFace] : p === 0x0b46 ? [s.frontFace]
+      // LIST_INDEX and LIST_MODE: the list being compiled, 0 outside glNewList
+      : p === 0x0b33 ? [s.recording ? s.recordingId : 0] : p === 0x0b30 ? [s.recording ? s.recordMode : 0]
       : p === 0x0ba0 ? [s.mode] : p === 0x0bf0 ? [s.logicOp] : p === 0x0c01 ? [s.drawBuffer] : p === 0x0c02 ? [s.readBuffer]
       // AUX_BUFFERS: the window has none; and a capability, asked as an integer, is whether it is on
       : p === 0x0c00 ? [0] : KNOWN_CAPS.has(p) || (p >= 0x4000 && p < 0x4008) || (p >= 0x3000 && p < 0x3006) ? [s.caps.has(p) ? 1 : 0]
@@ -3373,7 +3388,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         t.levels[level] = old && old.w === w && old.h === h && !old.float && !old.d ? old : { w, h, data: new Uint8Array(w * h * 4) };
         webgl.copyTexImage(id, level, x, y, w, h, s.readFbo);
         t.dirty = false; t.gpuOwned = true;
-        if (level === 0 && t.generate) { gpuMipLevels(t); webgl.generateMipmap(id); }
+        if (level === t.baseLevel && t.generate) { gpuMipLevels(t); webgl.generateMipmap(id, t); }
         gpuCache = null;
         return;
       }
@@ -3596,7 +3611,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (!t) throw new Error(`gl: glGetTexParameter target 0x${target.toString(16)}`);
     // PRIORITY and RESIDENT: every texture is as resident as another; the LODs and levels at their GL 1.2 defaults
     return { [TEX.MIN]: [t.min], [TEX.MAG]: [t.mag], [TEX.WRAP_S]: [t.wrapS], [TEX.WRAP_T]: [t.wrapT], [WRAP_R]: [t.wrapR], 0x1004: t.border ?? [0, 0, 0, 0],
-      0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [0], 0x813d: [1000],
+      0x8066: [1], 0x8067: [1], [GENERATE_MIPMAP]: [t.generate ? 1 : 0], 0x813a: [-1000], 0x813b: [1000], 0x813c: [t.baseLevel], 0x813d: [t.maxLevel],
       0x884b: [t.depthMode ?? FMT.LUMINANCE], 0x884c: [t.compareMode ?? 0], 0x884d: [t.compareFunc ?? 0x0203] }[p];
   };
   const texEnvState = (target, p) => {
@@ -4269,6 +4284,11 @@ void main() {
     g.texParameteri(target, g.TEXTURE_MIN_FILTER, FILT[min]); g.texParameteri(target, g.TEXTURE_MAG_FILTER, FILT[mag]);
     g.texParameteri(target, g.TEXTURE_WRAP_S, WRAP[ws]); g.texParameteri(target, g.TEXTURE_WRAP_T, WRAP[wt]);
   };
+  // The bound texture's levels: the program's range, within the levels there are.
+  const levelsTo = (target, t) => {
+    g.texParameteri(target, g.TEXTURE_BASE_LEVEL, t.baseLevel);
+    g.texParameteri(target, g.TEXTURE_MAX_LEVEL, Math.max(0, Math.min(t.maxLevel, t.levels.length - 1)));
+  };
   function applyUnits(key) {
     const units = key.split('|').map((x) => x.split(',').map(Number));
     for (const u of units) {
@@ -4516,7 +4536,7 @@ void main() {
         const f = L.floats ?? Float32Array.from(L.data, (b) => b / 255);
         g.texImage2D(g.TEXTURE_2D, lv, L.float === 'half' ? g.RGBA16F : g.RGBA32F, L.w, L.h, 0, g.RGBA, g.FLOAT, f);
       });
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAX_LEVEL, t.levels.length - 1);
+      levelsTo(g.TEXTURE_2D, t);
       key = null;
     },
     /* A cube map's six faces, every level, as one WebGL cube texture. */
@@ -4529,7 +4549,7 @@ void main() {
       t.faces.forEach((face, f) => face.levels.forEach((L, lv) => {
         if (L) g.texImage2D(g.TEXTURE_CUBE_MAP_POSITIVE_X + f, lv, g.RGBA, L.w, L.h, 0, g.RGBA, g.UNSIGNED_BYTE, L.data);
       }));
-      g.texParameteri(g.TEXTURE_CUBE_MAP, g.TEXTURE_MAX_LEVEL, Math.max(0, t.faces[0].levels.length - 1));
+      levelsTo(g.TEXTURE_CUBE_MAP, t);
       g.bindTexture(g.TEXTURE_CUBE_MAP, null);
       delete applied.texCube;
       key = null;
@@ -4687,7 +4707,7 @@ void main() {
       delete applied.tex3D;
       g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
       t.levels.forEach((L, lv) => { if (L) g.texImage3D(g.TEXTURE_3D, lv, g.RGBA, L.w, L.h, L.d, 0, g.RGBA, g.UNSIGNED_BYTE, L.data); });
-      g.texParameteri(g.TEXTURE_3D, g.TEXTURE_MAX_LEVEL, t.levels.length - 1);
+      levelsTo(g.TEXTURE_3D, t);
       key = null;
     },
     tri(a, b, c, flat, st) { begin(st, g.TRIANGLES, 3); push(a, flat); push(b, flat); push(c, flat); },
@@ -4879,10 +4899,18 @@ void main() {
       g.bindFramebuffer(g.FRAMEBUFFER, cur);
       key = null;
     },
-    generateMipmap(id) {
+    /** A GPU-owned 2D texture's level range, changed with no upload to carry it. */
+    levelRange(id, t) {
       flush();
       g.bindTexture(g.TEXTURE_2D, gpuTex.get(id));
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAX_LEVEL, 1000);
+      levelsTo(g.TEXTURE_2D, t);
+      delete applied.tex;
+      key = null;
+    },
+    generateMipmap(id, t) {
+      flush();
+      g.bindTexture(g.TEXTURE_2D, gpuTex.get(id));
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_BASE_LEVEL, t.baseLevel); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAX_LEVEL, t.maxLevel);
       g.generateMipmap(g.TEXTURE_2D);
       delete applied.tex;
       key = null;

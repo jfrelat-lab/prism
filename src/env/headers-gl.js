@@ -1167,6 +1167,8 @@ void glBlitFramebufferEXT(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GL
 #define GL_TEXTURE_BINDING_3D 0x806A
 #define GL_TEXTURE_3D 0x806F
 #define GL_TEXTURE_WRAP_R 0x8072
+#define GL_TEXTURE_BASE_LEVEL 0x813C
+#define GL_TEXTURE_MAX_LEVEL 0x813D
 #define GL_MAX_3D_TEXTURE_SIZE 0x8073
 /* GL 1.4: a texture object's levels made from its level 0 whenever that is written. */
 #define GL_GENERATE_MIPMAP 0x8191
