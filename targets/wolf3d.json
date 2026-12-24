@@ -16,7 +16,7 @@
   "caseInsensitive": true,
 
   "_compile": "The options PRJCFG reads out of WOLF3D.PRJ (goldens/borland-prj.json): -mm -3 -a, no -K (plain char SIGNED), no -b- (enums int).",
-  "compile": { "memory": 16, "c89": true, "model": "dos16m", "signedChar": true, "enums": "int", "collect": true, "safepoints": true,
+  "compile": { "memory": 16, "c89": true, "model": "dos16m", "argOrder": "rtl", "signedChar": true, "enums": "int", "collect": true, "safepoints": true,
     "asmEntry": {
       "VGAClearScreen": { "cx": 0, "_why": "Its asm does mov cl,bl / rep stosw and never writes CH, and Borland compiles nothing before it that writes CX (WOLF3D.EXE 0EBC:0A0B). Its one caller, ThreeDRefresh, runs its own mov cx,0x800 / rep stosw just before the call (0EBC:0F28), which leaves CX = 0." }
     },

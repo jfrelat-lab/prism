@@ -168,7 +168,7 @@ for (const model of ['dos16m', 'dos16l']) {
   let got;
   try {
     const { program } = buildTarget({ name: 'borlandlib', dir: '.', units: { list: [TEST] }, env: { stdio: {}, borland: {}, dos: {}, pcirq: {}, ega: {} },
-      compile: { memory: 16, c89: true, model: 'dos16m', signedChar: true, enums: 'int', collect: true, safepoints: true } }, { root: ROOT });
+      compile: { memory: 16, c89: true, model: 'dos16m', signedChar: true, enums: 'int', argOrder: 'rtl', collect: true, safepoints: true } }, { root: ROOT });
     got = program.run(['D:\\LIB.EXE']).stdout;
   } catch (e) { got = `threw: ${e.message}`; }
   const want = JSON.parse(readFileSync(GOLDEN, 'utf8')).stdout.split('\n'), have = got.split('\n'), k = want.findIndex((l, j) => l !== have[j]);

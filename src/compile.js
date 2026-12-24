@@ -1119,6 +1119,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   checkFloatToInt(floatToInt);
   const pp = new Preprocessor({
     ppSizeof,
+    enumsInIf: model.startsWith('dos16'),
     hasAttribute,
     defines: mergeDefines(mergeDefines(TARGET_DEFINES, { ...modelDefines(model, signedChar), ...longDoubleDefines(longDouble), ...(unitLanguage(file, cxx) === 'c++' ? {} : stdDefines(std)) }), defines),
     resolve: resolve ?? builtinHeaderResolver(),
@@ -1354,6 +1355,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
      */
     const pp = new Preprocessor({
       ppSizeof,
+      enumsInIf: model.startsWith('dos16'),
       hasAttribute,
       lenientPaste,
       fileLabel,

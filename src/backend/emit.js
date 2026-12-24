@@ -3783,11 +3783,18 @@ export class FunctionEmitter {
       args[0] = `(${order.join(',')},${args[0]})`;
       for (let i = 1; i < args.length; i++) args[i] = tmps[i];
     }
+    // The variadic tail is to the right of every named argument, so it goes before them.
+    let packed = null;
+    if (ft?.variadic && this.ctx.argOrder === 'rtl' && args.length
+      && e.args.slice(0, ft.params.length).some(sideEffects) && e.args.slice(ft.params.length).some(sideEffects)) {
+      packed = this.newTmp(); this.#declareTmp(packed);
+      args[0] = `(${packed}=${this.#packVarargs(e, ft)},${args[0]})`;
+    }
     if (ft && T.isRecord(ft.ret)) {
       const off = this.slot(ft.ret.size, ft.ret.align);
       args.unshift(`(_fp+${off}|0)`);
     }
-    if (ft?.variadic) args.push(this.#packVarargs(e, ft));
+    if (ft?.variadic) args.push(packed ?? this.#packVarargs(e, ft));
     return args;
   }
 

@@ -1,5 +1,5 @@
-// cat-pixels.mjs — the comparison gate-cat3d-pixels and gate-catabyss-pixels share: a Catacomb game's held screens
-// against those its own executable showed under DOSBox-X.
+// cat-pixels.mjs — the comparison gate-cat3d-pixels, gate-catabyss-pixels and gate-bstone-pixels share: a game's held
+// screens against those its own executable showed under DOSBox-X.
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,17 +16,19 @@ const W = 320, H = 200, STABLE = 3, LOADING = 0.2;
 /**
  * `game`: the target's name and title, its executable with its arguments and version, the data directory (`env`, or
  * ~/games/<name>) with the `marker` that says it is there and the files the game reads, and one key path spelled twice,
- * for DOSBox-X's AUTOTYPE (`dbxKeys`; a comma is a pause) and for PRISM ([ms, scancode]).
+ * for DOSBox-X's AUTOTYPE (`dbxKeys`; a comma is a pause) and for PRISM ([ms, scancode]). `demoAfter`: the game plays its
+ * demos by itself, and `minDemo` stable screens must come after that second; else a level drawn by the scalers the program
+ * compiled must. `set`: more DOSBox-X settings.
  */
-export async function catPixels({ gate, name, title, version, exe, args = [], env, marker, needs, where, files: files_, dbxKeys, captureSeconds, prismKeys, seconds, minScreens, loadingAfterKey = false }) {
+export async function catPixels({ gate, name, title, version, exe, args = [], env, marker, needs, where, files: files_, dbxKeys, captureSeconds, prismKeys, seconds, minScreens, loadingAfterKey = false, set = [], demoAfter = null, minDemo = 0 }) {
   const GOLDEN = join(ROOT, 'goldens', `${gate}.json`), DATA = process.env[env] ?? join(process.env.HOME ?? '', 'games', name);
   if (process.argv.includes('--capture')) {
     if (!existsSync(join(DATA, exe))) throw new Error(`--capture needs ${exe} at ${DATA} (${env})`);
     const stats = { frames: 0, text: 0, torn: 0 }, screens = new Set();
-    const files = arg('avi')?.split(',') ?? dbxRun({ dir: DATA, command: [exe, ...args].join(' '), seconds: captureSeconds, cycles: '20000', before: [`autotype ${dbxKeys}`] });
+    const files = arg('avi')?.split(',') ?? dbxRun({ dir: DATA, command: [exe, ...args].join(' '), seconds: captureSeconds, cycles: '20000', before: dbxKeys ? [`autotype ${dbxKeys}`] : [], set });
     for (const c of vgaScreens(files, W, H, stats)) screens.add(vgaHash(c));
     writeFileSync(GOLDEN, `${JSON.stringify({
-      _doc: `${title} ${version}, the real ${exe} under DOSBox-X (machine=vgaonly, cycles=20000), keys by AUTOTYPE. Each entry is the `
+      _doc: `${title} ${version}, the real ${exe} under DOSBox-X (machine=vgaonly, cycles=20000${set.length ? `, ${set.join(', ')}` : ''})${dbxKeys ? ', keys by AUTOTYPE' : ''}. Each entry is the `
         + `hash of one distinct 320x200 screen in six-bit r,g,b (tools/dosref.mjs). Captured by tools/gate-${gate}.mjs --capture.`,
       keys: dbxKeys, frames: stats.frames, screens: [...screens].sort() })}\n`);
     console.log(`captured ${stats.frames} frames, ${screens.size} distinct screens (${stats.text} text, ${stats.torn} torn) -> goldens/${gate}.json`);
@@ -73,7 +75,10 @@ export async function catPixels({ gate, name, title, version, exe, args = [], en
   report(stable.length >= minScreens, `at least ${minScreens} stable screens in ${seconds} s of virtual time`, `${stable.length}`);
   report(!missing.length, `every one of them is a screen the real ${exe} showed`,
     missing.length ? `${missing.length} are not: ${missing.map(([, s]) => `${s.first.toFixed(2)} s`).join(', ')}` : `${stable.length} of ${stable.length}`);
-  report(stable.some(([h, s]) => ref.has(h) && s.x86 > 0), 'and one is the level, drawn by the scalers the program compiled', `${x86.calls} calls to them`);
+  if (demoAfter !== null) {
+    const demo = stable.filter(([, s]) => s.first > demoAfter).length;
+    report(demo >= minDemo, `and at least ${minDemo} of them are of the demos (after ${demoAfter} s)`, `${demo}`);
+  } else report(stable.some(([h, s]) => ref.has(h) && s.x86 > 0), 'and one is the level, drawn by the scalers the program compiled', `${x86.calls} calls to them`);
   console.log(bad ? `\n${bad} WRONG` : `\n${title} draws what the shipped binary draws, screen for screen.`);
   process.exit(bad ? 1 : 0);
 }

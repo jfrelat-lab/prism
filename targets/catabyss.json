@@ -32,6 +32,7 @@
     "memory": 16,
     "c89": true,
     "model": "dos16m",
+    "argOrder": "rtl",
     "signedChar": true,
     "enums": "int",
     "collect": true,

@@ -86,6 +86,7 @@ export async function targetAnswer(ROOT, name, { subject = '', bundleFor = () =>
      * object with the repo path the page fetches. src/target.js builds the same blocks.
      */
     tasm: resolved.tasm ?? [],
+    tasmOptions: resolved.tasmOptions,
     tasmFiles: (resolved.tasm?.length ? readdirSync(dir) : [])
       .filter(f => /\.(asm|equ|inc)$/i.test(f)).map(f => `${rel(dir)}/${f}`),
     dataObjects: (resolved.dataObjects ?? []).map((o) => {

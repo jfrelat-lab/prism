@@ -1,0 +1,22 @@
+{
+  "title": "Blake Stone: Aliens of Gold",
+  "target": "bstone",
+  "platform": "borland16",
+  "subtitle": "JAM Productions / Apogee, shareware 3.0, 1994 · Borland C++ 3.1, MODEL MEDIUM, ten TASM modules · 16-bit real mode with 386 drawing code, VGA mode X",
+  "needsData": {
+    "hint": "the shareware 3.0 (1bs30.zip, then BSSW30.SHR, a zip): its *.BS1 files",
+    "dir": "bstone",
+    "marker": "VSWAP.BS1"
+  },
+  "controls": [
+    ["arrows", "move"],
+    ["Ctrl", "fire"],
+    ["Alt", "strafe"],
+    ["Right Shift", "run"],
+    ["Space", "open, talk"],
+    ["1-5", "weapon"],
+    ["F1", "help"],
+    ["Esc", "menu"]
+  ],
+  "_data": "Apogee's vendor licence (VENDOR.DOC) allows the complete shareware only to be passed on, unmodified: the data is not on the public site."
+}

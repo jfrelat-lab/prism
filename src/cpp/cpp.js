@@ -12,7 +12,7 @@
 import { ID, NUM, STR, CHR, PUNCT, OTHER, EOF, tok, clone, hsHas, hsAdd, hsUnion, hsIntersect, render }
   from './token.js';
 import { tokenize, lex } from './lexer.js';
-import { evalCondition, ExprError } from './expr.js';
+import { evalCondition, evalValue, ExprError } from './expr.js';
 
 export class CppError extends Error {
   constructor(msg, loc) { super(loc ? `${loc.file}:${loc.line}: ${msg}` : msg); this.loc = loc; }
@@ -48,6 +48,14 @@ export class Preprocessor {
     this.trigraphs = opts.trigraphs ?? false;
     // sizeof(T) in #if, answered from the build's own statement of the size (see expr.js).
     this.ppSizeof = opts.ppSizeof ?? null;
+    /*
+     * Borland's compiler preprocesses and parses in one pass, so its #if knows the enumeration constants declared
+     * above it (measured on 2.0 and 3.1): `#define DEMOS_ENABLED (true)` over `enum {false,true}` turns Blake
+     * Stone's demos on, where C reads `true` as 0. name -> value, read off the tokens emitted so far.
+     */
+    this.enums = opts.enumsInIf ? new Map() : null;
+    this.enumsAt = 0;
+    this.enumScopes = [];                 // per open brace: what to restore at its end, or null for a record's
     /*
      * gcc's __has_attribute, which gcc has from 5 on (absent in 4.9, present in 6: tools/oracle/has-attribute.sh):
      * null when the program's gcc did not have it, as PRISM's own __GNUC__ 4.9 has not; else { name: value },
@@ -126,7 +134,7 @@ export class Preprocessor {
         // Conditionals are processed even in a skipped region — that is how nesting works.
         if (name === 'if' || name === 'ifdef' || name === 'ifndef') {
           if (!active()) { conds.push({ taken: true, active: false, seenElse: false }); continue; }
-          const v = this.#evalIf(name, line.slice(1), t.loc);
+          const v = this.#evalIf(name, line.slice(1), t.loc, ctx.emit);
           conds.push({ taken: v, active: v, seenElse: false });
           continue;
         }
@@ -137,7 +145,7 @@ export class Preprocessor {
           // Only evaluate if an enclosing level is active AND no branch has been taken here.
           const enclosing = conds.slice(0, -1).every(x => x.active);
           if (!enclosing || c.taken) { c.active = false; continue; }
-          const v = this.#evalIf('if', line.slice(1), t.loc);
+          const v = this.#evalIf('if', line.slice(1), t.loc, ctx.emit);
           c.active = v; c.taken = c.taken || v;
           continue;
         }
@@ -350,7 +358,44 @@ export class Preprocessor {
     finally { this.includeDepth--; }
   }
 
-  #evalIf(kind, rest, loc) {
+  /** The enumeration constants in scope after the tokens emitted since the last call. A block's go with it; a record's do not. */
+  #collectEnums(emit) {
+    const is = (t, v) => t?.k === PUNCT && t.v === v;
+    let i = this.enumsAt;
+    for (; i < emit.length; i++) {
+      if (is(emit[i], '{')) {
+        const record = (t) => t?.k === ID && (t.v === 'struct' || t.v === 'union');
+        this.enumScopes.push(record(emit[i - 1]) || (emit[i - 1]?.k === ID && record(emit[i - 2])) ? null : []);
+      } else if (is(emit[i], '}')) {
+        for (const [name, v] of (this.enumScopes.pop() ?? []).reverse()) { if (v === undefined) this.enums.delete(name); else this.enums.set(name, v); }
+      }
+      if (emit[i].k !== ID || emit[i].v !== 'enum') continue;
+      let j = i + 1;
+      if (emit[j]?.k === ID) j++;
+      if (!is(emit[j], '{')) { if (j >= emit.length) break; continue; }
+      let next = 0n;
+      for (j++; emit[j]?.k === ID; j++) {
+        const name = emit[j++].v;
+        if (is(emit[j], '=')) {
+          const from = ++j;
+          for (let depth = 0; j < emit.length && (depth || !(is(emit[j], ',') || is(emit[j], '}'))); j++) depth += is(emit[j], '(') ? 1 : is(emit[j], ')') ? -1 : 0;
+          try { next = evalValue(emit.slice(from, j), { sizeofs: this.ppSizeof, constants: this.enums }); } catch (e) {
+            if (!(e instanceof ExprError)) throw e;
+            next = null;
+          }
+        }
+        this.enumScopes.findLast((b) => b)?.push([name, this.enums.get(name)]);
+        this.enums.set(name, next);
+        if (next !== null) next += 1n;
+        if (!is(emit[j], ',')) break;
+      }
+      if (j >= emit.length) break;               // still being written: read again, whole
+      i = j;
+    }
+    this.enumsAt = i;
+  }
+
+  #evalIf(kind, rest, loc, emit) {
     if (kind === 'ifdef' || kind === 'ifndef') {
       if (!rest.length || rest[0].k !== ID) throw new CppError(`#${kind} needs an identifier`, loc);
       const has = this.macros.has(rest[0].v) || this.dynamic.has(rest[0].v) || (rest[0].v === '__has_attribute' && !!this.hasAttribute);
@@ -361,7 +406,8 @@ export class Preprocessor {
     const resolved = this.#resolveDefined(rest);
     const expanded = this.#expand(resolved);
     try {
-      return evalCondition(expanded, { sizeofs: this.ppSizeof });
+      if (this.enums && expanded.some((t) => t.k === ID)) this.#collectEnums(emit);
+      return evalCondition(expanded, { sizeofs: this.ppSizeof, constants: this.enums });
     } catch (e) {
       if (e instanceof ExprError) throw new CppError(e.message, loc);
       throw e;

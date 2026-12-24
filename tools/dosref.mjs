@@ -23,13 +23,13 @@ export const vgaHash = (c) => createHash('sha1').update(c).digest('hex').slice(0
  * Run `command` in a copy of `dir` (files only) under DOSBox-X for `seconds`, `before` DOS commands
  * first (a date and time, say, for a program that seeds from the clock). Returns the capture files.
  */
-export function dbxRun({ dir, command, seconds, machine = 'vgaonly', cycles = 'max', before = [] }) {
+export function dbxRun({ dir, command, seconds, machine = 'vgaonly', cycles = 'max', before = [], set = [] }) {
   const work = mkdtempSync(join(tmpdir(), 'dosref-'));
   mkdirSync(join(work, 'game')); mkdirSync(join(work, 'cap'));
   for (const f of readdirSync(dir)) if (statSync(join(dir, f)).isFile()) copyFileSync(join(dir, f), join(work, 'game', f));
   const r = spawnSync('dosbox-x', ['-silent', '-nogui', '-nomenu', '-time-limit', String(seconds),
     '-set', `dosbox captures=${join(work, 'cap')}`, '-set', `dosbox machine=${machine}`, '-set', `cpu cycles=${cycles}`,
-    '-set', 'sblaster sbtype=none', '-set', 'speaker pcspeaker=false',
+    '-set', 'sblaster sbtype=none', '-set', 'speaker pcspeaker=false', ...set.flatMap((s) => ['-set', s]),
     '-c', `mount c "${join(work, 'game')}"`, '-c', 'c:', ...before.flatMap((c) => ['-c', c]),
     '-c', `dx-capture /v ${command}`, '-c', 'exit'],
   { encoding: 'utf8', env: { ...process.env, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy' } });

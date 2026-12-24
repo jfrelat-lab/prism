@@ -17,7 +17,7 @@
   "caseInsensitive": true,
 
   "_compile": "The options PRJCFG reads out of CAT3D.PRJ (goldens/borland-prj.json, gate-borland-options): -mm -a and, unlike Keen Dreams, no -K, so plain char is SIGNED; enums are int by BCC's default.",
-  "compile": { "memory": 16, "c89": true, "model": "dos16m", "signedChar": true, "enums": "int", "collect": true, "safepoints": true,
+  "compile": { "memory": 16, "c89": true, "model": "dos16m", "argOrder": "rtl", "signedChar": true, "enums": "int", "collect": true, "safepoints": true,
     "asmEntry": {
       "ClearScreen": { "cx": 0, "_why": "Its asm does mov cl,bl / rep stosw and never writes CH. Its one caller, DrawWallList, runs its own rep stosw just before the call, which leaves CX = 0, and Borland compiles nothing in between that writes it (CAT3D.EXE 1.00, unpacked: 9012 rep stosw, 9014 the call, 8fb6 the function)." }
     },

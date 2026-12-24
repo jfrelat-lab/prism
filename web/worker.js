@@ -214,6 +214,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       headerValues: t.headerValues ?? null,
       // Turbo Assembler modules and the object files the project links -- see src/asm/tasm-link.js.
       tasm: t.tasm ?? [],
+      tasmOptions: t.tasmOptions,
       tasmFiles: t.tasmFiles ?? [],
       dataObjects: t.dataObjects ?? [],
       // An executor for the x86 the program writes at run time (src/asm/x86-mirage.js): Wolf3D's scalers.
@@ -409,7 +410,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
     if (!r.ok) throw new Error(`missing data object ${o.path}: ${r.status}`);
     dataBytes.set(name, new Uint8Array(await r.arrayBuffer()));
   }));
-  const tasmMods = tasmModules(program.tasm ?? [], (n) => tasmText.get(String(n).toLowerCase()) ?? null);
+  const tasmMods = tasmModules(program.tasm ?? [], (n) => tasmText.get(String(n).toLowerCase()) ?? null, program.tasmOptions);
   const externData = [
     ...tasmExternData(tasmMods),
     ...dataObjectBlocks(program.dataObjects ?? [], (o) => dataBytes.get(o.object ?? o.file)),

@@ -43,6 +43,7 @@
     "model": "dos16m",
     "signedChar": true,
     "enums": "int",
+    "argOrder": "rtl",
     "collect": true,
     "safepoints": true,
     "asmEntry": {

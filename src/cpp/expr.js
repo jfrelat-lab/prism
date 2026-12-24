@@ -26,18 +26,23 @@ export class ExprError extends Error {}
  * @param tokens pp-tokens of the controlling expression, already macro-expanded, `defined` resolved.
  * @returns boolean
  */
-export function evalCondition(tokens, { sizeofs = null } = {}) {
-  const p = new Parser(tokens.filter(t => t.k !== 'eof'), sizeofs);
+export function evalCondition(tokens, options) {
+  return evalValue(tokens, options) !== 0n;
+}
+
+/** The expression's value, a BigInt. `constants`: name -> value (null: declared, and not computable here). */
+export function evalValue(tokens, { sizeofs = null, constants = null } = {}) {
+  const p = new Parser(tokens.filter(t => t.k !== 'eof'), sizeofs, constants);
   const r = p.conditional();
   p.expectEnd();
-  return r.v !== 0n;
+  return r.v;
 }
 
 class Parser {
   // `live` is false inside a branch that cannot be reached. gcc evaluates the whole expression but
   // does NOT diagnose a dead `1/0`: `#if (0 ? 1/0 : 5) == 5` and `#if 1 || 1/0` both compile.
   // Observed, and the reason division-by-zero is suppressed rather than deferred.
-  constructor(ts, sizeofs = null) { this.ts = ts; this.i = 0; this.live = true; this.sizeofs = sizeofs; }
+  constructor(ts, sizeofs = null, constants = null) { this.ts = ts; this.i = 0; this.live = true; this.sizeofs = sizeofs; this.constants = constants; }
   peek() { return this.ts[this.i]; }
   next() { return this.ts[this.i++]; }
   at(v) { const t = this.peek(); return t && t.k === 'punct' && t.v === v; }
@@ -86,6 +91,11 @@ class Parser {
         }
         throw new ExprError("'sizeof' in a #if condition: a Borland extension, not standard C — "
           + 'the preprocessor has no types to measure');
+      }
+      if (this.constants?.has(t.v)) {
+        const v = this.constants.get(t.v);
+        if (v === null) throw new ExprError(`'${t.v}' in a #if condition: an enumeration constant whose value the preprocessor cannot compute`);
+        return val(v, false);
       }
       // Any identifier still standing after expansion is 0 — including `true`/`false` in C89,
       // which is why <stdbool.h> defines them as macros.
