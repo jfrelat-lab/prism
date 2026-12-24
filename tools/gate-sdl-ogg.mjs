@@ -20,7 +20,7 @@ import { reference, filesOf } from './ref-cache.mjs';
 import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), CORPUS = join(ROOT, 'corpus');
-const recipe = JSON.parse(readFileSync(join(ROOT, 'targets/perl-static/frozen-bubble.json'), 'utf8')), LIBS = recipe.libraries;
+const recipe = JSON.parse(readFileSync(join(ROOT, 'targets/perl-static/frozen-bubble.json'), 'utf8')), LIBS = recipe.libraries.filter((l) => /^(SDL_mixer|libvorbis|libogg)-/.test(l.dir));
 const SND = join(CORPUS, 'frozen-bubble-2.212/share/snd');
 for (const d of [SND, ...LIBS.map((l) => join(CORPUS, l.dir))]) if (!existsSync(d)) skip(`no ${d.slice(ROOT.length + 1)}`, 'targets/perl-static/frozen-bubble.json says where it is');
 const read = (f) => readFileSync(join(ROOT, 'tests/sdl', f)), ogg = (n) => readFileSync(join(SND, `${n}.ogg`));

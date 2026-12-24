@@ -2,14 +2,14 @@
  "_": "What tools/perl-static.mjs links into Perl 5.40.1 for Frozen Bubble: paths are in corpus/.",
  "name": "frozen-bubble",
  "title": "Frozen Bubble 2.212, on Perl 5.40.1 and SDL-perl 2.548",
- "fetch": "targets/perl.json; frozen-bubble-2.212 (CPAN Games-FrozenBubble), and in corpus/frozen-bubble-perl the CPAN archives SDL-2.548 with Debian's patches, Compress-Bzip2-2.28, Locale-gettext-1.07, File-ShareDir-1.118, Class-Inspector-1.36, Tie-Simple-1.04, Alien-SDL-1.446, Capture-Tiny-0.50 and Debian's libfile-which-perl-1.27; SDL_mixer-1.2.12 (libsdl.org), libvorbis-1.3.4 and libogg-1.3.2 (xiph.org; targets/neverball.json); then node tools/perl-static.mjs frozen-bubble",
+ "fetch": "targets/perl.json; frozen-bubble-2.212 (CPAN Games-FrozenBubble), and in corpus/frozen-bubble-perl the CPAN archives SDL-2.548 with Debian's patches, Compress-Bzip2-2.28, Locale-gettext-1.07, File-ShareDir-1.118, Class-Inspector-1.36, Tie-Simple-1.04, Alien-SDL-1.446, Capture-Tiny-0.50 and Debian's libfile-which-perl-1.27; SDL_mixer-1.2.12, SDL_image-1.2.12 and SDL_ttf-2.0.11 (libsdl.org), SDL_gfx-2.0.26 (ferzkopp.net), SDL_Pango-0.1.2 (sourceforge.net/projects/sdlpango), libvorbis-1.3.4 libogg-1.3.2, libpng, libjpeg and FreeType (targets/neverball.json); then node tools/perl-static.mjs frozen-bubble",
  "modules": [
   {
    "xs": "frozen-bubble-perl/SDL-2.548/src",
    "typemap": "frozen-bubble-perl/SDL-2.548/typemap",
    "version": "2.548",
-   "_defines": "what its Build.PL found: the bindings of a library it did not find are empty",
-   "defines": { "HAVE_SDL": "1", "HAVE_SDL_MIXER": "1" }
+   "_defines": "what its Build.PL found: the bindings of a library it did not find are empty; and sv_nv, a name Perl 5.40 no longer has",
+   "defines": { "sv_nv": "SvNV", "HAVE_SDL": "1", "HAVE_SDL_MIXER": "1", "HAVE_SDL_IMAGE": "1", "HAVE_SDL_TTF": "1", "HAVE_SDL_PANGO": "1", "HAVE_SDL_GFX_PRIMITIVES": "1", "HAVE_SDL_GFX_FRAMERATE": "1", "HAVE_SDL_GFX_BLITFUNC": "1", "HAVE_SDL_GFX_IMAGEFILTER": "1", "HAVE_SDL_GFX_ROTOZOOM": "1" }
   },
   {
    "xs": "frozen-bubble-2.212/lib/Games/FrozenBubble/CStuff.xs",
@@ -35,6 +35,52 @@
  "loadedAs": { "SDL": "SDL_perl" },
  "autosplit": [ "frozen-bubble-perl/Compress-Bzip2-2.28/lib/Compress/Bzip2.pm" ],
  "libraries": [
+  {
+   "_": "SDL_image 1.2.12 itself, over libpng, zlib and libjpeg",
+   "dir": "SDL_image-1.2.12",
+   "units": [ "IMG.c", "IMG_bmp.c", "IMG_gif.c", "IMG_jpg.c", "IMG_lbm.c", "IMG_pcx.c", "IMG_png.c", "IMG_pnm.c", "IMG_tga.c", "IMG_tif.c", "IMG_webp.c", "IMG_xcf.c", "IMG_xpm.c", "IMG_xv.c" ],
+   "include": [ "." ],
+   "defines": { "LOAD_BMP": "1", "LOAD_GIF": "1", "LOAD_JPG": "1", "LOAD_LBM": "1", "LOAD_PCX": "1", "LOAD_PNG": "1", "LOAD_PNM": "1", "LOAD_TGA": "1", "LOAD_XCF": "1", "LOAD_XPM": "1", "LOAD_XV": "1" }
+  },
+  {
+   "dir": "libpng-1.6.16",
+   "units": [ "png.c", "pngset.c", "pngget.c", "pngrutil.c", "pngtrans.c", "pngwutil.c", "pngread.c", "pngrio.c", "pngwio.c", "pngwrite.c", "pngrtran.c", "pngwtran.c", "pngmem.c", "pngerror.c", "pngpread.c" ],
+   "include": [ ".", "../libpng-1.6.16-generated" ]
+  },
+  {
+   "_": "Compress::Raw::Zlib links a copy of its own, every name prefixed",
+   "dir": "zlib-1.1.3",
+   "units": [ "adler32.c", "compress.c", "crc32.c", "gzio.c", "uncompr.c", "deflate.c", "trees.c", "zutil.c", "inflate.c", "infblock.c", "inftrees.c", "infcodes.c", "infutil.c", "inffast.c" ],
+   "include": [ "." ]
+  },
+  {
+   "dir": "jpeg-6b",
+   "units": [ "jcomapi.c", "jutils.c", "jerror.c", "jmemmgr.c", "jmemnobs.c", "jdapimin.c", "jdapistd.c", "jdtrans.c", "jdatasrc.c", "jdmaster.c", "jdinput.c", "jdmarker.c", "jdhuff.c", "jdphuff.c", "jdmainct.c", "jdcoefct.c", "jdpostct.c", "jddctmgr.c", "jidctfst.c", "jidctflt.c", "jidctint.c", "jidctred.c", "jdsample.c", "jdcolor.c", "jquant1.c", "jquant2.c", "jdmerge.c" ],
+   "include": [ ".", "../jpeg-6b-generated" ]
+  },
+  {
+   "dir": "SDL_ttf-2.0.11",
+   "units": [ "SDL_ttf.c" ],
+   "include": [ "." ],
+   "defines": { "i386": null, "FT_CONFIG_CONFIG_H": "<ftconfig.h>", "FT_CONFIG_MODULES_H": "<ftmodule.h>" }
+  },
+  {
+   "dir": "freetype-2.3.11",
+   "units": [ "builds/unix/ftsystem.c", "src/base/ftdebug.c", "src/base/ftinit.c", "src/base/ftbase.c", "src/base/ftbbox.c", "src/base/ftbdf.c", "src/base/ftbitmap.c", "src/base/ftcid.c", "src/base/ftfstype.c", "src/base/ftgasp.c", "src/base/ftglyph.c", "src/base/ftgxval.c", "src/base/ftlcdfil.c", "src/base/ftmm.c", "src/base/ftotval.c", "src/base/ftpatent.c", "src/base/ftpfr.c", "src/base/ftstroke.c", "src/base/ftsynth.c", "src/base/fttype1.c", "src/base/ftwinfnt.c", "src/base/ftxf86.c", "src/truetype/truetype.c", "src/type1/type1.c", "src/cff/cff.c", "src/cid/type1cid.c", "src/pfr/pfr.c", "src/type42/type42.c", "src/winfonts/winfnt.c", "src/pcf/pcf.c", "src/bdf/bdf.c", "src/sfnt/sfnt.c", "src/autofit/autofit.c", "src/pshinter/pshinter.c", "src/raster/raster.c", "src/smooth/smooth.c", "src/cache/ftcache.c", "src/gzip/ftgzip.c", "src/lzw/ftlzw.c", "src/psaux/psaux.c", "src/psnames/psmodule.c" ],
+   "include": [ "include", "../chromium-bsu-generated" ],
+   "defines": { "FT2_BUILD_LIBRARY": "1", "FT_CONFIG_OPTION_SYSTEM_ZLIB": "1", "FT_CONFIG_CONFIG_H": "<ftconfig.h>", "FT_CONFIG_MODULES_H": "<ftmodule.h>", "i386": null, "__STRICT_ANSI__": "1" }
+  },
+  {
+   "_": "SDL_Pango 0.1.2 itself, over src/env/pango.js, and the functions its users add to it",
+   "dir": "SDL_Pango-0.1.2/src",
+   "units": [ "SDL_Pango.c", "../../../targets/perl-static/sdl-pango/additions.c" ],
+   "include": [ "../../../targets/perl-static/sdl-pango", "." ]
+  },
+  {
+   "dir": "SDL_gfx-2.0.26",
+   "units": [ "SDL_framerate.c", "SDL_gfxBlitFunc.c", "SDL_gfxPrimitives.c", "SDL_imageFilter.c", "SDL_rotozoom.c" ],
+   "include": [ "." ]
+  },
   {
    "_": "SDL_mixer 1.2.12 itself, with the WAV and Ogg Vorbis music its configure finds: every sound of the game is an .ogg",
    "dir": "SDL_mixer-1.2.12",
@@ -63,7 +109,7 @@
  ],
  "env": [
   "sdl12",
-  "sdlimage12png"
+  "pango"
  ],
  "lib": [
   "frozen-bubble-perl/SDL-2.548/lib",

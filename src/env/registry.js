@@ -51,6 +51,7 @@ import { installSDL2GL, sdl2glBuiltins, SDL2GL_VARS } from './sdl2gl.js';
 import { SDL2_HEADERS } from './headers-sdl2.js';
 import { SDL12_HEADERS } from './headers-sdl12.js';
 import { installSDL12, sdl12Builtins } from './sdl12.js';
+import { PANGO_HEADERS, PANGO_C, PANGO_USED } from './pango.js';
 import { SDL12_RWOPS_C, RWOPS_USED } from './sdl12-rwops.js';
 import { MIXER_HEADERS, mixerApi, mixerBuiltins, MIXER_STATE } from './sdlmixer.js';
 import * as T from '../sema/types.js';
@@ -269,6 +270,9 @@ export const ENV = {
     // SDL_RWops as a structure, for a program that calls its functions
     vars: SDL12_RWOPS_C, when: (units) => units.some((u) => RWOPS_USED.test(u.source)),
   },
+
+  // Pango's layouts as C over the program's FreeType, for SDL_Pango (src/env/pango.js)
+  pango: { install: () => ({}), headers: PANGO_HEADERS, vars: PANGO_C, when: (units) => units.some((u) => PANGO_USED.test(u.source)) },
 
   /*
    * OpenGL 1.1's fixed-function pipeline and the GLUT on top of it (src/env/gl.js, glut.js). The
