@@ -1,0 +1,22 @@
+{
+  "title": "DUKE NUKEM 3D (shareware)",
+  "subtitle": "3D Realms, 1996 · Ken Silverman's Build engine, as Chocolate Duke3D (Fabien Sanglard) builds it: C on SDL 1.2 and SDL_mixer, running the 1.3d shareware episode",
+  "target": "duke3d",
+  "host": "sdl",
+  "fps": 60,
+  "needsData": {
+    "dir": "duke3d-shareware",
+    "marker": "DUKE3D.GRP",
+    "hint": "the 1.3d shareware (3dduke13.zip; its DN3DSW13.SHR unpacks with unzip): DUKE3D.GRP, DUKE.RTS and the .CON files"
+  },
+  "controls": [
+    ["arrows", "move and turn"],
+    ["Ctrl", "fire"],
+    ["Space", "open, use"],
+    ["A", "jump"],
+    ["Z", "crouch"],
+    ["Shift", "run"],
+    ["Alt", "strafe"],
+    ["Esc", "menu"]
+  ]
+}
