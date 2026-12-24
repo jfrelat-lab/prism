@@ -56,6 +56,8 @@ import { installDl, bindWin32Exports } from '../src/env/dl.js';
 import { installWgl } from '../src/env/wgl.js';
 import { installDsound } from '../src/env/dsound.js';
 import { HEADERS } from '../src/env/headers.js';
+import { fsKernel } from '../src/host/fs-kernel.js';
+import { memFs } from '../src/host/mem-fs.js';
 import { attachSDL2Display } from '../src/env/sdl2-display.js';
 import { controlViews, makeKeyReader, makePacer, makeKeyboard, makeMouse, makeParker, SLOT, STATE, idleWait, pageSafepoints, installStopSafepoint, STOPPED }
   from '../src/env/webhost.js';
@@ -690,8 +692,8 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
    * because the program's fopen is, which a worker is allowed and a page is not.
    */
   for (const name of lazyData) {
-    if (name in files) continue;
-    files[name] = () => {
+    if (mount + name in files) continue;
+    files[mount + name] = () => {
       const x = new XMLHttpRequest();
       // Where the data lives: serve.mjs's /__data, or a static export's data/<root>/ (web/endpoints.js).
       x.open('GET', api.dataFile(program.needsData?.dir ?? '', name), false);
@@ -715,6 +717,17 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
    * one -- Quake has four platform layers over one engine -- and from the descriptor otherwise.
    */
   const platform = program.host ?? program.platform ?? 'allegro';
+  /*
+   * A program whose target names `kernel` gets the C library of a process (src/env/kernel.js) over a file system in
+   * memory: descriptors that are small numbers, directories, /dev/null. Perl indexes a table with its descriptors.
+   */
+  const pageKernel = () => {
+    if (!envNames(program.env).includes('kernel')) return null;
+    const text = new TextDecoder();
+    const say = (b) => prog.M.write(text.decode(b, { stream: true }).replace(/\r?\n/g, '\r\n'));
+    return fsKernel({ fs: memFs(files), cwd: program.needsData?.cwd ?? '/', argv, stdout: say, stderr: say, tty: { 1: true, 2: true },
+      envp: ['HOME=/tmp', 'USER=player', 'LOGNAME=player', 'TERM=dumb', 'PATH=/usr/bin:/bin', 'LANG=C'] });
+  };
   /*
    * THE WIN32 MODULE TABLE, filled as src/target.js fills it: LoadLibrary("ref_gl.dll") and
    * GetProcAddress("GetRefAPI") answer from it. Node always did this and the page never did, so in
@@ -1570,6 +1583,7 @@ async function start({ program, control, data, lazyData = [], argv, pipeSab = nu
       // exactPaths: no basename guess, for data laid out as a real filesystem (see src/env/stdio.js).
       stdio: { files, readChar: () => keyboard.read(), exactPaths: !!program.needsData?.exactPaths },
       gl: { backend, onLost: glLost },
+      kernel: { kernel: pageKernel() },
       sdl12: {
         onPalette: (palette) => { pal.set(palette); Atomics.add(ctrl, SLOT.PALGEN, 1); },
         /*

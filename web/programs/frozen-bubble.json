@@ -1,0 +1,25 @@
+{
+  "title": "FROZEN BUBBLE",
+  "subtitle": "Guillaume Cottenceau, Alexis Younes, Amaury Amblard-Ladurantie and Matthias Le Bidan, 2.212 · Perl on SDL-perl, run by the Perl 5.40.1 interpreter compiled from C by PRISM",
+  "target": "frozen-bubble",
+  "args": "-I/usr/share/perl/5.40.1 -I/usr/share/perl5 /usr/games/frozen-bubble --no-fullscreen",
+  "argsHint": "Perl's own command line. After the script: `--level 5` starts at the fifth level, `--solo` at random ones; `--no-sound`, `--no-music`, `--colour-blind`; `--help` lists them.",
+  "host": "sdl",
+  "fps": 60,
+  "needsData": {
+    "dir": "frozen-bubble",
+    "mount": "/",
+    "exactPaths": true,
+    "lazy": true,
+    "hint": "an installation from the root: usr/share/perl/5.40.1 (Perl's lib/ as its build leaves it), usr/share/perl5 (corpus/frozen-bubble-tree/lib: SDL-perl, the game's modules, its pictures and sounds), usr/games/frozen-bubble and usr/share/fonts/truetype/dejavu; each file is fetched when the game opens it",
+    "marker": "usr/games/frozen-bubble"
+  },
+  "controls": [
+    ["← →", "aim"],
+    ["↑", "fire"],
+    ["↓", "center"],
+    ["Enter", "choose"],
+    ["Esc", "back"]
+  ],
+  "_why": "A program PRISM does not compile: the interpreter, its XS modules and the seven C libraries under SDL-perl are what is compiled, and the game is the .pl file they read. Its data is a file system, mounted at /."
+}

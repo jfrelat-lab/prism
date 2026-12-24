@@ -2560,15 +2560,15 @@
   }
  },
  "env": [
-  "stdio",
   "getopt",
   "tz",
   "environ",
   "fnmatch",
+  "kernel",
   "sdl12",
   "pango"
  ],
- "host": "console",
+ "host": "sdl",
  "compile": {
   "memory": 256,
   "longDouble": 64

@@ -63,7 +63,7 @@ const RUNS = {
 const MUT = [
   ['lang', 'src/env/kernel.js', 'mkstemp failing', '    mkstemp: (tmpl) => {\n', '    mkstemp: (tmpl) => {\n      if (tmpl) return -1;\n'],
   ['memory', 'src/env/stdio.js', 'mremap answering yes to every growth', /^    mremap: \(([^)]*)\) => \{\n/m, '    mremap: ($1) => {\n      if (addr) return addr;\n'],
-  ['web', 'src/host/nodefs-kernel.js', "listen missing from socketcall's table", '    4: (fd, backlog) => net.call(OPS.LISTEN', '    99: (fd, backlog) => net.call(OPS.LISTEN'],
+  ['web', 'src/host/fs-kernel.js', "listen missing from socketcall's table", '    4: (fd, backlog) => net.call(OPS.LISTEN', '    99: (fd, backlog) => net.call(OPS.LISTEN'],
 ];
 try {
   for (const [name, [want, run]] of Object.entries(RUNS)) {

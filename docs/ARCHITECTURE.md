@@ -761,8 +761,11 @@ Three details are worth keeping, because each cost a diagnosis:
 
 A PRISM program can run as one process among others: a process of MIRAGE-LINUX (the Linux kernel in
 JavaScript in the sibling MIRAGE project, which already runs WASI modules and an HLE `node` this way),
-or of `src/host/nodefs-kernel.js`, a kernel made of `node:fs` that runs it against the host's real
-files. Two pieces make that: the **`kernel` environment** (`src/env/kernel.js`), a C library whose
+or of `src/host/fs-kernel.js`, a kernel over any object with `node:fs`'s synchronous functions: `node:fs`
+itself (`nodefs-kernel.js`, the host's real files) or `mem-fs.js`, a file system in memory. The last is how
+a program that needs a process's files runs in the page: a target that names `kernel` in its env list has
+its data there, each file fetched when it is opened (Frozen Bubble: Perl indexes a table with its
+descriptors, which `stdio`'s store numbers like its `FILE *`). Two pieces make that: the **`kernel` environment** (`src/env/kernel.js`), a C library whose
 system-level calls go to a kernel instead of to stdio's in-memory store; and the **PRISM executable**
 (`src/hle.js`), one file a kernel can exec. The interface between PRISM and a kernel is written down
 here and is **frozen**: MIRAGE implements it from this text, and a change to it is a change to both

@@ -85,6 +85,9 @@ const FILE_BYTES = 148, FILE_FILENO = 56;   // glibc i386's struct _IO_FILE and 
 const BUFSIZ = 8192;
 const FDSET_BYTES = 128;            // fd_set: FD_SETSIZE 1024 bits, glibc's and PRISM's headers.js alike
 
+/** A kernel that answers nothing: a build installs the environment, and only a run has a kernel to give it. */
+export const idleKernel = () => ({ base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -ENOSYS, exit() {}, argv: [], envp: [] });
+
 export function installKernel(M, { kernel, statLayout = PRISM_STAT, direntLayout = PRISM_DIRENT } = {}) {
   if (!kernel || typeof kernel.sys !== 'function') throw new Error("env 'kernel' needs a kernel: { base, size, buf, sys, exit, argv, envp }");
   if ((M.mod.model ?? 'i386') !== 'i386') throw new Error(`env 'kernel' is i386 Linux's C library, and this program is ${M.mod.model}`);

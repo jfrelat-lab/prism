@@ -20,6 +20,7 @@ import { prismHash } from '../src/build-cache.js';
 import { writeHle, runBundle } from '../src/hle.js';
 import { WIN32_NAMES, yieldedBy } from '../src/env/win32-names.js';
 import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
+import { idleKernel } from '../src/env/kernel.js';
 import { nodeCodeCache } from '../src/host/code-cache.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -52,10 +53,8 @@ export async function buildHleTarget(target, { failures = [] } = {}) {
   const given = target.env && !Array.isArray(target.env) ? target.env : {};
   const options = Object.fromEntries(env.filter((n) => given[n] && Object.keys(given[n]).length).map((n) => [n, given[n]]));
   let snap = null;
-  // buildTarget installs the environment after the snapshot is taken: a kernel that answers nothing stands in
-  const idle = { base: 0x08100000, size: 1 << 16, buf: new Uint8Array(1 << 16), sys: () => -38, exit() {}, argv: [], envp: [] };
   const opened = new Set();
-  buildTarget({ ...target, compile: { ...target.compile, safepoints: target.compile?.safepoints || 'signals' }, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idle }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); failures.push(...p.failures, ...p.undefined.map((u) => ({ unit: 'link', fn: u.name, message: 'defined nowhere' }))); }, onHeader: (p) => opened.add(p) });
+  buildTarget({ ...target, compile: { ...target.compile, safepoints: target.compile?.safepoints || 'signals' }, env: Object.keys(options).length ? Object.fromEntries(env.map((n) => [n, options[n] ?? {}])) : env }, { root: ROOT, envExtra: { kernel: { kernel: idleKernel() }, wsock: { sockets: false } }, onProgram: (p) => { snap = snapshotProgram(p); failures.push(...p.failures, ...p.undefined.map((u) => ({ unit: 'link', fn: u.name, message: 'defined nowhere' }))); }, onHeader: (p) => opened.add(p) });
   // Relative to the target's directory, as __FILE__ is (src/target.js), sorted: the same build writes the same
   // header, and nothing in it names where the tree was laid out (an absolute path, or one relative to PRISM's
   // root, put the builder's directories into the header).

@@ -107,7 +107,9 @@
   "frozen-bubble-perl/Compress-Bzip2-2.28",
   "frozen-bubble-perl/Compress-Bzip2-2.28/bzlib-src"
  ],
+ "host": "sdl",
  "env": [
+  "kernel",
   "sdl12",
   "pango"
  ],

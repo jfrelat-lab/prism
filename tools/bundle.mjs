@@ -23,6 +23,7 @@ import { gzipSync } from 'node:zlib';
 import { loadTarget, buildTarget, loadTargetBundle } from '../src/target.js';
 import { snapshotProgram } from '../src/compile.js';
 import { pageSafepoints } from '../src/env/webhost.js';
+import { idleKernel } from '../src/env/kernel.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -31,7 +32,7 @@ const SELF = fileURLToPath(import.meta.url);
 export function writeBundle(target, dir, name = target.name, { compile = {} } = {}) {
   let snap = null;
   const t0 = Date.now();
-  const built = buildTarget(target, { root: ROOT, compile, onProgram: (p) => { snap = snapshotProgram(p); } });
+  const built = buildTarget(target, { root: ROOT, compile, envExtra: { kernel: { kernel: idleKernel() } }, onProgram: (p) => { snap = snapshotProgram(p); } });
   const seconds = (Date.now() - t0) / 1000;
   mkdirSync(dir, { recursive: true });
   const about = { name, title: target.title ?? name, env: target.env ?? ['stdio'], lightOf: target.lightOf ?? null,
@@ -62,7 +63,7 @@ export async function readBundle(dir, name) {
 /** The program of a bundle with its environment installed. `target` only needs `name` and `env`. */
 export async function loadBundle(dir, name, { envExtra = {} } = {}) {
   const { snapshot, about } = await readBundle(dir, name);
-  return { ...loadTargetBundle({ name, env: about.env }, snapshot, { envExtra }), about };
+  return { ...loadTargetBundle({ name, env: about.env }, snapshot, { envExtra: { kernel: { kernel: idleKernel() }, ...envExtra } }), about };
 }
 
 if (process.argv[1] === SELF) {

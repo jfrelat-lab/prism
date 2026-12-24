@@ -88,8 +88,8 @@ text[`targets/${name}.json`] = `${JSON.stringify({
   include: [...base.include, ...R.include, ...libs.flatMap((l) => l.include)],
   defines: base.defines,
   unitDefines,
-  env: [...base.env, ...R.env],
-  host: base.host,
+  env: [...base.env.filter((n) => n !== 'stdio' || !R.env.includes('kernel')), ...R.env],
+  host: R.host ?? base.host,
   compile: base.compile,
 }, null, 1)}\n`;
 

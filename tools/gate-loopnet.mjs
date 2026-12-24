@@ -10,7 +10,7 @@
 //   2. With the FreeCiv corpus and the two FreeCiv executables ($PRISM_FREECIV_EXES: a directory with
 //      freeciv-server and freeciv-sdl2, from tools/hle.mjs build), the client started beside the server
 //      connects to it: the server says "tester has connected from 127.0.0.1". Skipped without them.
-// RED CONTROLS, each a mutation of src/host/nodefs-kernel.js made in place and undone: connect and listen
+// RED CONTROLS, each a mutation of src/host/fs-kernel.js made in place and undone: connect and listen
 // exchanged in socketcall's table, select not asking the hub about sockets, a socket's read not going
 // to the hub. Each must change claim 1's output.
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -45,7 +45,7 @@ try {
   const r = run(), d = firstDiff(native, r.stdout);
   check(!d && r.status === 0, `ksock.c under hle-net prints what i386 gcc's build prints (${native.split('\n').length - 1} lines)${d ? `: ${d}` : r.status ? `: exit ${r.status} ${r.stderr.slice(-200)}` : ''}`);
 
-  const KERNEL = join(ROOT, 'src', 'host', 'nodefs-kernel.js');
+  const KERNEL = join(ROOT, 'src', 'host', 'fs-kernel.js');
   const MUT = [
     ['connect and listen exchanged in socketcall\'s table', '    4: (fd, backlog) => net.call(OPS.LISTEN', '    3: (fd, backlog) => net.call(OPS.LISTEN'],
     ['select not asking the hub about sockets', '    if (socks.length && net) {', '    if (false) {'],

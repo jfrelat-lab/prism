@@ -40,7 +40,7 @@ if (process.argv[2] === '--child') {
     for (const [name, file, from, to] of [
       ['a tie of %e rounded up', 'src/runtime/runtime.js', "if (next !== null && !(/5e/.test(next) && Number(next) === v)) return", 'return'],
       ["a rule's fifth week taken as counted", 'src/runtime/posix-tz.js', 'while (d >= length) d -= 7;', ''],
-      ['UTIME_OMIT setting a time', 'src/host/nodefs-kernel.js', 'ns === 0x3ffffffe ? was / 1000 :', ''],
+      ['UTIME_OMIT setting a time', 'src/host/fs-kernel.js', 'ns === 0x3ffffffe ? was / 1000 :', ''],
       ["a week in the year of its Monday", 'src/runtime/runtime.js', 'g(7) - wday + 3;', 'g(7) - wday;'],
       ['a shared mapping never written back', 'src/env/kernel.js', 'writeBack(p, m); return 0; },', 'return 0; },'],
       ['environ left as the process began', 'src/env/kernel.js', "else writeEnviron([...list, stringOf(`${name}=${value}`)]);", ''],

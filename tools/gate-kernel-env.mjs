@@ -13,7 +13,7 @@
 // dirent's d_type written to the wrong one, and stdout left unbuffered on a pipe.
 //
 //   node --stack-size=7000 tools/gate-kernel-env.mjs [--verbose]
-import { readFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, realpathSync, readdirSync, lstatSync, readlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,8 @@ import { envHeaders, envBuiltins, buildEnv } from '../src/env/registry.js';
 import { PRISM_STAT, PRISM_DIRENT } from '../src/env/kernel.js';
 import { runProcess } from '../src/hle.js';
 import { nodeFsKernel } from '../src/host/nodefs-kernel.js';
+import { fsKernel } from '../src/host/fs-kernel.js';
+import { memFs } from '../src/host/mem-fs.js';
 import { makeFixture, nativeBuild, nativeRun, firstDiff } from '../tests/kernel/fixture.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -53,8 +55,26 @@ const build = (prog, env) => {
 };
 for (const prog of ['kwc', 'kstat']) snaps[prog] = build(prog, ['kernel']);
 
+/** The directory `dir` as src/host/mem-fs.js holds one, its files read when they are opened. */
+function inMemory(dir) {
+  const files = {}, links = [], dirs = [dir];
+  for (const d of dirs) for (const name of readdirSync(d)) {
+    const p = join(d, name), st = lstatSync(p);
+    if (st.isDirectory()) dirs.push(p); else if (st.isSymbolicLink()) links.push(p); else files[p] = () => new Uint8Array(readFileSync(p));
+  }
+  const fs = memFs(files);
+  for (const p of dirs) try { fs.statSync(p); } catch { fs.mkdirSync(p); }
+  for (const p of links) fs.symlinkSync(readlinkSync(p), p);
+  for (const p of [...Object.keys(files), ...links, ...dirs]) {
+    const st = lstatSync(p);
+    fs.lutimesSync(p, st.atimeMs / 1000, st.mtimeMs / 1000);
+    if (!st.isSymbolicLink()) fs.chmodSync(p, st.mode & 0o777);
+  }
+  return fs;
+}
+
 /** A case under PRISM: env 'kernel' over the node:fs kernel, or env 'stdio' (the red control). */
-const runPrism = (c, { stdio = false, opts = {}, tty = {} } = {}) => {
+const runPrism = (c, { stdio = false, opts = {}, tty = {}, memory = null } = {}) => {
   makeFixture(fixture);
   const program = loadSnapshot(snaps[c.prog]);
   if (stdio) {
@@ -62,10 +82,12 @@ const runPrism = (c, { stdio = false, opts = {}, tty = {} } = {}) => {
     const { code, stdout } = program.run([c.prog, ...c.args]);
     return { stdout, stderr: '', status: code };
   }
-  const k = nodeFsKernel({ cwd: fixture, argv: [c.prog, ...c.args], stdin: c.stdin ?? '', tty });
+  const given = { cwd: fixture, argv: [c.prog, ...c.args], stdin: c.stdin ?? '', tty };
+  const k = memory ? fsKernel({ ...given, fs: memory(inMemory(fixture)), uid: () => process.getuid(), gid: () => process.getgid() }) : nodeFsKernel(given);
+  const text = (b) => Buffer.from(b).toString('latin1');
   buildEnv(program.M, ['kernel'], { kernel: { kernel: k, ...opts } });
   runProcess(program, [], k);         // the env is installed above, with the options a control needs
-  return { stdout: k.stdout.toString('latin1'), stderr: k.stderr.toString('latin1'), status: k.status, writes: k.calls.get(4) ?? 0 };
+  return { stdout: text(k.stdout), stderr: text(k.stderr), status: k.status, writes: k.calls.get(4) ?? 0 };
 };
 
 let bad = 0;
@@ -75,6 +97,15 @@ CASES.forEach((c, i) => {
   const lines = wants[i].stdout.split('\n').length - 1;
   console.log(`${d ? ' BAD' : '  ok'}  ${c.prog} ${c.args.join(' ')}${c.stdin ? ' <stdin' : ''}: ${lines} lines, status ${wants[i].status}${d ? `\n        ${d}` : ''}`);
   if (VERBOSE && d) console.log(got.stdout, got.stderr);
+  if (d) bad++;
+});
+
+// ---- the same over the file system in memory, which is what the page gives a process. A directory's size and links
+// are its file system's own (APFS counts every entry) and so is a symbolic link's mode (0777 on Linux): left out.
+const dirless = (r) => ({ ...r, stdout: r.stdout.replace(/(dir size) \d+(.*? nlink) \d+/g, '$1 -$2 -').replace(/(lnk size \d+ perm) \d+/g, '$1 -') });
+CASES.forEach((c, i) => {
+  const d = firstDiff(dirless(wants[i]), dirless(runPrism(c, { memory: (fs) => fs })));
+  console.log(`${d ? ' BAD' : '  ok'}  in memory: ${c.prog} ${c.args.join(' ')}${c.stdin ? ' <stdin' : ''}${d ? `\n        ${d}` : ''}`);
   if (d) bad++;
 });
 
@@ -96,6 +127,8 @@ const red = (label, fn) => {
 red("env ['stdio'] instead of ['kernel']", () => firstDiff(wants[0], runPrism(CASES[0], { stdio: true })));
 red("struct stat's st_size read at offset 32", () => firstDiff(wants[6], runPrism(CASES[6], { opts: { statLayout: { ...PRISM_STAT, size: 32 } } })));
 red("struct dirent's d_type written at 257", () => firstDiff(wants[6], runPrism(CASES[6], { opts: { direntLayout: { ...PRISM_DIRENT, type: 257 } } })));
+red('a file system in memory whose lstat follows links', () => firstDiff(dirless(wants[6]), dirless(runPrism(CASES[6], { memory: (fs) => ({ ...fs, lstatSync: fs.statSync }) }))));
+red('and one whose unlinked files stay', () => firstDiff(dirless(wants[6]), dirless(runPrism(CASES[6], { memory: (fs) => ({ ...fs, unlinkSync: (p) => { fs.lstatSync(p); } }) }))));
 red('stdout unbuffered on a pipe', () => {
   const p = loadSnapshot(snaps.kwc);
   makeFixture(fixture);
@@ -108,5 +141,5 @@ red('stdout unbuffered on a pipe', () => {
 });
 
 rmSync(work, { recursive: true, force: true });
-console.log(bad ? `\n${bad} BAD` : `\nall ${CASES.length} cases agree with clang's C library; buffering and 4 controls hold`);
+console.log(bad ? `\n${bad} BAD` : `\nall ${CASES.length} cases agree with clang's C library; over the host's files and in memory; buffering and 6 controls hold`);
 process.exit(bad ? 1 : 0);
