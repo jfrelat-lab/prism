@@ -53,6 +53,10 @@ char far *_fstrcpy(char far *dest, const char far *src);
 size_t _fstrlen(const char far *s);
 int _fmemcmp(const void far *s1, const void far *s2, size_t n);
 int _fstricmp(const char far *s1, const char far *s2);
+char far *_fstrcat(char far *dest, const char far *src);
+char far *_fstrstr(const char far *s1, const char far *s2);
+void far *_fmemchr(const void far *s, int c, size_t n);
+int _fmemicmp(const void far *s1, const void far *s2, size_t n);
 #endif
 `;
 
@@ -70,11 +74,13 @@ export const BORLAND_LIB_HEADERS = {
   'stdlib.h': HEADERS['stdlib.h'] + STDLIB_ADD,
   'string.h': HEADERS['string.h'] + STRING_ADD,
   // Borland's O_TEXT is a mode this file layer never translates in, as O_BINARY is (both 0 here).
-  'fcntl.h': HEADERS['fcntl.h'] + '\n#ifndef O_TEXT\n#define O_TEXT 0\n#endif\n',
+  'fcntl.h': HEADERS['fcntl.h'] + '\n#ifndef O_TEXT\n#define O_TEXT 0\n#endif\nextern int _fmode;\n',
   'io.h': HEADERS['io.h'] + `
 #ifndef __PRISM_BORLAND_IO_H
 #define __PRISM_BORLAND_IO_H
 int creat(const char *path, int amode);
+int chsize(int handle, long size);
+long tell(int handle);
 #endif
 `,
   'mem.h': `#include <string.h>\n`,
@@ -170,6 +176,8 @@ void textcolor(int newcolor);
 void textbackground(int newcolor);
 void textattr(int newattr);
 void gotoxy(int x, int y);
+int cputs(const char *str);
+int cprintf(const char *format, ...);
 #endif
 `,
 };
@@ -194,7 +202,8 @@ const PROTO = Object.freeze({ proto: true });
  */
 export const BORLAND_LIB_BUILTINS = {
   ...Object.fromEntries(['ltoa', 'ultoa', 'coreleft', 'farcoreleft', 'farmalloc', 'farcalloc', 'farfree',
-    '_fmemcpy', '_fmemset', 'movedata', '_fstrcpy', '_fstricmp', 'creat', '_fstrlen', '_fmemcmp', '_dos_write', 'filelength', 'findfirst', 'findnext', 'getdate', 'gettime', 'bioskey', 'fnsplit', 'getdisk', 'getdfree', 'sound', 'nosound', 'randomize'].map((n) => [n, PROTO])),
+    '_fmemcpy', '_fmemset', 'movedata', '_fstrcpy', '_fstricmp', 'creat', '_fstrlen', '_fmemcmp', '_dos_write', 'filelength', 'findfirst', 'findnext', 'getdate', 'gettime', 'bioskey', 'fnsplit', 'getdisk', 'getdfree', 'sound', 'nosound', 'randomize',
+    'chsize', 'tell', '_dos_read', '_dos_getdate', 'cputs'].map((n) => [n, PROTO])),
   clrscr: { ret: T.VOID, params: [] },
   textcolor: { ret: T.VOID, params: [T.INT] },
   textbackground: { ret: T.VOID, params: [T.INT] },
@@ -253,7 +262,7 @@ export function installBorlandLib(M) {
   /** What malloc can still hand out whole: its blocks carry an 8-byte header and round to 16. */
   const nearLeft = () => Math.max(0, Math.floor((M.heapTop - M.heapEnd) / 16) * 16 - 8);
 
-  const conio = { attr: 0x07 };
+  const conio = { attr: 0x07, x: 1, y: 1 };
   let seed = 1;
 
   // A findfirst/findnext search in progress, keyed by the ffblk it fills.
@@ -318,6 +327,14 @@ export function installBorlandLib(M) {
       if (nwritten) dv().setUint16(nwritten, n & 0xffff, true);
       return 0;
     },
+    _dos_read: (fd, buf, len, nread) => {
+      const n = M.rt.read(fd, buf, len & 0xffff);
+      if (n < 0) { setErrno(6); return 6; }
+      if (nread) dv().setUint16(nread, n & 0xffff, true);
+      return 0;
+    },
+    chsize: (fd, size) => M.rt.ftruncate(fd, size),
+    tell: (fd) => M.rt.lseek(fd, 0, 1),
     // creat: a new file, or an existing one truncated, open for writing (Borland's io.h). The text/binary
     // mode it takes from _fmode matters only to write(), and this layer does no translation.
     creat: (p) => M.rt.open(p, 0x242),
@@ -372,6 +389,13 @@ export function installBorlandLib(M) {
       u8()[p + 2] = d.getUTCDate();
       u8()[p + 3] = d.getUTCMonth() + 1;
     },
+    // The same day as int 21h AH=2Ah gives it: struct dosdate_t, the day of the week from Sunday.
+    _dos_getdate: (p) => {
+      const d = new Date(M.rt.time(0) * 1000);
+      u8()[p] = d.getUTCDate(); u8()[p + 1] = d.getUTCMonth() + 1;
+      dv().setUint16(p + 2, d.getUTCFullYear(), true);
+      u8()[p + 4] = d.getUTCDay();
+    },
     gettime: (p) => {
       const d = new Date(M.rt.time(0) * 1000);
       u8()[p] = d.getUTCMinutes(); u8()[p + 1] = d.getUTCHours(); u8()[p + 2] = 0; u8()[p + 3] = d.getUTCSeconds();
@@ -397,6 +421,28 @@ export function installBorlandLib(M) {
      */
     clrscr: () => {
       for (let i = 0; i < 80 * 25; i++) { u8()[0xb8000 + i * 2] = 0x20; u8()[0xb8000 + i * 2 + 1] = conio.attr; }
+      conio.x = conio.y = 1;
+    },
+    // Text at conio's cursor, in its colours: a line feed goes down and only a return goes left.
+    cputs: (s) => {
+      let c = 0;
+      for (; (c = u8()[s]); s++) {
+        if (c === 13) conio.x = 1;
+        else if (c === 10) conio.y++;
+        else if (c === 8) conio.x = Math.max(1, conio.x - 1);
+        else {
+          const at = 0xb8000 + 2 * ((conio.y - 1) * 80 + conio.x - 1);
+          u8()[at] = c; u8()[at + 1] = conio.attr;
+          if (++conio.x > 80) { conio.x = 1; conio.y++; }
+        }
+        if (conio.y > 25) {
+          u8().copyWithin(0xb8000, 0xb80a0, 0xb8fa0);
+          for (let i = 24 * 80; i < 25 * 80; i++) { u8()[0xb8000 + i * 2] = 0x20; u8()[0xb8000 + i * 2 + 1] = conio.attr; }
+          conio.y = 25;
+        }
+        conio.last = c;
+      }
+      return conio.last ?? 0;
     },
     textcolor: (c) => { conio.attr = (conio.attr & 0x70) | (c & 0x8f); },
     textbackground: (c) => { conio.attr = (conio.attr & 0x8f) | ((c & 7) << 4); },

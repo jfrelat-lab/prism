@@ -65,6 +65,8 @@ const REG16 = new Set(['ax', 'bx', 'cx', 'dx', 'si', 'di', 'bp', 'sp']);
 const REG8 = { al: ['ax', 0], ah: ['ax', 8], bl: ['bx', 0], bh: ['bx', 8],
                cl: ['cx', 0], ch: ['cx', 8], dl: ['dx', 0], dh: ['dx', 8] };
 const SREG = new Set(['es', 'ds', 'ss', 'cs']);
+/** The 386's, for a Turbo Assembler module under .386: Borland C++'s own inline assembler has none of them. */
+const SREG386 = new Set([...SREG, 'fs', 'gs']);
 const PTR_SIZE = { byte: 1, word: 2, dword: 4 };
 const MASK = { 1: 0xff, 2: 0xffff };
 const SIGN = { 1: 0x80, 2: 0x8000 };
@@ -211,9 +213,10 @@ function expression(toks) {
   return v;
 }
 
-/** One operand: a register, a segment register, an immediate, OFFSET sym, or memory. */
-function operand(toks) {
-  let size = null, seg = null, bracket = false, offset = false;
+/** One operand: a register, a segment register, an immediate, OFFSET sym, or memory. `i386`: FS and GS exist. */
+function operand(toks, options) {
+  const sregs = options?.i386 ? SREG386 : SREG;
+  let size = null, seg = null, bracket = false, offset = false, segOf = false;
   const rest = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i], w = lc(t);
@@ -221,7 +224,8 @@ function operand(toks) {
     // TASM's IDEAL mode writes the size without PTR: `[BYTE bx+di]`, `[WORD es:di]`.
     if (w && PTR_SIZE[w] && toks[i + 1] && !isP(toks[i + 1], ',') && !isP(toks[i + 1], ']')) { size = PTR_SIZE[w]; continue; }
     if (w === 'offset') { offset = true; continue; }
-    if (w && SREG.has(w) && isP(toks[i + 1], ':')) { seg = w; i++; continue; }
+    if (w === 'seg' && i === 0) { segOf = true; continue; }
+    if (w && sregs.has(w) && isP(toks[i + 1], ':')) { seg = w; i++; continue; }
     // Brackets are addition: `x[bx]` and `[bx][si]` are x+bx and bx+si.
     const opPunct = (u) => u && u.k === PUNCT && '+-*/('.includes(u.v);
     if (isP(t, '[')) { bracket = true; if (rest.length && !opPunct(rest.at(-1))) rest.push({ k: PUNCT, v: '+' }); continue; }
@@ -233,9 +237,13 @@ function operand(toks) {
     const r = rest[0].v.toLowerCase();
     if (REG16.has(r)) return { kind: 'reg', reg: r, size: 2 };
     if (REG8[r]) return { kind: 'reg8', reg: r, size: 1 };
-    if (SREG.has(r)) return { kind: 'sreg', reg: r, size: 2 };
+    if (sregs.has(r)) return { kind: 'sreg', reg: r, size: 2 };
   }
   const e = expression(rest);
+  if (segOf) {
+    if (!e.sym || e.regs.length || e.c) fail('SEG of something other than a symbol');
+    return { kind: 'segof', sym: e.sym, path: e.path };
+  }
   if (offset) {
     if (!e.sym || e.regs.length) fail('OFFSET of something other than a symbol');
     return { kind: 'offset', sym: e.sym, path: e.path, c: e.c };
@@ -537,6 +545,11 @@ class Translator {
         if (o.reg === 'cs') fail('cs, which PRISM has no value for');
         return { get: this.segRead(o.reg), set: (v) => (o.reg === 'ss' ? fail('writing ss') : `$r.${o.reg}=(${v})&65535;`) };
       case 'imm': return { get: String(o.value & (size === 1 ? 0xff : 0xffff)), set: () => fail('writing to an immediate') };
+      case 'segof': {
+        const s = this.symbol(o);
+        if (s.local || s.isFunc) fail(`SEG of '${o.sym}', a ${s.local ? 'local' : 'function'}`);
+        return { get: s.near === null ? `((${s.addr})>>>4&65535)` : '0', set: () => fail('writing to SEG') };
+      }
       case 'offset': {
         const s = this.symbol(o);
         if (s.local) {
@@ -545,7 +558,9 @@ class Translator {
           if (disp === null) fail(`OFFSET of the local '${o.sym}', whose place in Borland's frame is not known here (only a function's sole array, struct, long or char is)`);
           return { get: String((disp + o.c) & 0xffff), set: () => fail('writing to OFFSET') };
         }
-        if (s.near === null) fail(`OFFSET of '${o.sym}', which lives outside DGROUP`);
+        if (s.isFunc) fail(`OFFSET of '${o.sym}', a function`);
+        // A far object: its offset in the normalised segment SEG gives.
+        if (s.near === null) return { get: `((((${s.addr})&15)+${o.c})&65535)`, set: () => fail('writing to OFFSET') };
         return { get: `(((${s.addr})+${o.c})&65535)`, set: () => fail('writing to OFFSET') };
       }
       case 'mem': return this.mem(o, size);

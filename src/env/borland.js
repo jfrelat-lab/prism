@@ -57,15 +57,18 @@ __prism_vector getvect(int interruptno);
 void setvect(int interruptno, __prism_vector isr);
 void geninterrupt(int intr_num);
 unsigned _dos_write(int handle, const void far *buf, unsigned len, unsigned *nwritten);
+unsigned _dos_read(int handle, void far *buf, unsigned len, unsigned *nread);
 
 /* Laid out as Borland C++ 3.1 lays them out (sizes and offsets measured with oracle-borland). */
 struct diskfree_t { unsigned total_clusters; unsigned avail_clusters; unsigned sectors_per_cluster; unsigned bytes_per_sector; };
+struct dosdate_t { unsigned char day; unsigned char month; unsigned int year; unsigned char dayofweek; };
 struct dostime_t { unsigned char hour; unsigned char minute; unsigned char second; unsigned char hsecond; };
 struct WORDREGS { unsigned int ax, bx, cx, dx, si, di, cflag, flags; };
 struct BYTEREGS { unsigned char al, ah, bl, bh, cl, ch, dl, dh; };
 union REGS { struct WORDREGS x; struct BYTEREGS h; };
 unsigned _dos_getdiskfree(unsigned char drive, struct diskfree_t *dtable);
 void _dos_gettime(struct dostime_t *timep);
+void _dos_getdate(struct dosdate_t *datep);
 int int86(int intno, union REGS *inregs, union REGS *outregs);
 
 void harderr(int (far *handler)());
@@ -90,6 +93,49 @@ ${DOS_DATE_ADD}
 export const BORLAND_VARS = `
 int _argc;
 char **_argv;
+int _fmode;
+/*
+ * The far string functions that hand back a pointer INTO their argument, in C: the answer keeps the argument's
+ * segment, so a program can subtract the two. A run-time function's far result is normalised.
+ */
+char far *_fstrcat(char far *dest, const char far *src) {
+  char far *d = dest;
+  while (*d) d++;
+  while ((*d++ = *src++) != 0) ;
+  return dest;
+}
+char far *_fstrstr(const char far *s1, const char far *s2) {
+  unsigned i;
+  for (;; s1++) {
+    for (i = 0; s2[i] && s1[i] == s2[i]; i++) ;
+    if (!s2[i]) return (char far *)s1;
+    if (!*s1) return 0;
+  }
+}
+void far *_fmemchr(const void far *s, int c, unsigned n) {
+  const unsigned char far *p = s;
+  for (; n; n--, p++) if (*p == (unsigned char)c) return (void far *)p;
+  return 0;
+}
+int _fmemicmp(const void far *s1, const void far *s2, unsigned n) {
+  const unsigned char far *a = s1, far *b = s2;
+  int x, y;
+  for (; n; n--) {
+    x = *a++; y = *b++;
+    if (x >= 'a' && x <= 'z') x -= 32;
+    if (y >= 'a' && y <= 'z') y -= 32;
+    if (x != y) return x - y;
+  }
+  return 0;
+}
+int vsprintf(char *, const char *, char *);
+int cputs(const char *);
+int cprintf(const char *format, ...) {
+  char text[256], *ap = (char *)&format + sizeof format;
+  int n = vsprintf(text, format, ap);
+  cputs(text);
+  return n;
+}
 /* One copy: the data segment is 64 KB, and errno.h is in every unit. */
 char *sys_errlist[] = {
   "Error 0", "Invalid function number", "No such file or directory", "Path not found", "Too many open files",

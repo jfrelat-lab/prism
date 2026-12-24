@@ -19,7 +19,6 @@ class Tasm16Refusal extends Tasm16Error {}
 const REG16 = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'];
 const REG8 = ['al', 'cl', 'dl', 'bl', 'ah', 'ch', 'dh', 'bh'];
 const REG32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
-const SREGS = ['es', 'cs', 'ss', 'ds'];
 const SIZE_OF_TYPE = { byte: 1, word: 2, dword: 4 };
 const ALU = new Set(['add', 'adc', 'sub', 'sbb', 'and', 'or', 'xor', 'cmp']);
 const SHIFTS = new Set(['rol', 'ror', 'rcl', 'rcr', 'shl', 'sal', 'shr', 'sar']);
@@ -90,7 +89,7 @@ export function layoutTasm(mod) {
     // A distance on a memory operand (`[WORD FAR es:x]`) says nothing about its bytes.
     toks = toks.filter((t) => !(t.k === 'id' && /^(far|near)$/i.test(t.v)));
     let x;
-    try { x = parseOperand(toks); } catch (e) { fail(where, e.message); }
+    try { x = parseOperand(toks, { i386: mod.cpu >= 386 }); } catch (e) { fail(where, e.message); }
     if (x.kind === 'reg') return { k: 'reg', r: x.reg, w: 2 };
     if (x.kind === 'reg8') return { k: 'reg', r: x.reg, w: 1 };
     if (x.kind === 'sreg') return { k: 'sreg', r: x.reg, w: 2 };
@@ -188,8 +187,8 @@ export function layoutTasm(mod) {
       if (!w) fail(where, `${op} whose operand size is not stated`);
       return w;
     };
-    const immLen = (o, w) => (o.k === 'addr' || o.k === 'segaddr' ? 2 : w === 1 ? 1 : 2);
-    const isAcc = (o) => o?.k === 'reg' && (o.r === 'ax' || o.r === 'al');
+    const immLen = (o, w) => (o.k === 'addr' || o.k === 'segaddr' ? 2 : w);
+    const isAcc = (o) => o?.k === 'reg' && (o.r === 'ax' || o.r === 'al' || o.r === 'eax');
     let len;
     if (op === 'mov') {
       if (a.k === 'sreg' || b.k === 'sreg') len = 2 + mb;
@@ -202,23 +201,25 @@ export function layoutTasm(mod) {
       if (b.k === 'imm' || b.k === 'addr' || b.k === 'segaddr') {
         const w = width();
         if (isAcc(a)) len = 1 + immLen(b, w);
-        else if (op !== 'test' && w === 2 && b.k === 'imm' && s16(b.v) >= -128 && s16(b.v) <= 127) len = 2 + mb + 1;
+        else if (op !== 'test' && w !== 1 && b.k === 'imm' && (w === 2 ? s16(b.v) : b.v | 0) >= -128 && (w === 2 ? s16(b.v) : b.v | 0) <= 127) len = 2 + mb + 1;
         else len = 2 + mb + immLen(b, w);
       } else len = 2 + mb;
-    } else if (op === 'inc' || op === 'dec') len = a.k === 'reg' && a.w === 2 ? 1 : 2 + mb;
+    } else if (op === 'inc' || op === 'dec') len = a.k === 'reg' && a.w !== 1 ? 1 : 2 + mb;
     else if (op === 'push' || op === 'pop') {
       if (op === 'push' && (a.k === 'imm' || a.k === 'addr') && mod.cpu >= 186) len = a.k === 'imm' && s16(a.v) >= -128 && s16(a.v) <= 127 ? 2 : 3;   // 6A ib / 68 iw
       else if (a.k === 'imm' || a.k === 'addr') fail(where, `${op} of an immediate, which the 8086 has not`);
-      else len = a.k === 'mem' ? 2 + mb : 1;
+      else len = a.k === 'mem' ? 2 + mb : a.r === 'fs' || a.r === 'gs' ? 2 : 1;    // 0F A0/A8
     } else if (SHIFTS.has(op)) {
       if (b.k === 'imm' && b.v !== 1 && mod.cpu >= 186) len = 3 + mb;               // C0/C1 ib
       else if (!(b.k === 'imm' && b.v === 1) && !(b.k === 'reg' && b.r === 'cl')) fail(where, `${op} by something other than 1 or CL`);
       else len = 2 + mb;
     } else if (GROUP3.has(op)) len = 2 + mb;
+    // TASM 3's SETFLAG: OR, in the form that sets the bits it is given. Seen of one register with itself.
+    else if (op === 'setflag' && a.k === 'reg' && b.k === 'reg' && a.r === b.r) len = 2;
     else if (op === 'cdq' && mod.cpu >= 386) len = 1;
     // SHLD/SHRD r/m, reg, imm8: 0F A4/AC /r ib (always 32-bit here, so the 66h prefix follows).
     else if ((op === 'shld' || op === 'shrd') && mod.cpu >= 386 && ops[2]?.k === 'imm') len = 4 + mb;
-    else if (op === 'xchg') len = (a.k === 'reg' && b.k === 'reg' && a.w === 2 && (a.r === 'ax' || b.r === 'ax')) ? 1 : 2 + mb;
+    else if (op === 'xchg') len = (a.k === 'reg' && b.k === 'reg' && a.w !== 1 && (isAcc(a) || isAcc(b))) ? 1 : 2 + mb;
     else if (op === 'lea') len = m.regs.length ? 2 + mb : 3;                         // TASM: MOV r,OFFSET
     else if (op === 'les' || op === 'lds') len = 2 + mb;
     else if (STRING.has(op)) { if (ops.length) fail(where, `${op} with operands`); len = 1; }
@@ -274,7 +275,22 @@ export function layoutTasm(mod) {
     imageFixups.push({ ...f, at });
   }
   for (let k = 0; k < pc; k++) image[k] ??= 0;
-  return { ins, labels, size: pc, image, imageFixups, pads };
+  /*
+   * SELF-MODIFYING CODE: a DWORD stored over the immediate of `add edx,12345678h` (66 81 /0 imm32: the
+   * immediate at +3), the step of Doom's and Blake Stone's column drawers. That immediate is in the image, as
+   * assembled, and the instruction reads it there.
+   */
+  const patchedImm = new Map();       // the instruction's offset -> its immediate's
+  for (const x of ins) {
+    const m = x.ops.find((o) => o.k === 'mem');
+    if (x.op !== 'mov' || x.ops[0] !== m || m.sym?.space !== 'code' || m.regs.length || x.ops[1].w !== 4) continue;
+    const at = ((labels.get(m.sym.name)?.addr ?? NaN) + m.disp) & 0xffff;
+    const y = ins.find((z) => z.off + 3 === at);
+    if (!y || !ALU.has(y.op) || y.len !== 7 || y.ops[0].k !== 'reg' || y.ops[0].w !== 4 || y.ops[1].k !== 'imm') continue;
+    patchedImm.set(y.off, at);
+    for (let k = 0; k < 4; k++) image[at + k] = (y.ops[1].v >>> (8 * k)) & 255;
+  }
+  return { ins, labels, size: pc, image, imageFixups, pads, patchedImm };
 }
 
 // ---------------------------------------------------------------- translation
@@ -296,8 +312,7 @@ export function layoutTasm(mod) {
 //
 // DF is taken to be 0: the C convention guarantees it on entry and no Keen module executes STD.
 
-const MASK = { 1: 0xff, 2: 0xffff };
-const SIGN = { 1: 0x80, 2: 0x8000 };
+const MASK = { 1: 0xff, 2: 0xffff, 4: -1 };
 const R8 = { al: ['ax', 0], cl: ['cx', 0], dl: ['dx', 0], bl: ['bx', 0], ah: ['ax', 8], ch: ['cx', 8], dh: ['dx', 8], bh: ['bx', 8] };
 // Lazy flag kinds.
 const K = { CONST: 0, ADD: 1, SUB: 2, LOGIC: 3, INC: 4, DEC: 5, NEG: 6, SHL: 7, SHR: 8, SAR: 9 };
@@ -323,12 +338,15 @@ const COND = {
  * SOME INSTRUCTIONS ARE REFUSED WHERE THEY STAND, not for the whole module: the instruction becomes
  * a throw, and the module's `refused` lists them. They are the ones this machine cannot give the
  * meaning the program's author intended, reached only on a path the program itself rules out:
- *   - a 386 instruction. The machine is a 286: PUSHF keeps FLAGS bits 12-15 clear, so a program's
+ *   - a 386 instruction, unless the target's machine is a 386 (`cpu`, below). The machine is a 286: PUSHF keeps FLAGS bits 12-15 clear, so a program's
  *     own processor test (Catacomb 3-D's CheckIs386) reports "not a 386" and takes the 286 path;
+ *     With `cpu: 386` it is one, for a program that has no other path (Blake Stone draws its walls with
+ *     386 code): the upper halves of the 32-bit registers are variables of their own beside the 16-bit ones;
  *   - an external with no address: Borland's run-time helpers (LDIV@), which PRISM's C does not use;
  *   - a read or write of the module's own instruction bytes, which are not encoded here.
  */
-export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol, func }) {
+export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol, func, cpu = 286 }) {
+  const m386 = cpu >= 386;
   const fail = (x, what) => { throw new Tasm16Error(`${x.where}: ${what}`); };
   const refuse = (what) => { throw new Tasm16Refusal(what); };
   const CS = cs & 0xffff;
@@ -403,6 +421,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
     if (y && y.off === addr && y.len === 2 && y.op in COND && x.op === 'mov' && x.ops[0] === m && m.w === 1) {
       patched.add(y.off); patchStores.add(x);
     }
+    if (m386 && [...lay.patchedImm.values()].includes(addr) && x.op === 'mov' && x.ops[0] === m) patchStores.add(x);
   }
 
   const groups = new Map();
@@ -457,19 +476,25 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
     return x.op === 'jmp' || x.op === 'ret' || x.op === 'retn' || x.op === 'retf' || x.op === 'iret';
   }
 
-  /** The value of an operand, unsigned, at width w. */
+  /** A 32-bit register's value, signed: its upper half is a variable of its own. */
+  function r32(o) {
+    if (o.r === 'esp') refuse('ESP as an operand');
+    return `(${o.r.slice(1)}|h${o.r.slice(1)}<<16)`;
+  }
+  /** The value of an operand at width w: unsigned on 8 and 16 bits, signed on 32. */
   function rd(o, w, x, ea) {
-    if (o.k === 'reg') return o.w === 2 ? o.r : R8[o.r][1] ? `(${R8[o.r][0]}>>>8)` : `(${R8[o.r][0]}&255)`;
+    if (o.k === 'reg') return o.w === 4 ? r32(o) : o.w === 2 ? o.r : R8[o.r][1] ? `(${R8[o.r][0]}>>>8)` : `(${R8[o.r][0]}&255)`;
     if (o.k === 'sreg') return segJs(o.r);
-    if (o.k === 'imm') return String(o.v & MASK[w]);
+    if (o.k === 'imm') return lay.patchedImm.has(x.off) ? `rl(${CS},${lay.patchedImm.get(x.off)})` : String(o.v & MASK[w]);
     if (o.k === 'addr') return String((symOff(o.sym) + o.add) & 0xffff);
     if (o.k === 'segaddr') return String(segOf(o, x));
-    if (o.k === 'mem') return w === 1 ? `rb(${segJs(x.seg)},${ea})` : `rw(${segJs(x.seg)},${ea})`;
+    if (o.k === 'mem') return `${{ 1: 'rb', 2: 'rw', 4: 'rl' }[w]}(${segJs(x.seg)},${ea})`;
     return fail(x, `reading a ${o.k}`);
   }
   /** A statement writing v (already masked to w) into an operand. */
   function wr(o, v, w, x, ea) {
     if (o.k === 'reg') {
+      if (o.w === 4) { r32(o); return `_l=${v};${o.r.slice(1)}=_l&65535;h${o.r.slice(1)}=_l>>>16;`; }
       if (o.w === 2) return `${o.r}=${v};`;
       const [r, sh] = R8[o.r];
       return sh ? `${r}=(${r}&255)|((${v})<<8);` : `${r}=(${r}&65280)|(${v});`;
@@ -478,14 +503,14 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
       if (o.r === 'cs') fail(x, 'a write to CS');
       return `${o.r}=${v};`;
     }
-    if (o.k === 'mem') return w === 1 ? `wb(${segJs(x.seg)},${ea},${v});` : `ww(${segJs(x.seg)},${ea},${v});`;
+    if (o.k === 'mem') return `${{ 1: 'wb', 2: 'ww', 4: 'wl' }[w]}(${segJs(x.seg)},${ea},${v});`;
     return fail(x, `writing a ${o.k}`);
   }
   function widthOf(x) {
     const r = x.ops.find((o) => o.k === 'reg' || o.k === 'sreg');
     if (r) return r.w;
     const m = x.ops.find((o) => o.k === 'mem');
-    if (m?.w === 1 || m?.w === 2) return m.w;
+    if (m?.w === 1 || m?.w === 2 || m?.w === 4) return m.w;
     return fail(x, `${x.op} whose operand size is not stated`);
   }
 
@@ -494,7 +519,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
     const [a, b] = ops;
     const m = ops.find((o) => o.k === 'mem');
     if (m?.reg32) refuse(`[${m.reg32}]: a 32-bit address, a 386 instruction, and this machine is a 286`);
-    if (is32(op, ops)) {
+    if (is32(op, ops) && !m386) {
       refuse(`${op} on 32 bits: a 386 instruction, and this machine is a 286`);
     }
     if (m?.sym?.space === 'code' && !m.regs.length) {
@@ -514,7 +539,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
         const M = MASK[w];
         // The carry IN is read before _a, _b and _w change: cf() of a NEG or a shift reads the operands
         // that instruction left there (WL_DR_A.ASM's `neg ax / sbb dx,0` lost its borrow).
-        let s = (op === 'adc' || op === 'sbb' ? '_c=cf();' : '') + `_a=${rd(a, w, x, ea)};_b=${rd(b, w, x, ea)};_w=${w};`;
+        let s = (op === 'adc' || op === 'sbb' ? '_c=cf();' : '') + (w === 4 ? `_a=${rd(a, w, x, ea)}>>>0;_b=${rd(b, w, x, ea)}>>>0;_w=4;` : `_a=${rd(a, w, x, ea)};_b=${rd(b, w, x, ea)};_w=${w};`);
         if (op === 'add') s += `_u=_a+_b;_c=0;_k=${K.ADD};`;
         else if (op === 'adc') s += `_u=_a+_b+_c;_k=${K.ADD};`;
         else if (op === 'sub' || op === 'cmp') s += `_u=_a-_b;_c=0;_k=${K.SUB};`;
@@ -528,6 +553,14 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
         const w = widthOf(x);
         return block(`_c=cf();_a=${rd(a, w, x, ea)};_b=1;_w=${w};_r=(_a${op === 'inc' ? '+' : '-'}1)&${MASK[w]};_k=${op === 'inc' ? K.INC : K.DEC};${wr(a, '_r', w, x, ea)}`);
       }
+      case 'setflag': return `_b=0;_w=${a.w};_r=_u=${rd(a, a.w, x)};_k=${K.LOGIC};`;
+      case 'cdq': return 'dx=hdx=hax&32768?65535:0;';
+      case 'shld': case 'shrd': {
+        const c = ops[2].v & 31;
+        if (!c) return '';
+        const left = op === 'shld';
+        return block(`_a=${rd(a, 4, x, ea)};_r=${left ? `(_a<<${c})|(${rd(b, 4, x, ea)}>>>${32 - c})` : `(_a>>>${c})|(${rd(b, 4, x, ea)}<<${32 - c})`};_b=${c};_w=4;_k=${left ? K.SHL : K.SHR};${wr(a, '_r', 4, x, ea)}`);
+      }
       case 'neg': { const w = widthOf(x); return block(`_a=${rd(a, w, x, ea)};_b=_a;_w=${w};_u=-_a;_r=_u&${MASK[w]};_k=${K.NEG};${wr(a, '_r', w, x, ea)}`); }
       case 'not': { const w = widthOf(x); return block(wr(a, `(~${rd(a, w, x, ea)})&${MASK[w]}`, w, x, ea)); }
       // One-operand MUL/IMUL: CF and OF say whether the high half carries anything; SF, ZF, AF, PF
@@ -536,6 +569,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
       case 'mul': case 'imul': {
         if (ops.length !== 1) return fail(x, `${op} with ${ops.length} operands`);
         const w = widthOf(x);
+        if (w === 4) refuse(`${op} on 32 bits`);
         const v = rd(a, w, x, ea);
         const s = op === 'imul';
         const prod = w === 1
@@ -548,6 +582,13 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
         const w = widthOf(x);
         const v = rd(a, w, x, ea);
         const de = `refused(${JSON.stringify(`the divide error of ${x.where}: ${op} by zero or a quotient out of range`)})`;
+        // EDX:EAX by 32 bits: in numbers when EDX is EAX's sign, else 64 bits of dividend need BigInt.
+        if (w === 4) {
+          if (op === 'div') refuse('div on 32 bits');
+          return block(`{const _d=${v};if(!_d)${de};const _n=ax|hax<<16,_h=dx|hdx<<16;let _q,_m;if(_h===_n>>31){_q=Math.trunc(_n/_d);_m=_n%_d;}`
+            + `else{const _N=(BigInt(_h)<<32n)|BigInt(_n>>>0),_D=BigInt(_d);_q=Number(_N/_D);_m=Number(_N%_D);}if(_q<-2147483648||_q>2147483647)${de};`
+            + `ax=_q&65535;hax=_q>>>16;dx=_m&65535;hdx=_m>>>16;}`);
+        }
         if (op === 'div') {
           return block(w === 1
             ? `{const _d=${v};if(!_d)${de};const _q=Math.floor(ax/_d);if(_q>255)${de};ax=((ax%_d)<<8)|_q;}`
@@ -567,6 +608,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
       }
       case 'rol': case 'ror': case 'rcl': case 'rcr': {
         const w = widthOf(x);
+        if (w === 4) refuse(`${op} on 32 bits`);
         const bits = 8 * w, M = MASK[w];
         const c = b.k === 'imm' ? String(b.v & 31) : '(cx&31)';
         const through = op === 'rcl' || op === 'rcr';
@@ -588,14 +630,17 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
       case 'lea': return wr(a, b.k === 'mem' ? eaJs(b) : fail(x, 'LEA of something other than memory'), 2, x, ea);
       case 'les': case 'lds':
         return block(`_t=rw(${segJs(x.seg)},${ea});_s=rw(${segJs(x.seg)},(${ea}+2)&65535);${a.r}=_t;${op === 'les' ? 'es' : 'ds'}=_s;`);
-      case 'push': return block(push(rd(a, 2, x, ea)));
+      case 'push':
+        if (is32(op, ops)) return block(`_l=${rd(a, 4, x, ea)};sp=(sp-4)&65535;wl(ss,sp,_l);`);
+        return block(push(rd(a, 2, x, ea)));
       case 'pop':
+        if (is32(op, ops)) return block(`_t=rl(ss,sp);sp=(sp+4)&65535;${wr(a, '_t', 4, x, ea)}`);
         if (a.k === 'mem') return block(`_t=rw(ss,sp);sp=(sp+2)&65535;${wr(a, '_t', 2, x, ea)}`);
         return pop(a.k === 'sreg' ? `${a.r}=` : `${a.r}=`);
       // PUSHA pushes SP as it was before the first push; POPA reads past it.
       case 'pusha': return `_t=sp;${['ax', 'cx', 'dx', 'bx', '_t', 'bp', 'si', 'di'].map(push).join('')}`;
       case 'popa': return `${pop('di=')}${pop('si=')}${pop('bp=')}sp=(sp+2)&65535;${pop('bx=')}${pop('dx=')}${pop('cx=')}${pop('ax=')}`;
-      case 'pushf': return `mat();${push('(_fl&0x0fd5)|2')}`;
+      case 'pushf': return `mat();${push(m386 ? '(_fl&0x7fd5)|2' : '(_fl&0x0fd5)|2')}`;
       case 'popf': return `_fl=rw(ss,sp);sp=(sp+2)&65535;_k=${K.CONST};`;
       case 'cli': return '_fl&=~0x200;';
       case 'sti': return '_fl|=0x200;';
@@ -687,7 +732,7 @@ export function translateTasm(mod, lay, { cs, dgroup, dataBase, fardata, symbol,
   return `(function(D, io){
 "use strict";
 let ax=0,bx=0,cx=0,dx=0,si=0,di=0,bp=0,sp=0,ds=0,es=0,ss=0;
-let _k=0,_a=0,_b=0,_c=0,_u=0,_r=0,_w=2,_fl=0x202,_t=0,_s=0,_v=0,_o=0,_f=0,_n=0,_xcs=0,_xip=0;
+${m386 ? 'let hax=0,hbx=0,hcx=0,hdx=0,hsi=0,hdi=0,hbp=0,fs=0,gs=0,_l=0;\n' : ''}let _k=0,_a=0,_b=0,_c=0,_u=0,_r=0,_w=2,_fl=0x202,_t=0,_s=0,_v=0,_o=0,_f=0,_n=0,_xcs=0,_xip=0;
 const CLK=io.clock??{spBudget:0,sp_(){budget();}};
 const regsNow=()=>({ax,bx,cx,dx,si,di,bp,sp,ds,es,ss});
 // Memory, and the device window when the host has one (io.win: the EGA's A000h, src/env/ega.js).
@@ -699,8 +744,10 @@ const rb=(s,o)=>b8((s<<4)+o);
 const rw=(s,o)=>{const a=(s<<4)+o;if(o===65535||iw(a))return b8(a)|(b8(o===65535?(s<<4):a+1)<<8);return D.getUint16(a,true);};
 const wb=(s,o,v)=>s8((s<<4)+o,v);
 const ww=(s,o,v)=>{const a=(s<<4)+o;if(o===65535||iw(a)){s8(a,v&255);s8(o===65535?(s<<4):a+1,(v>>>8)&255);}else D.setUint16(a,v,true);};
-const SIGN=[0,128,32768];
-function cf(){switch(_k){case ${K.CONST}:return _fl&1;case ${K.ADD}:return (_u>>>(8*_w))&1;case ${K.SUB}:return _u<0?1:0;`
+${m386 ? `const rl=(s,o)=>{const a=(s<<4)+o;if(o>65532||iw(a)||iw(a+3))return rw(s,o)|rw(s,(o+2)&65535)<<16;return D.getInt32(a,true);};
+const wl=(s,o,v)=>{const a=(s<<4)+o;if(o>65532||iw(a)||iw(a+3)){ww(s,o,v&65535);ww(s,(o+2)&65535,v>>>16);}else D.setInt32(a,v,true);};
+` : ''}const SIGN=[0,128,32768,0,-2147483648];
+function cf(){switch(_k){case ${K.CONST}:return _fl&1;case ${K.ADD}:return ${m386 ? '_w===4?(_u>4294967295?1:0):' : ''}(_u>>>(8*_w))&1;case ${K.SUB}:return _u<0?1:0;`
     + `case ${K.INC}:case ${K.DEC}:return _c;case ${K.NEG}:return _a!==0?1:0;case ${K.SHL}:return _b<=8*_w?(_a>>>(8*_w-_b))&1:0;`
     + `case ${K.SHR}:return (_a>>>(_b-1))&1;case ${K.SAR}:return ((((_a<<(32-8*_w))>>(32-8*_w))>>(_b>31?31:_b-1))&1);default:return 0;}}
 function zf(){return _k===${K.CONST}?(_fl>>>6)&1:(_r===0?1:0);}

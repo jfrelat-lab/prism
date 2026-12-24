@@ -80,7 +80,7 @@ const isP = (t, v) => t && t.k === 'punct' && t.v === v;
  * Assemble one file (and what it INCLUDEs). `read(name)` returns a file's text or null; names are
  * looked up case-insensitively by the caller.
  */
-export function assembleTasm(file, { read }) {
+export function assembleTasm(file, { read, defines = [] }) {
   const mod = {
     file,
     model: null,
@@ -99,6 +99,8 @@ export function assembleTasm(file, { read }) {
     // carries the assumptions in force where it stands, because they decide TASM's override prefixes.
     assume: {},
   };
+  // TASM's /d: names the command line defines, for IFDEF.
+  for (const d of defines) mod.equates.set(d.toLowerCase(), 1);
   const macros = new Map();           // lowercased name -> { params: [], body: [lines] }
   let seg = null;                     // 'data' | 'code' | 'fardata'
   let proc = null;                    // the PROC being assembled
@@ -267,6 +269,10 @@ export function assembleTasm(file, { read }) {
   };
 
   // ---------------------------------------------------------------- instructions
+  // A constant as the instruction parser reads it: 16 bits, or under .386 signed and whole, since only the
+  // instruction's operand size says how much of it there is.
+  const immediate = (v, more) => (mod.cpu >= 386 && v < 0 ? [{ k: 'punct', v: '-' }, { k: 'num', v: String(-v), ...more }]
+    : [{ k: 'num', v: String(mod.cpu >= 386 ? v : v & 0xffff), ...more }]);
   const emitIns = (toks, where, generated = false) => {
     if (seg !== 'code') fail(where, 'an instruction outside CODESEG');
     // TASM's extended CALL: `CALL alOut C,alFreqL,ax` pushes the arguments as the language does
@@ -301,7 +307,7 @@ export function assembleTasm(file, { read }) {
       // A numeric equate or a structure field becomes its value (the mnemonic excepted).
       if (k > 0 && t.k === 'id') {
         const n = t.v.toLowerCase();
-        if (mod.equates.has(n)) { t2.push({ k: 'num', v: String(mod.equates.get(n) & 0xffff), equate: t.v }); return; }
+        if (mod.equates.has(n)) { t2.push(...immediate(mod.equates.get(n), { equate: t.v })); return; }
         for (const s of mod.structs.values()) {
           if (s.fields.has(n)) {
             // `x.field` is x plus the field's offset.
@@ -322,7 +328,7 @@ export function assembleTasm(file, { read }) {
         || ['and', 'or', 'xor', 'not', 'shl', 'shr', 'mod'].includes(lc(x)))
         && !cur.some((x) => isP(x, '[') || isP(x, ']') || isP(x, ':'));
       if (constant) {
-        try { out.push({ k: 'num', v: String(evaluate(cur, where).value & 0xffff) }); cur = []; return; } catch { /* leave it */ }
+        try { out.push(...immediate(evaluate(cur, where).value)); cur = []; return; } catch { /* leave it */ }
       }
       out.push(...cur);
       cur = [];
@@ -395,8 +401,10 @@ export function assembleTasm(file, { read }) {
         let cond = false;
         if (parent) {
           if (first === 'ifdef' || first === 'ifndef') {
-            const n = lc(toks[1]);
-            const def = mod.equates.has(n) || mod.textEquates.has(n) || mod.code.labels.has(n) || mod.data.labels.has(n) || mod.fardata.labels.has(n);
+            const known = (n) => mod.equates.has(n) || mod.textEquates.has(n) || mod.code.labels.has(n) || mod.data.labels.has(n) || mod.fardata.labels.has(n);
+            // `IFDEF a OR b OR c`: is any of them defined.
+            if (toks.some((t, k) => k > 0 && (k % 2 ? t.k !== 'id' : lc(t) !== 'or'))) fail(where, `${first.toUpperCase()} of something other than names joined by OR`);
+            const def = toks.some((t, k) => k % 2 === 1 && known(lc(t)));
             cond = first === 'ifdef' ? def : !def;
           } else {
             const v = evaluate(substitute(toks.slice(1)), where).value;

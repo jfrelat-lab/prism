@@ -199,7 +199,7 @@ export function runProcess(program, env, kernel, display = null, envOptions = nu
   env2.win32?.bind(program);
   bindLateBuiltins(program);
   // The program's own assembly, after the environments: a routine that does `out` needs the ports to exist.
-  if (asm?.tasm?.length) installTasm(program, tasmModules(asm.tasm, (n) => asm.files[String(n).toLowerCase()] ?? null));
+  if (asm?.tasm?.length) installTasm(program, tasmModules(asm.tasm, (n) => asm.files[String(n).toLowerCase()] ?? null, asm.tasmOptions));
   if (asm?.gas?.length) installAsm(program, { sources: asm.gas, symbols: program.globalAddrs ?? {}, machine: program.M.machine ?? null });
   if (screen) {
     const sdl = env2.sdl2 ? attachSDL2Display(program, env2, { ...screen, log: display.log }) : null;

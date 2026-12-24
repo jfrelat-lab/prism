@@ -35,9 +35,12 @@ const GAMES = [
   { name: 'keen', title: 'Keen Dreams', corpus: 'KeenDreams', golden: 'tasm-keen.json', files: ['id_us_a.asm', 'id_rf_a.asm', 'id_vw_a.asm'] },
   { name: 'cat3d', title: 'Catacomb 3-D', corpus: 'Catacomb3D', golden: 'tasm-cat3d.json', files: ['c3_asm.asm', 'id_us_a.asm', 'id_vw_a.asm', 'jabhack.asm'] },
   { name: 'catabyss', title: 'Catacomb Abyss', corpus: 'gamesrc-ver/catacomb/catacomb-adventures/catabyss-shar113', golden: 'tasm-catabyss.json', files: ['c4_asm.asm', 'id_us_a.asm', 'id_vw_a.asm'] },
+  // Its modules use what TASM 2.5 does not have (SETFLAG, .386 bytes the project was built with): Borland C++ 3.1's TASM.
+  { name: 'bstone', title: 'Blake Stone', corpus: 'gamesrc-ver/bstone', golden: 'tasm-bstone.json', bc: 'BC31', defines: ['GAMEVER_RESTORATION_BS1_300'],
+    files: ['markhack.asm', 'scale.asm', 'jm_vl.asm', 'd3_asm.asm', 'd3_dasm2.asm', 'd3_dr_a2.asm', 'id_sd_a.asm', 'id_us_a.asm', 'id_vl_a.asm', 'id_vh_a.asm'] },
 ];
 const only = process.argv.find((a) => a.startsWith('--game='))?.slice(7);
-let GOLDEN, CORPUS, FILES, TITLE;
+let GOLDEN, CORPUS, FILES, TITLE, DEFINES, BC;
 
 const norm = (m) => (['ret', 'retf', 'retn'].includes(m) ? 'ret' : m);
 
@@ -67,7 +70,7 @@ function listingInstructions(text) {
     const bytes = [];
     let fix = false;
     for (const w of l.slice(14 + sh, 37 + sh).trim().split(/\s+/)) {
-      const m2 = /^([0-9A-F]{2})[:>|]?$/.exec(w), m4 = /^([0-9A-F]{4})([res]?)$/.exec(w), m8 = /^([0-9A-F]{8})([res]?)$/.exec(w);
+      const m2 = /^([0-9A-F]{2})[:>|]?$/.exec(w), m4 = /^([0-9A-F]{4})([res]*)$/.exec(w), m8 = /^([0-9A-F]{8})([res]*)$/.exec(w);
       if (m2) bytes.push(parseInt(m2[1], 16));
       else if (m4) { const v = parseInt(m4[1], 16); bytes.push(v & 255, v >> 8); if (m4[2]) fix = true; }
       else if (m8) { const v = parseInt(m8[1], 16); bytes.push(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24); if (m8[2]) fix = true; }
@@ -92,6 +95,13 @@ function ffRegister(bytes) {
   return op ? `${op} ${REG16[bytes[1] & 7]}` : null;
 }
 
+/** Under JUMPS, an inverted short jump over a near JMP (75 03 E9 lo hi) is ONE jump: as the 386's near form and a NOP. */
+function oneJump(b) {
+  if (b.length !== 5 || (b[0] & 0xf0) !== 0x70 || b[1] !== 3 || b[2] !== 0xe9) return b;
+  const rel = ((b[3] | (b[4] << 8)) + 1) & 0xffff;
+  return [0x0f, 0x80 | ((b[0] & 15) ^ 1), rel & 255, rel >> 8, 0x90];
+}
+
 /** Disassemble the instructions' bytes with ndisasm, one decoded text per instruction. */
 function disassemble(list) {
   const bin = join(mkdtempSync(join(tmpdir(), 'nd-')), 'code.bin');
@@ -100,7 +110,7 @@ function disassemble(list) {
   for (const x of list) {
     const manual = ffRegister(x.bytes);
     starts.set(all.length, manual);
-    all.push(...(manual ? [0x90, 0x90] : x.bytes));
+    all.push(...(manual ? [0x90, 0x90] : oneJump(x.bytes)));
   }
   writeFileSync(bin, Uint8Array.from(all));
   const r = spawnSync('ndisasm', ['-b', '16', bin], { encoding: 'utf8' });
@@ -115,7 +125,7 @@ function disassemble(list) {
     if (starts.has(off) && starts.get(off)) { texts.push(starts.get(off)); continue; }
     // ...and it prints a shift or rotate by ONE (opcodes D0/D1) as `,0x0`.
     let k = off;
-    while ([0x26, 0x2e, 0x36, 0x3e, 0xf2, 0xf3, 0xf0].includes(all[k])) k++;
+    while ([0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0xf2, 0xf3, 0xf0].includes(all[k])) k++;
     if ((all[k] === 0xd0 || all[k] === 0xd1) && / ,?0x0$|,0x0$/.test(m[2].trim())) m[2] = m[2].trim().replace(/,0x0$/, ',1');
     if (!starts.has(off)) {
       if (m[2].trim() === 'nop') continue;
@@ -137,7 +147,13 @@ function disassemble(list) {
 
 const JUMPS = /^(j[a-z]+|loop[a-z]*|call)$/;
 const REGS = new Set(['ax', 'bx', 'cx', 'dx', 'si', 'di', 'bp', 'sp', 'al', 'ah', 'bl', 'bh', 'cl', 'ch', 'dl', 'dh', 'cs', 'ds', 'es', 'ss',
-  'eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp']);
+  'eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'fs', 'gs']);
+
+/** XCHG's and TEST's operands in one order (TASM 3 encodes `test al,bl` as BL,AL), and an AL,imm8 immediate on 8 bits. */
+function comparable(mn, sig) {
+  if (/^r:[abcd][lh]$/.test(sig[0]) && /^imm:\d+$/.test(sig[1] ?? '')) sig[1] = `imm:${Number(sig[1].slice(4)) & 255}`;
+  return mn === 'xchg' || mn === 'test' ? sig.sort() : sig;
+}
 
 /** ndisasm's operands, as comparable signatures. */
 function sigFromDisasm(text, fix) {
@@ -152,16 +168,16 @@ function sigFromDisasm(text, fix) {
     const m = /^\[(.*)\]$/.exec(o);
     if (!m) return fix ? 'imm:fix' : `imm:${Number(o) & 0xffff}`;
     let body = m[1], seg = '';
-    const sm = /^(cs|ds|es|ss):(.*)$/.exec(body);
+    const sm = /^(cs|ds|es|ss|fs|gs):(.*)$/.exec(body);
     if (sm) { seg = sm[1]; body = sm[2]; }
     const regs = [], disp = [];
     for (const term of body.replace(/-/g, '+-').split('+').filter(Boolean)) {
-      if (REGS.has(term)) regs.push(term); else disp.push(Number(term));
+      if (REGS.has(term)) regs.push(term); else disp.push(term[0] === '-' ? -Number(term.slice(1)) : Number(term));
     }
     const d = disp.reduce((a, b) => a + b, 0) & 0xffff;
     return mem(seg, regs, fix ? 'fix' : d);
   });
-  return mn === 'xchg' ? sig.sort() : sig;
+  return comparable(mn, sig);
 }
 
 /** A memory signature, with the default segment (SS through BP, else DS) dropped: TASM omits it. */
@@ -192,7 +208,7 @@ function sigFromTokens(toks, fix, ctx = {}) {
     if (o.length === 1 && o[0].k === 'id' && REGS.has(o[0].v.toLowerCase())) return `r:${o[0].v.toLowerCase()}`;
     o = o.filter((t) => !(t.k === 'id' && /^(far|near)$/i.test(t.v)));
     let x;
-    try { x = parseOperand(o); } catch (e) { throw new Error(`${toks.map((y) => y.v).join(' ')}: ${e.message}`); }
+    try { x = parseOperand(o, { i386: true }); } catch (e) { throw new Error(`${toks.map((y) => y.v).join(' ')}: ${e.message}`); }
     if (x.kind === 'reg' || x.kind === 'reg8' || x.kind === 'sreg') return `r:${x.reg}`;
     if (x.kind === 'imm') return fix ? 'imm:fix' : `imm:${x.value & 0xffff}`;
     if (x.kind === 'offset') return 'imm:fix';
@@ -203,7 +219,7 @@ function sigFromTokens(toks, fix, ctx = {}) {
     if (far) return mem(x.seg ?? '', x.regs, (x.c + far.offset) & 0xffff);
     return mem(x.seg ?? ctx.seg ?? '', x.regs, x.sym || fix ? 'fix' : x.c & 0xffff);
   });
-  return mn === 'xchg' ? sig.sort() : sig;
+  return comparable(mn, sig);
 }
 
 function frontEnd(file) {
@@ -212,23 +228,24 @@ function frontEnd(file) {
     const f = names.find((x) => x.toLowerCase() === String(name).toLowerCase());
     return f ? readFileSync(join(CORPUS, f), 'latin1') : null;
   };
-  return assembleTasm(file, { read });
+  return assembleTasm(file, { read, defines: DEFINES });
 }
 
 async function capture() {
   const { readOmf } = await import('./omf.mjs');
-  const bc = process.argv.find((a) => a.startsWith('--bc='))?.slice(5) ?? join(process.env.HOME ?? '', 'Projects', 'borland', 'BC20');
+  const bc = process.argv.find((a) => a.startsWith('--bc='))?.slice(5) ?? join(process.env.HOME ?? '', 'Projects', 'borland', BC);
   const work = mkdtempSync(join(tmpdir(), 'tasm-'));
   for (const f of readdirSync(CORPUS)) {
     if (/\.(asm|equ)$/i.test(f)) copyFileSync(join(CORPUS, f), join(work, f.toUpperCase()));
   }
-  const cmds = FILES.flatMap((f, k) => ['-c', `tasm /mx /zi /la ${f.toUpperCase()},M${k}.OBJ,M${k}.LST > M${k}.LOG`]);
+  // One batch: DOSBox-X takes only so many -c.
+  writeFileSync(join(work, 'RUN.BAT'), FILES.map((f, k) => `tasm /mx /zi /la${DEFINES.map((d) => ` /d${d}=1`).join('')} ${f.toUpperCase()},M${k}.OBJ,M${k}.LST > M${k}.LOG\r\n`).join(''));
   const r = spawnSync('dosbox-x', ['-silent', '-nogui', '-nomenu', '-c', `mount c "${bc}"`, '-c', `mount d "${work}"`,
-    '-c', 'd:', '-c', 'path c:\\bin', ...cmds, '-c', 'exit'],
+    '-c', 'd:', '-c', 'path c:\\bin', '-c', 'RUN.BAT', '-c', 'exit'],
   { encoding: 'utf8', env: { ...process.env, SDL_VIDEODRIVER: 'dummy' } });
   if (r.status !== 0) throw new Error(`dosbox-x: ${r.stderr}`);
   const golden = {
-    _doc: 'Turbo Assembler 2.5 (Borland C++ 2.0 floppies), `tasm /mx /zi /la`, run in DOSBox-X by '
+    _doc: `Turbo Assembler (${BC === 'BC31' ? '3.1, Borland C++ 3.1' : '2.5, Borland C++ 2.0 floppies'}), \`tasm /mx /zi /la\`, run in DOSBox-X by `
       + `tools/gate-tasm-front.mjs --capture on the unmodified ${TITLE} sources. Per file: the object's `
       + 'publics, its _DATA (and FAR_DATA) bytes (hash) and fixup positions, and the listing\'s instruction mnemonics.',
     files: {},
@@ -316,6 +333,8 @@ GOLDEN = join(ROOT, 'goldens', G.golden);
 CORPUS = join(ROOT, 'corpus', G.corpus);
 FILES = G.files;
 TITLE = G.title;
+DEFINES = G.defines ?? [];
+BC = G.bc ?? 'BC20';
 G_NAME = G.golden;
 console.log(`${G.title}:`);
 if (process.argv.includes('--capture')) await capture();
@@ -419,7 +438,7 @@ for (const f of FILES) {
       // (explicit, or the CS: it adds for a code-segment variable under ASSUME DS:DGROUP), else the
       // default for the address (SS through BP, DS otherwise).
       lay.ins.forEach((x, k) => {
-        const m = /\[(?:(cs|ds|es|ss):)?([^\]]*)\]/.exec(want.ins[k].dis);
+        const m = /\[(?:(cs|ds|es|ss|fs|gs):)?([^\]]*)\]/.exec(want.ins[k].dis);
         if (!x.seg || !m || x.op === 'lea') return;
         const theirs = m[1] ?? (/\bbp\b/.test(m[2]) ? 'ss' : 'ds');
         if (theirs !== x.seg) { offWrong++; offFirst ??= `${x.where}: through ${x.seg}, TASM through ${theirs} (${want.ins[k].dis})`; }

@@ -1036,6 +1036,11 @@ export class Parser {
       segModel = null;                 // the keyword qualified the star it stood before, no other
       ptrQual = null;
       base = T.qualify(p, Object.keys(cv).length ? cv : null);
+      // The keyword before the next star, `char far * far *`, or before the object's name, `char far * far table[]`.
+      if (sized && this.peek().k === ID && FAR_NEAR.has(this.peek().v)) {
+        if (this.isP('*', 1)) ptrQual = FAR_NEAR.get(this.next().v);
+        else if (this.peek(1).k === ID) objFar ||= FAR_NEAR.get(this.next().v) === 'far';
+      }
     }
 
     // `int (*fp)(void)` — a parenthesized declarator is parsed against a placeholder and the real
@@ -1421,7 +1426,8 @@ export class Parser {
       if (!this.#kw(t.v) && this.isP(':', 1)) {
         this.i += 2;
         this.i += this.#pastAttributes(0);                // `success: __attribute__((unused));`
-        return { n: 'label', name: t.v, body: this.statement() };
+        // Borland's C lets a goto's label stand before the closing brace; a `case` or `default` there it refuses.
+        return { n: 'label', name: t.v, body: this.ty.model !== 'i386' && this.isP('}') ? { n: 'empty' } : this.statement() };
       }
     }
 

@@ -1,0 +1,104 @@
+{
+  "name": "bstone",
+  "title": "Blake Stone: Aliens of Gold 3.0 shareware (JAM / Apogee, 1994; Borland C++ 3.1 / DOS)",
+  "dir": "corpus/gamesrc-ver/bstone",
+  "fetch": "git clone https://github.com/gamesrc-ver-recreation/bstone.git corpus/gamesrc-ver/bstone   (GPL-2.0-or-later)",
+  "units": {
+    "list": [
+      "MOVIE.C",
+      "JM_IO.C",
+      "JM_TP.C",
+      "JM_LZH.C",
+      "JM_CIO.C",
+      "JM_FREE.C",
+      "3D_MAIN.C",
+      "3D_MENU.C",
+      "3D_INTER.C",
+      "3D_GAME.C",
+      "3D_PLAY.C",
+      "3D_DEBUG.C",
+      "3D_DRAW.C",
+      "3D_DRAW2.C",
+      "3D_SCALE.C",
+      "3D_STATE.C",
+      "3D_AGENT.C",
+      "3D_ACT1.C",
+      "3D_ACT2.C",
+      "3D_MSGS.C",
+      "ID_CA.C",
+      "ID_IN.C",
+      "ID_MM.C",
+      "ID_PM.C",
+      "ID_SD.C",
+      "ID_SDD.C",
+      "ID_US_1.C",
+      "ID_VL.C",
+      "ID_VH.C"
+    ]
+  },
+  "caseInsensitive": true,
+  "compile": {
+    "memory": 16,
+    "c89": true,
+    "model": "dos16m",
+    "signedChar": true,
+    "enums": "int",
+    "collect": true,
+    "safepoints": true,
+    "asmEntry": {
+      "VGAClearScreen": {
+        "cx": 0,
+        "_why": "Its asm does mov cl,bl / rep stosw and never writes CH, and Borland compiles nothing before it that writes CX. Its one caller, ThreeDRefresh, reaches each call through a switch Borland C++ 3.1 compiles as a LOOP over three or four cases (3D_DRAW.C with the project's options, bcc -S): CX is at most 3, CH is 0."
+      }
+    }
+  },
+  "x86": {
+    "executor": "mirage",
+    "builders": [
+      "SetupScaling"
+    ]
+  },
+  "env": {
+    "stdio": {},
+    "borland": {},
+    "dos": {},
+    "pcirq": {
+      "auto": true
+    },
+    "ega": {},
+    "vgadac": {}
+  },
+  "tasm": [
+    "MARKHACK.ASM",
+    "SCALE.ASM",
+    "JM_VL.ASM",
+    "D3_ASM.ASM",
+    "D3_DASM2.ASM",
+    "D3_DR_A2.ASM",
+    "ID_SD_A.ASM",
+    "ID_US_A.ASM",
+    "ID_VL_A.ASM",
+    "ID_VH_A.ASM"
+  ],
+  "dataObjects": [
+    {
+      "object": "STATIC/COLORMAP.OBJ"
+    },
+    {
+      "object": "STATIC/VGAPAL.OBJ"
+    }
+  ],
+  "defines": {
+    "GAMEVER_RESTORATION_BS1_300": "1"
+  },
+  "tasmOptions": {
+    "cpu": 386,
+    "defines": [
+      "GAMEVER_RESTORATION_BS1_300"
+    ]
+  },
+  "_doc": "Wolfenstein 3D's engine as JAM Productions extended it: textured floors and ceilings, light shading. The 2013 release taken back to the shareware 3.0 by gamesrc-ver-recreation. What it adds to targets/wolf3d.json: its walls, floors and scaled sprites are drawn by 386 assembly with no 286 path.",
+  "_units": "BS1_300.PRJ's own item list, in order; C0.ASM and H_LDIV.ASM are Borland's start-up and long division.",
+  "_compile": "The options PRJCFG reads out of BS1_300.PRJ (goldens/borland-prj.json): -mm -2 -a, no -K, no -b-.",
+  "_tasmOptions": "cpu 386: MARKHACK, SCALE and D3_DASM2 are 386 code and the game refuses to start on less (src/asm/tasm16.js). The define is the one BS1_300.PRJ gives TASM."
+}

@@ -36,6 +36,12 @@ int t_ptr(void) {
   *((char far *)*(char far **)pp)++ = 'B';
   return buf[0] == 'A' && buf[1] == 'B' && q == (char far *)(buf + 2);
 }
+int t_seg(void) {
+  char far *q = (char far *)0x55556666L;
+  void _seg **pp = &(void _seg *)q;
+  *pp = (void _seg *)0x4321;
+  return (unsigned long)q == 0x43216666L;
+}
 int r_size(void) { int i = 0; (long)i = 1; return i; }
 int r_float(void) { long l = 0; (float)l = 1.0f; return 0; }
 `;
@@ -62,6 +68,7 @@ eq('t_value', 1, 'the expression\'s value has the cast\'s type');
 eq('t_sign', 1, '((int)u = 65535) is an int: less than 0');
 eq('t_sign_post', 1, '((int)u)++ on 65535 yields the int -1');
 eq('t_ptr', 1, 'jam_io.c\'s pointer post-increment through casts');
+eq('t_seg', 1, '&(void _seg *)farptr is its segment word (Borland C++ 3.1)');
 for (const [fn, want] of [['r_size', 'differ in size'], ['r_float', 'a cast as an lvalue from']]) {
   const m = failed.get(fn) ?? '';
   report(m.includes(want), `${fn} refused by name`, m.replace('tier-0 does not support ', '').slice(0, 60) || 'emitted');

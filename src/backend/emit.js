@@ -1110,7 +1110,7 @@ export class FunctionEmitter {
       // A static local is a global with a private name; its address must survive the call. The name
       // has to be unique within the FUNCTION, not just the block: two `static int i;` in sibling
       // blocks are two objects, and one symbol for both would silently share their storage.
-      const sym = this.mod.defineGlobal(`${this.decl.name}.${this.#uniq(d.name)}`, d.type);
+      const sym = this.mod.defineGlobal(`${this.decl.name}.${this.#uniq(d.name)}`, d.type, undefined, { far: !!d.far });
       this.locals.set(d.name, { kind: 'global', addr: sym.addr, type: d.type });
       if (d.init) this.initStatic(sym.addr, d.type, d.init);
       return;
@@ -2607,13 +2607,20 @@ export class FunctionEmitter {
     return v ? { varJs: v.js, type, addr: String(addr) } : null;
   }
 
+  /** An object at a fixed address: above DGROUP it is far, so its name and its address are segment:offset. */
+  #objectAt(addr, type) {
+    const l = { addr: String(addr), type };
+    if (this.segoffModel && addr >= 65536 && type.k !== 'func') l.farJs = String(((addr >>> 4) << 16) | (addr & 15));
+    return l;
+  }
+
   #lval(e) {
     switch (e.n) {
       case 'ident': {
         const l = this.locals.get(e.name);
         if (l) {
           if (l.kind === 'slot') return { addr: `(_fp+${l.off}|0)`, type: l.type };
-          if (l.kind === 'global') return this.#promotedAt(l.addr, l.type) ?? { addr: String(l.addr), type: l.type };
+          if (l.kind === 'global') return this.#promotedAt(l.addr, l.type) ?? this.#objectAt(l.addr, l.type);
           if (l.kind === 'aggparam') return { addr: `(${l.js}|0)`, type: l.type };
           return { varJs: l.js, type: l.type };
         }
@@ -2626,12 +2633,12 @@ export class FunctionEmitter {
           const up = (this.ctx.parentScope ?? this.parent.locals).get(e.name);
           if (up) {
             if (up.kind === 'slot') return { addr: `(_up+${up.off}|0)`, type: up.type };
-            if (up.kind === 'global') return this.#promotedAt(up.addr, up.type) ?? { addr: String(up.addr), type: up.type };
+            if (up.kind === 'global') return this.#promotedAt(up.addr, up.type) ?? this.#objectAt(up.addr, up.type);
             if (up.kind === 'aggparam') unsup(`the enclosing function's '${e.name}'`);
           }
         }
         const g = this.ctx.globals.get(e.name);
-        if (g) return this.#promotedAt(g.addr, g.type) ?? { addr: String(g.addr), type: g.type };
+        if (g) return this.#promotedAt(g.addr, g.type) ?? this.#objectAt(g.addr, g.type);
         const f = this.ctx.funcs.get(e.name);
         if (f) { this.#noteBuiltinRef(e.name, f); return { addr: String(f.addr), type: f.type, isFunc: true }; }
         // A library function named as a VALUE rather than called: `fp = puts`, `&puts`.
@@ -2686,7 +2693,7 @@ export class FunctionEmitter {
         if (bt.k !== 'ptr') throw new EmitError('subscripting a non-pointer');
         const es = stride(bt.to);
         const bf = b.farJs ?? farOf(b.js, bt, this.segoffModel);
-        return { addr: `(${addrOfPtr(b.js, bt)}+Math.imul(${indexJs(this.ty, i)},${es})|0)`, type: bt.to,
+        return { addr: `(${b.lin ?? addrOfPtr(b.js, bt)}+Math.imul(${indexJs(this.ty, i)},${es})|0)`, type: bt.to,
           farJs: bf && `M.farAdd(${bf},Math.imul(${indexJs(this.ty, i)},${es}))` };
       }
       case 'member': {
@@ -2826,6 +2833,9 @@ export class FunctionEmitter {
       // ...and over a segment:offset far pointer, whose low word IS its offset: Wolf3D's ScaleShape
       // sets linecmds' offset with `(unsigned)linecmds = *cmdptr--`, as Borland's word store does.
       const narrower = to.size < from.size && (T.isInteger(to) || to.k === 'enum') && (T.isInteger(from) || from.k === 'enum' || isSegOff(from));
+      // `&(memptr)temp` over `byte far *temp` (Blake Stone's BuildTables): the pointer's SEGMENT word, as
+      // Borland C++ 3.1 compiles it -- it passes the address of temp + 2.
+      if (isSeg(to) && isSegOff(from) && !inner.varJs) return { ...inner, addr: `(${inner.addr}+2|0)`, type: to };
       if (to.size !== from.size && !narrower) {
         unsup(`a cast as an lvalue from ${T.typeName(from)} to ${T.typeName(to)}, which differ in size`);
       }
@@ -2936,7 +2946,7 @@ export class FunctionEmitter {
         const l = this.#lval(e);
         if (l.isFunc) return { js: l.addr, type: this.ty.ptr(l.type) };
         if (l.varJs) return { js: l.varJs, type: l.type };
-        if (l.type.k === 'array') return { js: l.addr, type: this.ty.ptr(l.type.of) };
+        if (l.type.k === 'array') return l.farJs ? { js: l.farJs, type: this.ty.ptr(l.type.of, 'far'), lin: l.addr } : { js: l.addr, type: this.ty.ptr(l.type.of) };
         if (l.type.k === 'func') return { js: l.addr, type: this.ty.ptr(l.type) };
         // A struct's "value" in tier-0 IS its address, exactly as an array's is: every legal
         // consumer of a struct rvalue -- assignment, an argument, a return, a member access,
@@ -2954,7 +2964,7 @@ export class FunctionEmitter {
         // gcc's bitfld-1.c exists precisely to catch that.
         if (l.bitfield) return { js: this.#loadBitfield(l), type: bitfieldPromoted(this.ty, l.bitfield) };
         if (l.varJs) return { js: l.varJs, type: l.type };     // a static struct's field kept in a variable (promote.js)
-        if (l.type.k === 'array') return l.farJs ? { js: l.farJs, type: this.ty.ptr(l.type.of, 'far') } : { js: l.addr, type: this.ty.ptr(l.type.of) };
+        if (l.type.k === 'array') return l.farJs ? { js: l.farJs, type: this.ty.ptr(l.type.of, 'far'), lin: l.addr } : { js: l.addr, type: this.ty.ptr(l.type.of) };
         if (T.isRecord(l.type)) return { js: l.addr, type: l.type };
         return { js: loadExpr(l.addr, l.type), type: l.type };
       }
@@ -3810,12 +3820,18 @@ export class FunctionEmitter {
       // The TYPE comes from the parser's annotation, not from emitting the expression: calling
       // #rval here and again below would evaluate each argument twice, so `f(2, i++, i++)` would
       // increment four times.
-      let t = this.ty.decay(node.type ?? this.ty.INT);
+      let t = this.ty.decay(node.type ?? this.ty.INT), value = null;
+      // Whether an array, or an object whose address is taken, is far is known to the expression and not to
+      // its type: that one is emitted here, once, and its result kept.
+      if (this.segoffModel && t.k === 'ptr' && (node.type.k === 'array' || (node.n === 'unary' && node.op === '&'))) {
+        value = this.#rval(node);
+        t = this.ty.decay(value.type);
+      }
       if (T.isFloat(t) && t.name === 'float') t = this.ty.DOUBLE;          // default promotion
       else if (T.isInteger(t) && T.rank(t) < 3) t = this.ty.promote(t);
       const size = T.isRecord(t) ? t.size : (t.size ?? 4);
       const unit = this.ty.INT.size;
-      items.push({ node, type: t, off: total });
+      items.push({ node, type: t, off: total, value });
       total += Math.ceil(size / unit) * unit;
     }
     // The named arguments' room in front (see #namedArgLayout), which the callee fills if it takes an
@@ -3830,7 +3846,7 @@ export class FunctionEmitter {
         const src = this.#lval(it.node);
         parts.push(copyDone(addr, src.addr, it.type.size));
       } else {
-        parts.push(storeExpr(addr, it.type, this.#rvalCoerced(it.node, it.type)));
+        parts.push(storeExpr(addr, it.type, it.value?.js ?? this.#rvalCoerced(it.node, it.type)));
       }
     }
     // Right to left too when the target's compiler did so (see #callArgs).

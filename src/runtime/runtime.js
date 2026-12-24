@@ -2536,6 +2536,8 @@ export function format(M, fmtPtr, args) {
      * a refusal was hiding a wrong answer.
      */
     let len = '';
+    // Borland's F and N, before a pointer conversion: the argument is a far or a near pointer whatever the model.
+    const reach = intBits === 16 && (fmt[i] === 'F' || fmt[i] === 'N') && 'sn'.includes(fmt[i + 1]) ? fmt[i++] : '';
     while ('hlLqjzt'.includes(fmt[i])) len += fmt[i++];
     const wide64 = len.includes('ll') || len === 'q' || len === 'j';
     // An integer conversion reads an int, or a long with `l` -- which differ under a 16-bit model --
@@ -2560,7 +2562,7 @@ export function format(M, fmtPtr, args) {
       case 'o': body = intArg(narrow(intIn(), false), bits, false).toString(8); break;
       case 'c': body = String.fromCharCode(nextArg() & 0xff); break;
       case 's': {
-        const p = nextPtr() | 0;
+        const p = (reach === 'F' ? M.lin(src.long()) : reach === 'N' ? nextArg() & 0xffff : nextPtr()) | 0;
         body = p === 0 ? '(null)' : M.cstr(p);
         if (prec !== null) body = body.slice(0, +prec);
         break;

@@ -19,13 +19,22 @@ import { readOmf } from './omf.js';
 import { installFarCall, FROM_C } from './farcall.js';
 
 
-/** Assemble each file and lay it out. `read(name)` returns a source file's text, or null. */
-export function tasmModules(files, read) {
+/**
+ * Assemble each file and lay it out. `read(name)` returns a source file's text, or null. `options` is the
+ * target's `tasmOptions`: `defines`, TASM's /d for every module, and `cpu`, the machine they run on (tasm16.js).
+ */
+export function tasmModules(files, read, { defines = [], cpu = 286 } = {}) {
   return files.map((file) => {
-    const mod = assembleTasm(file, { read });
-    return { file, mod, lay: layoutTasm(mod) };
+    const mod = assembleTasm(file, { read, defines });
+    return { file, mod, lay: layoutTasm(mod), cpu };
   });
 }
+
+/*
+ * BORLAND'S LONG DIVISION, as an object to write to and never to run. On a 386 id Software's JABHACK.ASM puts
+ * two NOPs over its first instructions; PRISM's C divides by itself, so the four bytes are all there is of it.
+ */
+const LDIV = 'LDIV@';
 
 /**
  * The name C knows a module's symbol by. Under `MODEL MEDIUM,C` TASM adds the underscore Borland's C
@@ -40,6 +49,7 @@ function cName(mod, name) {
 /** The blocks compile.js must place before the C resolves its externs. */
 export function tasmExternData(modules) {
   const out = [];
+  if (modules.some(({ mod, cpu }) => cpu >= 386 && mod.externs.has(LDIV))) out.push({ name: LDIV, size: 4, far: true, align: 16, publics: [] });
   for (const { file, mod, lay } of modules) {
     const publics = [];
     for (const name of mod.publics) {
@@ -149,7 +159,7 @@ export function installTasm(program, modules) {
   installFarCall(M, { funcType: (name) => program.funcTypes.get(name) ?? null });
   const runFar = M.farRoute;
   const entries = new Map();             // C name -> far address of a module's public procedure
-  const prepared = modules.map(({ file, mod, lay }) => {
+  const prepared = modules.map(({ file, mod, lay, cpu }) => {
     const text = program.externPlaced.get(`${file}:_TEXT`), data = program.externPlaced.get(`${file}:_DATA`);
     if (text === undefined || data === undefined) throw new Error(`tasm-link: ${file} was not placed at compile time`);
     if (text & 15) throw new Error(`tasm-link: ${file}'s code is not paragraph-aligned`);
@@ -157,15 +167,15 @@ export function installTasm(program, modules) {
       const c = cName(mod, p.name);
       if (mod.publics.has(p.name) && c !== null) entries.set(c, (((text >>> 4) << 16) | lay.labels.get(p.name).addr) >>> 0);
     }
-    return { file, mod, lay, text, data };
+    return { file, mod, lay, cpu, text, data };
   });
-  for (const { file, mod, lay, text, data } of prepared) {
-    const symbol = (name) => { const n = cName(mod, name); return n === null ? undefined : M.mod.symbols.get(n)?.addr; };
+  for (const { file, mod, lay, cpu, text, data } of prepared) {
+    const symbol = (name) => { if (name === LDIV) return program.externPlaced.get(LDIV); const n = cName(mod, name); return n === null ? undefined : M.mod.symbols.get(n)?.addr; };
     // An external procedure's far address: another module's entry, else C's code pointer.
     const func = (name) => { const n = cName(mod, name); return n === null ? undefined : entries.get(n) ?? M.mod.funcs.get(n)?.addr; };
     const far = program.externPlaced.get(`${file}:FAR_DATA`);
     if (far !== undefined && (far & 15)) throw new Error(`tasm-link: ${file}'s FARDATA is not paragraph-aligned`);
-    const place = { cs: text >>> 4, dgroup: 0, dataBase: data, fardata: far === undefined ? undefined : far >>> 4, symbol, func };
+    const place = { cs: text >>> 4, dgroup: 0, dataBase: data, fardata: far === undefined ? undefined : far >>> 4, symbol, func, cpu };
     loadTasm(mod, lay, D, place);
     const machineOf = (0, eval)(translateTasm(mod, lay, place))(D, io);
     M.farOwn(text >>> 4, (R) => machineOf.run(R));

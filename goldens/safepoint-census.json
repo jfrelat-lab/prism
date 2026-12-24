@@ -4402,7 +4402,7 @@
    }
   },
   "keendreams": {
-   "checked": 226,
+   "checked": 232,
    "exempt": 56,
    "notEmitted": 0,
    "functions": {
@@ -4800,6 +4800,22 @@
     ],
     "WaitOrKey": [
      1,
+     0
+    ],
+    "_fmemchr": [
+     1,
+     0
+    ],
+    "_fmemicmp": [
+     1,
+     0
+    ],
+    "_fstrcat": [
+     2,
+     0
+    ],
+    "_fstrstr": [
+     2,
      0
     ],
     "bio_fillbuffer": [
@@ -11367,7 +11383,7 @@
    }
   },
   "wolf3d": {
-   "checked": 317,
+   "checked": 323,
    "exempt": 93,
    "notEmitted": 0,
    "functions": {
@@ -12246,11 +12262,27 @@
     "Write": [
      1,
      0
+    ],
+    "_fmemchr": [
+     1,
+     0
+    ],
+    "_fmemicmp": [
+     1,
+     0
+    ],
+    "_fstrcat": [
+     2,
+     0
+    ],
+    "_fstrstr": [
+     2,
+     0
     ]
    }
   },
   "catacomb3d": {
-   "checked": 207,
+   "checked": 213,
    "exempt": 96,
    "notEmitted": 0,
    "functions": {
@@ -12884,6 +12916,22 @@
     ],
     "ViewMap": [
      1,
+     0
+    ],
+    "_fmemchr": [
+     1,
+     0
+    ],
+    "_fmemicmp": [
+     1,
+     0
+    ],
+    "_fstrcat": [
+     2,
+     0
+    ],
+    "_fstrstr": [
+     2,
      0
     ],
     "jabhack": [
@@ -17219,7 +17267,7 @@
    }
   },
   "catabyss": {
-   "checked": 221,
+   "checked": 227,
    "exempt": 71,
    "notEmitted": 0,
    "functions": {
@@ -17759,6 +17807,22 @@
      1,
      0
     ],
+    "_fmemchr": [
+     1,
+     0
+    ],
+    "_fmemicmp": [
+     1,
+     0
+    ],
+    "_fstrcat": [
+     2,
+     0
+    ],
+    "_fstrstr": [
+     2,
+     0
+    ],
     "bio_fillbuffer": [
      1,
      0
@@ -17804,6 +17868,1077 @@
      0
     ],
     "mprintf": [
+     1,
+     0
+    ]
+   }
+  },
+  "bstone": {
+   "checked": 362,
+   "exempt": 101,
+   "notEmitted": 0,
+   "functions": {
+    "ActivateWallSwitch": [
+     0,
+     2
+    ],
+    "AlignPlayerInElevator": [
+     2,
+     0
+    ],
+    "BMAmsg": [
+     1,
+     0
+    ],
+    "B_EManFunc": [
+     0,
+     1
+    ],
+    "BuildTables": [
+     2,
+     0
+    ],
+    "CAL_HuffExpand": [
+     6,
+     0
+    ],
+    "CAL_OptimizeNodes": [
+     0,
+     1
+    ],
+    "CAL_SetupMapFile": [
+     1,
+     1
+    ],
+    "CA_CacheGrChunk": [
+     1,
+     0
+    ],
+    "CA_CacheMap": [
+     0,
+     1
+    ],
+    "CA_CacheMarks": [
+     4,
+     2
+    ],
+    "CA_CacheScreen": [
+     1,
+     0
+    ],
+    "CA_LoadAllSounds": [
+     2,
+     0
+    ],
+    "CA_RLEWexpand": [
+     2,
+     0
+    ],
+    "CA_UpLevel": [
+     0,
+     1
+    ],
+    "CP_ChangeView": [
+     1,
+     0
+    ],
+    "CP_Control": [
+     1,
+     0
+    ],
+    "CP_GameOptions": [
+     1,
+     0
+    ],
+    "CP_LoadGame": [
+     2,
+     0
+    ],
+    "CP_NewGame": [
+     3,
+     0
+    ],
+    "CP_SaveGame": [
+     1,
+     0
+    ],
+    "CP_Sound": [
+     1,
+     0
+    ],
+    "CP_Switches": [
+     1,
+     0
+    ],
+    "CacheLump": [
+     1,
+     0
+    ],
+    "CalcProjection": [
+     0,
+     1
+    ],
+    "CalcRotate": [
+     2,
+     0
+    ],
+    "CalcTics": [
+     1,
+     0
+    ],
+    "CalibrateJoystick": [
+     5,
+     0
+    ],
+    "CheckAndConnect": [
+     1,
+     1
+    ],
+    "CheckForEpisodes": [
+     0,
+     1
+    ],
+    "CheckForSpecialCode": [
+     1,
+     0
+    ],
+    "CheckHighScore": [
+     1,
+     1
+    ],
+    "CheckLine": [
+     2,
+     0
+    ],
+    "CheckPosition": [
+     2,
+     0
+    ],
+    "CheckSpawnEA": [
+     2,
+     0
+    ],
+    "CheckTrappedDiag": [
+     1,
+     0
+    ],
+    "CheckWeaponChange": [
+     1,
+     0
+    ],
+    "ChecksumFile": [
+     2,
+     0
+    ],
+    "CleanUpDoors_N_Actors": [
+     2,
+     0
+    ],
+    "ClearNClose": [
+     2,
+     0
+    ],
+    "Cmd_Use": [
+     2,
+     0
+    ],
+    "Confirm": [
+     2,
+     0
+    ],
+    "ConnectBarriers": [
+     1,
+     0
+    ],
+    "CountObjects": [
+     1,
+     1
+    ],
+    "CustomControls": [
+     1,
+     0
+    ],
+    "CycleColors": [
+     1,
+     0
+    ],
+    "DebugKeys": [
+     0,
+     2
+    ],
+    "DebugMemory": [
+     0,
+     1
+    ],
+    "DemoLoop": [
+     2,
+     0
+    ],
+    "DisplayPinballBonus": [
+     1,
+     0
+    ],
+    "DoActor": [
+     1,
+     0
+    ],
+    "DoChecksum": [
+     1,
+     0
+    ],
+    "DrawAllSoundLights": [
+     1,
+     0
+    ],
+    "DrawAllSwitchLights": [
+     1,
+     0
+    ],
+    "DrawAmmoGuage": [
+     2,
+     0
+    ],
+    "DrawCtlScreen": [
+     0,
+     1
+    ],
+    "DrawCustJoy": [
+     0,
+     1
+    ],
+    "DrawCustKeybd": [
+     0,
+     1
+    ],
+    "DrawCustKeys": [
+     0,
+     1
+    ],
+    "DrawCustMouse": [
+     0,
+     1
+    ],
+    "DrawCustomScreen": [
+     2,
+     0
+    ],
+    "DrawHighScores": [
+     1,
+     0
+    ],
+    "DrawInfoArea": [
+     2,
+     0
+    ],
+    "DrawKeyPics": [
+     0,
+     1
+    ],
+    "DrawLoadSaveScreen": [
+     0,
+     1
+    ],
+    "DrawMenu": [
+     1,
+     0
+    ],
+    "DrawPlanes": [
+     2,
+     2
+    ],
+    "DrawPlayScreen": [
+     0,
+     1
+    ],
+    "DrawScaleds": [
+     3,
+     1
+    ],
+    "DrawSpans": [
+     2,
+     0
+    ],
+    "DrawWarpIn": [
+     0,
+     1
+    ],
+    "EnterCtrlData": [
+     6,
+     3
+    ],
+    "ExitGame": [
+     0,
+     1
+    ],
+    "FindChunk": [
+     1,
+     0
+    ],
+    "FindEmptyStatic": [
+     1,
+     0
+    ],
+    "FindNewGoldieSpawnSite": [
+     1,
+     0
+    ],
+    "FizzleFade": [
+     2,
+     1
+    ],
+    "ForceUpdateStatusBar": [
+     0,
+     1
+    ],
+    "FreeMsgCache": [
+     1,
+     0
+    ],
+    "GameLoop": [
+     3,
+     0
+    ],
+    "GetAreaNumber": [
+     0,
+     1
+    ],
+    "GetNewActor": [
+     1,
+     0
+    ],
+    "GunAttack": [
+     2,
+     0
+    ],
+    "HandleMenu": [
+     5,
+     0
+    ],
+    "ID_SD$SDL_CheckSB": [
+     1,
+     1
+    ],
+    "ID_SD$SDL_CheckSS": [
+     2,
+     0
+    ],
+    "ID_SD$SDL_CleanAL": [
+     0,
+     1
+    ],
+    "ID_SD$SDL_DetectAdLib": [
+     1,
+     1
+    ],
+    "ID_SD$SDL_DetectSoundBlaster": [
+     0,
+     1
+    ],
+    "ID_SD$SDL_DetectSoundSource": [
+     1,
+     0
+    ],
+    "ID_SD$SDL_SBStopSample": [
+     0,
+     1
+    ],
+    "IN_Ack": [
+     1,
+     0
+    ],
+    "IN_CheckAck": [
+     1,
+     0
+    ],
+    "IN_GetJoyAbs": [
+     1,
+     0
+    ],
+    "IN_GetJoyButtonsDB": [
+     2,
+     0
+    ],
+    "IN_GetScanName": [
+     1,
+     0
+    ],
+    "IN_Shutdown": [
+     0,
+     1
+    ],
+    "IN_StartAck": [
+     1,
+     0
+    ],
+    "IN_Startup": [
+     1,
+     1
+    ],
+    "IN_UserInput": [
+     1,
+     0
+    ],
+    "IN_WaitForASCII": [
+     1,
+     0
+    ],
+    "IO_CopyHandle": [
+     1,
+     0
+    ],
+    "IO_FarRead": [
+     1,
+     0
+    ],
+    "IO_FarWrite": [
+     1,
+     0
+    ],
+    "InitActorList": [
+     0,
+     1
+    ],
+    "InitDigiMap": [
+     1,
+     0
+    ],
+    "InitGame": [
+     0,
+     4
+    ],
+    "InitRedShifts": [
+     0,
+     4
+    ],
+    "InputFloor": [
+     4,
+     0
+    ],
+    "Interrogate": [
+     1,
+     0
+    ],
+    "JM_DrawBlock": [
+     2,
+     0
+    ],
+    "JM_LZH$DecodeChar": [
+     1,
+     0
+    ],
+    "JM_LZH$DecodePosition": [
+     1,
+     0
+    ],
+    "JM_LZH$DeleteNode": [
+     1,
+     0
+    ],
+    "JM_LZH$EncodeChar": [
+     1,
+     0
+    ],
+    "JM_LZH$GetBit": [
+     1,
+     0
+    ],
+    "JM_LZH$GetByte": [
+     1,
+     0
+    ],
+    "JM_LZH$InitTree": [
+     1,
+     1
+    ],
+    "JM_LZH$InsertNode": [
+     1,
+     1
+    ],
+    "JM_LZH$StartHuff": [
+     2,
+     0
+    ],
+    "JM_LZH$reconst": [
+     4,
+     0
+    ],
+    "JM_LZH$update": [
+     2,
+     0
+    ],
+    "LZH_Compress": [
+     2,
+     4
+    ],
+    "LZH_Decompress": [
+     2,
+     1
+    ],
+    "LatchNumber": [
+     0,
+     2
+    ],
+    "LoadLatchMem": [
+     0,
+     2
+    ],
+    "LoadLevel": [
+     2,
+     0
+    ],
+    "LoadMsg": [
+     3,
+     0
+    ],
+    "LoadTheGame": [
+     1,
+     0
+    ],
+    "LookForGoodies": [
+     2,
+     0
+    ],
+    "MML_ClearBlock": [
+     1,
+     0
+    ],
+    "MML_UseSpace": [
+     1,
+     0
+    ],
+    "MM_FreePtr": [
+     1,
+     0
+    ],
+    "MM_GetPtr": [
+     3,
+     0
+    ],
+    "MM_LargestAvail": [
+     1,
+     0
+    ],
+    "MM_SetLock": [
+     1,
+     0
+    ],
+    "MM_SetPurge": [
+     1,
+     0
+    ],
+    "MM_SortMem": [
+     2,
+     0
+    ],
+    "MM_Startup": [
+     1,
+     0
+    ],
+    "MM_TotalFree": [
+     1,
+     0
+    ],
+    "MM_UnusedMemory": [
+     1,
+     0
+    ],
+    "MOVIE_LoadBuffer": [
+     1,
+     0
+    ],
+    "MOVIE_Play": [
+     2,
+     0
+    ],
+    "MOVIE_ShowFrame": [
+     1,
+     0
+    ],
+    "MS_CheckParm": [
+     2,
+     0
+    ],
+    "MegaSimpleScaleShape": [
+     2,
+     0
+    ],
+    "Message": [
+     1,
+     0
+    ],
+    "MouseSensitivity": [
+     3,
+     0
+    ],
+    "MoveDoors": [
+     1,
+     0
+    ],
+    "NewViewSize": [
+     1,
+     0
+    ],
+    "PML_GetAPageBuffer": [
+     1,
+     0
+    ],
+    "PML_GetEMSAddress": [
+     0,
+     2
+    ],
+    "PML_GiveLRUPage": [
+     1,
+     0
+    ],
+    "PML_GiveLRUXMSPage": [
+     1,
+     0
+    ],
+    "PML_OpenPageFile": [
+     2,
+     0
+    ],
+    "PML_ShutdownMainMem": [
+     1,
+     0
+    ],
+    "PML_StartupEMS": [
+     0,
+     1
+    ],
+    "PML_StartupMainMem": [
+     1,
+     0
+    ],
+    "PM_CheckMainMem": [
+     2,
+     0
+    ],
+    "PM_NextFrame": [
+     1,
+     0
+    ],
+    "PM_Preload": [
+     6,
+     0
+    ],
+    "PM_Reset": [
+     1,
+     0
+    ],
+    "PM_SetMainMemPurge": [
+     0,
+     1
+    ],
+    "PM_Startup": [
+     1,
+     0
+    ],
+    "Patch386": [
+     1,
+     0
+    ],
+    "PlaceItemNearTile": [
+     1,
+     0
+    ],
+    "PlaceItemType": [
+     1,
+     0
+    ],
+    "PlayLoop": [
+     2,
+     0
+    ],
+    "PollControls": [
+     1,
+     1
+    ],
+    "PollKeyboardButtons": [
+     0,
+     1
+    ],
+    "PopupAutoMap": [
+     2,
+     0
+    ],
+    "PreDemo": [
+     1,
+     1
+    ],
+    "PrintCustJoy": [
+     0,
+     1
+    ],
+    "PrintCustMouse": [
+     0,
+     1
+    ],
+    "ProjectileTryMove": [
+     3,
+     0
+    ],
+    "Quit": [
+     1,
+     0
+    ],
+    "ReadGameNames": [
+     1,
+     0
+    ],
+    "RecursiveConnect": [
+     0,
+     1
+    ],
+    "RedrawStatusAreas": [
+     1,
+     0
+    ],
+    "ReuseMsg": [
+     1,
+     0
+    ],
+    "RotateView": [
+     4,
+     0
+    ],
+    "RunBlakeRun": [
+     1,
+     0
+    ],
+    "SDL_SSSetVol": [
+     0,
+     1
+    ],
+    "SDL_SetupDigi": [
+     2,
+     0
+    ],
+    "SD_MusicOff": [
+     0,
+     1
+    ],
+    "SD_PlayDigitized": [
+     0,
+     1
+    ],
+    "SD_SetMusicMode": [
+     1,
+     0
+    ],
+    "SD_Startup": [
+     5,
+     1
+    ],
+    "SD_StopDigitized": [
+     1,
+     0
+    ],
+    "SD_WaitSoundDone": [
+     1,
+     0
+    ],
+    "SaveLevel": [
+     1,
+     0
+    ],
+    "ScaleLSShape": [
+     2,
+     0
+    ],
+    "ScaleMaskedLSPost": [
+     1,
+     0
+    ],
+    "ScaleMaskedPost": [
+     1,
+     0
+    ],
+    "ScaleShape": [
+     2,
+     0
+    ],
+    "ScanBarrierTable": [
+     1,
+     0
+    ],
+    "ScanInfoPlane": [
+     2,
+     0
+    ],
+    "SelectChaseDir": [
+     0,
+     2
+    ],
+    "SelectDodgeDir": [
+     0,
+     1
+    ],
+    "SetPlaneViewSize": [
+     1,
+     2
+    ],
+    "SetupGameLevel": [
+     7,
+     0
+    ],
+    "SetupWalls": [
+     0,
+     1
+    ],
+    "ShapeTest": [
+     7,
+     0
+    ],
+    "ShowOverhead": [
+     1,
+     1
+    ],
+    "ShowRatio": [
+     1,
+     0
+    ],
+    "ShowStats": [
+     0,
+     1
+    ],
+    "SimpleScaleShape": [
+     2,
+     0
+    ],
+    "SphereStartDir": [
+     1,
+     0
+    ],
+    "StopMusic": [
+     0,
+     1
+    ],
+    "TP_AnimatePage": [
+     1,
+     0
+    ],
+    "TP_CacheIn": [
+     2,
+     0
+    ],
+    "TP_CachePage": [
+     4,
+     0
+    ],
+    "TP_DrawShape": [
+     1,
+     0
+    ],
+    "TP_HandleCodes": [
+     6,
+     0
+    ],
+    "TP_InitScript": [
+     2,
+     0
+    ],
+    "TP_LineCommented": [
+     1,
+     0
+    ],
+    "TP_Presenter": [
+     1,
+     0
+    ],
+    "TP_PurgeAllGfx": [
+     1,
+     1
+    ],
+    "TP_SlowPrint": [
+     2,
+     0
+    ],
+    "TP_VALUE": [
+     1,
+     0
+    ],
+    "TP_WrapText": [
+     2,
+     0
+    ],
+    "T_Chase": [
+     1,
+     0
+    ],
+    "T_OfsBounce": [
+     1,
+     0
+    ],
+    "T_OfsThink": [
+     1,
+     0
+    ],
+    "T_Path": [
+     1,
+     0
+    ],
+    "TicDelay": [
+     1,
+     0
+    ],
+    "TryMove": [
+     4,
+     0
+    ],
+    "USL_HardError": [
+     2,
+     0
+    ],
+    "US_CPrint": [
+     2,
+     0
+    ],
+    "US_CheckParm": [
+     3,
+     0
+    ],
+    "US_ControlPanel": [
+     6,
+     0
+    ],
+    "US_DrawWindow": [
+     2,
+     0
+    ],
+    "US_LineInput": [
+     1,
+     1
+    ],
+    "US_Print": [
+     2,
+     0
+    ],
+    "US_Startup": [
+     2,
+     0
+    ],
+    "UnCacheLump": [
+     1,
+     0
+    ],
+    "UpdateBarrierTable": [
+     1,
+     0
+    ],
+    "UpdateHealth": [
+     1,
+     1
+    ],
+    "UpdateTravelTable": [
+     1,
+     0
+    ],
+    "VGAClearScreen": [
+     2,
+     0
+    ],
+    "VL_Bar": [
+     2,
+     0
+    ],
+    "VL_FadeIn": [
+     1,
+     1
+    ],
+    "VL_FadeOut": [
+     1,
+     1
+    ],
+    "VL_FillPalette": [
+     0,
+     1
+    ],
+    "VL_GetPalette": [
+     0,
+     1
+    ],
+    "VL_LatchToScreen": [
+     1,
+     0
+    ],
+    "VL_MemToLatch": [
+     1,
+     0
+    ],
+    "VL_MemToScreen": [
+     1,
+     1
+    ],
+    "VL_SetLineWidth": [
+     0,
+     1
+    ],
+    "VL_SetPalette": [
+     1,
+     0
+    ],
+    "VL_SetPaletteIntensity": [
+     1,
+     0
+    ],
+    "VL_Startup": [
+     1,
+     0
+    ],
+    "VL_Vlin": [
+     1,
+     0
+    ],
+    "VWL_MeasureString": [
+     1,
+     0
+    ],
+    "VW_DrawPropString": [
+     3,
+     0
+    ],
+    "VW_MarkUpdateBlock": [
+     2,
+     0
+    ],
+    "WaitKeyUp": [
+     1,
+     0
+    ],
+    "_fmemchr": [
+     1,
+     0
+    ],
+    "_fmemicmp": [
+     1,
+     0
+    ],
+    "_fstrcat": [
+     2,
+     0
+    ],
+    "_fstrstr": [
+     2,
+     0
+    ],
+    "alOut": [
+     0,
+     2
+    ],
+    "fprint": [
+     1,
+     0
+    ],
+    "freed_main": [
+     1,
+     0
+    ],
+    "sbWriteDelay": [
+     3,
+     4
+    ],
+    "scan_atoi": [
      1,
      0
     ]

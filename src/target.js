@@ -377,13 +377,14 @@ export function dataObjectsFrom(target, staticDir) {
 /**
  * The assembly of a target as data, for a run that has no source tree (src/hle.js): it is translated when the
  * program loads, not when it is compiled. `gas` is installAsm's sources; `tasm` names the Turbo Assembler modules
- * and `files` every text they read. Null for a target with none.
+ * and `files` every text they read, `tasmOptions` how: TASM's /d names (`defines`), and `cpu` 386 for modules whose
+ * 32-bit code runs. Null for a target with none.
  */
 export function assemblyOf(target, root) {
   const { dir } = targetUnits(target, root), files = {}, read = anyCaseReader(dir);
   const gas = asmSourcesOf(target, dir), tasm = target.tasm ?? [];
-  if (tasm.length) tasmModules(tasm, (n) => { const text = read(n); if (text !== null) files[String(n).toLowerCase()] = text; return text; });
-  return gas.length || tasm.length ? { gas, tasm, files } : null;
+  if (tasm.length) tasmModules(tasm, (n) => { const text = read(n); if (text !== null) files[String(n).toLowerCase()] = text; return text; }, target.tasmOptions);
+  return gas.length || tasm.length ? { gas, tasm, tasmOptions: target.tasmOptions, files } : null;
 }
 
 export function buildTarget(target, { root, envExtra = {}, compile: overrides = {}, onProgram = null, onHeader = null } = {}) {
@@ -402,7 +403,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
    */
   const names = existsSync(dir) ? readdirSync(dir) : [];
   const readIn = anyCaseReader(dir);
-  const tasm = tasmModules(target.tasm ?? [], readIn);
+  const tasm = tasmModules(target.tasm ?? [], readIn, target.tasmOptions);
   const externData = [
     ...tasmExternData(tasm),
     // Relative to the source tree, or absolute: a data set may bring the headers that match it.

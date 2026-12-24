@@ -1712,7 +1712,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       // The BARE name, deliberately: two units declaring the same missing symbol must get
       // the same object, which is what a linker gives them. defineGlobal returns the
       // existing entry when the name is already taken, so the sharing is free.
-      const sym = mod.defineGlobal(d.name, d.type);
+      const sym = mod.defineGlobal(d.name, d.type, undefined, { far: !!d.far });
       p.globals.set(d.name, { addr: sym.addr, type: d.type });
       if (externNames.has(d.name)) continue;
       if (!undefinedData.has(d.name)) undefinedData.set(d.name, new Set());
@@ -1721,6 +1721,8 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   }
 
   if ([...envTable.values()].some((b) => b.fork)) unwrapForks(parsed.map((p) => p.unit.decls), (name) => !!envTable.get(name)?.fork);
+  // The program's critical-error handlers: Blake Stone installs in JM_FREE.C the one ID_US_1.C defines.
+  const critical = String(model).startsWith('dos16') ? hardErrHandlers(parsed.flatMap((p) => p.unit.decls)) : null;
   for (const p of parsed) {
     const seen = visible.get(p.module ?? MAIN);
     const ctx = {
@@ -1735,7 +1737,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       compoundOrder,
       negativeShift,
       asmEntry,
-      hardErrHandlers: String(model).startsWith('dos16') ? hardErrHandlers(p.unit.decls) : null,
+      hardErrHandlers: critical,
       asmKeeps,
       codeWriters,
       c89,
