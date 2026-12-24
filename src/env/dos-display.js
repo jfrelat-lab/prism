@@ -6,7 +6,7 @@
 // picture of one byte a pixel and its palette, whatever planes, start address or panning it came from.
 //
 // `views` is controlViews(control); keyboard, reader, pace and park are webhost.js's.
-import { SLOT } from './webhost.js';
+import { SLOT, audioRing } from './webhost.js';
 import { egaRgb } from './ega.js';
 
 /** A PC's monitor, whatever the mode's pixels. */
@@ -267,6 +267,13 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
   const SHOW_MS = 1000 / 60;
   let t0 = null, nextShow = 0;
   const govern = clock.auto ? governor(clock) : null;
+  // The sound card's samples (src/env/soundcard.js) are of virtual time, which is held to the wall below.
+  const card = prog.M.soundcard, sound = card && views.audio ? audioRing(views) : null, RATE = 44100;
+  const play = () => {
+    const mixed = card.pull(RATE), pcm = new Int16Array(mixed.length);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round(mixed[i] * 32767);
+    sound(pcm, pcm.length / 2, RATE);
+  };
   prog.M.sp_ = (...a) => {
     innerSp(...a);
     if (Atomics.load(ctrl, SLOT.STOP)) throw new Error('__stopped');
@@ -281,6 +288,7 @@ export function attachEgaDisplay(prog, { views, keyboard, park, font = null }) {
     if (now >= nextShow) {
       nextShow = Math.max(nextShow + SHOW_MS, now - SHOW_MS);      // late by more than a picture: drop, do not catch up
       drainKeys(); compose();
+      if (sound) play();
     }
   };
 }

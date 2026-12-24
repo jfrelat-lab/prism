@@ -21,6 +21,9 @@
 // THE PIC is the part of an 8259 these programs use: IRQ0 raised by the PIT, held until an EOI (OUT
 // 20h,20h) while one is in service, maskable through port 21h. Nothing else is modelled; a write to
 // its other registers is ignored as the initialisation it would be.
+//
+// A DEVICE of its own time (src/env/soundcard.js) reaches this machine through M.pc: the time, a
+// deadline at which to be called back, and the eight request lines.
 
 import { BDA } from '../link/module.js';
 import { checkLeash } from '../runtime/runtime.js';
@@ -53,7 +56,10 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
   const periodUs = () => pit.reload * 1e6 / PIT_HZ;
   let due = periodUs();
   const kbd = { script: [...keys].map((k) => ({ us: k.ms * 1000, scan: k.scan & 0xff })).sort((a, b) => a.us - b.us),
-    data: 0, full: false, port61: 0 };
+    data: 0, full: false };
+  // The speaker's two inputs: port 61h bits 0-1, and the 8253's counter 2.
+  const ppi = { portB: 0, ch2Reload: 0x10000, access: 3, lo: -1 };
+  const device = { at: Infinity, fn: null };
   M.keyboard = {
     at: (ms, ...scans) => { for (const scan of scans) kbd.script.push({ us: ms * 1000, scan: scan & 0xff }); kbd.script.sort((a, b) => a.us - b.us); schedule(); },
     pending: () => kbd.script.length + (kbd.full ? 1 : 0),
@@ -66,12 +72,31 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
   };
   // Bring the clock up to date with the edges spent since the budget was last set; every reader of
   // time goes through here, so a port access between two safepoints sees the time of that access.
-  const sync = () => {
+  const advance = () => {
     clock.us += ((M.spSet ?? M.spBudget) - M.spBudget) * clock.usPerEdge;
     M.spSet = M.spBudget;
+  };
+  const sync = () => {
+    advance();
     while (clock.us >= due) { pic.irr |= 1; due += periodUs(); }
     keyboardDue();
+    if (clock.us >= device.at) { device.at = Infinity; device.fn(); }
   };
+  M.pc = {
+    ppi,
+    /** Virtual nanoseconds. */
+    now: () => { advance(); return clock.us * 1000; },
+    /** Time a device's port access took on the bus. */
+    charge: (us) => { advance(); clock.us += us; },
+    /** Call fn once, at `ns`: one deadline, the last one set. */
+    deadline: (ns, fn) => { device.at = ns / 1000; device.fn = fn; schedule(); },
+    /** Raise a request line. The handler runs at the next safepoint, not here. */
+    raise: (irq) => { pic.irr |= 1 << irq; advance(); schedule(); },
+    onSpeaker: null,
+  };
+
+  // clock() on this machine's time: a program that waits by it waits for the interrupts too.
+  M.rt.clock = () => { sync(); const us = Math.floor(clock.us); return (M.clockOf ? M.clockOf(us) : us) >>> 0; };
 
   // --- the 8253, counter 0
   const count = () => {
@@ -81,11 +106,20 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
   };
   machine.onPortWrite(0x43, (_p, _s, v) => {
     v &= 0xff;
-    if (((v >> 6) & 3) !== 0) return;
+    if (v >> 6 === 2) { ppi.access = (v >> 4) & 3 || ppi.access; ppi.lo = -1; return; }
+    if (v >> 6 !== 0) return;
     pit.readHi = false;
     const access = (v >> 4) & 3;
     if (access === 0) { pit.latched = count(); return; }
     pit.access = access; pit.hiNext = false;
+  });
+  machine.onPortWrite(0x42, (_p, _s, v) => {
+    v &= 0xff;
+    if (ppi.access === 3 && ppi.lo < 0) { ppi.lo = v; return; }
+    const reload = ppi.access === 1 ? v : ppi.access === 2 ? v << 8 : (v << 8) | ppi.lo;
+    ppi.lo = -1;
+    ppi.ch2Reload = reload || 0x10000;
+    M.pc.onSpeaker?.();
   });
   machine.onPortWrite(0x40, (_p, _s, v) => {
     v &= 0xff;
@@ -114,8 +148,8 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
   // --- the 8042: data on 60h (reading takes the byte), 61h's acknowledge bit is kept and ignored
   machine.onPortRead(0x60, () => { kbd.full = false; return kbd.data; });
   machine.onPortRead(0x64, () => (kbd.full ? 1 : 0));
-  machine.onPortRead(0x61, () => kbd.port61);
-  machine.onPortWrite(0x61, (_p, _s, v) => { kbd.port61 = v & 0xff; });
+  machine.onPortRead(0x61, () => ppi.portB);
+  machine.onPortWrite(0x61, (_p, _s, v) => { ppi.portB = v & 0xff; M.pc.onSpeaker?.(); });
 
   /*
    * --- the display's timing, as a VGA's input status register 1 (3DAh) reports it: 70 Hz frames of
@@ -160,6 +194,8 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
 
   const deliver = (n, regs) => {
     const v = dv().getUint32(n * 4, true);
+    // The BIOS's handler for a line no program took: end the interrupt.
+    if (!v && n > 9) { pic.isr &= ~(1 << (n - 8)); return; }
     if (!v) throw new Error(`IRQ for int ${n.toString(16)}h: the vector table holds nothing there`);
     const saved = M.cpu.if;
     M.cpu.if = 0;                               // the interrupt gate
@@ -168,10 +204,12 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
     try { M.icall(v, []); } finally { M.cpu.if = saved; M.isrRegs = outer; }   // IRET
   };
 
-  // Edges until the next event -- the PIT's expiry or a scancode's arrival.
+  // Edges until the next event -- the PIT's expiry, a scancode's arrival or a device's deadline.
   function schedule() {
-    const next = Math.min(due, kbd.script.length && !kbd.full ? kbd.script[0].us : Infinity);
-    const edges = Math.max(1, Math.ceil((next - clock.us) / clock.usPerEdge));
+    const next = Math.min(due, kbd.script.length && !kbd.full ? kbd.script[0].us : Infinity, device.at);
+    // A request raised between two safepoints is served at the next one.
+    const ready = pic.irr & ~pic.imr, waiting = M.cpu.if && ready && !(pic.isr & (((ready & -ready) << 1) - 1));
+    const edges = waiting ? 1 : Math.max(1, Math.ceil((next - clock.us) / clock.usPerEdge));
     const cap = M.leashDeadline ? (1 << 20) : (1 << 30);
     M.spSet = M.spBudget = Math.min(edges, cap);
   }
@@ -195,7 +233,7 @@ export function installPcIrq(M, { usPerEdge = 1, auto = false, keys = [] } = {})
     if (!enabled) return;
     for (let guard = 0; guard < 16; guard++) {
       let served = false;
-      for (const irq of [0, 1]) {
+      for (let irq = 0; irq < 8; irq++) {
         const bit = 1 << irq;
         if (!(pic.irr & bit) || (pic.imr & bit)) continue;
         if (pic.isr & ((bit << 1) - 1)) break;

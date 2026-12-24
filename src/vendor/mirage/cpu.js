@@ -10,6 +10,8 @@
 // Flags are computed eagerly into one EFLAGS integer. That is a deliberate v1
 // choice: correctness first, with lazy flags as a known performance follow-up.
 
+import { sysCpuid } from './cpuid.js';
+
 // EFLAGS bit masks
 export const CF = 1 << 0, PF = 1 << 2, AF = 1 << 4, ZF = 1 << 6,
              SF = 1 << 7, TF = 1 << 8, IF = 1 << 9, DF = 1 << 10, OF = 1 << 11,
@@ -32,6 +34,7 @@ export class CPU {
     this.eip = 0;
     this.flags = 0x0002 | IF;        // reserved bit 1 = 1, interrupts enabled
     this.halted = false;
+    this.tscScale = 1;               // RDTSC: cycles x this (the x86-64 PC's long-mode rate: src/cpuid.js LONG_SCALE)
     // Code-segment default size (CS descriptor D bit): 0 = 16-bit operands/addresses, 1 = 32-bit.
     // Always 0 in real mode. It selects the DEFAULT that 0x66/0x67 invert, so translated code is
     // only valid for one value of it — the block cache is keyed by it (recompiler.js).
@@ -61,6 +64,12 @@ export class CPU {
     this.cr4 = 0;                    // only PSE (bit 4) is implemented: 4 MiB pages — see setCR4
     this.cr2 = 0;                    // faulting linear address, set on #PF
     this.cr0 = 0x00000010;           // machine status word: PE=0 (real mode), ET=1 (387 present).
+    // Long mode (the 'x86-64' profile only; src/cpu64/pclong.js). EFER is an MSR; CR0.PG written with
+    // EFER.LME set ACTIVATES long mode (lma) instead of turning 32-bit paging on: this core keeps
+    // running the few compatibility-mode instructions up to the far transfer into a 64-bit code
+    // segment with translation off (they are identity-mapped, as the architecture requires), and
+    // that transfer sets `longEntry`, which ends the slice: the Machine hands the CPU over to cpu64.
+    this.efer = 0; this.lma = false; this.longEntry = false; this.cr0Long = 0;
     // Set when a write lands inside the block that is CURRENTLY EXECUTING. A block is compiled from
     // the bytes it saw at translation time, so an in-place decryptor that rewrites its own tail runs
     // the stale form: Mystic Towers executed INT 2Fh as INT 00h that way. Declared here rather than
@@ -86,6 +95,14 @@ export class CPU {
     this.cycles = 0;                 // coarse instruction counter (timing/budget)
     this.deadline = Infinity;        // cpu.cycles at which a tier-2 region must bail so the run
                                      // loop can deliver a due PIT tick (set per-slice by rec.run)
+    // Every field anything writes later is made here. One added while a program runs gives the CPU another shape, and all
+    // the functions that had met the first look for both from then on: with these three added so, Frozen Bubble ran a
+    // quarter slower in Chrome, in most runs. And a field of small integers changes the shape too at its first
+    // value of 2^30 or more (Chrome's limit), so those that get there hold a fraction first.
+    this._mr = 0;                    // imul16x's result
+    this.smcLo = 0; this.smcHi = 0;  // the write that set smcSelf (recompiler.js, _evict)
+    this.tbudget = 0;                // blocks left in the slice (recompiler.js, run)
+    for (const k of ['eip', 'cycles', 'cr0', 'cr2', 'cr3', '_mr', 'smcLo', 'smcHi']) { const v = this[k]; this[k] = 0.5; this[k] = v; }
   }
 
   // ---- register accessors (used by handlers/loaders, not the hot path) -----
@@ -233,8 +250,11 @@ export class CPU {
     this.segRO[i] = (isCode || !(access & 2)) ? 1 : 0;
     // The same bit is called D on a code segment and B on a stack segment: 32-bit default operand
     // size for CS, 32-bit stack pointer for SS.
-    if (i === CS) this.csD = (gran & 0x40) ? 1 : 0;
-    else if (i === SS) this.ssB = (gran & 0x40) ? 1 : 0;
+    if (i === CS) {
+      this.csD = (gran & 0x40) ? 1 : 0;
+      // A 64-bit code segment (L) with long mode active: this core stops here and cpu64 goes on.
+      if ((gran & 0x20) && this.lma) { this.longEntry = true; this.tbudget = 0; }
+    } else if (i === SS) this.ssB = (gran & 0x40) ? 1 : 0;
   }
 
   /** Raw descriptor fields for a selector, or null for the null selector. */
@@ -344,8 +364,8 @@ export class CPU {
    * (CMOVcc, FCMOVcc, FCOMI). Nothing else. In particular SSE is NOT claimed although src/sse.js
    * exists: it implements the sixteen instructions one 1K intro uses, and a guest that read an SSE
    * bit here would be entitled to the whole extension. MMX (23) on the 'pentiummmx' profile only,
-   * whose whole instruction set src/mmx.js has (the Pentium Pro has none). No SEP, no PGE, no MTRR,
-   * no APIC.
+   * whose whole instruction set src/mmx.js has (the Pentium Pro has none). No SEP, no PGE, no MTRR;
+   * APIC (9) only on a machine with one (src/apic.js).
    *
    * The vendor string is not a copy of anyone's. Claiming GenuineIntel would route a guest down a
    * path chosen for a chip we are not, and an unknown vendor is a truthful answer that software is
@@ -354,6 +374,11 @@ export class CPU {
    */
   cpuid() {
     const leaf = this.reg[0] >>> 0, P = this.profile || {};
+    if (P.longMode) {                                    // one CPU, two engines: the 64-bit one's answers
+      const r = sysCpuid(leaf, P.vendor || 'MIRAGE      ', !!this.lapic);
+      this.reg[0] = r[0]; this.reg[3] = r[1]; this.reg[1] = r[2]; this.reg[2] = r[3];
+      return;
+    }
     if (leaf === 0) {
       this.reg[0] = P.p6 ? 2 : 1;                        // highest leaf we answer
       // "MIRAGE  " padded to twelve bytes, in the EBX:EDX:ECX order CPUID uses — or the profile's
@@ -371,7 +396,7 @@ export class CPU {
       this.reg[1] = 0;                                   // ECX: none of the later extensions
       // EDX: FPU (0), PSE (3), TSC (4), CX8 (8); on a P6 also MSR (5) and CMOV (15); MMX (23), SSE (25),
       // SSE2 (26) as the profile has them.
-      this.reg[2] = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 8) | (P.p6 ? (1 << 5) | (1 << 15) : 0) | (P.mmx ? 1 << 23 : 0) | (P.sse ? 1 << 25 : 0) | (P.sse2 ? 1 << 26 : 0);
+      this.reg[2] = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 8) | (P.p6 ? (1 << 5) | (1 << 15) : 0) | (P.mmx ? 1 << 23 : 0) | (P.sse ? 1 << 25 : 0) | (P.sse2 ? 1 << 26 : 0) | (this.lapic ? 1 << 9 : 0);   // APIC: src/apic.js
       return;
     }
     if (leaf === 2 && P.p6) {                            // cache and TLB descriptors, a Pentium Pro's:
@@ -401,7 +426,8 @@ export class CPU {
    * registers a guest reads on a Pentium Pro that advertises nothing optional:
    *   10h  the time-stamp counter, what RDTSC reads (a write is ignored: the counter is the cycle count)
    *   17h  platform ID, 8Bh  microcode revision — zero: none loaded
-   *   1Bh  APIC base — zero: no local APIC (CPUID says so too)
+   *   1Bh  APIC base — zero: no local APIC (CPUID says so too); with src/apic.js, FEE00900h (BSP,
+   *        enabled), and a write's bit 11 turns it off
    *   2Ah  power-on configuration — zero
    *   79h  BIOS update trigger, write-only: a write is taken and no update is applied, so 8Bh still
    *        reads zero. Windows 2000's update.sys carries a Pentium Pro microcode update for our
@@ -413,14 +439,28 @@ export class CPU {
   rdmsr() {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
-    if (n === 0x10) { this.reg[0] = this.cycles >>> 0; this.reg[2] = Math.floor(this.cycles / 4294967296) >>> 0; return true; }
+    if (n === 0x10) { const t = Math.floor(this.cycles * this.tscScale); this.reg[0] = t >>> 0; this.reg[2] = Math.floor(t / 4294967296) >>> 0; return true; }
+    if (n === 0x1b && this.lapic) { this.reg[0] = this.lapic.msr(); this.reg[2] = 0; return true; }   // src/apic.js
     if (n === 0x17 || n === 0x1b || n === 0x2a || n === 0x8b) { this.reg[0] = 0; this.reg[2] = 0; return true; }
+    if (this.p6Perf(n)) { const v = (this.perfMsr && this.perfMsr[n]) || [0, 0]; this.reg[0] = v[0]; this.reg[2] = v[1]; return true; }
+    if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.reg[0] = this.efer | (this.lma ? 0x400 : 0); this.reg[2] = 0; return true; }
+    // IA32_PAT (x86-64 profile, whose CPUID says PAT): kept as written, its reset value first; cpu64 takes it over.
+    if (n === 0x277 && this.profile && this.profile.longMode) { const v = this.pat || [0x00070406, 0x00070406]; this.reg[0] = v[0] >>> 0; this.reg[2] = v[1] >>> 0; return true; }
     this.raise(13, 0); return false;
   }
+  /** The P6's performance-monitoring MSRs: PerfEvtSel0/1 (186h/187h) and PerfCtr0/1 (C1h/C2h, 40 bits).
+   *  Kept as written, and the counters do not count: Plan 9 arms its watchdog through them once it
+   *  has a local APIC, and a #GP there was a panic in *init*. A Pentium has other ones; not here. */
+  p6Perf(n) { return (n === 0x186 || n === 0x187 || n === 0xc1 || n === 0xc2) && !!(this.profile && this.profile.p6) && !this.profile.longMode; }
   wrmsr() {
     if (this.cpl !== 0 || (this.flags & 0x20000)) { this.raise(13, 0); return false; }
     const n = this.reg[1] >>> 0;
+    if (n === 0x1b && this.lapic) { this.lapic.setMsr(this.reg[0]); return true; }
     if (n === 0x10 || n === 0x17 || n === 0x1b || n === 0x2a || n === 0x79 || n === 0x8b) return true;   // writes ignored
+    if (this.p6Perf(n)) { (this.perfMsr ||= {})[n] = [this.reg[0] >>> 0, n < 0x186 ? this.reg[2] & 0xff : 0]; return true; }
+    // EFER (x86-64 profile): SCE, LME, NXE kept; LMA is the processor's, read-only.
+    if (n === 0xc0000080 && this.profile && this.profile.longMode) { this.efer = this.reg[0] & 0x901; return true; }
+    if (n === 0x277 && this.profile && this.profile.longMode) { this.pat = [this.reg[0] | 0, this.reg[2] | 0]; return true; }
     this.raise(13, 0); return false;
   }
 
@@ -875,6 +915,12 @@ export class CPU {
     // Notify on any change to PAGING-IN-EFFECT, which is PG *and* PE: clearing PE with PG still set
     // turns translation off just as clearing PG does, and memory caches that answer.
     const was = this.pagingOn;
+    // x86-64 profile: PG with PE and EFER.LME activates long mode, and this core's paging stays off
+    // (see `lma` in the constructor). PG with CR4.PAE and no LME is PAE paging, which this core lacks.
+    if ((v & 0x80000001) === (0x80000001 | 0) && this.profile && this.profile.longMode) {
+      if (this.efer & 0x100) { this.lma = true; this.cr0Long = v >>> 0; v &= 0x7fffffff; }
+      else if (this.cr4 & 0x20) throw new Error('x86-64 profile: PAE paging outside long mode is not implemented (boot a 32-bit profile)');
+    } else if (this.lma && !(v & 0x80000000)) this.lma = false;
     this.cr0 = v >>> 0;
     if (this.pagingOn !== was) this.onPagingChange && this.onPagingChange();
   }
@@ -884,7 +930,9 @@ export class CPU {
    *  Plan 9 (9legacy) maps its kernel with 4 MiB pages when CPUID says PSE, and without them its
    *  loader panics at "vmap: va=0x81000000" — QEMU with `-cpu pentium,-pse` panics identically. */
   setCR4(v) {
-    const was = this.cr4; this.cr4 = (v & 0x10) >>> 0;
+    // The x86-64 profile keeps every bit (PAE, PGE, OSFXSR...): cpu64 takes them over in long mode.
+    const was = this.cr4; this.cr4 = ((this.profile && this.profile.longMode) ? v : v & 0x10) >>> 0;
+    if (((was ^ this.cr4) & 0x10) === 0) return;
     if (was !== this.cr4 && this.pagingOn) this.onPagingChange && this.onPagingChange();
   }
 
@@ -1168,8 +1216,28 @@ export class CPU {
   // compute with BigInt. reg[0]=EAX, reg[2]=EDX.
   mul32(s)  { const p = BigInt(this.reg[0] >>> 0) * BigInt(s >>> 0); this.reg[0] = Number(BigInt.asUintN(32, p)); this.reg[2] = Number(BigInt.asUintN(32, p >> 32n)); const c = this.reg[2] !== 0; this.setMul(this.reg[0], 32, c); }
   imul32(s) { const p = BigInt(this.reg[0] | 0) * BigInt(s | 0); this.reg[0] = Number(BigInt.asUintN(32, p)); this.reg[2] = Number(BigInt.asUintN(32, p >> 32n)); const c = p < -2147483648n || p > 2147483647n; this.setMul(this.reg[0], 32, c); }
-  div32(s)  { s >>>= 0; if (!s) { this.swInt(0); return true; } const n = (BigInt(this.reg[2] >>> 0) << 32n) | BigInt(this.reg[0] >>> 0), bs = BigInt(s), q = n / bs; if (q > 0xffffffffn) { this.swInt(0); return true; } this.reg[0] = Number(q); this.reg[2] = Number(n % bs); }
-  idiv32(s) { s |= 0; if (!s) { this.swInt(0); return true; } const n = BigInt.asIntN(64, (BigInt(this.reg[2] >>> 0) << 32n) | BigInt(this.reg[0] >>> 0)), bs = BigInt(s), q = n / bs; if (q > 2147483647n || q < -2147483648n) { this.swInt(0); return true; } this.reg[0] = Number(BigInt.asUintN(32, q)); this.reg[2] = Number(BigInt.asUintN(32, n % bs)); }
+  // A dividend under 2^53 -- nearly all: EDX is 0 or EAX's sign -- is exact in a double, and so is the floor of its
+  // quotient by 32 bits; BigInt is for the rest.
+  div32(s) {
+    s >>>= 0;
+    const r = this.reg, hi = r[2], lo = r[0];
+    if (hi >= s) { this.swInt(0); return true; }                   // a divisor of 0, or a quotient over 32 bits
+    if (hi < 0x200000) { const n = hi * 4294967296 + lo, q = Math.floor(n / s); r[0] = q; r[2] = n - q * s; return; }
+    const n = (BigInt(hi) << 32n) | BigInt(lo), bs = BigInt(s);
+    r[0] = Number(n / bs); r[2] = Number(n % bs);
+  }
+  idiv32(s) {
+    s |= 0; if (!s) { this.swInt(0); return true; }
+    const r = this.reg, hi = r[2] | 0, lo = r[0];
+    if (hi >= -0x200000 && hi < 0x200000) {
+      const n = hi * 4294967296 + lo, q = Math.trunc(n / s);
+      if (q > 2147483647 || q < -2147483648) { this.swInt(0); return true; }
+      r[0] = q; r[2] = n - q * s; return;
+    }
+    const n = BigInt.asIntN(64, (BigInt(r[2]) << 32n) | BigInt(lo)), bs = BigInt(s), q = n / bs;
+    if (q > 2147483647n || q < -2147483648n) { this.swInt(0); return true; }
+    r[0] = Number(BigInt.asUintN(32, q)); r[2] = Number(BigInt.asUintN(32, n % bs));
+  }
 
   // three-operand / 0F IMUL: signed multiply, result in this._mr, sets CF/OF
   imul16x(a, b, bits) {

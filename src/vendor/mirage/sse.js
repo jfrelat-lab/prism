@@ -35,6 +35,9 @@ export const SSE = {
   PMULLW: 98, PUNPCKLBW: 99, PUNPCKLWD: 100, PSRAW: 101, PSRLW: 102, PSLLW: 103, PMULUDQ: 104,
   // SSE2 bytes and words: the C runtime's string functions (strchr, strlen, memchr of Visual C++ 2015+).
   PCMPEQB: 105, PCMPEQW: 106, PCMPGTB: 107, PCMPGTW: 108, PMINUB: 109, PMAXUB: 110, PADDB: 111, PSUBB: 112, PUNPCKHBW: 113, PUNPCKHWD: 114,
+  // SSE2's saturated and multiplying ones (NumPy's loops), and CVTPD2DQ.
+  PACKSSWB: 115, PSUBUSB: 116, PSUBUSW: 117, PADDUSB: 118, PADDUSW: 119, PAVGW: 120, PMULHUW: 121, PMULHW: 122,
+  PSUBSB: 123, PSUBSW: 124, PMINSW: 125, PADDSB: 126, PADDSW: 127, PMAXSW: 128, PMADDWD: 129, PSADBW: 130, CVTPD2DQ: 131,
 };
 
 /**
@@ -64,8 +67,108 @@ export const SSE_TABLE = {
   '66f4': [SSE.PMULUDQ, X], 6660: [SSE.PUNPCKLBW, X], 6661: [SSE.PUNPCKLWD, X], 6662: [SSE.PUNPCKLDQ, X], '666a': [SSE.PUNPCKHDQ, X],
   '666c': [SSE.PUNPCKLQDQ, X], '666d': [SSE.PUNPCKHQDQ, X], 6670: [SSE.PSHUFD, X, 1],
   '66d1': [SSE.PSRLW, X], '66d2': [SSE.PSRLD, X], '66d3': [SSE.PSRLQ, X], '66e1': [SSE.PSRAW, X], '66e2': [SSE.PSRAD, X],
+  '6663': [SSE.PACKSSWB, X], '66d8': [SSE.PSUBUSB, X], '66d9': [SSE.PSUBUSW, X], '66dc': [SSE.PADDUSB, X], '66dd': [SSE.PADDUSW, X],
+  '66e3': [SSE.PAVGW, X], '66e4': [SSE.PMULHUW, X], '66e5': [SSE.PMULHW, X], '66e8': [SSE.PSUBSB, X], '66e9': [SSE.PSUBSW, X],
+  '66ea': [SSE.PMINSW, X], '66ec': [SSE.PADDSB, X], '66ed': [SSE.PADDSW, X], '66ee': [SSE.PMAXSW, X], '66f5': [SSE.PMADDWD, X],
+  '66f6': [SSE.PSADBW, X], F2e6: [SSE.CVTPD2DQ, X],
   '66f1': [SSE.PSLLW, X], '66f2': [SSE.PSLLD, X], '66f3': [SSE.PSLLQ, X],
 };
+
+/**
+ * The integer moves and operations a block emits as JavaScript instead of calling cpu.sse / cpu.xmm.op
+ * (the same results as their cases below), or null. `s` is -1 for a shift by an immediate. gcc's i686
+ * code for 64-bit arithmetic is made of these -- Ruby's string hashing runs fifty million of them for
+ * two thousand million instructions -- and each call went through the 97-case switch.
+ */
+export function sseInline(code, d, s, imm) {
+  const D = d * 4, S = s * 4, x = (k) => `_xi[${k}]`, L = (f) => f(0) + f(1) + f(2) + f(3);
+  const pre = 'var _xi=cpu.xmm.i32;';
+  if (s < 0) {
+    if (code !== SSE.PSRLQ && code !== SSE.PSLLQ) return null;
+    const n = imm;
+    if (n === 0) return '';
+    let js = pre;
+    for (const k of [D, D + 2]) {
+      if (n > 63) js += `${x(k)}=0;${x(k + 1)}=0;`;
+      else if (code === SSE.PSRLQ) js += n >= 32 ? `${x(k)}=${x(k + 1)}>>>${n - 32};${x(k + 1)}=0;` : `${x(k)}=(${x(k)}>>>${n})|(${x(k + 1)}<<${32 - n});${x(k + 1)}>>>=${n};`;
+      else js += n >= 32 ? `${x(k + 1)}=${x(k)}<<${n - 32};${x(k)}=0;` : `${x(k + 1)}=(${x(k + 1)}<<${n})|(${x(k)}>>>${32 - n});${x(k)}<<=${n};`;
+    }
+    return js;
+  }
+  const F = (k) => `_xf[${k}]`, G = (k) => `_xd[${k}]`, pf = 'var _xf=cpu.xmm.f;', pd = 'var _xd=cpu.xmm.d;', N = [0, 1, 2, 3], W = [0, 1];
+  // A NaN goes to the function, nothing written yet: it makes the processor's.
+  const slow = `${code >= SSE.ADDSS ? 'cpu.xmm.op' : 'cpu.sse'}(${code},${d},${s},${imm});`;
+  const op1 = (o) => `${pf}{let v=${F(D)}${o}${F(S)};if(v===v)${F(D)}=v;else ${slow}}`;
+  const op4 = (o) => `${pf}{let ${N.map((k) => `v${k}=${F(D + k)}${o}${F(S + k)}`)};if(${N.map((k) => `v${k}===v${k}`).join('&&')}){${N.map((k) => `${F(D + k)}=v${k};`).join('')}}else ${slow}}`;
+  const op1d = (o) => `${pd}{let v=${G(D / 2)}${o}${G(S / 2)};if(v===v)${G(D / 2)}=v;else ${slow}}`;
+  const op2d = (o) => `${pd}{let ${W.map((k) => `v${k}=${G(D / 2 + k)}${o}${G(S / 2 + k)}`)};if(v0===v0&&v1===v1){${G(D / 2)}=v0;${G(D / 2 + 1)}=v1;}else ${slow}}`;
+  const un = (n, e) => `${pf}{let ${N.slice(0, n).map((k) => `v${k}=${e(F(S + k))}`)};if(${N.slice(0, n).map((k) => `v${k}===v${k}`).join('&&')}){${N.slice(0, n).map((k) => `${F(D + k)}=v${k};`).join('')}}else ${slow}}`;
+  const sel = (n, o) => pre + pf + N.slice(0, n).map((k) => `if(!(${F(D + k)}${o}${F(S + k)}))${x(D + k)}=${x(S + k)};`).join('');
+  const selD = (n, o) => pre + pd + W.slice(0, n).map((k) => `if(!(${G(D / 2 + k)}${o}${G(S / 2 + k)})){${x(D + 2 * k)}=${x(S + 2 * k)};${x(D + 2 * k + 1)}=${x(S + 2 * k + 1)};}`).join('');
+  const four = (a, b, c, e) => `${pre}{let a=${x(a)},b=${x(b)},c=${x(c)},e=${x(e)};${x(D)}=a;${x(D + 1)}=b;${x(D + 2)}=c;${x(D + 3)}=e;}`;
+  const two = (at, from) => `${pre}${x(at)}=${x(from)};${x(at + 1)}=${x(from + 1)};`;
+  // CMPPS's predicates, as sse.js's cmp.
+  const rel = (a, b) => [`${a}===${b}`, `${a}<${b}`, `${a}<=${b}`, `(${a}!==${a}||${b}!==${b})`, `${a}!==${b}`, `!(${a}<${b})`, `!(${a}<=${b})`, `(${a}===${a}&&${b}===${b})`][imm & 7];
+  switch (code) {
+    case SSE.ADDSS: return op1('+'); case SSE.SUBSS: return op1('-'); case SSE.MULSS: return op1('*'); case SSE.DIVSS: return op1('/');
+    case SSE.ADDPS: return op4('+'); case SSE.SUBPS: return op4('-'); case SSE.MULPS: return op4('*'); case SSE.DIVPS: return op4('/');
+    case SSE.ADDSD: return op1d('+'); case SSE.SUBSD: return op1d('-'); case SSE.MULSD: return op1d('*'); case SSE.DIVSD: return op1d('/');
+    case SSE.ADDPD: return op2d('+'); case SSE.SUBPD: return op2d('-'); case SSE.MULPD: return op2d('*'); case SSE.DIVPD: return op2d('/');
+    case SSE.MINSS: return sel(1, '<'); case SSE.MAXSS: return sel(1, '>'); case SSE.MINPS: return sel(4, '<'); case SSE.MAXPS: return sel(4, '>');
+    case SSE.MINSD: return selD(1, '<'); case SSE.MAXSD: return selD(1, '>'); case SSE.MINPD: return selD(2, '<'); case SSE.MAXPD: return selD(2, '>');
+    case SSE.SQRTSS: return un(1, (v) => `Math.sqrt(${v})`); case SSE.SQRTPS: return un(4, (v) => `Math.sqrt(${v})`);
+    case SSE.RCPSS: return un(1, (v) => `1/${v}`); case SSE.RCPPS: return un(4, (v) => `1/${v}`);
+    case SSE.RSQRTSS: return un(1, (v) => `1/Math.fround(Math.sqrt(${v}))`);
+    case SSE.CVTTPS2DQ: return pre + pf + L((k) => `{let v=${F(S + k)};${x(D + k)}=v>=-2147483648&&v<2147483648?v|0:-2147483648;}`);
+    case SSE.SQRTSD: return `${pd}{let v=Math.sqrt(${G(S / 2)});if(v===v)${G(D / 2)}=v;else ${slow}}`;
+    case SSE.CVTSS2SD: return `${pf}${pd}{let v=${F(S)};if(v===v)${G(D / 2)}=v;else ${slow}}`;
+    case SSE.CVTSD2SS: return `${pf}${pd}{let v=${G(S / 2)};if(v===v)${F(D)}=v;else ${slow}}`;
+    case SSE.CVTPS2PD: return `${pf}${pd}{let a=${F(S)},b=${F(S + 1)};if(a===a&&b===b){${G(D / 2)}=a;${G(D / 2 + 1)}=b;}else ${slow}}`;
+    case SSE.CVTDQ2PS: return pre + pf + L((k) => `${F(D + k)}=${x(S + k)};`);
+    case SSE.CVTDQ2PD: return `${pre}${pd}{let a=${x(S)},b=${x(S + 1)};${G(D / 2)}=a;${G(D / 2 + 1)}=b;}`;
+    case SSE.CMPSS: return `${pre}${pf}${x(D)}=${rel(F(D), F(S))}?-1:0;`;
+    case SSE.CMPPS: return pre + pf + L((k) => `${x(D + k)}=${rel(F(D + k), F(S + k))}?-1:0;`);
+    case SSE.CMPSD: return `${pre}${pd}{let v=${rel(G(D / 2), G(S / 2))}?-1:0;${x(D)}=v;${x(D + 1)}=v;}`;
+    case SSE.CMPPD: return pre + pd + W.map((k) => `{let v=${rel(G(D / 2 + k), G(S / 2 + k))}?-1:0;${x(D + 2 * k)}=v;${x(D + 2 * k + 1)}=v;}`).join('');
+    case SSE.MOVSS_LD: case SSE.MOVSS_ST: return `${pre}${x(D)}=${x(S)};`;
+    case SSE.MOVSS_LD_M: return `${pre}${x(D)}=${x(S)};${x(D + 1)}=0;${x(D + 2)}=0;${x(D + 3)}=0;`;
+    case SSE.MOVSD_LD: case SSE.MOVLO: return two(D, S);
+    case SSE.MOVHI: case SSE.MOVLHPS: return two(D + 2, S);
+    case SSE.MOVHLPS: case SSE.HI2LO: return two(D, S + 2);
+    case SSE.ANDNPS: case SSE.PANDN: return pre + L((k) => `${x(D + k)}=~${x(D + k)}&${x(S + k)};`);
+    case SSE.PCMPEQD: return pre + L((k) => `${x(D + k)}=${x(D + k)}===${x(S + k)}?-1:0;`);
+    case SSE.PCMPGTD: return pre + L((k) => `${x(D + k)}=${x(D + k)}>${x(S + k)}?-1:0;`);
+    case SSE.SHUFPS: return four(D + (imm & 3), D + ((imm >> 2) & 3), S + ((imm >> 4) & 3), S + ((imm >> 6) & 3));
+    case SSE.SHUFPD: { const a = D + 2 * (imm & 1), b = S + (imm & 2); return four(a, a + 1, b, b + 1); }
+    case SSE.UNPCKHPS: case SSE.PUNPCKHDQ: return four(D + 2, S + 2, D + 3, S + 3);
+    case SSE.UNPCKHPD: case SSE.PUNPCKHQDQ: return four(D + 2, D + 3, S + 2, S + 3);
+    case SSE.MOVAPS_LD: case SSE.MOVAPS_ST: return d === s ? '' : pre + L((k) => `${x(D + k)}=${x(S + k)};`);
+    case SSE.MOVSD_LD_M: case SSE.MOVQ_LD: return pre + `${x(D)}=${x(S)};${x(D + 1)}=${x(S + 1)};${x(D + 2)}=0;${x(D + 3)}=0;`;
+    case SSE.XORPS: return pre + L((k) => `${x(D + k)}^=${x(S + k)};`);
+    case SSE.ANDPS: case SSE.PAND: return pre + L((k) => `${x(D + k)}&=${x(S + k)};`);
+    case SSE.ORPS: case SSE.POR: return pre + L((k) => `${x(D + k)}|=${x(S + k)};`);
+    case SSE.PADDD: return pre + L((k) => `${x(D + k)}+=${x(S + k)};`);
+    case SSE.PSUBD: return pre + L((k) => `${x(D + k)}-=${x(S + k)};`);
+    // A quadword in its two halves: the low sum's carry into the high.
+    case SSE.PADDQ: return pre + [D, D + 2].map((k) => `{let lo=(${x(k)}>>>0)+(${x(S - D + k)}>>>0);${x(k)}=lo;${x(k + 1)}+=${x(S - D + k + 1)}+(lo>4294967295?1:0);}`).join('');
+    case SSE.PSUBQ: return pre + [D, D + 2].map((k) => `{let lo=(${x(k)}>>>0)-(${x(S - D + k)}>>>0);${x(k)}=lo;${x(k + 1)}-=${x(S - D + k + 1)}+(lo<0?1:0);}`).join('');
+    case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: return pre + `{let d1=${x(D + 1)},s0=${x(S)},s1=${x(S + 1)};${x(D + 1)}=s0;${x(D + 2)}=d1;${x(D + 3)}=s1;}`;
+    case SSE.UNPCKLPD: case SSE.PUNPCKLQDQ: return pre + `${x(D + 2)}=${x(S)};${x(D + 3)}=${x(S + 1)};`;
+    case SSE.PSHUFD: {
+      const from = (k) => S + ((imm >> (2 * k)) & 3);
+      if (d !== s) return pre + L((k) => `${x(D + k)}=${x(from(k))};`);
+      return pre + `{let a=${x(from(0))},b=${x(from(1))},c=${x(from(2))},e=${x(from(3))};${x(D)}=a;${x(D + 1)}=b;${x(D + 2)}=c;${x(D + 3)}=e;}`;
+    }
+    default: return null;
+  }
+}
+
+/** An XMM memory operand under paging, as src/mmx.js's mmLoadPaged: `len` bytes (4, 8, 16) at linear `t` into the
+ *  scratch register, the rest of it zero, or the low `len` of register `reg` to `t`; else cpu.xmmLoad/xmmStore. */
+export const xmmLoadPaged = (t, len) => `if((${t}&4095)<=${4096 - len}&&(_po=rdo[${t}>>>12])!==-1){var _xi=cpu.xmm.i32,_xv=m.dv;`
+  + [0, 4, 8, 12].map((k) => `_xi[${XMM_SCRATCH * 4 + k / 4}]=${k < len ? `_xv.getInt32((_po+${t}${k ? `+${k}` : ''})>>>0,true)` : 0};`).join('') + `}else cpu.xmmLoad(${t},${len});`;
+export const xmmStorePaged = (t, reg, len, dirty) => `if((${t}&4095)<=${4096 - len}&&(_pw=wro[${t}>>>12])!==-1){var _xi=cpu.xmm.i32,_xv=m.dv;`
+  + [0, 4, 8, 12].map((k) => (k < len ? `_xv.setInt32((_pw+${t}${k ? `+${k}` : ''})>>>0,_xi[${reg * 4 + k / 4}],true);` : '')).join('') + `}else{cpu.xmmStore(${t},${reg},${len});${dirty}}`;
 
 // VEX-encoded operations (AVX, AVX2): the Linux sizecoding intros of the 2020s reach for a handful —
 // Outline 2021-2023's 256-byte intros by The Orz (VPADDUSB, VPSHUFD, VMOVD, VPSRAVD, VPMOVZXBD, VMOVDQU
@@ -76,6 +179,7 @@ export const VEX = {
 };
 
 const sat8u = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+const sat8s = (v) => (v < -128 ? -128 : v > 127 ? 127 : v);
 const sat16s = (v) => (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 
 export function installSSE(cpu) {
@@ -141,13 +245,21 @@ export function installSSE(cpu) {
   /** Load 16 bytes of guest memory into the scratch register. `len` lets MOVSS/PMOVZXBD read less
    *  without touching memory they are not entitled to — a 4-byte read at the end of a segment must
    *  not fault on the 16 bytes an unconditional load would take. */
+  // A dword at a time (len is 4, 8 or 16): memory's r32 and w32 are its four r8 and w8 in one translation,
+  // and go byte by byte themselves where a dword straddles two pages or lands in the VGA window -- so a
+  // fault comes at the same byte as before.
   cpu.xmmLoad = (lin, len) => {
     const m = cpu.mem, base = XMM_SCRATCH * 16;
-    for (let k = 0; k < 16; k++) u8[base + k] = k < len ? m.r8((lin + k) >>> 0) : 0;
+    let k = 0;
+    for (; k + 4 <= len; k += 4) i32[(base + k) >> 2] = m.r32((lin + k) >>> 0);
+    for (; k < len; k++) u8[base + k] = m.r8((lin + k) >>> 0);
+    for (; k < 16; k++) u8[base + k] = 0;
   };
   cpu.xmmStore = (lin, reg, len) => {
     const m = cpu.mem, base = reg * 16;
-    for (let k = 0; k < len; k++) m.w8((lin + k) >>> 0, u8[base + k]);
+    let k = 0;
+    for (; k + 4 <= len; k += 4) m.w32((lin + k) >>> 0, i32[(base + k) >> 2]);
+    for (; k < len; k++) m.w8((lin + k) >>> 0, u8[base + k]);
   };
 
   // ---- VEX: the YMM upper halves and the operations on them ----
@@ -216,16 +328,12 @@ export function installSSE(cpu) {
       // this arm came to exist.
       case SSE.RSQRTPS: for (let k = 0; k < 4; k++) f[D + k] = Math.fround(1 / Math.fround(Math.sqrt(f[S + k]))); return;
       case SSE.SHUFPS: {
-        const a0 = f[D + (imm & 3)], a1 = f[D + ((imm >> 2) & 3)];
-        const b0 = f[S + ((imm >> 4) & 3)], b1 = f[S + ((imm >> 6) & 3)];
-        f[D] = a0; f[D + 1] = a1; f[D + 2] = b0; f[D + 3] = b1; return;   // low two from dst, high two from src
+        const a0 = i32[D + (imm & 3)], a1 = i32[D + ((imm >> 2) & 3)];   // the bits: a signaling NaN stays one
+        const b0 = i32[S + ((imm >> 4) & 3)], b1 = i32[S + ((imm >> 6) & 3)];
+        i32[D] = a0; i32[D + 1] = a1; i32[D + 2] = b0; i32[D + 3] = b1; return;   // low two from dst, high two from src
       }
       case SSE.CVTDQ2PS: for (let k = 0; k < 4; k++) f[D + k] = Math.fround(i32[S + k]); return;
-      // Round to nearest, ties to even — the default MXCSR rounding mode, which nothing here changes.
-      case SSE.CVTPS2DQ: for (let k = 0; k < 4; k++) {
-        const v = f[S + k], r = Math.round(v);
-        i32[D + k] = (Math.abs(v - Math.trunc(v)) === 0.5 && (r & 1)) ? r - Math.sign(v) : r;
-      } return;
+      case SSE.CVTPS2DQ: for (let k = 0; k < 4; k++) i32[D + k] = toI32(X.round(f[S + k])); return;
       case SSE.PCMPEQD: for (let k = 0; k < 4; k++) i32[D + k] = i32[D + k] === i32[S + k] ? -1 : 0; return;
       // Pack with saturation: the destination's own halves come first, then the source's.
       case SSE.PACKUSWB: {
@@ -317,7 +425,7 @@ export function installSSE(cpu) {
       case SSE.MOVLHPS: i32[D + 2] = i32[S]; i32[D + 3] = i32[S + 1]; return;
       case SSE.HI2LO: i32[D] = i32[S + 2]; i32[D + 1] = i32[S + 3]; return;                       // for MOVHPS m64, xmm
       // ---- unpacks and shuffles: the source read before the destination is written ----
-      case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: { const a = [i32[D], i32[S], i32[D + 1], i32[S + 1]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
+      case SSE.UNPCKLPS: case SSE.PUNPCKLDQ: { const d1 = i32[D + 1], s0 = i32[S], s1 = i32[S + 1]; i32[D + 1] = s0; i32[D + 2] = d1; i32[D + 3] = s1; return; }
       case SSE.UNPCKHPS: case SSE.PUNPCKHDQ: { const a = [i32[D + 2], i32[S + 2], i32[D + 3], i32[S + 3]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
       case SSE.UNPCKLPD: case SSE.PUNPCKLQDQ: i32[D + 2] = i32[S]; i32[D + 3] = i32[S + 1]; return;
       case SSE.UNPCKHPD: case SSE.PUNPCKHQDQ: { const a = [i32[D + 2], i32[D + 3], i32[S + 2], i32[S + 3]]; for (let k = 0; k < 4; k++) i32[D + k] = a[k]; return; }
@@ -345,22 +453,42 @@ export function installSSE(cpu) {
       case SSE.PSUBW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = u16[D * 2 + k] - u16[S * 2 + k]; return;
       case SSE.PMULLW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.imul(i16[D * 2 + k], i16[S * 2 + k]); return;
       case SSE.PCMPGTD: for (let k = 0; k < 4; k++) i32[D + k] = i32[D + k] > i32[S + k] ? -1 : 0; return;
-      case SSE.PADDQ: case SSE.PSUBQ: for (let k = 0; k < 2; k++) {
-        const a = BigInt.asUintN(64, (BigInt(u32[D + 2 * k + 1]) << 32n) | BigInt(u32[D + 2 * k])), b = BigInt.asUintN(64, (BigInt(u32[S + 2 * k + 1]) << 32n) | BigInt(u32[S + 2 * k]));
-        const r = BigInt.asUintN(64, code === SSE.PADDQ ? a + b : a - b); u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
-      } return;
+      // Quadwords as two doublewords, the carry or borrow carried by hand: BigInts were allocated at each
+      // (Ruby's hashing does its 64-bit arithmetic here, twelve million of these in a string and Hash loop).
+      case SSE.PADDQ: for (let k = D; k < D + 4; k += 2) { const lo = u32[k] + u32[S - D + k]; u32[k] = lo; u32[k + 1] = u32[k + 1] + u32[S - D + k + 1] + (lo > 0xffffffff ? 1 : 0); } return;
+      case SSE.PSUBQ: for (let k = D; k < D + 4; k += 2) { const lo = u32[k] - u32[S - D + k]; u32[k] = lo; u32[k + 1] = u32[k + 1] - u32[S - D + k + 1] - (lo < 0 ? 1 : 0); } return;
       case SSE.PCMPEQB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] === u8[S * 4 + k] ? 255 : 0; return;
       case SSE.PCMPEQW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = u16[D * 2 + k] === u16[S * 2 + k] ? 0xffff : 0; return;
       case SSE.PCMPGTB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = (u8[D * 4 + k] << 24 >> 24) > (u8[S * 4 + k] << 24 >> 24) ? 255 : 0; return;
       case SSE.PCMPGTW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = i16[D * 2 + k] > i16[S * 2 + k] ? 0xffff : 0; return;
+      case SSE.PACKSSWB: { const t = []; for (let k = 0; k < 8; k++) { t[k] = sat8s(i16[D * 2 + k]); t[8 + k] = sat8s(i16[S * 2 + k]); } for (let k = 0; k < 16; k++) u8[D * 4 + k] = t[k]; return; }
+      case SSE.PSUBUSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.max(0, u8[D * 4 + k] - u8[S * 4 + k]); return;
+      case SSE.PSUBUSW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.max(0, u16[D * 2 + k] - u16[S * 2 + k]); return;
+      case SSE.PADDUSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.min(255, u8[D * 4 + k] + u8[S * 4 + k]); return;
+      case SSE.PADDUSW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.min(65535, u16[D * 2 + k] + u16[S * 2 + k]); return;
+      case SSE.PAVGW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = (u16[D * 2 + k] + u16[S * 2 + k] + 1) >> 1; return;
+      case SSE.PMULHUW: for (let k = 0; k < 8; k++) u16[D * 2 + k] = Math.imul(u16[D * 2 + k], u16[S * 2 + k]) >>> 16; return;
+      case SSE.PMULHW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.imul(i16[D * 2 + k], i16[S * 2 + k]) >> 16; return;
+      case SSE.PSUBSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = sat8s((u8[D * 4 + k] << 24 >> 24) - (u8[S * 4 + k] << 24 >> 24)); return;
+      case SSE.PSUBSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = sat16s(i16[D * 2 + k] - i16[S * 2 + k]); return;
+      case SSE.PADDSB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = sat8s((u8[D * 4 + k] << 24 >> 24) + (u8[S * 4 + k] << 24 >> 24)); return;
+      case SSE.PADDSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = sat16s(i16[D * 2 + k] + i16[S * 2 + k]); return;
+      case SSE.PMINSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.min(i16[D * 2 + k], i16[S * 2 + k]); return;
+      case SSE.PMAXSW: for (let k = 0; k < 8; k++) i16[D * 2 + k] = Math.max(i16[D * 2 + k], i16[S * 2 + k]); return;
+      // -32768 four times over is 80000000h: the sum wraps, as the processor's does.
+      case SSE.PMADDWD: for (let k = 0; k < 4; k++) { const p = D * 2 + 2 * k, q = S * 2 + 2 * k; i32[D + k] = (i16[p] * i16[q] + i16[p + 1] * i16[q + 1]) | 0; } return;
+      case SSE.PSADBW: for (let h = 0; h < 2; h++) { let n = 0; for (let k = 8 * h; k < 8 * h + 8; k++) n += Math.abs(u8[D * 4 + k] - u8[S * 4 + k]); i32[D + 2 * h] = n; i32[D + 2 * h + 1] = 0; } return;
+      case SSE.CVTPD2DQ: { const a = toI32(X.round(d64[S / 2])), b = toI32(X.round(d64[S / 2 + 1])); i32[D] = a; i32[D + 1] = b; i32[D + 2] = 0; i32[D + 3] = 0; return; }
       case SSE.PMINUB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.min(u8[D * 4 + k], u8[S * 4 + k]); return;
       case SSE.PMAXUB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = Math.max(u8[D * 4 + k], u8[S * 4 + k]); return;
       case SSE.PADDB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] + u8[S * 4 + k]; return;
       case SSE.PSUBB: for (let k = 0; k < 16; k++) u8[D * 4 + k] = u8[D * 4 + k] - u8[S * 4 + k]; return;
       case SSE.PUNPCKHBW: { const a = u8.slice(D * 4 + 8, D * 4 + 16), b = u8.slice(S * 4 + 8, S * 4 + 16); for (let k = 0; k < 8; k++) { u8[D * 4 + 2 * k] = a[k]; u8[D * 4 + 2 * k + 1] = b[k]; } return; }
       case SSE.PUNPCKHWD: { const a = u16.slice(D * 2 + 4, D * 2 + 8), b = u16.slice(S * 2 + 4, S * 2 + 8); for (let k = 0; k < 4; k++) { u16[D * 2 + 2 * k] = a[k]; u16[D * 2 + 2 * k + 1] = b[k]; } return; }
-      case SSE.PMULUDQ: for (let k = 0; k < 2; k++) {
-        const r = BigInt(u32[D + 2 * k]) * BigInt(u32[S + 2 * k]); u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
+      case SSE.PMULUDQ: for (let k = 0; k < 4; k += 2) {                 // exact: four 16 x 16 products, as src/mmx.js
+        const a = u32[D + k], b = u32[S + k], al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
+        const mid = al * bh + ah * bl, lo = al * bl + (mid % 65536) * 65536;
+        u32[D + k + 1] = ah * bh + Math.floor(mid / 65536) + Math.floor(lo / 4294967296); u32[D + k] = lo;
       } return;
       // Shifts: by an immediate (`s` is -1) or by the source's low quadword; a count past the width
       // clears (logical) or fills with the sign (arithmetic).
@@ -370,10 +498,12 @@ export function installSSE(cpu) {
           const v = i32[D + k]; i32[D + k] = code === SSE.PSRAD ? v >> (n > 31 ? 31 : n) : n > 31 ? 0 : code === SSE.PSLLD ? v << n : v >>> n;
         } else if (code === SSE.PSLLW || code === SSE.PSRLW || code === SSE.PSRAW) for (let k = 0; k < 8; k++) {
           const v = i16[D * 2 + k]; i16[D * 2 + k] = code === SSE.PSRAW ? v >> (n > 15 ? 15 : n) : n > 15 ? 0 : code === SSE.PSLLW ? v << n : (v & 0xffff) >>> n;
-        } else for (let k = 0; k < 2; k++) {
-          const a = (BigInt(u32[D + 2 * k + 1]) << 32n) | BigInt(u32[D + 2 * k]);
-          const r = n > 63 ? 0n : BigInt.asUintN(64, code === SSE.PSLLQ ? a << BigInt(n) : a >> BigInt(n));
-          u32[D + 2 * k] = Number(r & 0xffffffffn); u32[D + 2 * k + 1] = Number(r >> 32n);
+        } else for (let k = D; k < D + 4; k += 2) {                          // quadwords, in their two halves
+          let lo = u32[k], hi = u32[k + 1];
+          if (n > 63) lo = hi = 0;
+          else if (n >= 32) { if (code === SSE.PSLLQ) { hi = lo << (n - 32); lo = 0; } else { lo = hi >>> (n - 32); hi = 0; } }
+          else if (n > 0) { if (code === SSE.PSLLQ) { hi = (hi << n) | (lo >>> (32 - n)); lo <<= n; } else { lo = (lo >>> n) | (hi << (32 - n)); hi >>>= n; } }
+          u32[k] = lo; u32[k + 1] = hi;
         }
         return;
       }

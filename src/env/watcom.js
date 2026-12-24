@@ -226,6 +226,8 @@ export function installWatcom(M, {
         const k = biosKeyboard((r.eax >> 8) & 0xff);
         return { ...r, eax: k.eax, zf: k.zf };
       }
+      // DOS4GW's int 31h, for the memory below 1 MB a `#pragma aux` of the program's asks for.
+      if ((num | 0) === 0x31 && ((r.eax & 0xfffe) === 0x0100)) return { ...r, ...dosMemory(r.eax & 0xffff, r) };
       // Anything else: unchanged, and no flag set. A BIOS that does not know a service leaves the
       // registers alone, which is what a caller checking them will see.
       return { ...r, zf: false };
@@ -436,8 +438,41 @@ export function installWatcom(M, {
     dv().setUint16(rm + 32, flags, true);
   }
 
+  /*
+   * DPMI 0100h and 0101h: memory below 1 MB, in paragraphs, for what a DMA controller or a real-mode
+   * handler must reach. Conventional memory from 64 KB up to the video window: nothing else is there
+   * under DOS4GW, whose programs lie above the first megabyte. The selector DX answered is the paragraph.
+   * One block never crosses a 64 KB page while it fits in one, as a DMA buffer must not.
+   */
+  const DOS_FROM = 0x1000, DOS_TO = 0xa000, dosBlocks = [];
+  function dosMemory(fn, r) {
+    if (fn === 0x0101) {
+      const i = dosBlocks.findIndex((b) => b.at === (r.edx & 0xffff));
+      if (i >= 0) dosBlocks.splice(i, 1);
+      return { cf: i < 0 };
+    }
+    const n = r.ebx & 0xffff;
+    let at = DOS_FROM, i = 0, best = 0;
+    for (; ; i++) {
+      const end = dosBlocks[i]?.at ?? DOS_TO;
+      const start = n <= 0x1000 && (at & 0xfff) + n > 0x1000 ? (at + 0xfff) & ~0xfff : at;
+      if (n && start + n <= end) { dosBlocks.splice(i, 0, { at: start, n }); return { eax: start, edx: start, cf: false }; }
+      best = Math.max(best, end - at);
+      if (i >= dosBlocks.length) return { eax: 8, ebx: best, cf: true };       // 8: insufficient memory
+      at = dosBlocks[i].at + dosBlocks[i].n;
+    }
+  }
+
   function dpmi(r, out) {
     const fn = r.eax & 0xffff;
+    if (fn === 0x0100 || fn === 0x0101) {
+      const a = dosMemory(fn, r);
+      if (a.eax !== undefined) setReg(out, R_EAX, a.eax);
+      if (a.ebx !== undefined) setReg(out, R_EBX, a.ebx);
+      if (a.edx !== undefined) setReg(out, R_EDX, a.edx);
+      setCarry(out, a.cf);
+      return 0;
+    }
     if (fn === 0x0300) {
       if (r.edi) simulateRealMode(r.ebx & 0xff, r.edi);
       setCarry(out, false);

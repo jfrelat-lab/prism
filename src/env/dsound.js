@@ -14,24 +14,12 @@
 import { createMixer, makeVoice, seekVoice } from './dsound-mix.js';
 import { guestOf } from '../runtime/guest.js';
 import { guestMicros } from '../runtime/runtime.js';
-import { SLOT } from './webhost.js';
+import { audioRing } from './webhost.js';
 
 const BLOCK = 1024;           // frames mixed at a time
 const EDGES = 20000;          // back edges between two looks at the clock while something plays, as SDL's
 
-/** Sound into the page's ring. What it has no room for is dropped: waiting for it would stall the program. */
-function ring({ ctrl, audio }) {
-  const mask = audio.length - 1;
-  let written = 0;
-  return (samples, frames, rate) => {
-    if (!written) { Atomics.store(ctrl, SLOT.AUDIO_CHANNELS, 2); Atomics.store(ctrl, SLOT.AUDIO_RATE, rate); }
-    if (audio.length - 2 * (written - Atomics.load(ctrl, SLOT.AUDIO_READ)) < 2 * frames) return;
-    for (let i = 0; i < 2 * frames; i++) audio[(2 * written + i) & mask] = samples[i];
-    Atomics.store(ctrl, SLOT.AUDIO_WRITE, written += frames);
-  };
-}
-
-export function installDsound(M, { publish = null, onAudio = publish && ring(publish), rate = 44100 } = {}) {
+export function installDsound(M, { publish = null, onAudio = publish && audioRing(publish), rate = 44100 } = {}) {
   const G = guestOf(M), mixer = createMixer({ rate }), block = new Int16Array(2 * BLOCK);
   const state = { playing: new Map(), voices: [], onAudio, rate, frames: 0 };
   // timeGetTime() as dsound.c last gave it, guestMicros() then, and the moment the first sound began.

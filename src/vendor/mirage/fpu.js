@@ -19,12 +19,18 @@ import { CF, PF, AF, ZF, SF, OF } from './cpu.js';
  *  normal, so the rounding is the same. 2^k is split in two halves so neither overflows a double.
  *  A result beyond double's own exponent range (a double denormal, or past 2^1024) is out of scope. */
 export function sig24(v) {
+  const a = v < 0 ? -v : v;
+  return a >= 1.1754943508222875e-38 && a < 3.4e38 ? Math.fround(v) : wide24(v);
+}
+/** sig24's rare cases, in a function of their own: V8 puts a small one in its callers' code, not one with these in it. */
+function wide24(v) {
   const a = Math.abs(v);
-  if (a === 0 || !(a < Infinity) || (a >= 1.1754943508222875e-38 && a < 3.4e38)) return Math.fround(v);
+  if (a === 0 || !(a < Infinity)) return Math.fround(v);
   const k = Math.floor(Math.log2(a)), h = k >> 1;
   return Math.fround(v * 2 ** -h * 2 ** -(k - h)) * 2 ** h * 2 ** (k - h);
 }
 
+const LG2 = Math.log10(2);                           // FLDLG2's value, as both pushes of it give
 export function installFPU(cpu) {
   const st = new Float64Array(8);
   cpu.fst = st;
@@ -68,7 +74,7 @@ export function installFPU(cpu) {
     // A page an access has reached is filled in the recompiler's fast table (memory.js _afterAccess),
     // as an integer access does: a page only floats are read from -- Warcraft III's vertices -- stayed
     // on this path after every CR3 load otherwise, a translation and an array per load.
-    if ((a & 0xfff) + len <= 0x1000) { const t = mem.xlat(a, false); if (t >= 0) mem._afterAccess(a >>> 12); return [dv, t]; }
+    if ((a & 0xfff) + len <= 0x1000) { const t = mem.xlat(a, false); if (t >= 0) mem._afterAccess(a >>> 12); if (t !== -2) return [dv, t]; }   // -2: a device page (memory.js mmio), byte by byte
     for (let i = 0; i < len; i++) pscratch.setUint8(i, mem.r8((a + i) >>> 0));
     return [pscratch, 0];
   };
@@ -77,6 +83,7 @@ export function installFPU(cpu) {
     const mem = cpu.mem; a >>>= 0;
     if ((a & 0xfff) + len <= 0x1000) {
       const t = mem.xlat(a, true);
+      if (t === -2) { fill(pscratch, 0); for (let i = 0; i < len; i++) mem.w8((a + i) >>> 0, pscratch.getUint8(i)); return; }
       fill(dv, t);
       if (t >= 0) mem._afterAccess(a >>> 12);
       if (mem.codePage[a >>> 12]) mem._dirty(a, len);
@@ -122,6 +129,32 @@ export function installFPU(cpu) {
     if (x64[p] !== null && st[p] === x64v[p]) i64store(a, x64[p]); else i64s(a, toInt(st[p]));
     x64set(p, null, 0); pop();
   };
+  /** PACKED BCD (FBLD, FBSTP): ten bytes, eighteen digits two to a byte from the lowest, the sign in
+   *  bit 7 of the last. FBSTP rounds under the control word as FIST does; a value of more than
+   *  eighteen digits, a NaN or an infinity stores the BCD indefinite (FFFFC000...0) and raises IE.
+   *  Both were missing, a silent no-op that did not even pop: a 4K intro (Juggler) prints its
+   *  numbers so. */
+  const fbld = (a) => {
+    let n = 0n;
+    for (let i = 8; i >= 0; i--) { const b = cpu.mem.r8(a + i); n = n * 100n + BigInt((b >> 4) * 10 + (b & 15)); }
+    const v = Number(n);
+    push(cpu.mem.r8(a + 9) & 0x80 ? -v : v);
+  };
+  const fbstp = (a) => {
+    const p = cpu.ftop, x = st[p];
+    const r = x64[p] !== null && x === x64v[p] ? x64[p] : (Number.isFinite(x) ? toInt(x) : NaN);
+    const big = typeof r === 'bigint' ? r : Number.isFinite(r) ? BigInt(r) : null;
+    let m = big === null ? null : big < 0n ? -big : big;
+    if (m === null || m >= 10n ** 18n) {
+      cpu.fsw |= 0x01;
+      for (let i = 0; i < 7; i++) cpu.mem.w8(a + i, 0);
+      cpu.mem.w8(a + 7, 0xc0); cpu.mem.w8(a + 8, 0xff); cpu.mem.w8(a + 9, 0xff);
+    } else {
+      for (let i = 0; i < 9; i++) { const d = Number(m % 100n); m /= 100n; cpu.mem.w8(a + i, ((d / 10) | 0) << 4 | (d % 10)); }
+      cpu.mem.w8(a + 9, x < 0 || Object.is(x, -0) || (typeof r === 'bigint' && r < 0n) ? 0x80 : 0);
+    }
+    x64set(p, null, 0); pop();
+  };
   const x64set = (p, n, v) => { if ((x64[p] === null) !== (n === null)) x64s.n += n === null ? -1 : 1; x64[p] = n; x64v[p] = v; };
   const i64store = (a, n) => {
     if (cpu.mem.paged) return pwr(a, 8, (w, o) => w.setBigInt64(o, n, true));
@@ -141,6 +174,12 @@ export function installFPU(cpu) {
   const f80l = (a) => {
     let v80 = dv;
     if (cpu.mem.paged) [v80, a] = prd(a, 10); else a &= msk();
+    const lo = v80.getUint32(a, true), hi = v80.getUint32(a + 4, true), e0 = (v80.getUint16(a + 8, true) & 0x7fff) - 15360;
+    // A normal double as f80s stores it, 53 bits of significand: its bits moved into place (gcc spills registers so).
+    if (hi >>> 31 && !(lo & 0x7ff) && e0 > 0 && e0 < 2047) {
+      W64[LO] = (lo >>> 11) | (hi << 21); W64[HI] = ((v80.getUint8(a + 9) & 0x80) << 24) | (e0 << 20) | ((hi >>> 11) & 0xfffff);
+      return D64[0];
+    }
     const m = v80.getBigUint64(a, true), se = v80.getUint16(a + 8, true);
     const sign = se & 0x8000 ? -1 : 1, exp = se & 0x7fff;
     if (exp === 0x7fff) return (m & 0x7fffffffffffffffn) === 0n ? sign * Infinity : NaN;
@@ -150,9 +189,21 @@ export function installFPU(cpu) {
     // 0 x Infinity, and Math.toRadians was NaN -- Java2Demo's rotated text a "bad path". The pair cancels;
     // each is 1.
     if (m === 0x8000000000000000n && Math.abs(exp - 16383) === 15360) return sign;
-    return sign * Number(m) * Math.pow(2, exp - 16383 - 63);
+    return sign * (Number(m) / 9223372036854775808) * Math.pow(2, exp - 16383);   // 1 to 2 first: 2^-1085 alone is 0
   };
+  const D64 = new Float64Array(1), W64 = new Uint32Array(D64.buffer), LO = new Uint8Array(Uint32Array.of(1).buffer)[0] ? 0 : 1, HI = 1 - LO;
   const f80s = (a, v) => {
+    // A normal double, or zero: the exponent biased again, the significand 11 bits further up with its leading 1.
+    D64[0] = v;
+    const hi = W64[HI], lo = W64[LO], e0 = (hi >>> 20) & 0x7ff;
+    if ((e0 !== 0 && e0 !== 0x7ff) || v === 0) {
+      const mh = e0 ? (0x80000000 | (hi & 0xfffff) << 11 | lo >>> 21) >>> 0 : 0, ml = (lo << 11) >>> 0, s = (hi >>> 16 & 0x8000) | (e0 ? e0 + 15360 : 0);
+      if (cpu.mem.paged) return pwr(a, 10, (w, o) => { w.setUint32(o, ml, true); w.setUint32(o + 4, mh, true); w.setUint16(o + 8, s, true); });
+      a &= msk();
+      dv.setUint32(a, ml, true); dv.setUint32(a + 4, mh, true); dv.setUint16(a + 8, s, true);
+      if (cp[a >>> 12] || cp[((a + 9) & msk()) >>> 12]) cpu.mem._dirty(a, 10);
+      return;
+    }
     // Masked only where the address is physical, as the stores above are: under paging it is LINEAR,
     // and masking it to the size of RAM moved a store to the stack at BFFFFFA8h onto 03FFFFA8h —
     // musl's printf keeps its long double argument there (MIRAGE-LINUX, tools/linux/fpu80.asm).
@@ -210,6 +261,9 @@ export function installFPU(cpu) {
     cpu.fsw |= 0x01;
     return -lim;
   };
+  /** FISTTP (SSE3, DB/1 DD/1 DF/1): truncated whatever the rounding control says, else as FIST. MinGW-w64's
+   *  i686 code converts so (SDL 2.30's (int)SDL_ceil(mult)); without it the store was dropped. */
+  const truncN = (x, lim) => { const r = Math.trunc(x); if (r >= -lim && r < lim) return r; cpu.fsw |= 0x01; return -lim; };
   cpu.fi32 = (x) => toIntN(x, 2147483648);
   cpu.fi16 = (x) => toIntN(x, 32768);
 
@@ -273,18 +327,39 @@ export function installFPU(cpu) {
     return cpu.fprec(x / y);
   };
 
-  /** FNSTENV writes the 14-byte real-mode environment: control, status and tag words, then the FPU
-   *  instruction and data pointers. We keep no such pointers and write zeros — the oracle cases
-   *  declare those eight bytes uncomparable rather than letting them look equal. */
-  cpu.fnstenv = (a) => {
-    cpu.mem.w16(a, cpu.fcw); cpu.mem.w16(a + 2, cpu.fpuStatus()); cpu.mem.w16(a + 4, tagWord());
-    for (let k = 6; k < 14; k += 2) cpu.mem.w16(a + k, 0);
+  // The division for a block translated under one precision, which it need not look up: `fdiv` was a call, `fprec`
+  // another, `sig24` a third, and the block's own rounding a fourth.
+  cpu.fdiv24 = (x, y) => (y === 0 ? cpu.fdiv(x, y) : sig24(x / y));
+  cpu.fdiv53 = (x, y) => (y === 0 ? cpu.fdiv(x, y) : x / y);
+
+  /** FNSTENV writes the environment: control, status and tag words, then the FPU instruction and data
+   *  pointers -- 14 bytes of 16-bit fields, or 28 of 32-bit ones under a 32-bit operand size (`wide`:
+   *  glibc's feclearexcept is FNSTENV, a change of the status word, FLDENV). We keep no such pointers and
+   *  write zeros — the oracle cases declare those bytes uncomparable rather than letting them look equal.
+   *  The high half of a 32-bit field is reserved, and set. Every exception is masked after it. */
+  cpu.fnstenv = (a, wide = 0) => {
+    const w = [cpu.fcw, cpu.fpuStatus(), tagWord()];
+    cpu.fcw |= 0x3f;
+    if (wide) { for (let k = 0; k < 7; k++) cpu.mem.w32((a + 4 * k) >>> 0, k < 3 ? (0xffff0000 | w[k]) >>> 0 : k === 6 ? 0xffff0000 : 0); return; }
+    for (let k = 0; k < 7; k++) cpu.mem.w16(a + 2 * k, k < 3 ? w[k] : 0);
   };
-  cpu.fldenv = (a) => {
-    cpu.fcw = cpu.mem.r16(a); const sw = cpu.mem.r16(a + 2);
-    cpu.fsw = sw & 0x47ff; cpu.ftop = (sw >> 11) & 7;
-    const tw = cpu.mem.r16(a + 4);
+  cpu.fldenv = (a, wide = 0) => {
+    const step = wide ? 4 : 2, cw = cpu.mem.r16(a), sw = cpu.mem.r16(a + step), tw = cpu.mem.r16(a + 2 * step);
+    cpu.fcw = cw; cpu.fsw = sw & 0x47ff; cpu.ftop = (sw >> 11) & 7;
     for (let p = 0; p < 8; p++) cpu.focc[p] = ((tw >> (p * 2)) & 3) !== 3 ? 1 : 0;
+  };
+  const fninit = () => { cpu.ftop = 0; cpu.fsw = 0; cpu.fcw = 0x037f; cpu.focc.fill(0); st.fill(0); if (x64s.n) { x64.fill(null); x64s.n = 0; } };
+  /** FNSAVE: the environment, the eight registers from ST(0), then FNINIT. FRSTOR reads them back. */
+  cpu.fnsave = (a, wide = 0) => {
+    cpu.fnstenv(a, wide); a += wide ? 28 : 14;
+    for (let k = 0; k < 8; k++) f80s((a + 10 * k) >>> 0, ST(k));
+    fninit();
+  };
+  cpu.frstor = (a, wide = 0) => {
+    const v = [], at = a + (wide ? 28 : 14);
+    for (let k = 0; k < 8; k++) v.push(f80l((at + 10 * k) >>> 0));
+    cpu.fldenv(a, wide);
+    for (let k = 0; k < 8; k++) { const p = (cpu.ftop + k) & 7; st[p] = v[k]; x64set(p, null, 0); }
   };
 
   // set condition codes from a compare (C3,C2,C0 in status word bits 14,10,8)
@@ -363,6 +438,11 @@ export function installFPU(cpu) {
   /** log2(1+x). FYL2XP1 exists precisely because it is accurate for x near 0, so it goes through
    *  log1p rather than log2(1+x). It was absent entirely: the instruction left ST unchanged. */
   cpu.flog2p1 = (x) => Math.log1p(x) / Math.LN2;
+  /** y * log2(x). A C library's log, log10 and log2 are FLDLN2, FLDLG2 or FLD1 then FYL2X (musl's i386
+   *  ones, glibc's): the chip rounds the 64-bit product once, which a double y * log2(x) does not -- log(10)
+   *  came out an ulp off, Ruby's Math.log10(0.001) as -3.0000000000000475. Those three are Math's own,
+   *  correctly rounded as near as V8 rounds them; any other y is the product. */
+  cpu.fyl2x = (x, y) => (y === Math.LN2 ? Math.log(x) : y === LG2 ? Math.log10(x) : y === 1 ? Math.log2(x) : y * Math.log2(x));
 
   const setcc = (a, b) => {
     cpu.fsw &= ~0x4500;
@@ -380,18 +460,19 @@ export function installFPU(cpu) {
   // The memory operands' slow path for the recompiler's inline x87 under paging (emitFPUMemPaged):
   // a page the fast table does not cover, a straddling access, a page holding translated code.
   cpu.fRd32 = f32l; cpu.fRd64 = f64l; cpu.fWr32 = f32s; cpu.fWr64 = f64s;
+  cpu.fRd80 = f80l; cpu.fWr80 = f80s;                 // FLD and FSTP m80, whose conversion is here either way
   cpu.fcmp = setcc;
 
   // ---- memory-operand forms (op = D8..DF, reg = modrm.reg field) -----------
-  cpu.fpuMem = (op, reg, a) => {
+  cpu.fpuMem = (op, reg, a, wide = 0) => {      // `wide`: a 32-bit operand size, for the environment's layout
     switch (op) {
       case 0xd9:                                            // f32 load/store + control
         if (reg === 0) push(f32l(a));
         else if (reg === 2) f32s(a, ST(0));
         else if (reg === 3) { f32s(a, ST(0)); pop(); }
-        else if (reg === 4) cpu.fldenv(a);                  // fldenv
+        else if (reg === 4) cpu.fldenv(a, wide);            // fldenv
         else if (reg === 5) cpu.fldcw(cpu.mem.r16(a));      // fldcw
-        else if (reg === 6) cpu.fnstenv(a);                 // fnstenv
+        else if (reg === 6) cpu.fnstenv(a, wide);           // fnstenv
         else if (reg === 7) cpu.mem.w16(a, cpu.fcw);        // fnstcw
         else missMem(op, reg);
         return;
@@ -400,12 +481,16 @@ export function installFPU(cpu) {
         else if (reg === 2) f64s(a, ST(0));
         else if (reg === 3) { f64s(a, ST(0)); pop(); }
         else if (reg === 7) cpu.mem.w16(a, cpu.fpuStatus()); // fnstsw mem
-        else missMem(op, reg);                              // 4 frstor, 6 fnsave
+        else if (reg === 1) { i64s(a, Math.trunc(ST(0))); x64set(cpu.ftop, null, 0); pop(); }   // fisttp m64
+        else if (reg === 4) cpu.frstor(a, wide);
+        else if (reg === 6) cpu.fnsave(a, wide);
+        else missMem(op, reg);
         return;
       case 0xdb:                                            // i32 load/store
         if (reg === 0) push(i32(a));
         else if (reg === 2) cpu.mem.w32(a, cpu.fi32(ST(0)) >>> 0);
         else if (reg === 3) { cpu.mem.w32(a, cpu.fi32(ST(0)) >>> 0); pop(); }
+        else if (reg === 1) { cpu.mem.w32(a, truncN(ST(0), 2147483648) >>> 0); pop(); }   // fisttp m32
         else if (reg === 5) push(f80l(a));                  // fld m80
         else if (reg === 7) { f80s(a, ST(0)); pop(); }      // fstp m80
         else missMem(op, reg);
@@ -414,9 +499,12 @@ export function installFPU(cpu) {
         if (reg === 0) push(i16(a));
         else if (reg === 2) cpu.mem.w16(a, cpu.fi16(ST(0)) & 0xffff);
         else if (reg === 3) { cpu.mem.w16(a, cpu.fi16(ST(0)) & 0xffff); pop(); }
+        else if (reg === 1) { cpu.mem.w16(a, truncN(ST(0), 32768) & 0xffff); pop(); }    // fisttp m16
         else if (reg === 5) fild64(a);                      // fild m64, exactly beside its register
         else if (reg === 7) fistp64(a);                     // fistp m64 — Borland's __ftol
-        else missMem(op, reg);                              // 4 fbld, 6 fbstp (packed BCD)
+        else if (reg === 4) fbld(a);                        // fbld m80 (packed BCD)
+        else if (reg === 6) fbstp(a);                       // fbstp m80
+        else missMem(op, reg);
         return;
     }
     // arithmetic with a memory source: D8=f32, DC=f64, DA=i32, DE=i16
@@ -449,7 +537,7 @@ export function installFPU(cpu) {
           case 0xed: push(Math.LN2); return;                // fldln2
           case 0xee: push(0); return;                       // fldz
           case 0xf0: setST(0, Math.expm1(ST(0) * Math.LN2)); return; // f2xm1: expm1, exact near 0 where 2^x-1 cancels
-          case 0xf1: setST(1, ST(1) * Math.log2(ST(0))); pop(); return; // fyl2x
+          case 0xf1: setST(1, cpu.fyl2x(ST(0), ST(1))); pop(); return; // fyl2x
           case 0xf2: { cpu.ftrigCC(ST(0)); const t = Math.tan(ST(0)); setST(0, t); push(1); return; } // fptan
           case 0xf3: { const r = Math.atan2(ST(1), ST(0)); setST(1, r); pop(); return; } // fpatan
           case 0xf4: cpu.fxtract(); return;                 // fxtract
@@ -488,7 +576,7 @@ export function installFPU(cpu) {
         return;
       case 0xdb:
         if (b < 0xe0) return fcmov(b, true);                                 // fcmovnb/ne/nbe/nu
-        if (b === 0xe3) { cpu.ftop = 0; cpu.fsw = 0; cpu.fcw = 0x037f; cpu.focc.fill(0); st.fill(0); if (x64s.n) { x64.fill(null); x64s.n = 0; } return; }   // fninit (lattice runs it constantly: nothing more unless needed)
+        if (b === 0xe3) return fninit();                                     // lattice runs it constantly: nothing more unless needed
         if (b >= 0xe8 && b <= 0xef) return cmpi(ST(0), ST(b - 0xe8));        // fucomi st0,st(i)
         if (b >= 0xf0 && b <= 0xf7) return cmpi(ST(0), ST(b - 0xf0));        // fcomi  st0,st(i)
         if (b === 0xe2) { cpu.fsw &= ~0xff; return; }        // fnclex: the exception flags, ES and SF

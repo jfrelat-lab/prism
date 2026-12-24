@@ -143,6 +143,27 @@ export const PROFILES = {
     sse2: true,
     signature: 0x0f24,
   },
+  // An x86-64 processor: real and protected mode on this core (the feature set of 'pentium4'), long
+  // mode on cpu64's SysCPU64 (src/cpu64/pclong.js), which takes over at the far transfer into a
+  // 64-bit code segment. CPUID is the 64-bit CPU's (src/cpuid.js) in both: LM, PAE, FXSR,
+  // SSE2..SSE4.2, POPCNT, CX16 (x86-64-v2). EFER is an MSR here, and CR0.PG with EFER.LME activates long mode instead of 32-bit
+  // paging. Not here: PAE paging in protected mode (a 32-bit system that turns it on stops with a
+  // message; boot a 32-bit profile for those). MIRAGE_CPU=x86-64 or `new Machine({ cpu: 'x86-64' })`.
+  'x86-64': {
+    name: 'x86-64',
+    shiftCountMask: 0x1f,
+    pushSPOriginal: true,
+    pushfSetsReserved: false,
+    bcdAdjustsAX: true,
+    cpuid: true,
+    p6: true,
+    mmx: true,
+    sse: true,
+    sse2: true,
+    longMode: true,
+    vendor: 'GenuineIntel',
+    signature: 0x0600,
+  },
   // '686' with an Intel identity: GenuineIntel, family 6 model 1 stepping 9, a Pentium Pro.
   pentiumpro: {
     name: 'pentiumpro',

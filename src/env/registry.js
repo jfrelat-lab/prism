@@ -27,6 +27,7 @@ import { installWatcom } from './watcom.js';
 import { installBorland, BORLAND_DOS_H, BORLAND_VARS, BORLAND_BUILTINS } from './borland.js';
 import { installDos } from './dos.js';
 import { installPcIrq } from './pcirq.js';
+import { installSoundCard } from './soundcard.js';
 import { installEga } from './ega.js';
 import { installBorlandLib, BORLAND_LIB_HEADERS, BORLAND_LIB_BUILTINS } from './borland-lib.js';
 import { WATCOM_VARS } from './headers-watcom.js';
@@ -163,6 +164,8 @@ export const ENV = {
   // Hardware interrupts (src/env/pcirq.js): a virtual clock counted in back edges, the PIT's IRQ0,
   // the PIC, delivery to the program's int 8 handler. Needs compile.safepoints, which is the clock.
   pcirq: { install: (M, _c, o) => installPcIrq(M, o) },
+  // A Sound Blaster 16, AdLib, General MIDI and the PC speaker, on pcirq's clock (src/env/soundcard.js).
+  soundcard: { needs: ['pcirq'], install: (M) => installSoundCard(M) },
   // The EGA's planes behind A000h (src/env/ega.js); a target naming it is compiled with the window.
   ega: { install: (M) => installEga(M) },
   // dj: Jump n Bump s DOS sound library, source-less and therefore answered rather than built.
@@ -337,7 +340,9 @@ export function buildEnv(M, spec, extra = {}) {
     if (!entry) throw new Error(`unknown environment '${name}' (have: ${Object.keys(ENV).join(' ')})`);
     if (stack.includes(name)) throw new Error(`environment cycle: ${[...stack, name].join(' -> ')}`);
     for (const dep of entry.needs ?? []) install(dep, [...stack, name]);
-    const opts = { ...(name === 'stdio' && wanted.watcom ? { dosHandles: true } : {}), ...(wanted[name] ?? {}), ...(extra[name] ?? {}) };
+    const opts = { ...(name === 'stdio' && wanted.watcom ? { dosHandles: true } : {}),
+      // What the card's driver disk puts in AUTOEXEC.BAT.
+      ...(name === 'stdio' && wanted.soundcard ? { env: { BLASTER: 'A220 I7 D1 H5 P330 T6' } } : {}), ...(wanted[name] ?? {}), ...(extra[name] ?? {}) };
     out[name] = entry.install(M, { machine: M.machine, ...out }, opts);
     done.add(name);
   };

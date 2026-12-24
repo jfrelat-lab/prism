@@ -14504,7 +14504,7 @@
    }
   },
   "rott": {
-   "checked": 928,
+   "checked": 940,
    "exempt": 344,
    "notEmitted": 0,
    "functions": {
@@ -15844,6 +15844,22 @@
      0,
      1
     ],
+    "MV_16BitReverb": [
+     1,
+     0
+    ],
+    "MV_16BitReverbFast": [
+     1,
+     0
+    ],
+    "MV_8BitReverb": [
+     1,
+     0
+    ],
+    "MV_8BitReverbFast": [
+     1,
+     0
+    ],
     "MV_CreateVolumeTable": [
      1,
      1
@@ -15853,6 +15869,38 @@
      1
     ],
     "MV_KillAllVoices": [
+     1,
+     0
+    ],
+    "MV_Mix16BitMono": [
+     1,
+     0
+    ],
+    "MV_Mix16BitMono16": [
+     1,
+     0
+    ],
+    "MV_Mix16BitStereo": [
+     1,
+     0
+    ],
+    "MV_Mix16BitStereo16": [
+     1,
+     0
+    ],
+    "MV_Mix8BitMono": [
+     1,
+     0
+    ],
+    "MV_Mix8BitMono16": [
+     1,
+     0
+    ],
+    "MV_Mix8BitStereo": [
+     1,
+     0
+    ],
+    "MV_Mix8BitStereo16": [
      1,
      0
     ],

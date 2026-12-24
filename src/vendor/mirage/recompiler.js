@@ -12,7 +12,7 @@
 // returning. The machine loop then fetches the next block.
 
 import { CF, PF, AF, ZF, SF, DF, OF, IF, TF, CS, SS, DS, ES, FS, GS } from './cpu.js';
-import { SSE, SSE_TABLE, VEX, XMM_SCRATCH } from './sse.js';
+import { SSE, SSE_TABLE, VEX, XMM_SCRATCH, sseInline, xmmLoadPaged, xmmStorePaged } from './sse.js';
 import { MMX, MMX_OPS, MM_SCRATCH, MM_ENTER, mmxInline, mmLoadPaged, mmStorePaged } from './mmx.js';
 
 // Cap on basic-block length. Overridable because block boundaries are where IRQs are sampled, so
@@ -32,6 +32,7 @@ const PCWRITE = /cpu\.(fldcw|fldenv|fpuMem)\(|cpu\.fpuReg\(219,4,3\)/;
 import { resolveMemStrategy, memEmitters, memPrologue } from './mem-strategy.js';
 import { describeRegion, recentBlocks, allZero } from './derail.js';
 import { PageFault } from './memory.js';
+import { decodeCold, runCold, flatUser, flagsLive, condReads } from './cold.js';
 
 // Which memory-dispatch emission to use; see mem-strategy.js. Default reproduces the previous
 // emission character-for-character, so selecting it is provably a no-op.
@@ -54,8 +55,138 @@ const NOSTRIP = typeof process !== 'undefined' && !!(process.env && process.env.
 const TIER2 = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_TIER2);
 const NOREALSPEC = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOREALSPEC);
 const NOFLATSPEC = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFLATSPEC);
+// Interpreted instructions after which a block is compiled (cold.js); MIRAGE_COLD_HOT=n another number, MIRAGE_NOCOLD=1 none.
+const NOCOLD = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCOLD);
+const COLD_HOT = (typeof process !== 'undefined' && process.env && +process.env.MIRAGE_COLD_HOT) || 8000;
+const COLD_TERM = { k: 'exit' };
+// MIRAGE_NOCHAIN=1: a program of the high-level worlds goes back to the block directory at each block (_runUser).
+const NOCHAIN = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCHAIN);
+// MIRAGE_NOFLAGLIVE=1: every flag is live wherever a block may be left, and a condition is read from cpu.flags.
+const NOFLAGLIVE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFLAGLIVE);
+// Emitted code that may write memory, or leave the block, or (KILLS) change the flags otherwise than by PFLAG.
+const STORES = /m\)?\.w(?:8|16|32)\(|_dv\.set|cpu\)?\.(?!set|cycles|eip|flags|reg)\w+\(/;
+const LEAVES = /return|throw|m\)?\.[rw](?:8|16|32)\(|cpu\)?\.(?!set|cycles|eip|flags|reg)\w+\(/;
+const KILLS = /cpu\.flags(?:[&|^]|<<|>>>?)?=(?!=)|cpu\.\w+\(/;
+const NOWRSPEC = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOWRSPEC);
+/** No block: what the first block of a slice comes after. */
+const NOBLOCK = { t0: NaN, t1: NaN, b0: null, b1: null };
 // MIRAGE_NOSELFLOOP=1: a block that branches back to itself returns to the dispatcher at each turn.
 const NOSELFLOOP = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSELFLOOP);
+// MIRAGE_NOREGLOCALS=1: the guest's registers read and written in cpu.reg at every instruction, as before
+// localRegs (below) kept them in a block's own variables.
+const NOREGLOCALS = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOREGLOCALS);
+// MIRAGE_NOCLSHIFT=1: shifts and rotates by CL, SHLD and SHRD a call each, as before they were written out.
+const NOCLSHIFT = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOCLSHIFT);
+// MIRAGE_NOMMXINLINE=1: every MMX operation but MOVQ a call into src/mmx.js.
+const NOMMXINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOMMXINLINE);
+// MIRAGE_NOSSEINLINE=1: every SSE operation a call into src/sse.js, as before sseInline.
+const NOSSEINLINE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOSSEINLINE);
+// The helpers a block calls that neither read nor write the general registers (checked one by one in
+// src/cpu.js, src/fpu.js, src/mmx.js, src/sse.js): the flags of an operation, a shift's result, the x87's arithmetic,
+// SSE's operations and its loads and stores (which fault as a block's own memory accesses do).
+// A call to any other (a push, a far call, an interrupt, a port, IMUL's EDX:EAX form) has the registers
+// written back before it and read again after.
+const REG_PURE = new Set(['setAdd', 'setAdd8', 'setAdd16', 'setAdd32', 'setSub', 'setSub8', 'setSub16', 'setSub32', 'setLogic', 'setLogic8',
+  'setLogic16', 'setLogic32', 'setInc32', 'setDec32', 'setAdc', 'setSbb', 'setShiftResult', 'setMul', 'imul16x', 'shl', 'shr', 'sar', 'rol',
+  'ror', 'rcl', 'rcr', 'shrd', 'shld', 'cond', 'fcmp', 'fi32', 'fi16', 'fdiv', 'fdiv24', 'fdiv53', 'sig24', 'f2i', 'ftrigCC', 'fprec', 'fxam', 'ftst', 'fprem',
+  'frem1', 'fxtract', 'flog2p1', 'fyl2x', 'ffree', 'emms', 'fldcw', 'sse', 'xmmLoad', 'xmmStore']);
+const CALL_RECEIVERS = new Set(['cpu', 'M', 'm', '_dv', 'dv', 'Math']);
+const KEYWORDS = new Set(['if', 'else', 'do', 'for', 'while', 'switch', 'case', 'return', 'typeof', 'void', 'catch', 'function']);
+export const regLocalStats = { blocks: 0, local: 0, bail: {} };
+const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;   // [\w$]
+const isSpace = (c) => c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(String.fromCharCode(c)));
+const MEM_METHOD = /^(?:[rw](8|16|32)|f(Rd|Wr)(32|64)|xmm(Load|Store))$/;
+/**
+ * The first call in a block's code that localRegs cannot follow, as a reason, or null. Two regexes said it
+ * before, over the whole text -- /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/ (a plain call, keywords aside) and
+ * /(?:(?<![\w$.])([\w$]+)|(\)|\]))\s*\.\s*([\w$]+)\s*\(/ (a call on a receiver) -- and with their lookbehinds
+ * tried at every character they were half of localRegs' time, a twentieth of a Ruby start. Here each `(` is
+ * looked at from where it stands, backwards; the reasons are the same, the plain calls' first.
+ */
+export function callsUnfollowed(code) {
+  let onReceiver = null;
+  for (let i = code.indexOf('('); i >= 0; i = code.indexOf('(', i + 1)) {
+    let e = i - 1; while (e >= 0 && isSpace(code.charCodeAt(e))) e--;
+    let s = e + 1; while (s > 0 && isWord(code.charCodeAt(s - 1))) s--;
+    if (s > e) continue;                                            // no name before it: a grouping, a call of a call
+    const before = s > 0 ? code.charCodeAt(s - 1) : -1, c0 = code.charCodeAt(s);
+    if (!(before >= 0 && (isWord(before) || before === 46)) && !(c0 >= 48 && c0 <= 57)) {
+      const name = code.slice(s, e + 1);
+      if (!KEYWORDS.has(name)) return 'call ' + name;            // a keyword may still be `x. if(`: on to the receivers
+    }
+    if (onReceiver || before !== 46 && !isSpace(before)) continue;
+    let d = s - 1; while (d >= 0 && isSpace(code.charCodeAt(d))) d--;
+    if (d < 0 || code.charCodeAt(d) !== 46) continue;               // not `.name(`
+    let re = d - 1; while (re >= 0 && isSpace(code.charCodeAt(re))) re--;
+    if (re < 0) continue;
+    const method = code.slice(s, e + 1), rc = code.charCodeAt(re);
+    // (cpu.eip=X,m).r32(a), (cpu.eip=X,cpu).fRd32(a): a memory access that says where it is first (src/fpu.js's
+    // float loads and stores are memory alone); any other call on an expression is not followed
+    if (rc === 41 || rc === 93) { if (!(rc === 41 && MEM_METHOD.test(method))) onReceiver = 'receiver ' + code[re] + '.' + method; continue; }
+    if (!isWord(rc)) continue;
+    let rs = re; while (rs > 0 && isWord(code.charCodeAt(rs - 1))) rs--;
+    if (rs > 0 && code.charCodeAt(rs - 1) === 46) continue;         // a.b.c(: not a receiver the regex saw
+    const recv = code.slice(rs, re + 1);
+    if (!CALL_RECEIVERS.has(recv)) onReceiver = 'receiver ' + recv + '.' + method;
+  }
+  return onReceiver;
+}
+
+/**
+ * A block's code with the general registers in its own variables ($r0-$r7) instead of cpu.reg's array.
+ *
+ * Every instruction read and wrote cpu.reg -- a typed array, which V8 cannot keep in a machine register
+ * across the block's memory stores (any typed array may share their buffer): Quake II's span loop
+ * loaded and stored EDX, EAX and ESI from memory at each of its nineteen instructions. Here the
+ * registers the block uses are read once at its start and written back once, in a `finally`, however
+ * it ends: by its exits, a side exit, a fault thrown from a memory access (whose registers are then those
+ * before the faulting instruction, as they were). A call to a helper that may read or write them (see
+ * REG_PURE) has them written back before and read again after; if it throws, what it left in cpu.reg
+ * stands (_sy). Reads are (x>>>0), as the Uint32Array gave them; a write stores the value as computed and
+ * the array's conversion happens at the write-back.
+ *
+ * Returns null, the block left as it was, when its code does something this cannot follow: cpu.reg or
+ * `r` used otherwise than r[n], a call on an unknown receiver, a catch of its own.
+ */
+export function localRegs(code) {
+  regLocalStats.blocks++;
+  const bail = (why) => { regLocalStats.bail[why] = (regLocalStats.bail[why] || 0) + 1; return null; };
+  if (NOREGLOCALS) return null;
+  if (/\$r|\b_sy\b|\b_rt\b/.test(code)) return bail('names');
+  if (code.includes('catch(')) return bail('catch');
+  code = code.replace(/(?<![\w$.])cpu\.reg\[(\d)\]/g, 'r[$1]');
+  if (/(?<![\w$.])cpu\.reg(?![\w$])/.test(code)) return bail('cpu.reg');
+  if (/(?<![\w$.])r(?![\w$])(?!\[\d\])/.test(code)) return bail('r');
+  if (/(?<![\w$.])new\s/.test(code)) return bail('new');
+  const why = callsUnfollowed(code);
+  if (why) return bail(why);
+  const used = new Set(), written = new Set();
+  for (const mm of code.matchAll(/(?<![\w$.])r\[(\d)\]/g)) used.add(+mm[1]);
+  if (!used.size) return bail('no registers');
+  for (const mm of code.matchAll(/(?<![\w$.])r\[(\d)\]\s*(?:[-+*/%&|^]|<<|>>>?)?=(?!=)|(?<![\w$.])r\[(\d)\]\s*(?:\+\+|--)|(?:\+\+|--)\s*r\[(\d)\]/g)) written.add(+(mm[1] ?? mm[2] ?? mm[3]));
+  // Writes name the variable; every other mention reads it as the array did.
+  code = code.replace(/(?<![\w$.])r\[(\d)\](?=\s*(?:(?:[-+*/%&|^]|<<|>>>?)?=(?!=)|\+\+|--))/g, '$$r$1')
+    .replace(/((?:\+\+|--)\s*)r\[(\d)\]/g, '$1$$r$2')
+    .replace(/\(r\[(\d)\]>>>0\)/g, '($$r$1>>>0)')                       // already read as the array gave it
+    .replace(/(?<![\w$.])r\[(\d)\]/g, '($$r$1>>>0)');
+  const regs = [...used].sort(), flush = [...written].sort().map((n) => `r[${n}]=$r${n}`), reload = regs.map((n) => `$r${n}=r[${n}]`);
+  // The calls that may see the registers, from the last back, so that one in another's arguments is done first.
+  const calls = [...code.matchAll(/(?<![\w$.])(cpu|M)\.([\w$]+)\s*\(/g)].filter((mm) => !(mm[1] === 'cpu' && REG_PURE.has(mm[2])));
+  for (let k = calls.length - 1; k >= 0; k--) {
+    const at = calls[k].index;
+    let i = code.indexOf('(', at + calls[k][1].length + 1 + calls[k][2].length), depth = 0;
+    for (; i < code.length; i++) { const c = code[i]; if (c === '(') depth++; else if (c === ')' && --depth === 0) break; }
+    if (i >= code.length) return bail('parens');
+    let p = at - 1; while (p >= 0 && /\s/.test(code[p])) p--;
+    const asi = p >= 0 && /[\w$)\]]/.test(code[p]) && code.slice(p + 1, at).includes('\n') ? ';' : '';
+    // A call the block returns after (a fault raised, an interrupt): written back, and cpu.reg stands (_sy).
+    const exits = /^\s*;\s*return\s*;/.test(code.slice(i + 1));
+    code = code.slice(0, at) + (exits ? `${asi}(_sy=1,${flush.map((f) => f + ',').join('')}${code.slice(at, i + 1)})`
+      : `${asi}(_sy=1,${flush.map((f) => f + ',').join('')}_rt=${code.slice(at, i + 1)},${reload.join(',')},_sy=0,_rt)`) + code.slice(i + 1);
+  }
+  regLocalStats.local++;
+  return `var ${reload.join(',')},_sy=0,_rt;try{\n${code}\n}finally{if(_sy===0){${flush.join(';')}}}`;
+}
 // MIRAGE_NOSIDEEXIT=1: every conditional branch ends its block, as before side exits.
 const LAZYEIP = !(typeof process !== 'undefined' && process.env && process.env.MIRAGE_NOLAZYEIP);
 const NOFXCACHE = typeof process !== 'undefined' && !!(process.env && process.env.MIRAGE_NOFXCACHE);
@@ -69,14 +200,31 @@ const NOMEMO = typeof process !== 'undefined' && !!(process.env && process.env.M
 // function, which V8 charges at about eight times the source. Bounded by count (200 000 blocks), it
 // held 1.3 GB once paged blocks grew (followed jumps and calls, 2e0bb67): Linux 3.x, TinyCore and
 // Windows ME then spent 99 % of their time in the garbage collector and guest time stood still.
-const MEMO_BYTES = 32 << 20;
+// 64 MiB: a Go program's code does not fit in 32 (esbuild 0.25 holds 53 MiB of it): its next run
+// found its first blocks evicted and translated them all again, 2 s a run of its 5 s.
+const MEMO_BYTES = 64 << 20;
+// The source of all the blocks held under paging, the cache's and the memo's together, each counted once: past
+// HELD_BYTES the ones that ran the longest ago go, down to HELD_KEEP, looked at every HELD_STEP translated. V8 puts
+// the machine code it makes of them, some three times their source, in one region (see UNCACHED), and the two bounds
+// apart let 128 MiB of it be held.
+const HELD_BYTES = 64 << 20, HELD_KEEP = 40 << 20, HELD_STEP = 8 << 20;
+// V8 keeps what `new Function` compiled in its compilation cache, by its source, and never drops there a function that
+// reached its first machine code: a block forgotten here kept its 9 KB for good, until the 256 MB region was full and
+// every compile ran a whole garbage collection. A source with a tagged template is not cached (its strings are one
+// object per site), so one ends each block's, never run. Under paging only: elsewhere few blocks are ever dropped, and
+// one translated again from the same bytes is found there.
+const UNCACHED = '\nif(0)cpu``;';
 const EMPTY_LINES = [];   // shared placeholder for a block whose source is not retained
 const T2_HOT = 64;         // promote a block to a region after this many executions
 // The block directory: one slot per 4 KiB page of the 4 GiB linear space, dense from the start. Grown
 // on demand, the array went to V8's dictionary elements as soon as a guest's pages were far apart
 // (a Win32 program at 400000h, its DLLs at 7C800000h): every dispatch was a hash lookup.
 // It is allocated once per bank and keeps the pages it was given (`used`), which reset() empties.
-const pageDirectory = () => Object.assign(Array.from({ length: 1 << 20 }), { used: [] });
+// Filled, not built: Array.from({ length }) goes through the iterator protocol a slot at a time, about 26 ms
+// a directory in Node 26, one per machine and a second when paging goes on. That was 86 % of
+// tools/fuzz-flags.js (two machines a program) and 54 ms of a 381 ms i386 SHA-256 under MIRAGE-LINUX.
+// `new Array(n).fill()` takes under 2 ms and keeps fast elements (%HasDictionaryElements false).
+const pageDirectory = () => Object.assign(new Array(1 << 20).fill(undefined), { used: [] });
 const clearDirectory = (dir) => { for (const p of dir.used) dir[p] = undefined; dir.used.length = 0; return dir; };
 const T2_MAXBLK = 24;      // cap region size in blocks
 const T2_MAXINS = 384;     // cap region size in instructions
@@ -99,6 +247,7 @@ const SMC_PAGE_HOT = 64, SMC_SHORT_OPS = 8;
 // which of the 6 arithmetic flags an instruction defines / uses. Full ALU ops def all 6;
 // INC/DEC def all-but-carry (they preserve CF).
 const lC = 1, lP = 2, lA = 4, lZ = 8, lS = 16, lO = 32, lALL = 63, lNOC = lALL & ~lC;
+const flagBits = (l) => [CF, PF, AF, ZF, SF, OF].reduce((m, f, i) => (l >> i & 1 ? m | f : m), 0);
 
 // Condition code cc (0..15 = O NO B AE Z NZ BE A S NS P NP L GE LE G) as an inline
 // boolean bit-test on cpu.flags — replaces the cpu.cond(cc) call. Shared by the block
@@ -115,6 +264,23 @@ function condExpr(cc) {
     case 0xc: return _sfNeOf;                          case 0xd: return `!${_sfNeOf}`;
     case 0xe: return `((cpu.flags&${ZF})||${_sfNeOf})`; case 0xf: return `(!(cpu.flags&${ZF})&&!${_sfNeOf})`;
   }
+}
+
+/** Condition cc from the operands of the instruction that set the flags -- src: { kind, a, b, rr, sz }, the names of its
+ *  operands and result -- or null when it takes more than they say. */
+function condFrom(src, cc) {
+  const { kind, a, b, rr, sz } = src, neg = sz === 32 ? `(${rr}|0)<0` : `${rr}>${sz === 16 ? 32767 : 127}`;
+  const sx = (v) => (sz === 32 ? `(${v}|0)` : `(${v}<<${32 - sz})`);
+  let c = null;
+  switch (cc >> 1) {
+    case 1: c = kind === 'sub' ? `${a}<${b}` : kind === 'logic' ? 'false' : kind === 'add' ? `${rr}<${a}` : null; break;
+    case 2: c = kind === 'sub' ? `${a}===${b}` : `${rr}===0`; break;
+    case 3: c = kind === 'sub' ? `${a}<=${b}` : kind === 'logic' ? `${rr}===0` : null; break;
+    case 4: c = neg; break;
+    case 6: c = kind === 'sub' ? `${sx(a)}<${sx(b)}` : kind === 'logic' ? neg : null; break;
+    case 7: c = kind === 'sub' ? `${sx(a)}<=${sx(b)}` : kind === 'logic' ? `${rr}===0||${neg}` : null; break;
+  }
+  return c === null ? null : cc & 1 ? `!(${c})` : `(${c})`;
 }
 
 /**
@@ -171,6 +337,15 @@ function unimplemented(what, lin, mem, rec) {
   return msg;
 }
 
+/** EIP above FFFFh in a 16-bit code segment. In protected mode it is real — a far JMP/CALL or IRET
+ *  with a 32-bit offset loads it, and the CPU fetches there up to the segment's limit: 9legacy's
+ *  real-mode trampoline does `jmp far 0048:00100229` into a 16-bit segment and runs on at 10022Bh.
+ *  Truncating it to 16 bits, as every dispatch did, ran the IVT at 0048:0229 instead. The same
+ *  trampoline then clears CR0.PE and runs on at 1002xxh in real mode, as QEMU does: only a 16-bit
+ *  JMP/CALL/RET truncates EIP. V86 mode keeps the wrap; so did real mode's sequential advance past
+ *  FFFFh (SEQ), where the CPU would #GP on the 64 KiB limit — it now runs on instead. */
+const wideIP = (cpu) => (cpu.flags & 0x20000) === 0;
+
 export class Recompiler {
   constructor(cpu) {
     this.cpu = cpu;
@@ -189,6 +364,7 @@ export class Recompiler {
     // (V8's Map always routes through FindOrderedHashMapEntry even for SMI keys).
     // Indexed by (lin & 0xfff) | (csD << 12): the same bytes decode differently under a 16-bit and a
     // 32-bit code segment, so a block is only valid for the CS.D it was translated with.
+    this._machine = null; this._udSeen = false; this._smcLo = 0; this._smcHi = 0;   // here, not at their first use: one shape
     this.curBlk = null;            // the block executing right now, for the self-modification guard
     // Where the last few blocks started, for the derail report. Written once per TRANSLATION — the
     // compile path, not the hot execution path — so a derail can say how the guest got there.
@@ -248,6 +424,10 @@ export class Recompiler {
     // memory holds exactly its bytes, in the mode it was translated for.
     this.memo = new Map();             // key -> [{ snap, tmpl }]
     this.memoBytes = 0; this.memoCap = MEMO_BYTES;   // the source the memo holds, and its bound
+    this.heldCap = HELD_BYTES; this.heldKeep = HELD_KEEP; this.heldStep = HELD_STEP; this.fresh = 0;   // see _trim; the source translated since it last looked
+    this.poison = 0;               // tests: the flags of a write left out are set instead (1), or cleared (-1), or none is left out (2) (tools/fuzz-cold.js)
+    this.flagLive = !NOFLAGLIVE;   // flags across blocks (translate, FLIVE)
+    this.coldHot = NOCOLD ? 0 : COLD_HOT;   // instructions a block is interpreted for before it is compiled (cold.js); 0: compiled at once
     this.epoch = 0;                // bumped by each CR3 load under paging; see _revalidate (ROADMAP D8)
     // Two block caches, paging on and paging off, swapped by switchPaging rather than dropped. A DPMI
     // host that pages (CWSDPMI) returns to real mode for every interrupt and DOS call: FreeDOS running
@@ -293,11 +473,12 @@ export class Recompiler {
   }
   /** A block translated before the last CR3 load (ROADMAP D8): still valid if its first and last
    *  pages map to the frames it was translated from. Bytes changed through the same linear pages are
-   *  already caught by the SMC path; a REMAP is what a CR3 load can bring, and this is the check. */
+   *  already caught by the SMC path; a REMAP is what a CR3 load can bring, and this is the check.
+   *  src/cpu64/system.js (lowOk) does the same for the 64-bit core, page by page. */
   _revalidate(blk, lin) {
     const framesOk = blk.ph0 === -1 || (this._frame(blk.linStart) === blk.ph0 && this._frame(blk.linEnd - 1) === blk.ph1);
     let bytesOk = blk.epoch >= this.restoreEpoch;               // no swap since it was last checked
-    if (framesOk && !bytesOk && blk.snap !== null) {
+    if (framesOk && !bytesOk && blk.snap !== null && !blk.deps) {
       const now = this._bytes(blk.linStart, blk.linEnd);
       bytesOk = now !== null && now.length === blk.snap.length && now.every((v, i) => v === blk.snap[i]);
     }
@@ -345,6 +526,7 @@ export class Recompiler {
         const blk = pg !== undefined ? (pg[lin & 0xfff] || pg[(lin & 0xfff) | 0x1000]) : undefined;
         if (!blk) { set.delete(lin); continue; }              // stale entry
         if (blk.ranges) { if (blk.ranges.some(([s, e]) => s < end && addr < e)) this._evictRegion(blk, lin); }
+        else if (blk.deps && !(blk.linStart < end && addr < blk.linEnd)) { if (blk.deps.some(([s, e]) => s < end && addr < e)) this._evict(blk, lin); }
         else if (blk.linStart < end && addr < blk.linEnd) {
           // A write that lands entirely in bytes this block reads at run time changes nothing it
           // compiled: keep it. Anything else evicts, and a small write is remembered byte by byte.
@@ -404,6 +586,7 @@ export class Recompiler {
   _blockAt(lin) { const pg = this.blockPages[lin >>> 12]; return pg !== undefined && !!(pg[lin & 0xfff] || pg[(lin & 0xfff) | 0x1000]); }
 
   _evict(blk, lin) {
+    blk.epoch = -1; blk.b0 = blk.b1 = null; blk.t0 = blk.t1 = NaN;   // no block goes on into it any more, nor it into one
     if (blk === this.curBlk) { this.cpu.smcSelf = 1; this.cpu.smcLo = this._smcLo; this.cpu.smcHi = this._smcHi; }   // it is running RIGHT NOW — see the guard in translate
     const pg = this.blockPages[lin >>> 12];
     if (pg !== undefined) { pg[lin & 0xfff] = undefined; pg[(lin & 0xfff) | 0x1000] = undefined; }   // both CS.D variants
@@ -415,6 +598,7 @@ export class Recompiler {
       const s = this.pageBlocks.get(p); if (s) s.delete(lin);
       this._cover(p, blk.linStart, blk.linEnd, -1);
     }
+    if (blk.deps) for (const [s, e] of blk.deps) this._cover(blk.linStart >>> 12, s, e, -1);
   }
 
   reset() {
@@ -426,6 +610,7 @@ export class Recompiler {
     if (!this.codeCapEnv) this.codeCap = this.pagedMode ? (64 << 20) : (16 << 20);
     this.blockPages = clearDirectory(this.blockPages); this.pageBlocks.clear(); this.heat.clear(); this.pageBounds = []; this.pageCov = []; this.t2evict.clear(); this.t2blacklist.clear();
     this.blockCount = 0; this.codeBytes = 0;
+    this.epoch++;                                                 // blocks dropped here may still be remembered as an exit (_runUser)
     if (this.banks) this.banks = [null, null]; }
 
   /** Paging went on or off: put the current block cache away and bring back the other one, instead of
@@ -589,7 +774,7 @@ export class Recompiler {
     // three dispatch sites did — silently discards the high half: test386 jumps to its paged alias
     // 0xE00F4F6D, we dispatched 0x4F6D, decoded zeroed RAM there and walked memory until the IDT.
     // `ipAdd` inside translate has been width-aware all along; only entry was not.
-    const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+    const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
     const lin = this.pagedMode ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & this.MM);
     // O(1) array index, no hashing. blk.ip0 guards the rare case of one linear addr
     // reached via different CS:IP (the emitted jump targets bake in ip0).
@@ -626,7 +811,7 @@ export class Recompiler {
    *  step() stays for single-block callers (tests, conformance stepOne is separate). */
   run(machine, maxBlocks) {
     this._machine = machine;                             // for _checkDerail's report channel
-    const cpu = this.cpu, MM = this.MM, pages = this.blockPages, prof = this.profiling;
+    const cpu = this.cpu, MM = this.MM, prof = this.profiling;
     const paged = this.pagedMode;
     // One shared block-execution budget: a tier-1 block costs 1, and a region decrements it
     // once per internal iteration (so a fused loop can't outrun the slice or hang the host).
@@ -634,10 +819,12 @@ export class Recompiler {
     // A tier-2 region runs its loop internally without re-entering this dispatch loop, so it must
     // bail when a PIT tick comes due (else a timer-delay loop promoted to a region spins forever,
     // never letting INT 8 advance the counter it waits on). cpu.deadline is that bail threshold.
-    cpu.deadline = machine.timerAuto ? machine.nextTimerCycle : Infinity;
+    cpu.deadline = machine.timerAuto ? (machine.lapic ? Math.min(machine.nextTimerCycle, machine.devDeadline) : machine.nextTimerCycle) : (machine.lapic ? machine.devDeadline : Infinity);
     machine.rearm();
     let n = 0;
     try {
+      if (paged && cpu.udToGuest && !prof && !TIER2 && !NOCHAIN) this._runUser(cpu, machine);
+      const pages = this.blockPages;                                             // after it: it may have dropped them
       while (cpu.tbudget > 0 && !cpu.halted && !machine.blocked) {
         if (cpu.flags & IF) {                                                    // interrupts unmasked: service pending devices
           if (machine.hwIrqPending) machine.serviceHwInts();                     // queued keyboard IRQ
@@ -645,7 +832,7 @@ export class Recompiler {
           // one comparison per block for both, as there was one for the timer alone.
           if (cpu.cycles >= machine.nextEvent) machine.serviceEvents();
         }
-        const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+        const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
         const lin = paged ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & MM);
         // Trap Flag (hardware single-step): when TF is set, run exactly ONE instruction and
         // then fire INT 1. Uncached — each trapped instruction is freshly decoded, so a
@@ -716,6 +903,37 @@ export class Recompiler {
     return n;
   }
 
+  /**
+   * The loop above for a program of the high-level worlds, while it stays in flat 32-bit code with interrupts and the
+   * trap flag clear: nothing to deliver between blocks, and an address is a linear address. A block remembers the two
+   * last blocks it went on to, so most of them are found without the directory. A block dropped or not checked since
+   * the last CR3 load has another epoch, which is the one test a remembered one needs (and the x87's, _unfit).
+   */
+  _runUser(cpu, machine) {
+    let prev = NOBLOCK, n = 0;
+    const base = cpu.base;
+    try {
+      while (cpu.tbudget > 0 && !cpu.halted && !machine.blocked && (cpu.flags & (IF | TF)) === 0 && cpu.csD === 1 && base[CS] === 0) {
+        const ip = cpu.eip | 0;
+        let blk = prev.t0 === ip ? prev.b0 : prev.t1 === ip ? prev.b1 : null;
+        if (blk === null || blk.epoch !== this.epoch || (blk.guard !== 0 && this._unfit(blk))) blk = this._next(ip >>> 0, prev);
+        this.curBlk = blk;
+        blk.fn(cpu, blk);
+        cpu.cycles += blk.count;
+        cpu.tbudget--; n++;
+        prev = blk;
+      }
+    } finally { this.stats.exec += n; }
+  }
+  /** The block at `ip`, compiled if need be, remembered as one of prev's two exits. */
+  _next(ip, prev) {
+    const page = this.blockPages[ip >>> 12];
+    let blk = page !== undefined ? page[(ip & 0xfff) | 0x1000] : undefined;
+    if (blk === undefined || blk.ip0 !== ip || (blk.guard !== 0 && this._unfit(blk)) || (blk.epoch !== this.epoch && !this._revalidate(blk, ip))) blk = this._compile(ip, ip);
+    if (prev !== NOBLOCK && prev.epoch !== -1) { prev.t1 = prev.t0; prev.b1 = prev.b0; prev.t0 = ip | 0; prev.b0 = blk; }
+    return blk;
+  }
+
   /** Change the address mask (A20). `run` hoists MM into a local ONCE PER SLICE — it sits on the
    *  dispatch path — so flipping it mid-slice left every remaining block of that slice compiled and
    *  looked up at the OLD wrap. Up to 200,000 blocks in one go: DOS/4GW relocates itself to 13 MiB
@@ -766,7 +984,28 @@ export class Recompiler {
     if (DERAIL_STOP) throw new Error(msgForThrow);
   }
 
-  _compile(lin, ip0) {
+  /** A block not compiled yet (cold.js), or null: only a program of the high-level worlds (MIRAGE-LINUX, MIRAGE-WIN32),
+   *  whose kernel is JavaScript, runs one. A booted system and DOS are compiled at once, as before. */
+  _cold(lin, ip0) {
+    const cpu = this.cpu;
+    if (!cpu.udToGuest || !cpu.csD || lin !== ip0 || this.profiling || this.keepSource || !flatUser(cpu)) return null;
+    const ops = decodeCold(this.mem, lin);
+    if (ops === null) return null;
+    const end = ops[ops.length - 1].next;
+    if (end <= lin) return null;                                 // past the top of the address space
+    // translate's fields in translate's order: another order is another shape, for all that reads a block.
+    return { fn: runCold, linStart: lin, linEnd: end, ip0, ipEnd: end, count: ops.length, ran: 0, pieces: undefined,
+      body: '', bodyLen: 0, term: COLD_TERM, bodyOut: ops, usesFPU: false, canFault: true, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: 0, vol: null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: null, fprec: 0, guard: 0 };
+  }
+
+  /** An interpreted block has run enough: compiled, in its place. */
+  warm(blk) {
+    this.curBlk = null;                                          // _evict: nothing of it is running
+    this._evict(blk, blk.linStart); this.stats.invalidations--;
+    return this.curBlk = this._compile(blk.linStart, blk.ip0, true);
+  }
+
+  _compile(lin, ip0, warm = false) {
     // At the ceiling, drop the cache and end the slice. `run` hoists blockPages into a local once
     // per slice, so a flush mid-slice would leave it holding the old array — the same hazard the
     // address mask has, and the same remedy.
@@ -777,10 +1016,12 @@ export class Recompiler {
     }
     const memoKey = this.pagedMode && !NOMEMO && !TIER2 ? this._memoKey(lin, ip0) : null;
     let blk = memoKey !== null ? this._memoGet(memoKey) : null;
+    if (blk === null && !warm && this.coldHot > 0) blk = this._cold(lin, ip0);
     if (blk === null) {
       this._udSeen = false;
       blk = this.translate(lin, ip0);
       if (memoKey !== null && !blk.vol && !this._udSeen) this._memoPut(memoKey, blk);
+      if (this.pagedMode && (this.fresh += blk.bodyLen || 0) >= this.heldStep) this._trim();
     }
     blk.epoch = this.epoch;
     if (this.pagedMode) { blk.ph0 = this._frame(blk.linStart); blk.ph1 = this._frame(blk.linEnd - 1); }
@@ -802,10 +1043,46 @@ export class Recompiler {
       this._bound(p, blk.linStart, blk.linEnd);
       this._cover(p, blk.linStart, blk.linEnd, 1);
     }
+    if (blk.deps) for (const [s, e] of blk.deps) { this._bound(first, s, e); this._cover(first, s, e, 1); }   // the same page (flagsLive)
     this.blockCount++;
     this.codeBytes += blk.bodyLen || 0;
     this.stats.compiles++;
     return blk;
+  }
+
+  /** Under paging, forget the blocks that ran the longest ago once those held, in the cache and in the memo, pass
+   *  heldCap (see HELD_BYTES). A block's `epoch` is set when it runs in an epoch new to it, a template's when it is
+   *  reused: the epoch is bumped here too, so a program alone in its address space is told apart as well. */
+  _trim() {
+    this.fresh = 0;
+    const held = new Map();                                      // a block's function -> { n, last, lins, keys }
+    const see = (b) => {
+      let h = held.get(b.fn);
+      if (h === undefined) held.set(b.fn, h = { n: b.bodyLen || 0, last: 0, lins: [], keys: [] });
+      if (b.epoch > h.last) h.last = b.epoch;
+      return h;
+    };
+    for (const [p, lins] of this.pageBlocks) {
+      const page = this.blockPages[p];
+      if (page !== undefined) for (const lin of lins) if (lin >>> 12 === p) for (const i of [lin & 0xfff, (lin & 0xfff) | 0x1000]) { const b = page[i]; if (b !== undefined) see(b).lins.push([b, lin]); }
+    }
+    for (const [key, list] of this.memo) for (const e of list) see(e.tmpl).keys.push([key, e]);
+    this.epoch++;
+    let total = 0;
+    for (const h of held.values()) total += h.n;
+    if (total <= this.heldCap) return;
+    this.curBlk = null;                                          // it has run: _evict need not stop it
+    for (const h of [...held.values()].sort((a, b) => a.last - b.last)) {
+      if (total <= this.heldKeep) break;
+      for (const [b, lin] of h.lins) this._evict(b, lin);
+      for (const [key, e] of h.keys) {
+        const list = this.memo.get(key), i = list.indexOf(e);
+        list.splice(i, 1); this.memoBytes -= h.n;
+        if (!list.length) this.memo.delete(key);
+      }
+      total -= h.n;
+    }
+    this.stats.trims = (this.stats.trims || 0) + 1;
   }
 
   /** What a translation depends on besides its bytes: where it starts, the code size, real/V86 or
@@ -815,30 +1092,32 @@ export class Recompiler {
     const real = !TIER2 && !NOREALSPEC && (!(cpu.cr0 & 1) || (cpu.flags & 0x20000) !== 0) ? 1 : 0;
     const smc = (this.smcPages.get(lin >>> 12) || 0) >= SMC_PAGE_HOT ? 1 : 0;
     let flat = 0;                                  // which segments a block may take as flat (FLATSPEC)
-    for (let i = 0; i < 6; i++) if (cpu.limit[i] === 0xffffffff && cpu.limLo[i] === 0) flat |= 1 << i;
+    for (let i = 0; i < 6; i++) if (cpu.limit[i] === 0xffffffff && cpu.limLo[i] === 0) flat |= (cpu.udToGuest && cpu.segRO[i] === 0 ? 65 : 1) << i;
     return lin + ':' + ip0 + ':' + cpu.csD + ':' + real + ':' + ((cpu.fcw & 0x300) === 0 ? 1 : 0) + ':' + smc + ':' + flat;
   }
   _memoGet(key) {
     const list = this.memo.get(key);
     if (list === undefined) return null;
-    for (const { snap, tmpl } of list) {
+    for (const { snap, tmpl, dsnap } of list) {
       const now = this._bytes(tmpl.linStart, tmpl.linEnd);
       if (now === null || now.length !== snap.length) continue;
       let same = true;
       for (let i = 0; i < snap.length; i++) if (now[i] !== snap[i]) { same = false; break; }
-      if (!same) continue;
+      if (!same || dsnap !== null && !dsnap.every((b, k) => { const n = this._bytes(...tmpl.deps[k]); return n !== null && n.every((v, i) => v === b[i]); })) continue;
       this.stats.memoHits++;
-      return { ...tmpl, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null };   // the same shape as translate's
+      tmpl.epoch = this.epoch;
+      return { ...tmpl, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null, t0: NaN, t1: NaN, b0: null, b1: null };   // the same shape as translate's
     }
     return null;
   }
   _memoPut(key, blk) {
     const snap = this._bytes(blk.linStart, blk.linEnd);
-    if (snap === null) return;
+    const dsnap = blk.deps ? blk.deps.map(([s, e]) => this._bytes(s, e)) : null;
+    if (snap === null || dsnap !== null && dsnap.includes(null)) return;
     let list = this.memo.get(key);
     if (list === undefined) { list = []; this.memo.set(key, list); }
     if (list.length >= 4) this.memoBytes -= list.shift().tmpl.bodyLen || 0;   // a few programs at the same address (cpp, cc1, as)
-    list.push({ snap, tmpl: { ...blk, hot: 0, epoch: 0, ph0: -1, ph1: -1, snap: null } });
+    list.push({ snap, dsnap, tmpl: { ...blk, hot: 0, epoch: this.epoch, ph0: -1, ph1: -1, snap: null, t0: NaN, t1: NaN, b0: null, b1: null } });
     this.memoBytes += blk.bodyLen || 0;
     for (const [k, l] of this.memo) {               // the oldest keys go first, until the source fits
       if (this.memoBytes <= this.memoCap || k === key) break;
@@ -851,7 +1130,7 @@ export class Recompiler {
    *  and the (future) step debugger. Does not pollute the block cache. */
   stepOne() {
     const cpu = this.cpu;
-    const ip0 = cpu.csD ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
+    const ip0 = (cpu.csD || (cpu.eip > 0xffff && wideIP(cpu))) ? (cpu.eip >>> 0) : (cpu.eip & 0xffff);
     const lin = this.pagedMode ? ((cpu.base[CS] + ip0) >>> 0) : ((cpu.base[CS] + ip0) & this.MM);
     const blk = this.translate(lin, ip0, 1);
     this.curBlk = blk;
@@ -868,7 +1147,11 @@ export class Recompiler {
     const pfRestart = this.pagedMode;
     // Address masking, in one place. Under paging there is no mask — and `& 0xffffffff` is not one,
     // since JS `&` yields a signed int32 and every address above 2 GiB would come out negative.
-    const AM = pfRestart ? ((e) => `((${e})>>>0)`) : ((e) => `((${e})&${MM})`);
+    // With A20 on and more than 1 MiB of RAM the bus is OPEN past the RAM (see src/mem-strategy.js):
+    // a data address is taken whole, and the accessors read FFh and drop the write there, instead
+    // of wrapping onto the RAM below. Code fetch keeps the mask (`mask` below).
+    const OPEN = !pfRestart && MM > 0xfffff;
+    const AM = (pfRestart || OPEN) ? ((e) => `((${e})>>>0)`) : ((e) => `((${e})&${MM})`);
     const mask = pfRestart ? ((x) => x >>> 0) : ((x) => x & MM);
     { const k = this.recentI; this.recentCs[k] = this.cpu.seg[CS]; this.recentIp[k] = ip0; this.recentI = (k + 1) % 16; }
     // The CPU generation, read once per block. Every use below is a compile-time constant folded
@@ -981,7 +1264,7 @@ export class Recompiler {
     // whose regions splice member blocks without their heads. MIRAGE_NOFLATSPEC=1 turns it off.
     const cpuNow = this.cpu;
     const FLATSPEC = !checked && !NOFLATSPEC && !TIER2 && (cpuNow.cr0 & 1) && !(cpuNow.flags & 0x20000);
-    const flatUsed = new Set();
+    const flatUsed = new Set(), wrUsed = new Set(), WRSPEC = pfRestart && cpuNow.udToGuest && !NOWRSPEC;
     let segScan = 0, segLoaded = false;
     const flatSeg = (seg) => {
       if (!FLATSPEC) return false;
@@ -1016,9 +1299,53 @@ export class Recompiler {
     // Default use=0 (transparent): only flag READERS set `cur.use` (enumerated below);
     // a forgotten reader is the one unsafe case, so the golden A/B gate covers it.
     const instrs = [];
-    let cur = { flagIdx: -1, def: 0, use: 0 };
+    const newInstr = () => ({ flagIdx: -1, def: 0, may: 0, use: 0, scan: 0, store: false, branch: false, src: undefined });
+    let cur = newInstr();
     const starts = new Map(), loops = [];   // inner loops: each instruction's [out index, count before it]
-    const PFLAG = (stmt, def) => { cur.flagIdx = out.length; cur.def |= def; out.push(stmt); };
+    // `may`: flags it writes or leaves (a shift by CL, whose count may be 0): a statement strippable when they are dead, that hides none before it.
+    const PFLAG = (stmt, def, may = 0) => { cur.flagIdx = out.length; cur.def |= def; cur.may |= may; out.push(stmt); };
+
+    /*
+     * FLAGS ACROSS BLOCKS. In a program of the high-level worlds no interrupt can see the flags between two blocks: a
+     * flag is live where the block may be left only if the code there reads it before setting it (flagsLive looks at a
+     * few instructions of the same page). And a condition just after the instruction that sets its flags is computed
+     * from that one's operands: most compares then set no flags at all. The bytes looked at are the block's `deps`:
+     * a write to one drops it. Three things keep it exact. A fault, or anything else that leaves the block between the two,
+     * comes back at the reader, which finds its flags in cpu.flags (fsrc.clean false: they are set). A store may
+     * rewrite the code that was looked at: what only that look says is dead is live there (cur.scan). A loop may not
+     * begin between an instruction and a condition taken from it (flagPairs).
+     */
+    const FLIVE = pfRestart && !!this.cpu.udToGuest && this.flagLive && !NOSTRIP && !TIER2 && maxOps > 1 && !!d && ip0 === linStart
+      && !this.smcPages.has(linStart >>> 12);
+    const deps = [], liveKnown = new Map(), flagPairs = [];
+    let fsrc = null, srcMark = 0;
+    const setSrc = (kind, a, b, rr, sz) => { if (FLIVE) cur.src = { kind, a, b, rr, sz, clean: true, at: 0 }; };
+    /** The flags live where the block is left for `t`. */
+    const liveAt = (t) => {
+      if (!FLIVE || t >>> 12 !== linStart >>> 12) return lALL;
+      let l = liveKnown.get(t);
+      if (l === undefined) { l = flagsLive(mem, t, deps); liveKnown.set(t, l); }
+      return l;
+    };
+    const exitsTo = (t) => { const l = liveAt(t); cur.use |= l; cur.scan |= lALL & ~l; };
+    /** Condition cc, and what it reads noted; `safe`: the instruction asking cannot fault before it has it. */
+    const condOf = (cc, safe = true) => {
+      if (!FLIVE) { cur.use |= lALL; return condExpr(cc); }
+      const c = fsrc === null ? null : condFrom(fsrc, cc);
+      cur.scan |= lALL;                                          // a store before it may rewrite it into something that reads more
+      if (c === null || !fsrc.clean || !safe) cur.use |= condReads(cc);
+      if (c === null) return condExpr(cc);
+      flagPairs.push([out.length, fsrc.at]);
+      return c;
+    };
+    /** After each instruction: whose operands the flags still are. */
+    const trackFlags = () => {
+      if (!FLIVE || !instrs.length) return;
+      const text = out.slice(srcMark).join('');
+      cur.store = cur.store || STORES.test(text);
+      if (cur.src !== undefined) { fsrc = cur.src; fsrc.at = srcMark; }
+      else if (fsrc !== null && !cur.branch) { if ((cur.def | cur.may) !== 0 || KILLS.test(text)) fsrc = null; else if (LEAVES.test(text)) fsrc.clean = false; }
+    };
 
     // EIP is a full 32-bit offset in a 32-bit code segment; only a 16-bit one wraps at 0xFFFF. `d` is
     // the CS D bit, which the block cache is already keyed by.
@@ -1033,8 +1360,11 @@ export class Recompiler {
     const SEQ = () => (!d && ip < ipLast) ? ip + 0x10000 : ip;
 
     // ---- byte fetch (decode-time reads from memory) ----
-    const f8 = () => { const b = mem.r8(mask(linStart - ip0 + ip)); ip = ipAdd(ip, 1); return b; };
-    const f16 = () => { const w = mem.r16(mask(linStart - ip0 + ip)); ip = ipAdd(ip, 2); return w; };
+    // A 16-bit code segment entered above FFFFh (wideIP, at the top of this file) fetches on without wrapping, as the
+    // CPU does up to the segment's limit; its 16-bit branch targets still truncate through ipAdd.
+    const fAdd = (!d && ip0 > 0xffff) ? (a, b) => (a + b) >>> 0 : ipAdd;
+    const f8 = () => { const b = mem.r8(mask(linStart - ip0 + ip)); ip = fAdd(ip, 1); return b; };
+    const f16 = () => { const w = mem.r16(mask(linStart - ip0 + ip)); ip = fAdd(ip, 2); return w; };
     const fs8 = () => { const b = f8(); return b < 128 ? b : b - 256; };
     const f32 = () => { const lo = f16(), hi = f16(); return (lo | (hi << 16)) >>> 0; };   // disp32 / moffs32 (0x67)
     // An immediate of n bytes, as a JS expression. Normally the constant, formatted by `fmt`. If the
@@ -1168,8 +1498,10 @@ export class Recompiler {
     // Route only ACTUAL A000 accesses (>>>16===0xA) through the plane logic — the inline
     // range check keeps every other access (stack/data/code, all of mode-13h) on the fast
     // u8[] path even while planar. `m.planar` is false for text/mode-13h/demos → short-circuit.
-    const { memRead, memW } = memEmitters(this.memStrategy, MM, NT);
+    const { memRead, memW } = memEmitters(this.memStrategy, OPEN ? null : MM, NT);
     const rmR = (o, sz) => o.isReg ? rR(o.rm, sz) : memRead(memAddr(o, sz), sz);
+    // MOV to and from an absolute address (A0-A3): inline under paging, the helper elsewhere.
+    const moffs = (sg, d, sz) => (pagedRW ? memRead(lin(sg, d), sz) : `m.r${sz}(${lin(sg, d)})`);
     // The flat stack's push and pop (see inlineStack): a statement, and a statement and its value.
     // "Flat" is a 4 GiB expand-up limit, not a zero base: a DPMI host's ring-0 stack (HDPMI32, under
     // xcom144) has both a base and that limit. The address is SS's base plus ESP; ESP moves alone.
@@ -1181,7 +1513,9 @@ export class Recompiler {
     // three alternating passes of tools/bench.js, 0-5% per real-mode workload (2.6% mean), golden
     // unchanged. MIRAGE_SEGWP=0 turns it off, for measuring exactly that again.
     const SEGWP = !(typeof process !== 'undefined' && process.env && process.env.MIRAGE_SEGWP === '0');
-    const wrGuard = (seg) => SEGWP
+    // In a program of the high-level worlds a flat segment writable now is tested once, in the block's head, with the
+    // flat ones: the guard is a test and a stored EIP at every write. MIRAGE_NOWRSPEC=1 keeps it.
+    const wrGuard = (seg) => SEGWP && !(WRSPEC && cpuNow.segRO[seg] === 0 && flatSeg(seg) && wrUsed.add(seg))
       ? `if(cpu.segRO[${seg}]){cpu.eip=${curIpStart};cpu.raise(13,0);return;}` : '';
     const rmW = (o, sz, v) => o.isReg ? rW(o.rm, sz, v) : (wrGuard(o.seg) + memW(memAddr(o, sz), sz, v));
 
@@ -1191,13 +1525,13 @@ export class Recompiler {
       P(`var ${a}=(${dRead})${M(sz)},${b}=(${src})${M(sz)};`);
       switch (op) {
         // The branch-free setters of the width (cpu.setAdd8/16/32 and kin), the same flags.
-        case 'add': P(`var ${rr}=(${a}+${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setAdd${sz}(${a},${b},${rr});`, lALL); break;
-        case 'or': P(`var ${rr}=(${a}|${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); break;
-        case 'and': P(`var ${rr}=(${a}&${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); break;
-        case 'xor': P(`var ${rr}=(${a}^${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); break;
-        case 'sub': P(`var ${rr}=(${a}-${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setSub${sz}(${a},${b},${rr});`, lALL); break;
-        case 'cmp': P(`var ${rr}=(${a}-${b})${M(sz)};`); PFLAG(`cpu.setSub${sz}(${a},${b},${rr});`, lALL); break;
-        case 'test': P(`var ${rr}=(${a}&${b})${M(sz)};`); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); break;
+        case 'add': P(`var ${rr}=(${a}+${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setAdd${sz}(${a},${b},${rr});`, lALL); setSrc('add', a, b, rr, sz); break;
+        case 'or': P(`var ${rr}=(${a}|${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); setSrc('logic', a, b, rr, sz); break;
+        case 'and': P(`var ${rr}=(${a}&${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); setSrc('logic', a, b, rr, sz); break;
+        case 'xor': P(`var ${rr}=(${a}^${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); setSrc('logic', a, b, rr, sz); break;
+        case 'sub': P(`var ${rr}=(${a}-${b})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setSub${sz}(${a},${b},${rr});`, lALL); setSrc('sub', a, b, rr, sz); break;
+        case 'cmp': P(`var ${rr}=(${a}-${b})${M(sz)};`); PFLAG(`cpu.setSub${sz}(${a},${b},${rr});`, lALL); setSrc('sub', a, b, rr, sz); break;
+        case 'test': P(`var ${rr}=(${a}&${b})${M(sz)};`); PFLAG(`cpu.setLogic${sz}(${rr});`, lALL); setSrc('logic', a, b, rr, sz); break;
         case 'adc': { cur.use |= lC; const c = NT(); P(`var ${c}=cpu.flags&1;var ${rr}=(${a}+${b}+${c})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setAdc(${a},${b},${c},${rr},${sz});`, lALL); break; }
         case 'sbb': { cur.use |= lC; const c = NT(); P(`var ${c}=cpu.flags&1;var ${rr}=(${a}-${b}-${c})${M(sz)};`); if (dWrite) P(dWrite(rr)); PFLAG(`cpu.setSbb(${a},${b},${c},${rr},${sz});`, lALL); break; }
       }
@@ -1294,12 +1628,12 @@ export class Recompiler {
     const skipsOn = sideExits && pfRestart && !NOSKIP && !noSkip && d;
     // A conditional branch -- Jcc, and LOOP/LOOPE/LOOPNE/JCXZ, `cond` their condition as JavaScript,
     // `tm` the terminator they end the block with otherwise.
-    const endJcc = (cc, target, next) => branch(condExpr(cc), target, { k: 'jcc', cc, t: +target, n: +next });
+    const endJcc = (cc, target, next) => { cur.branch = true; const cond = condOf(cc); branch(cond, target, { k: 'jcc', cc, cond, t: +target, n: +next }); };
     const branch = (cond, target, tm) => {
       const at = starts.get(+target);
       if (exact && (count > HARDCAP || chainStop)) { term = tm; ended = true; return; }   // long enough, or the x87's precision moved: end where the block would have
-      if (sideExits && !exact && at !== undefined && +target !== ip0 && at[0] > loopFloor && (!skips.length || at[0] > skips[skips.length - 1].at) && !skipped.some(([a, e]) => at[0] > a && at[0] <= e) && !fReads.some(([ri, di]) => ri >= at[0] && di < at[0])) {
-        cur.use |= lALL;
+      if (sideExits && !exact && at !== undefined && +target !== ip0 && at[0] > loopFloor && (!skips.length || at[0] > skips[skips.length - 1].at) && !skipped.some(([a, e]) => at[0] > a && at[0] <= e) && !fReads.some(([ri, di]) => ri >= at[0] && di < at[0]) && !flagPairs.some(([ri, di]) => ri >= at[0] && di < at[0])) {
+        exitsTo(+target);
         loops.push([at[0], at[2]]);
         for (const [r, c] of fcache) if (c.def < at[0]) fcache.delete(r);   // F moves at the loop's head
         P(`if(!(${cond}))break;`);
@@ -1310,13 +1644,13 @@ export class Recompiler {
       }
       if (skipsOn && tm.k === 'jcc' && +target >= ip && +target - ip <= 64 && !starts.has(+target)
           && (!skips.length || +target <= skips[skips.length - 1].t)) {
-        cur.use |= lALL;
+        exitsTo(+target);
         skips.push({ t: +target, at: out.length, n: count });
         P(`if(${cond}){cpu.cycles-=/*SKIP*/0;}else{`);
         return;
       }
       if (sideExits && !(+target >= ip0 && +target <= curIpStart)) {
-        cur.use |= lALL;
+        exitsTo(+target);
         exited = true;
         if (exact) { P(`if(${cond}){cpu.smcSelf=0;cpu.cycles+=${count - mat}-/*FIN*/0;cpu.eip=${+target};return;}`); P(boundary(tm.n)); return; }
         P(`if(${cond}){cpu.eip=${+target};cpu.cycles-=/*REM${count}*/0;return;}`);
@@ -1328,7 +1662,7 @@ export class Recompiler {
     // inline emission). The region compiler emits its own edge form from the same `term`.
     // The condition under which a conditional terminator goes to term.t.
     const termCond = (tm = term) => {
-      if (tm.k === 'jcc') return condExpr(tm.cc);
+      if (tm.k === 'jcc') return tm.cond;
       if (tm.k === 'jcxz') return `(${tm.a32 ? '(r[1]>>>0)' : '(r[1]&0xffff)'}===0)`;
       const cx = tm.a32 ? '(r[1]>>>0)' : '(r[1]&0xffff)';                      // LOOP: ECX under 0x67
       return tm.v === 0xe0 ? `(${cx}!==0&&!(cpu.flags&${ZF}))` : tm.v === 0xe1 ? `(${cx}!==0&&(cpu.flags&${ZF}))` : `(${cx}!==0)`;
@@ -1416,8 +1750,9 @@ export class Recompiler {
     // field moves, the same way a paging change does. Division goes through a helper because it
     // also has to raise the zero-divide flag, which `x/y` cannot.
     const arithE = (rg, x, y) => {
+      if (rg >= 6) { pcDep = true; return `cpu.${FPREC24 ? 'fdiv24' : 'fdiv53'}(${rg === 6 ? `${x},${y}` : `${y},${x}`})`; }
       const e = rg === 0 ? `${x}+${y}` : rg === 1 ? `${x}*${y}` : rg === 4 ? `${x}-${y}`
-        : rg === 5 ? `${y}-${x}` : rg === 6 ? `cpu.fdiv(${x},${y})` : rg === 7 ? `cpu.fdiv(${y},${x})` : x;
+        : rg === 5 ? `${y}-${x}` : x;
       if (rg !== 2 && rg !== 3) pcDep = true;
       return (FPREC24 && rg !== 2 && rg !== 3) ? `cpu.sig24(${e})` : e;   // 2/3 = compare (returns x)
     };
@@ -1428,11 +1763,12 @@ export class Recompiler {
     // and sets flags (`mov eax,edi`, `and al,81h`, `shl eax,3`) cannot, and its store is dropped once
     // the instruction is translated: Outline 2021's xorchitecture spent a share of its loop on them.
     // The flag setters and the shift helpers neither fault nor read EIP.
-    const EIP_FREE = /cpu\.(?:set(?:Add|Sub|Logic|ShiftResult|Adc|Sbb|Inc|Dec)(?:32)?|shl|shr|sar|rol|ror|rcl|rcr)\(|cpu\.flags\b|cpu\.shiftMask\b/g;
+    const EIP_FREE = /cpu\.(?:set(?:Add|Sub|Logic|ShiftResult|Adc|Sbb|Inc|Dec|Mul)(?:8|16|32)?|shl|shr|sar|rol|ror|rcl|rcr)\(|cpu\.flags\b|cpu\.shiftMask\b/g;
+    const XMM_ONLY = /\bcpu\.xmm\.(?:i32|f|d)\b|\bcpu\.(?:sse|xmm\.op)\(/g;   // SSE between registers: no fault, no EIP
     let eipAt = -1;
     const pruneEip = () => {
       if (eipAt < 0) return;
-      const rest = out.slice(eipAt + 1).join('\n').replace(EIP_FREE, '');
+      const rest = out.slice(eipAt + 1).join('\n').replace(EIP_FREE, '').replace(XMM_ONLY, '');
       if (!/cpu\.|\bm\.|u8\[|rdo\[|wro\[|\bdv\.|\bst\[|\boc\[|return|throw/.test(rest)) out[eipAt] = '';
       else if (pfRestart && LAZYEIP) lazyEip();
       eipAt = -1;
@@ -1462,6 +1798,8 @@ export class Recompiler {
     while (!ended && count - segBase < maxOps) {
       pruneEip();
       if (follows && starts.has(ip)) break;                // a followed jump ran into code already here
+      // Code read on past a way out may never run: a page not there is not to be faulted on yet.
+      if (count > 0 && pfRestart && this.cpu.udToGuest && (ip & 4095) > 4081 && this._frame((ip + 15) >>> 0) === -1) break;
       while (skips.length && skips[skips.length - 1].t <= ip) {
         const k = skips[skips.length - 1];
         if (k.t < ip) break;                                // landed inside an instruction: retranslated below
@@ -1469,6 +1807,7 @@ export class Recompiler {
         out[k.at] = out[k.at].replace('/*SKIP*/0', String(count - k.n));
         P('}'); P('/*FSYNC*/');
         if (FXC) { fd = 0; fcache.clear(); }
+        trackFlags(); srcMark = out.length; cur.src = undefined; fsrc = null;   // two paths meet
         skipped.push([k.at, out.length - 1]);                 // a loop may hold the skip, not begin in it
       }
       if (skips.length && skips[skips.length - 1].t < ip) break;
@@ -1513,8 +1852,9 @@ export class Recompiler {
       }
       const sz = opsize;
       count++;
+      trackFlags(); srcMark = out.length;
       const outMark = out.length;        // see the self-modification guard at the end of this loop
-      cur = { flagIdx: -1, def: 0, use: 0 };   // fresh dead-flag record for this instruction
+      cur = newInstr();                 // fresh dead-flag record for this instruction
       instrs.push(cur);
 
       // ----- ALU 0x00..0x3D regular grid -----
@@ -1579,11 +1919,11 @@ export class Recompiler {
         // ---- INC/DEC reg16 ----
         case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47: {
           const i = op & 7, a = NT(), rr = NT();
-          P(`var ${a}=${rR(i, sz)};var ${rr}=(${a}+1)${M(sz)};${rW(i, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setInc32(${a},${rr});` : `cpu.setAdd(${a},1,${rr},${sz},false);`, lNOC); break;
+          P(`var ${a}=${rR(i, sz)};var ${rr}=(${a}+1)${M(sz)};${rW(i, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setInc32(${a},${rr});` : `cpu.setAdd(${a},1,${rr},${sz},false);`, lNOC); setSrc('inc', a, a, rr, sz); break;
         }
         case 0x48: case 0x49: case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f: {
           const i = op & 7, a = NT(), rr = NT();
-          P(`var ${a}=${rR(i, sz)};var ${rr}=(${a}-1)${M(sz)};${rW(i, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setDec32(${a},${rr});` : `cpu.setSub(${a},1,${rr},${sz},false);`, lNOC); break;
+          P(`var ${a}=${rR(i, sz)};var ${rr}=(${a}-1)${M(sz)};${rW(i, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setDec32(${a},${rr});` : `cpu.setSub(${a},1,${rr},${sz},false);`, lNOC); setSrc('inc', a, a, rr, sz); break;
         }
 
         // ---- PUSH/POP reg ----
@@ -1649,8 +1989,8 @@ export class Recompiler {
 
         case 0x68: { const i = sz === 16 ? f16() : ((f16() | (f16() << 16)) >>> 0); if (inlineStack(sz)) { canFault = true; P(pushS(i)); break; } P(sz === 32 ? `cpu.push32(${i});` : `cpu.push16(${i & 0xffff});`); break; } // PUSH Iz
         case 0x6a: { const v = fs8(); if (inlineStack(sz)) { canFault = true; P(pushS(v >>> 0)); break; } P(sz === 32 ? `cpu.push32(${v >>> 0});` : `cpu.push16(${v & 0xffff});`); break; } // PUSH Ib (sign-extended to opsize)
-        case 0x69: { const o = modrm(); const s = rmR(o, sz); const i = sz === 16 ? f16() : (f16() | (f16() << 16)); P(`cpu.imul16x(${s},${i},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); break; }
-        case 0x6b: { const o = modrm(); const s = rmR(o, sz); const i = fs8(); P(`cpu.imul16x(${s},${i},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); break; }
+        case 0x69: { const o = modrm(); const s = rmR(o, sz); const i = sz === 16 ? f16() : (f16() | (f16() << 16)); imulX(o.reg, s, i, sz); break; }
+        case 0x6b: { const o = modrm(); const s = rmR(o, sz); const i = fs8(); imulX(o.reg, s, i, sz); break; }
         case 0x6c: emitStr('ins', 8); break;                                            // INSB
         case 0x6d: emitStr('ins', sz); break;                                           // INSW/D
         case 0x6e: emitStr('outs', 8); break;                                           // OUTSB
@@ -1780,16 +2120,16 @@ export class Recompiler {
         // ---- MOV AL/eAX <-> moffs ----
         // moffs is a bare displacement: 2 bytes normally, 4 after a 0x67 prefix (else the stream desyncs).
         case 0xa0: { const d = addr32 ? f32() : f16(); const sg = segOv >= 0 ? segOv : DS;
-          P(limGuardOff(sg, d, 1) + rW(0, 8, `m.r8(${lin(sg, d)})`)); break; }
+          P(limGuardOff(sg, d, 1) + rW(0, 8, moffs(sg, d, 8))); break; }
         case 0xa1: { const d = addr32 ? f32() : f16(); const sg = segOv >= 0 ? segOv : DS;
-          P(limGuardOff(sg, d, sz >> 3) + rW(0, sz, sz === 16 ? `m.r16(${lin(sg, d)})` : `m.r32(${lin(sg, d)})`)); break; }
+          P(limGuardOff(sg, d, sz >> 3) + rW(0, sz, moffs(sg, d, sz))); break; }
         // MOV moffs,AL / MOV moffs,eAX write through a segment WITHOUT going near rmW, so they need
         // the guard of their own. This is not a corner case: test386's POST 0x12 tests write
         // protection with exactly `mov [0],eax`, which assembles to A3 — the moffs form.
         case 0xa2: { const d = addr32 ? f32() : f16(); const sg = segOv >= 0 ? segOv : DS;
-          P(limGuardOff(sg, d, 1) + wrGuard(sg) + `m.w8(${lin(sg, d)},${rR(0, 8)});`); break; }
+          P(limGuardOff(sg, d, 1) + wrGuard(sg) + (pagedRW ? memW(lin(sg, d), 8, rR(0, 8)) : `m.w8(${lin(sg, d)},${rR(0, 8)});`)); break; }
         case 0xa3: { const d = addr32 ? f32() : f16(); const sg = segOv >= 0 ? segOv : DS;
-          P(limGuardOff(sg, d, sz >> 3) + wrGuard(sg) + (sz === 16 ? `m.w16(${lin(sg, d)},${rR(0, 16)});` : `m.w32(${lin(sg, d)},${rR(0, 32)});`)); break; }
+          P(limGuardOff(sg, d, sz >> 3) + wrGuard(sg) + (pagedRW ? memW(lin(sg, d), sz, rR(0, sz)) : sz === 16 ? `m.w16(${lin(sg, d)},${rR(0, 16)});` : `m.w32(${lin(sg, d)},${rR(0, 32)});`)); break; }
 
         // ---- string ops ----
         case 0xa4: emitStr('movs', 8); break;
@@ -1898,6 +2238,12 @@ export class Recompiler {
         // we wrote all of EBP into ESP and carried its high half in. ssB is only known at run time, and
         // LEAVE is not hot enough for that to matter.
         case 0xc9:
+          if (inlineStack(sz)) {                                    // read before ESP moves: a fault leaves both as they were
+            canFault = true;
+            const a = NT(), l = NT(), t = NT();
+            P(`var ${a}=r[5]>>>0,${l}=(sb[${SS}]+${a})>>>0,${t}=${memRead(l, 32)};r[4]=(${a}+4)>>>0;r[5]=${t};`);
+            break;
+          }
           P('if(cpu.ssB){r[4]=r[5]>>>0;}else{r[4]=(r[4]&~0xffff)|(r[5]&0xffff);}');
           P(sz === 32 ? 'r[5]=cpu.pop32()>>>0;' : 'r[5]=(r[5]&~0xffff)|cpu.pop16();');
           break;
@@ -1934,9 +2280,9 @@ export class Recompiler {
         // ---- x87 FPU (D8-DF): emit the specific op inline ----
         case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf: {
           const o = modrm();
-          if (NOFPUINLINE) {                          // A/B fallback: runtime dispatch
+          if (NOFPUINLINE || rec.cpu.x87exact) {       // A/B fallback, or the 80-bit x87 (src/fpu-exact.js): runtime dispatch
             if (o.isReg) P(`cpu.fpuReg(${op},${o.reg},${o.rm});`);
-            else P(`cpu.fpuMem(${op},${o.reg},${memAddr(o)});`);
+            else P(`cpu.fpuMem(${op},${o.reg},${memAddr(o)}${wideEnv(op, o.reg)});`);
           } else {
             usesFPU = true;
             if (o.isReg) emitFPUReg(op, o.reg, o.rm);
@@ -2086,10 +2432,14 @@ export class Recompiler {
     // instruction, so live is always ALL and nothing is ever stripped → the conformance
     // path is byte-identical by construction.
     if (!NOSTRIP) {
-      let live = lALL;
+      trackFlags();
+      let live = !FLIVE ? lALL : !ended ? liveAt(ip) : term.k === 'jmp' ? liveAt(term.t) : term.k === 'exit' ? lALL : liveAt(term.t) | liveAt(term.n);
+      let scan = lALL & ~live;                                  // dead because of the code found at an exit, not of the block's own
       for (let i = instrs.length - 1; i >= 0; i--) {
         const n = instrs[i];
-        if (n.flagIdx >= 0 && (n.def & live) === 0) out[n.flagIdx] = '';
+        if (n.store) live |= scan;
+        scan = (scan & ~n.def) | n.scan;
+        if (n.flagIdx >= 0 && ((n.def | n.may) & live) === 0 && rec.poison !== 2) out[n.flagIdx] = rec.poison === 0 ? '' : rec.poison > 0 ? `cpu.flags|=${flagBits(n.def | n.may)};` : `cpu.flags&=${~flagBits(n.def | n.may)};`;
         live = (live & ~n.def) | n.use;
       }
     }
@@ -2108,7 +2458,7 @@ export class Recompiler {
     let head = '';
     if (flatUsed.size) {
       const sg = [...flatUsed];
-      head = `if(((${sg.map((g) => `cpu.limit[${g}]`).join('&')})|0)!==-1||(${sg.map((g) => `cpu.limLo[${g}]`).join('|')})!==0${ssB32 ? '||!cpu.ssB' : ''}){cpu.eip=${ip0};cpu.unflat(${linStart});return;}`;
+      head = `if(((${sg.map((g) => `cpu.limit[${g}]`).join('&')})|0)!==-1||(${sg.map((g) => `cpu.limLo[${g}]`).join('|')})!==0${wrUsed.size ? `||(${[...wrUsed].map((g) => `cpu.segRO[${g}]`).join('|')})!==0` : ''}${ssB32 ? '||!cpu.ssB' : ''}){cpu.eip=${ip0};cpu.unflat(${linStart});return;}`;
     }
     const pre = 'var r=cpu.reg,m=cpu.mem,sb=cpu.base,u8=m.u8,cp=m.codePage;' + memPrologue(this.memStrategy) + (usesFPU ? 'var st=cpu.fst,dv=m.dv,oc=cpu.focc;' : '') + (usesM ? 'var M=cpu.mach,R=M.rec;' : '') + head;
     const fx = FXC && usesFPU;
@@ -2119,8 +2469,13 @@ export class Recompiler {
     const code = out.join('\n').replace(/\/\*REM(\d+)\*\/0/g, (_, k) => String(count - +k)).replace(/\/\*FSYNC\*\//g, fx ? 'F=cpu.ftop;' : '')   // side exits: what they did not run
       .replace(/\/\*FIN\*\/0/g, String(fin)).replace(/\/\*SEGEND(\d+):(\d+)\*\/0/g, (_, i, m0) => String(segEnd(+i) - +m0 - (chained ? fin : count)))
       .replace(/\/\*SEG(LO|HI)(\d+)\*\/0/g, (_, w, i) => String(mask(linStart - ip0 + (w === 'LO' ? segIps[+i] : (+i + 1 < segIps.length ? segIps[+i + 1] : ip)))));
-    const body = pre + '\n' + (selfLoop ? `for(;;){\n${code}\n}` : code);
-    const fn = new Function('cpu', body);
+    const inner = selfLoop ? `for(;;){\n${code}\n}` : code;
+    const body = pre + '\n' + (localRegs(inner) ?? inner);
+    // The cache is bounded by the source as the block's instructions make it, before localRegs: with
+    // registers in variables the same blocks take a fifth more text, and the cap counted them so filled
+    // sooner (Quake II's was dropped and rebuilt three guest seconds earlier) for no more of them.
+    const plainLen = pre.length + 1 + inner.length;
+    const fn = new Function('cpu', rec.pagedMode ? body + UNCACHED : body);
     // The emitted source is kept ONLY if something will read it: the region compiler splices
     // bodyOut, and tools/trace.js prints body. Tier 2 is opt-in, so by default neither is, and
     // holding both meant the cache retained every block's source TWICE — as a string and as the
@@ -2129,13 +2484,13 @@ export class Recompiler {
     const keep = rec.keepSource;
     hi = Math.max(hi, ip);
     return { fn, linStart: mask(linStart - ip0 + lo), linEnd: mask(linStart - ip0 + hi), ip0, ipEnd: ip, count: chained ? fin : count, ran: 0, pieces: chained ? segIps.map((a, i) => [mask(linStart - ip0 + a), mask(linStart - ip0 + (i + 1 < segIps.length ? segIps[i + 1] : ip))]) : undefined,
-             body: keep ? body : '', bodyLen: body.length, term, bodyOut: keep ? bodyOut : EMPTY_LINES,
+             body: keep ? body : '', bodyLen: plainLen, term, bodyOut: keep ? bodyOut : EMPTY_LINES,
              // epoch/ph0/ph1 (ROADMAP D8) are set by _compile under paging; declared HERE so every block
              // has one shape — adding them afterwards made the dispatch loop's blk.fn/blk.count polymorphic
              // and Windows 3.0's steady state ran at half speed with not one CR3 load or compile.
              // fprec: 0 when the block's code does not depend on the precision control, else 2 when
              // it was translated under single precision (its arithmetic rounded to float32), 1 otherwise.
-             usesFPU, canFault, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: REAL ? 1 : 0, vol: VOL.length ? VOL : null, snap: null, fprec: pcDep ? (FPREC24 ? 2 : 1) : 0,
+             usesFPU, canFault, hot: 0, kind: 0, epoch: 0, ph0: -1, ph1: -1, real: REAL ? 1 : 0, vol: VOL.length ? VOL : null, snap: null, t0: NaN, t1: NaN, b0: null, b1: null, deps: deps.length ? deps : null, fprec: pcDep ? (FPREC24 ? 2 : 1) : 0,
                guard: (REAL ? 1 : 0) | (pcDep ? 2 : 0) };
 
     // ===================== nested emit helpers =====================
@@ -2149,9 +2504,11 @@ export class Recompiler {
     // which is also the safety net for future opcodes. `cpu.fcmp`/`cpu.f2i` are the
     // shared compare / round-to-int helpers exported from fpu.js. (The string helpers
     // STe/setSTe/fpush/FPOP/arithE are defined before the decode loop.)
+    /** FLDENV, FNSTENV, FRSTOR and FNSAVE under a 32-bit operand size: the environment's 32-bit layout. */
+    function wideEnv(op, reg) { return opsize === 32 && (op === 0xd9 || op === 0xdd) && (reg === 4 || reg === 6) ? ',1' : ''; }
     function emitFPUMem(op, reg, o) {
       const a = memAddr(o);
-      const fb = () => { P(`cpu.fpuMem(${op},${reg},${a});`); fsync(); };
+      const fb = () => { P(`cpu.fpuMem(${op},${reg},${a}${wideEnv(op, reg)});`); fsync(); };
       if (op === 0xdf && (reg === 5 || reg === 7)) i64Seen = true;
       const smc = (len) => `if(cp[${a}>>>12]|cp[(${AM(`${a}+${len - 1}`)})>>>12])m._dirty(${a},${len});`;
       // The inline forms index the physical DataView with the address; under paging it is LINEAR, and
@@ -2162,9 +2519,9 @@ export class Recompiler {
           if (reg === 0) return fpush(`dv.getFloat32(${a},true)`);           // FLD m32
           if (reg === 2) return P(`dv.setFloat32(${a},${STe(0)},true);${smc(4)}`);        // FST m32
           if (reg === 3) return P(`dv.setFloat32(${a},${STe(0)},true);${smc(4)}${FPOP()}`); // FSTP m32
-          if (reg === 4) { P(`cpu.fldenv(${a});`); return fsync(); }                      // FLDENV
+          if (reg === 4) { P(`cpu.fldenv(${a}${wideEnv(op, reg)});`); return fsync(); }                      // FLDENV
           if (reg === 5) return P(`cpu.fldcw(m.r16(${a}));`);                // FLDCW
-          if (reg === 6) return P(`cpu.fnstenv(${a});`);                     // FNSTENV
+          if (reg === 6) return P(`cpu.fnstenv(${a}${wideEnv(op, reg)});`);                     // FNSTENV
           if (reg === 7) return P(`m.w16(${a},cpu.fcw);`);                   // FNSTCW (w16 does SMC)
           return fb();
         case 0xdd:                                                   // f64 load/store
@@ -2177,6 +2534,8 @@ export class Recompiler {
           if (reg === 0) return fpush(`dv.getInt32(${a},true)`);             // FILD m32
           if (reg === 2) return P(`m.w32(${a},cpu.fi32(${STe(0)})>>>0);`);            // FIST m32
           if (reg === 3) return P(`m.w32(${a},cpu.fi32(${STe(0)})>>>0);${FPOP()}`);     // FISTP m32
+          if (reg === 5) return fpush(`cpu.fRd80(${a})`);                       // FLD m80 (src/fpu.js)
+          if (reg === 7) return P(`cpu.fWr80(${a},${STe(0)});${FPOP()}`);       // FSTP m80
           return fb();
         case 0xdf:                                                   // i16 load/store
           if (reg === 0) return fpush(`dv.getInt16(${a},true)`);             // FILD m16
@@ -2227,6 +2586,8 @@ export class Recompiler {
           if (reg === 0) return fpush(i32);                                           // FILD m32
           if (reg === 2) return P(memW(a, 32, `cpu.fi32(${STe(0)})>>>0`));          // FIST m32
           if (reg === 3) return P(memW(a, 32, `cpu.fi32(${STe(0)})>>>0`) + FPOP());   // FISTP m32
+          if (reg === 5) return fpush(`cpu.fRd80(${a})`);                       // FLD m80 (src/fpu.js)
+          if (reg === 7) return P(`cpu.fWr80(${a},${STe(0)});${FPOP()}`);       // FSTP m80
           return fb();
         case 0xdf:
           if (reg === 0) return fpush(i16);                                           // FILD m16
@@ -2267,7 +2628,7 @@ export class Recompiler {
             case 0xed: return fpush('Math.LN2');                           // FLDLN2
             case 0xee: return fpush('0');                                  // FLDZ
             case 0xf0: return P(setSTe(0, `Math.expm1(${STe(0)}*Math.LN2)`));   // F2XM1 (expm1: no cancellation near 0)
-            case 0xf1: P(setSTe(1, `${STe(1)}*Math.log2(${STe(0)})`)); return P(FPOP()); // FYL2X
+            case 0xf1: P(setSTe(1, `cpu.fyl2x(${STe(0)},${STe(1)})`)); return P(FPOP()); // FYL2X (src/fpu.js: a C library's log, log10, log2)
             case 0xf2: P(`cpu.ftrigCC(${STe(0)});`); P(setSTe(0, `Math.tan(${STe(0)})`)); return fpush('1');         // FPTAN (C2: src/fpu.js ftrigCC)
             case 0xf3: P(setSTe(1, `Math.atan2(${STe(1)},${STe(0)})`)); return P(FPOP()); // FPATAN
             case 0xf4: P('cpu.fxtract();'); return fsync();                          // FXTRACT (exponent, then push significand)
@@ -2359,7 +2720,7 @@ export class Recompiler {
       // with setShiftResult (def CF/OF/PF/ZF/SF, AF preserved), so a shift whose flags the next
       // instruction overwrites is a bare JavaScript shift. 32-bit too: `shl eax,3` in a flat 32-bit
       // program called the helper and computed every flag for an `add` to overwrite (Outline 2021's
-      // xorchitecture: 9% of its time). CL counts (runtime c==0 branch) and rotates keep the helper.
+      // xorchitecture: 9% of its time). CL counts (runtime c==0 branch) and RCL/RCR keep the helper; ROL/ROR below.
       const isShift = rot === 4 || rot === 5 || rot === 6 || rot === 7;
       // The inline fast path assumes the count is smaller than the operand — under the 8088 profile
       // it need not be, and JS's own shift operators mask to 5 bits, so a count of 32 would become 0.
@@ -2399,8 +2760,78 @@ export class Recompiler {
         PFLAG(`cpu.setShiftResult(${res},${size},!!(${cf}),!!(${of}));`, lC | lP | lZ | lS | lO);
         return;
       }
+      // ROL and ROR with a count known at translation, inline as cpu.rol/ror compute them: the count
+      // masked, then taken modulo the width; CF from the bit rotated in, OF for a count of 1 (0
+      // otherwise), the other flags left as they were. The flags are a strippable statement: in
+      // SHA-256's rounds every rotate is followed by an XOR that overwrites them, and the helper call
+      // with its setShiftResult was a sixth of the i386 build's time.
+      if ((rot === 0 || rot === 1) && litC >= 0) {
+        if (litC === 0) return;   // a zero count: value and flags unchanged, as the helper returns
+        const e = litC % size, v = NT(), res = NT();
+        P(`var ${v}=(${rmR(o, size)})${M(size)};`);
+        P(`var ${res}=${e === 0 ? v : rot === 0 ? `((${v}<<${e})|(${v}>>>${size - e}))${M(size)}` : `((${v}>>>${e})|(${v}<<${size - e}))${M(size)}`};`);
+        P(rmW(o, size, res));
+        const cf = rot === 0 ? `(${res}&1)` : `((${res}>>>${size - 1})&1)`;
+        const of = litC !== 1 ? '' : rot === 0 ? `|((((${res}>>>${size - 1})^${res})&1)<<11)` : `|((((${res}>>>${size - 1})^(${res}>>>${size - 2}))&1)<<11)`;
+        PFLAG(`cpu.flags=(cpu.flags&~0x801)|${cf}${of};`, lC | lO);
+        return;
+      }
       const ops = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'shl', 'sar'];
+      // By CL: the value here, the flags by the helper, which gives them nothing for a count of 0. Most are dead (a hash, a bit
+      // reader), and then the helper is not called.
+      if (litC < 0 && SHIFT_MASK === 31 && !NOCLSHIFT && (isShift || (rot < 2 && size === 32))) {
+        const v = NT(), c = NT(), sv = size === 32 ? v : `(${v}<<${32 - size}>>${32 - size})`;
+        P(`var ${v}=(${rmR(o, size)})${M(size)},${c}=(${cnt})&31;`);
+        const e = rot === 5 ? `${v}>>>${c}` : rot === 7 ? `${sv}>>${c}` : rot === 0 ? `(${v}<<${c})|(${v}>>>(32-${c}))` : rot === 1 ? `(${v}>>>${c})|(${v}<<(32-${c}))` : `${v}<<${c}`;
+        P(rmW(o, size, `(${e})${M(size)}`));
+        PFLAG(`if(${c}!==0)cpu.${ops[rot]}(${v},${c},${size});`, 0, rot < 2 ? lC | lO : lC | lP | lZ | lS | lO);
+        return;
+      }
       P(rmW(o, size, `cpu.${ops[rot]}(${rmR(o, size)},${cnt},${size})`));
+    }
+
+    /** SHLD and SHRD: `lit` the count when it is an immediate, else CL. The 16-bit ones, whose count may pass the width, by the helper. */
+    function doubleShift(o, left, lit, sz) {
+      const name = left ? 'shld' : 'shrd', n = lit < 0 ? '(r[1]&0xff)' : lit & 31;
+      if (sz !== 32 || NOCLSHIFT) { P(rmW(o, sz, `cpu.${name}(${rmR(o, sz)},${rR(o.reg, sz)},${n},${sz})`)); return; }
+      if (n === 0) { P(rmW(o, 32, rmR(o, 32))); return; }   // still read and written, and may fault
+      const v = NT(), s = NT(), c = lit < 0 ? NT() : n;
+      P(`var ${v}=${rmR(o, 32)},${s}=${rR(o.reg, 32)}${lit < 0 ? `,${c}=${n}&31` : ''};`);
+      const e = left ? `(${v}<<${c})|(${s}>>>(32-${c}))` : `(${v}>>>${c})|(${s}<<(32-${c}))`;
+      P(rmW(o, 32, lit < 0 ? `(${c}===0?${v}:(${e})>>>0)` : `(${e})>>>0`));
+      const all = lC | lP | lZ | lS | lO;
+      if (lit < 0) PFLAG(`if(${c}!==0)cpu.${name}(${v},${s},${c},32);`, 0, all); else PFLAG(`cpu.${name}(${v},${s},${c},32);`, all);
+    }
+
+    /*
+     * MUL and IMUL r/m32 (EDX:EAX = EAX * r/m32), inline. cpu.mul32/imul32 made the 64-bit product with
+     * BigInt and, writing EAX and EDX from cpu.js, had the block's registers written back around them.
+     * Here the low half is Math.imul, the high half the sum of the 16-bit partial products (each below
+     * 2^32, their sum exact in a double); a signed product's high half is the unsigned one less each
+     * operand where the other is negative. Flags as setMul: CF = OF = the high half is not the low
+     * half's extension (zero, or its sign), SF ZF PF of the low half, AF clear; strippable.
+     */
+    function mul32(o, signed) {
+      const s = NT(), a = NT(), lo = NT(), hi = NT(), ll = NT(), lh = NT(), hl = NT(), mid = NT();
+      P(`var ${s}=(${rmR(o, 32)})>>>0,${a}=r[0]>>>0,${lo}=Math.imul(${a},${s})>>>0;` +
+        `var ${ll}=(${a}&0xffff)*(${s}&0xffff),${lh}=(${a}&0xffff)*(${s}>>>16),${hl}=(${a}>>>16)*(${s}&0xffff);` +
+        `var ${mid}=(${ll}>>>16)+(${lh}&0xffff)+(${hl}&0xffff);` +
+        `var ${hi}=((${a}>>>16)*(${s}>>>16)+(${lh}>>>16)+(${hl}>>>16)+(${mid}>>>16)${signed ? `-((${a}|0)<0?${s}:0)-((${s}|0)<0?${a}:0)` : ''})>>>0;` +
+        `r[0]=${lo};r[2]=${hi};`);
+      PFLAG(`cpu.setMul(${lo},32,${signed ? `(${hi}|0)!==((${lo}|0)>>31)` : `${hi}!==0`});`, lALL);
+    }
+    // IMUL Gv,Ev and Gv,Ev,imm (0F AF, 69, 6B): cpu.imul16x's product and flags, inline and strippable.
+    function imulX(reg, x, y, sz) {
+      const a = NT(), b = NT(), p = NT();
+      if (sz === 16) {
+        P(`var ${a}=((${x})<<16)>>16,${b}=((${y})<<16)>>16,${p}=${a}*${b};`);
+        P(rW(reg, 16, `${p}&0xffff`));
+        PFLAG(`cpu.setMul(${p},16,(${p}<-32768||${p}>32767));`, lALL);
+      } else {
+        P(`var ${a}=(${x})|0,${b}=(${y})|0,${p}=Math.imul(${a},${b});`);
+        P(rW(reg, 32, p));
+        PFLAG(`cpu.setMul(${p}>>>0,32,${p}!==${a}*${b});`, lALL);
+      }
     }
 
     function emitGroup3(size, ipStart) {
@@ -2413,13 +2844,15 @@ export class Recompiler {
           if (size === 16) { const s = NT(), p = NT(), hi = NT();
             P(`var ${s}=(${rmR(o, 16)})&0xffff;var ${p}=(r[0]&0xffff)*${s};var ${hi}=(${p}/65536)&0xffff;r[0]=(r[0]&~0xffff)|(${p}&0xffff);r[2]=(r[2]&~0xffff)|${hi};`);
             PFLAG(`cpu.setMul(${p},16,${hi}!==0);`, lALL);
-          } else P(`cpu.${size === 8 ? 'mul8' : 'mul32'}(${rmR(o, size)});`);   // 8-bit or 32-bit (66h)
+          } else if (size === 32) mul32(o, false);
+          else P(`cpu.mul8(${rmR(o, size)});`);
           break;
         case 5:                                                                         // IMUL
           if (size === 16) { const s = NT(), a = NT(), p = NT();
             P(`var ${s}=((${rmR(o, 16)})<<16)>>16;var ${a}=((r[0]&0xffff)<<16)>>16;var ${p}=${a}*${s};r[0]=(r[0]&~0xffff)|(${p}&0xffff);r[2]=(r[2]&~0xffff)|((${p}>>16)&0xffff);`);
             PFLAG(`cpu.setMul(${p},16,(${p}<-32768||${p}>32767));`, lALL);
-          } else P(`cpu.${size === 8 ? 'imul8' : 'imul32'}(${rmR(o, size)});`);
+          } else if (size === 32) mul32(o, true);
+          else P(`cpu.imul8(${rmR(o, size)});`);
           break;
         // DIV/IDIV can raise #DE. The helper vectors the ISR and returns true; we must set eip to the
         // FAULTING instruction first (a #DE is a fault, so that is the pushed return address) and then
@@ -2436,8 +2869,8 @@ export class Recompiler {
     function emitGroup5(sz, ipStart) {
       const o = modrm();
       switch (o.reg) {
-        case 0: { const a = NT(), rr = NT(); P(`var ${a}=${rmR(o, sz)};var ${rr}=(${a}+1)${M(sz)};${rmW(o, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setInc32(${a},${rr});` : `cpu.setAdd(${a},1,${rr},${sz},false);`, lNOC); break; }
-        case 1: { const a = NT(), rr = NT(); P(`var ${a}=${rmR(o, sz)};var ${rr}=(${a}-1)${M(sz)};${rmW(o, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setDec32(${a},${rr});` : `cpu.setSub(${a},1,${rr},${sz},false);`, lNOC); break; }
+        case 0: { const a = NT(), rr = NT(); P(`var ${a}=${rmR(o, sz)};var ${rr}=(${a}+1)${M(sz)};${rmW(o, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setInc32(${a},${rr});` : `cpu.setAdd(${a},1,${rr},${sz},false);`, lNOC); setSrc('inc', a, a, rr, sz); break; }
+        case 1: { const a = NT(), rr = NT(); P(`var ${a}=${rmR(o, sz)};var ${rr}=(${a}-1)${M(sz)};${rmW(o, sz, rr)}`); PFLAG(sz === 32 ? `cpu.setDec32(${a},${rr});` : `cpu.setSub(${a},1,${rr},${sz},false);`, lNOC); setSrc('inc', a, a, rr, sz); break; }
         // Same 0x66 rule as CALL rel: the pushed return address is a dword and the target operand is
         // read at the prefixed size. `o32 call ebx` is test386's POST-5 %%rm32 case.
         case 2: { const tg = NT(); P(`var ${tg}=${rmR(o, sz)};`);
@@ -2556,9 +2989,9 @@ export class Recompiler {
       // near Jcc rel16/32
       if (op2 >= 0x80 && op2 <= 0x8f) { const rel = sz === 16 ? (f16() << 16 >> 16) : (f16() | (f16() << 16)); endJcc(op2 & 0xf, ipAdd(ip, rel), ip); return; }
       // CMOVcc Gv,Ev (P6+): reg = cond ? Ev : reg
-      if (op2 >= 0x40 && op2 <= 0x4f) { cur.use |= lALL; const o = modrm(); const s = NT(); P(`var ${s}=${rmR(o, sz)};if(${condExpr(op2 & 0xf)}){${rW(o.reg, sz, s)}}`); return; }
+      if (op2 >= 0x40 && op2 <= 0x4f) { const o = modrm(); const s = NT(), c = condOf(op2 & 0xf, o.isReg); P(`var ${s}=${rmR(o, sz)};if(${c}){${rW(o.reg, sz, s)}}`); return; }
       // SETcc Eb
-      if (op2 >= 0x90 && op2 <= 0x9f) { cur.use |= lALL; const o = modrm(); P(rmW(o, 8, `${condExpr(op2 & 0xf)}?1:0`)); return; }
+      if (op2 >= 0x90 && op2 <= 0x9f) { const o = modrm(); P(rmW(o, 8, `${condOf(op2 & 0xf, o.isReg)}?1:0`)); return; }
       // BSWAP r32 (0F C8+r): reverse the byte order of a 32-bit register (486+); flags untouched
       if (op2 >= 0xc8 && op2 <= 0xcf) { const r = op2 - 0xc8, b = NT(); P(`var ${b}=r[${r}]>>>0;r[${r}]=((${b}<<24)|((${b}&0xff00)<<8)|((${b}>>>8)&0xff00)|(${b}>>>24))>>>0;`); return; }
       // ---- MMX (src/mmx.js): the forms with no mandatory prefix ---------------------------------
@@ -2596,7 +3029,7 @@ export class Recompiler {
           const code = { 0x71: { 2: MMX.PSRLW, 4: MMX.PSRAW, 6: MMX.PSLLW }, 0x72: { 2: MMX.PSRLD, 4: MMX.PSRAD, 6: MMX.PSLLD },
             0x73: { 2: MMX.PSRLQ, 6: MMX.PSLLQ } }[op2][o.reg];
           if (code === undefined || !o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
-          const js = mmxInline(code, o.rm, 0, imm);
+          const js = NOMMXINLINE ? null : mmxInline(code, o.rm, 0, imm);
           P(js !== null ? `${MM_ENTER}{${js}}` : `cpu.mmx(${code},${o.rm},0,${imm});`); fsync(); return;
         }
         // mm, mm/m64 -- the low unpacks read only 32 bits of memory
@@ -2606,7 +3039,7 @@ export class Recompiler {
           if (pfRestart) { const t = NT(); P(`var ${t}=${memAddr(o)};${mmLoadPaged(t, len)}`); } else P(`cpu.mmLoad(${memAddr(o)},${len});`);
           s = MM_SCRATCH;
         }
-        const js = mmxInline(op2, o.reg, s, -1);
+        const js = NOMMXINLINE ? null : mmxInline(op2, o.reg, s, -1);
         P(js !== null ? `${MM_ENTER}{${js}}` : `cpu.mmx(${op2},${o.reg},${s},-1);`); fsync(); return;
       }
       // ---- SSE / SSE2 / SSE4.1 on XMM ----------------------------------------------------------
@@ -2619,21 +3052,24 @@ export class Recompiler {
         const xmmSrc = (o, len) => {
           if (o.isReg) return o.rm;
           canFault = true;
-          P(`cpu.xmmLoad(${memAddr(o)},${len});`);
+          if (pfRestart && !NOSSEINLINE) { const t = NT(); P(`var ${t}=${memAddr(o)};${xmmLoadPaged(t, len)}`); } else P(`cpu.xmmLoad(${memAddr(o)},${len});`);
           return XMM_SCRATCH;
         };
         const xmmStore = (o, reg, len) => {
           canFault = true;
           const a = memAddr(o), t = NT();
-          P(`var ${t}=${a};cpu.xmmStore(${t},${reg},${len});`);
-          P(`if(cp[${t}>>>12]|cp[(${AM(`${t}+${len - 1}`)})>>>12])m._dirty(${t},${len});`);
+          const dirty = `if(cp[${t}>>>12]|cp[(${AM(`${t}+${len - 1}`)})>>>12])m._dirty(${t},${len});`;
+          if (pfRestart && !NOSSEINLINE) P(`var ${t}=${a};${xmmStorePaged(t, reg, len, dirty)}`);
+          else P(`var ${t}=${a};cpu.xmmStore(${t},${reg},${len});${dirty}`);
         };
         // cpu.sse for the first twenty-one operations (Chrome Revenge's), cpu.xmm.op for the rest.
         const fx = (code) => (code >= SSE.ADDSS ? 'cpu.xmm.op' : 'cpu.sse');
-        const simple = (code, len = 16) => { const o = modrm(); P(`${fx(code)}(${code},${o.reg},${xmmSrc(o, len)},0);`); };
+        // The integer moves and operations as JavaScript in the block (src/sse.js sseInline), the rest called.
+        const xop = (code, d, s, imm) => (NOSSEINLINE ? null : sseInline(code, d, s, imm)) ?? `${fx(code)}(${code},${d},${s},${imm});`;
+        const simple = (code, len = 16) => { const o = modrm(); P(xop(code, o.reg, xmmSrc(o, len), 0)); };
         const withImm = (code, len = 16) => {
           const o = modrm(); const src = xmmSrc(o, len); const imm = f8();
-          P(`${fx(code)}(${code},${o.reg},${src},${imm});`);
+          P(xop(code, o.reg, src, imm));
         };
         // The table of src/sse.js's later operations: [prefix, opcode] -> [operation, bytes a memory
         // source has, 'i' when an immediate follows]. Prefixes: '' none, 66, F3, F2.
@@ -2651,23 +3087,24 @@ export class Recompiler {
         const T = SSE_TABLE[pfx + op2.toString(16).padStart(2, '0')];
         if (T) { if (T[2]) withImm(T[0], T[1]); else simple(T[0], T[1]); return; }
         // Loads whose register and memory forms differ, stores, and the half-register moves.
-        const store = (o, reg, len, hi) => { if (hi) { P(`cpu.xmm.op(${SSE.HI2LO},${XMM_SCRATCH},${reg},0);`); xmmStore(o, XMM_SCRATCH, len); } else xmmStore(o, reg, len); };
+        const store = (o, reg, len, hi) => { if (hi) { P(xop(SSE.HI2LO, XMM_SCRATCH, reg, 0)); xmmStore(o, XMM_SCRATCH, len); } else xmmStore(o, reg, len); };
         const k = pfx + op2.toString(16).padStart(2, '0');
         if (k === '10' || k === '6610' || k === '6628' || k === '666f' || k === 'F36f') { simple(SSE.MOVAPS_LD); return; }      // MOVUPS, MOVUPD, MOVAPD, MOVDQA, MOVDQU
         if (k === '11' || k === '6611' || k === '6629' || k === '2b' || k === '662b' || k === '667f' || k === 'F37f' || k === '66e7') {
-          const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVAPS_ST},${o.rm},${o.reg},0);`); else store(o, o.reg, 16); return;
+          const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else store(o, o.reg, 16); return;
         }
-        if (k === 'F210') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVSD_LD : SSE.MOVSD_LD_M},${o.reg},${xmmSrc(o, 8)},0);`); return; }
-        if (k === 'F211') { const o = modrm(); if (o.isReg) P(`cpu.xmm.op(${SSE.MOVSD_LD},${o.rm},${o.reg},0);`); else store(o, o.reg, 8); return; }
-        if (k === 'F37e') { const o = modrm(); P(`cpu.xmm.op(${SSE.MOVQ_LD},${o.reg},${xmmSrc(o, 8)},0);`); return; }
-        if (k === '66d6') { const o = modrm(); if (o.isReg) P(`cpu.xmm.op(${SSE.MOVQ_LD},${o.rm},${o.reg},0);`); else store(o, o.reg, 8); return; }
-        if (k === '12' || k === '6612') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVHLPS : SSE.MOVLO},${o.reg},${xmmSrc(o, 8)},0);`); return; }   // MOVLPS / MOVHLPS
-        if (k === '16' || k === '6616') { const o = modrm(); P(`cpu.xmm.op(${o.isReg ? SSE.MOVLHPS : SSE.MOVHI},${o.reg},${xmmSrc(o, 8)},0);`); return; }  // MOVHPS / MOVLHPS
+        if (k === 'F210') { const o = modrm(); P(xop(o.isReg ? SSE.MOVSD_LD : SSE.MOVSD_LD_M, o.reg, xmmSrc(o, 8), 0)); return; }
+        if (k === 'F211') { const o = modrm(); if (o.isReg) P(xop(SSE.MOVSD_LD, o.rm, o.reg, 0)); else store(o, o.reg, 8); return; }
+        if (k === 'F37e') { const o = modrm(); P(xop(SSE.MOVQ_LD, o.reg, xmmSrc(o, 8), 0)); return; }
+        if (k === '66d6') { const o = modrm(); if (o.isReg) P(xop(SSE.MOVQ_LD, o.rm, o.reg, 0)); else store(o, o.reg, 8); return; }
+        if (k === '12' || k === '6612') { const o = modrm(); P(xop(o.isReg ? SSE.MOVHLPS : SSE.MOVLO, o.reg, xmmSrc(o, 8), 0)); return; }   // MOVLPS / MOVHLPS
+        if (k === '16' || k === '6616') { const o = modrm(); P(xop(o.isReg ? SSE.MOVLHPS : SSE.MOVHI, o.reg, xmmSrc(o, 8), 0)); return; }  // MOVHPS / MOVLHPS
         if (k === '13' || k === '6613' || k === '17' || k === '6617') { const o = modrm(); if (o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; } store(o, o.reg, 8, op2 === 0x17); return; }
         // COMISS / UCOMISS / COMISD / UCOMISD: ZF PF CF from the compare, OF SF AF cleared.
         if (k === '2e' || k === '2f' || k === '662e' || k === '662f') {
           const o = modrm(), src = xmmSrc(o, p66 ? 8 : 4);
-          P(`cpu.flags=(cpu.flags&~0x8d5)|cpu.xmm.comi(${o.reg},${src},${p66 ? 1 : 0});`); return;
+          const x = NT(), y = NT(), at = (i) => (p66 ? `cpu.xmm.d[${i * 2}]` : `cpu.xmm.f[${i * 4}]`);
+          P(`var ${x}=${at(o.reg)},${y}=${at(src)};cpu.flags=(cpu.flags&~0x8d5)|(${x}<${y}?1:${x}>${y}?0:${x}===${y}?64:69);`); return;
         }
         // CVTSI2SD, CVTTSD2SI, CVTSD2SI: as their single-precision twins below, on the low double.
         if (k === 'F22a') { const o = modrm(); P(`cpu.xmm.d[${o.reg * 2}]=${rmR(o, 32)}|0;`); return; }
@@ -2695,6 +3132,31 @@ export class Recompiler {
           for (let i = 0; i < 4; i++) { const from = hi + 2 * ((imm >> (2 * i)) & 3); P(`cpu.xmm.u8[${o.reg * 16 + hi + 2 * i}]=${w}[${from}];cpu.xmm.u8[${o.reg * 16 + hi + 2 * i + 1}]=${w}[${from + 1}];`); }
           return;
         }
+        // MOVNTI m32, r32: a store.
+        if (k === 'c3') { const o = modrm(); if (o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; } canFault = true; P(rmW(o, 32, rR(o.reg, 32))); return; }
+        // MASKMOVQ / MASKMOVDQU: the bytes whose mask byte has its sign bit, to DS:EDI (one page's fault before any is written).
+        if (k === 'f7' || k === '66f7') {
+          const o = modrm(), a = NT(), file = p66 ? 'cpu.xmm.u8' : 'cpu.mm.u8', n = p66 ? 16 : 8;
+          if (!o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
+          canFault = true; if (!p66) { usesFPU = true; P(MM_ENTER); }
+          P(`var ${a}=${lin(segOv >= 0 ? segOv : DS, addr32 ? '(r[7]>>>0)' : '(r[7]&0xffff)')};for(var q=0;q<${n};q++)if(${file}[${o.rm * n}+q]&128)m.w8((${a}+q)>>>0,${file}[${o.reg * n}+q]);`);
+          if (!p66) fsync(); return;
+        }
+        // Between MMX and SSE2: CVTPI2PD xmm, mm/m64; CVTTPD2PI / CVTPD2PI mm, xmm/m128; MOVDQ2Q mm, xmm; MOVQ2DQ xmm, mm.
+        if (k === '662a') {
+          const o = modrm(), src = o.isReg ? -1 : xmmSrc(o, 8), a = NT(), b = NT(), lane = (i) => (o.isReg ? `cpu.mm.i32[${o.rm * 2 + i}]` : `cpu.xmm.i32[${src * 4 + i}]`);
+          usesFPU = true; P(`${o.isReg ? MM_ENTER : ''}var ${a}=${lane(0)},${b}=${lane(1)};cpu.xmm.d[${o.reg * 2}]=${a};cpu.xmm.d[${o.reg * 2 + 1}]=${b};`); fsync(); return;
+        }
+        if (k === '662c' || k === '662d') {
+          const o = modrm(), src = xmmSrc(o, 16);
+          usesFPU = true; P(`${MM_ENTER}cpu.xmm.op(${op2 === 0x2c ? SSE.CVTTPD2DQ : SSE.CVTPD2DQ},${XMM_SCRATCH},${src},0);cpu.mm.i32[${o.reg * 2}]=cpu.xmm.i32[${XMM_SCRATCH * 4}];cpu.mm.i32[${o.reg * 2 + 1}]=cpu.xmm.i32[${XMM_SCRATCH * 4 + 1}];`); fsync(); return;
+        }
+        if (k === 'F2d6' || k === 'F3d6') {
+          const o = modrm(); if (!o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
+          usesFPU = true; P(MM_ENTER);
+          for (let i = 0; i < 2; i++) P(k === 'F2d6' ? `cpu.mm.i32[${o.reg * 2 + i}]=cpu.xmm.i32[${o.rm * 4 + i}];` : `cpu.xmm.i32[${o.reg * 4 + i}]=cpu.mm.i32[${o.rm * 2 + i}];cpu.xmm.i32[${o.reg * 4 + 2 + i}]=0;`);
+          fsync(); return;
+        }
         if (k === '66c4') {
           const o = modrm(), v = NT(); P(`var ${v}=${rmR(o, o.isReg ? 32 : 16)};`);
           const i = f8() & 7; P(`cpu.xmm.u8[${o.reg * 16 + 2 * i}]=${v}&255;cpu.xmm.u8[${o.reg * 16 + 2 * i + 1}]=(${v}>>>8)&255;`); return;
@@ -2713,12 +3175,12 @@ export class Recompiler {
           const code = { 0x71: { 2: SSE.PSRLW, 4: SSE.PSRAW, 6: SSE.PSLLW }, 0x72: { 2: SSE.PSRLD, 4: SSE.PSRAD, 6: SSE.PSLLD },
             0x73: { 2: SSE.PSRLQ, 3: SSE.PSRLDQ, 6: SSE.PSLLQ, 7: SSE.PSLLDQ } }[op2][o.reg];
           if (code === undefined || !o.isReg) { P(`cpu.eip=${curIpStart};cpu.raise(6);`); P('return;'); ended = true; return; }
-          P(`cpu.xmm.op(${code},${o.rm},-1,${imm});`); return;
+          P(xop(code, o.rm, -1, imm)); return;
         }
         if (!p66 && !pF3 && op2 === 0x28) { simple(SSE.MOVAPS_LD); return; }
-        if (!p66 && !pF3 && op2 === 0x29) { const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVAPS_ST},${o.rm},${o.reg},0);`); else xmmStore(o, o.reg, 16); return; }
-        if (pF3 && op2 === 0x10) { const o = modrm(); P(`cpu.sse(${o.isReg ? SSE.MOVSS_LD : SSE.MOVSS_LD_M},${o.reg},${xmmSrc(o, 4)},0);`); return; }
-        if (pF3 && op2 === 0x11) { const o = modrm(); if (o.isReg) P(`cpu.sse(${SSE.MOVSS_ST},${o.rm},${o.reg},0);`); else xmmStore(o, o.reg, 4); return; }
+        if (!p66 && !pF3 && op2 === 0x29) { const o = modrm(); if (o.isReg) P(xop(SSE.MOVAPS_ST, o.rm, o.reg, 0)); else xmmStore(o, o.reg, 16); return; }
+        if (pF3 && op2 === 0x10) { const o = modrm(); P(xop(o.isReg ? SSE.MOVSS_LD : SSE.MOVSS_LD_M, o.reg, xmmSrc(o, 4), 0)); return; }
+        if (pF3 && op2 === 0x11) { const o = modrm(); if (o.isReg) P(xop(SSE.MOVSS_ST, o.rm, o.reg, 0)); else xmmStore(o, o.reg, 4); return; }
         // CVTTSS2SI / CVTSS2SI r32, xmm/m32 (truncated; rounded to nearest even, MXCSR's default) and
         // CVTSI2SS xmm, r/m32 (the low float only): Retrospection's Linux port (2010) converts its
         // synthesizer's samples so. Out of range or NaN gives 80000000h, the integer indefinite.
@@ -2911,7 +3373,7 @@ export class Recompiler {
         // PREFETCH hints, NOPs too as far as a guest can tell.
         case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e:
         case 0x1f: modrm(); return;                                                     // multi-byte NOP and hints
-        case 0x31: P('cpu.reg[0]=(cpu.cycles>>>0);cpu.reg[2]=(Math.floor(cpu.cycles/4294967296))>>>0;'); return; // RDTSC → EDX:EAX
+        case 0x31: P('{const t=Math.floor(cpu.cycles*cpu.tscScale);cpu.reg[0]=t>>>0;cpu.reg[2]=Math.floor(t/4294967296)>>>0;}'); return; // RDTSC → EDX:EAX (cpu.tscScale: the x86-64 PC's)
         // RDMSR / WRMSR: ring 0 only, #GP(0) for a register the part does not have (cpu.rdmsr).
         case 0x32: P(`cpu.eip=${curIpStart};if(!cpu.rdmsr())return;`); return;
         case 0x30: P(`cpu.eip=${curIpStart};if(!cpu.wrmsr())return;`); return;
@@ -2948,17 +3410,18 @@ export class Recompiler {
         }
         case 0xbc: { const o = modrm(); const s = NT(); P(`var ${s}=${rmR(o, sz)}${M(sz)};`); P(`if(${s}===0){cpu.flags|=${ZF};}else{cpu.flags&=~${ZF};${rW(o.reg, sz, `(31-Math.clz32(${s}&-${s}))`)}}`); return; } // BSF
         case 0xbd: { const o = modrm(); const s = NT(); P(`var ${s}=${rmR(o, sz)}${M(sz)};`); P(`if(${s}===0){cpu.flags|=${ZF};}else{cpu.flags&=~${ZF};${rW(o.reg, sz, `(31-Math.clz32(${s}))`)}}`); return; } // BSR
-        case 0xa4: { const o = modrm(); const c = f8(); P(rmW(o, sz, `cpu.shld(${rmR(o, sz)},${rR(o.reg, sz)},${c & 31},${sz})`)); return; } // SHLD imm
-        case 0xa5: { const o = modrm(); P(rmW(o, sz, `cpu.shld(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHLD CL
-        case 0xac: { const o = modrm(); const c = f8(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},${c & 31},${sz})`)); return; } // SHRD imm
-        case 0xad: { const o = modrm(); P(rmW(o, sz, `cpu.shrd(${rmR(o, sz)},${rR(o.reg, sz)},(r[1]&0xff),${sz})`)); return; }              // SHRD CL
-        case 0xaf: { const o = modrm(); P(`cpu.imul16x(${rR(o.reg, sz)},${rmR(o, sz)},${sz});`); P(rW(o.reg, sz, 'cpu._mr')); return; } // IMUL Gv,Ev
+        case 0xa4: { const o = modrm(); doubleShift(o, true, f8(), sz); return; }              // SHLD imm
+        case 0xa5: doubleShift(modrm(), true, -1, sz); return;                                 // SHLD CL
+        case 0xac: { const o = modrm(); doubleShift(o, false, f8(), sz); return; }             // SHRD imm
+        case 0xad: doubleShift(modrm(), false, -1, sz); return;                                // SHRD CL
+        case 0xaf: { const o = modrm(); imulX(o.reg, rR(o.reg, sz), rmR(o, sz), sz); return; } // IMUL Gv,Ev
         case 0xb0: case 0xb1: { const o = modrm(); const size = op2 === 0xb0 ? 8 : sz; const d = NT(), a = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${a}=${rR(0, size)};var ${rr}=(${a}-${d})${M(size)};cpu.setSub(${a},${d},${rr},${size});if(${a}===${d}){${rmW(o, size, rR(o.reg, size))}}else{${rW(0, size, d)}}`); return; } // CMPXCHG
         case 0xb6: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 8)}&0xff)`)); return; } // MOVZX r,Eb
         case 0xb7: { const o = modrm(); P(rW(o.reg, sz, `(${rmR(o, 16)}&0xffff)`)); return; } // MOVZX r,Ew
         case 0xbe: { const o = modrm(); P(rW(o.reg, sz, `((${rmR(o, 8)})<<24>>24)`)); return; } // MOVSX r,Eb
         case 0xbf: { const o = modrm(); P(rW(o.reg, sz, `((${rmR(o, 16)})<<16>>16)`)); return; } // MOVSX r,Ew
-        case 0xc0: case 0xc1: { const o = modrm(); const size = op2 === 0xc0 ? 8 : sz; const d = NT(), s = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${s}=${rR(o.reg, size)};var ${rr}=(${d}+${s})${M(size)};${rW(o.reg, size, d)}${rmW(o, size, rr)}cpu.setAdd(${d},${s},${rr},${size});`); return; } // XADD
+        // XADD m: the store before the register, so a write #PF restarts with the source intact.
+        case 0xc0: case 0xc1: { const o = modrm(); const size = op2 === 0xc0 ? 8 : sz; const d = NT(), s = NT(), rr = NT(); P(`var ${d}=${rmR(o, size)},${s}=${rR(o.reg, size)};var ${rr}=(${d}+${s})${M(size)};${o.isReg ? rW(o.reg, size, d) + rmW(o, size, rr) : rmW(o, size, rr) + rW(o.reg, size, d)}cpu.setAdd(${d},${s},${rr},${size});`); return; } // XADD
         // CPUID, but only on a part that has one (src/cpu-profile.js). This case sits here, right
         // above `default`, so that a CPU without it FALLS THROUGH to the #UD path below — putting it
         // anywhere else and breaking out of the switch would have made the opcode a silent no-op on

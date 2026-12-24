@@ -128,6 +128,8 @@ const JS_RESERVED = new Set([
   'function', 'yield', 'await', 'async', 'debugger', 'arguments', 'eval',
   'package', 'private', 'protected', 'public', 'interface', 'implements',
   'undefined', 'NaN', 'Infinity',
+  // The globals emitted code itself uses: Rise of the Triad has a function named Error.
+  'Error', 'Math', 'Number', 'BigInt', 'Object', 'Array', 'String', 'DataView', 'Map', 'Set', 'JSON',
 ]);
 
 export const jsIdent = (n) => (JS_RESERVED.has(n) ? n + '$' : n);

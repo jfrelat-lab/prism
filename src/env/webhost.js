@@ -504,3 +504,15 @@ export function makeKeyboard(views) {
     }
   }
 }
+
+/** Sound into the page's ring. What it has no room for is dropped: waiting for it would stall the program. */
+export function audioRing({ ctrl, audio }) {
+  const mask = audio.length - 1;
+  let written = 0;
+  return (samples, frames, rate) => {
+    if (!written) { Atomics.store(ctrl, SLOT.AUDIO_CHANNELS, 2); Atomics.store(ctrl, SLOT.AUDIO_RATE, rate); }
+    if (audio.length - 2 * (written - Atomics.load(ctrl, SLOT.AUDIO_READ)) < 2 * frames) return;
+    for (let i = 0; i < 2 * frames; i++) audio[(2 * written + i) & mask] = samples[i];
+    Atomics.store(ctrl, SLOT.AUDIO_WRITE, written += frames);
+  };
+}

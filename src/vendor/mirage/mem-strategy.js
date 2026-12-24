@@ -58,11 +58,21 @@ export function memEmitters(strategy, MM, NT) {
 
 // ---- read -----------------------------------------------------------------------------------
 
+// The bytes of an access. MM is the address mask baked into the block, or null for an OPEN bus: A20
+// on and more than 1 MiB of RAM, where an address past the installed RAM is not an alias of the RAM
+// below it but nothing at all -- it reads FFh (a PCI master abort) and a write there is lost. The
+// typed array already answers that way, up to the `??`: an index past its end reads undefined and
+// a store there is dropped. A memory sizer that writes a pattern every MiB and reads it back
+// (ETH Oberon's) found its pattern again through the alias and counted RAM up to 4 GiB.
+const ak = (a, k, MM) => MM === null ? `${a}+${k}` : `(${a}+${k})&${MM}`;
+const b0 = (a, MM) => MM === null ? `(u8[${a}]??255)` : `u8[${a}]`;
+const bk = (a, k, MM) => MM === null ? `(u8[${a}+${k}]??255)` : `u8[(${a}+${k})&${MM}]`;
+
 const READ = {
   // Today's shape, character-for-character, so selecting it is provably a no-op.
-  inline: (MM) => (a, sz) => sz === 8 ? `(m.planar&&(${a}>>>16)===10?m.vga.readByte(${a}):u8[${a}])`
-    : sz === 16 ? `(m.planar&&(${a}>>>16)===10?m.r16(${a}):(u8[${a}]|(u8[(${a}+1)&${MM}]<<8)))`
-      : `(m.planar&&(${a}>>>16)===10?m.r32(${a}):((u8[${a}]|(u8[(${a}+1)&${MM}]<<8)|(u8[(${a}+2)&${MM}]<<16)|(u8[(${a}+3)&${MM}]<<24))>>>0))`,
+  inline: (MM) => (a, sz) => sz === 8 ? `(m.planar&&(${a}>>>16)===10?m.vga.readByte(${a}):${b0(a, MM)})`
+    : sz === 16 ? `(m.planar&&(${a}>>>16)===10?m.r16(${a}):(${b0(a, MM)}|(${bk(a, 1, MM)}<<8)))`
+      : `(m.planar&&(${a}>>>16)===10?m.r32(${a}):((${b0(a, MM)}|(${bk(a, 1, MM)}<<8)|(${bk(a, 2, MM)}<<16)|(${bk(a, 3, MM)}<<24))>>>0))`,
 
   // One probe of a per-page table whose entry is a BIASED offset (base - page<<12), so the whole
   // address is added and no offset mask is needed — the shape v86's TLB and DOSBox's paging.h both
@@ -84,9 +94,9 @@ const READ = {
   // writes, which already go through a handler. 5 characters instead of 57, and the only shape
   // that won decisively in tools/memdispatch.mjs (25-43%). Its known hole is latch loading, dealt
   // with in vga.js; no emulator does this, so the gates are the only evidence.
-  shadow: (MM) => (a, sz) => sz === 8 ? `u8[${a}]`
-    : sz === 16 ? `(u8[${a}]|(u8[(${a}+1)&${MM}]<<8))`
-      : `((u8[${a}]|(u8[(${a}+1)&${MM}]<<8)|(u8[(${a}+2)&${MM}]<<16)|(u8[(${a}+3)&${MM}]<<24))>>>0)`,
+  shadow: (MM) => (a, sz) => sz === 8 ? b0(a, MM)
+    : sz === 16 ? `(${b0(a, MM)}|(${bk(a, 1, MM)}<<8))`
+      : `((${b0(a, MM)}|(${bk(a, 1, MM)}<<8)|(${bk(a, 2, MM)}<<16)|(${bk(a, 3, MM)}<<24))>>>0)`,
 };
 
 // ---- write ----------------------------------------------------------------------------------
@@ -98,8 +108,8 @@ const WRITE = {
   inline: (MM, NT) => (a, sz, v) => {
     if (sz === 8) return `if(m.planar&&(${a}>>>16)===10)m.vga.writeByte(${a},(${v}));else{u8[${a}]=(${v});if(cp[${a}>>>12]!==0){m._dirty(${a},1);/*SMCABORT*/}}`;
     const t = NT();
-    if (sz === 16) return `if(m.planar&&(${a}>>>16)===10)m.w16(${a},(${v}));else{var ${t}=(${v});u8[${a}]=${t};u8[(${a}+1)&${MM}]=${t}>>>8;if(cp[${a}>>>12]|cp[((${a}+1)&${MM})>>>12]){m._dirty(${a},2);/*SMCABORT*/}}`;
-    return `if(m.planar&&(${a}>>>16)===10)m.w32(${a},(${v}));else{var ${t}=(${v});u8[${a}]=${t};u8[(${a}+1)&${MM}]=${t}>>>8;u8[(${a}+2)&${MM}]=${t}>>>16;u8[(${a}+3)&${MM}]=${t}>>>24;if(cp[${a}>>>12]|cp[((${a}+3)&${MM})>>>12]){m._dirty(${a},4);/*SMCABORT*/}}`;
+    if (sz === 16) return `if(m.planar&&(${a}>>>16)===10)m.w16(${a},(${v}));else{var ${t}=(${v});u8[${a}]=${t};u8[${ak(a, 1, MM)}]=${t}>>>8;if(cp[${a}>>>12]|cp[(${ak(a, 1, MM)})>>>12]){m._dirty(${a},2);/*SMCABORT*/}}`;
+    return `if(m.planar&&(${a}>>>16)===10)m.w32(${a},(${v}));else{var ${t}=(${v});u8[${a}]=${t};u8[${ak(a, 1, MM)}]=${t}>>>8;u8[${ak(a, 2, MM)}]=${t}>>>16;u8[${ak(a, 3, MM)}]=${t}>>>24;if(cp[${a}>>>12]|cp[(${ak(a, 3, MM)})>>>12]){m._dirty(${a},4);/*SMCABORT*/}}`;
   },
 
   // The write table folds BOTH of today's probes into one: a page is "plain" only if it is neither

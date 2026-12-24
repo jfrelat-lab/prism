@@ -105,24 +105,29 @@
       "usPerEdge": 0.25,
       "auto": true
     },
+    "soundcard": {},
     "ega": {},
     "watcom": {}
   },
-  "_tasm32": "The five Turbo Assembler modules of ROTT.LNK (src/asm/tasm32.js), held to the .OBJ files shipped beside them by tools/gate-tasm32.mjs.",
+  "_tasm32": "The five Turbo Assembler modules of ROTT.LNK (src/asm/tasm32.js), and the three of its sound library, held to the .OBJ files shipped beside them by tools/gate-tasm32.mjs and gate-mixers.mjs.",
   "tasm32": {
     "modules": [
       "RT_DR_A.ASM",
       "RT_FC_A.ASM",
       "RT_VH_A.ASM",
       "RT_SC_A.ASM",
-      "F_SCALE.ASM"
+      "F_SCALE.ASM",
+      "../audiolib/SOURCE/MV_MIX.ASM",
+      "../audiolib/SOURCE/MV_MIX16.ASM",
+      "../audiolib/SOURCE/MVREVERB.ASM"
     ],
     "aux": [
       "RT_DR_A.H",
       "RT_FC_A.H",
       "RT_VH_A.H",
       "RT_SC_A.H",
-      "F_SCALE.H"
+      "F_SCALE.H",
+      "../audiolib/SOURCE/_MULTIVC.H"
     ]
   },
   "_dataObjects": "The text screen shown at exit, which the release has as an object file only.",
@@ -144,8 +149,8 @@
   },
   "host": "borland16",
   "_env": "The whole PC: the game hooks the timer and the keyboard, programs the PIT and draws on the VGA's four planes with the latches (mode 13h unchained, src/env/ega.js), so it runs on the virtual clock of src/env/pcirq.js. usPerEdge is the simulated PC's speed: at 0.25 the game draws its full 35 pictures a second and loads the first level in about two seconds; at 4, Catacomb 3-D's, it drew 11 and loaded in twenty. In the page `auto` lets the host's own load move it (src/env/dos-display.js governor).",
-  "_files": "What SNDSETUP.EXE writes, with no sound card: the game refuses to start without it.",
+  "_files": "What SNDSETUP.EXE writes for the Sound Blaster 16 of src/env/soundcard.js, its music on the card's FM: the game refuses to start without the file. FXMode 0, no effects: the published MULTIVOC.C never ends on the first one. MV_GetVoice answers the list's head, not NULL, for a handle nobody has, and MV_AllocVoice looks for such a handle; the shipped ROTT.EXE has an older list that ends in NULL.",
   "files": {
-    "SOUND.ROT": "Version 14\nMusicMode 0\nFXMode 0\nMusicVolume 196\nFXVolume 196\nNumVoices 4\nNumChannels 1\nNumBits 8\nMidiAddress $330\nStereoReverse 0\nSBType 0\nSBPort $220\nSBIrq 7\nSBDma8 1\nSBDma16 5\nSBMidi $330\nSBEmu $620\n"
+    "SOUND.ROT": "Version 14\nMusicMode 2\nFXMode 0\nMusicVolume 196\nFXVolume 196\nNumVoices 8\nNumChannels 2\nNumBits 16\nMidiAddress $330\nStereoReverse 0\nSBType 6\nSBPort $220\nSBIrq 7\nSBDma8 1\nSBDma16 5\nSBMidi $330\nSBEmu $620\n"
   }
 }

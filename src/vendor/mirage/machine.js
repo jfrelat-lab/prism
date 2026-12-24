@@ -15,6 +15,7 @@ import { installFPU } from './fpu.js';
 import { installSSE } from './sse.js';
 import { installMMX } from './mmx.js';
 import { resolveProfile } from './cpu-profile.js';
+import { LONG_SCALE } from './cpuid.js';
 import { resolveMemStrategy } from './mem-strategy.js';
 import { EMS_SEG } from './ems.js';
 
@@ -23,6 +24,8 @@ export const BIOS_SEG = 0xf000;
 // dummy IRET, so the table looks like a real one: a handful of distinct installed handlers and a
 // large block of identical entries.
 const DUMMY_INT_OFF = 0xff53;
+/** The BIOS tick rate, 1193182 / 65536 Hz: pitBase cycles each. */
+export const PIT_HZ = 1193182 / 65536;
 
 // Result mask by I/O access size in bytes, so the hot path indexes instead of re-deriving the
 // mask with a ternary chain on every IN/OUT. Index 0 and 3 are never used.
@@ -57,6 +60,12 @@ export class Machine {
     this.cpu.acFlagMask = this.cpu.profile.cpuid ? 0x40000 : 0;
     this.cpu.hiFlags = this.cpu.idFlagMask | this.cpu.acFlagMask;
     installFPU(this.cpu);                           // x87 coprocessor
+    // x87: 'exact' (80-bit, src/fpu-exact.js) is installed by the function the caller passes as
+    // `fpuExact`, so a machine that does not ask for it never loads the 64-bit soft-float.
+    if (opts.x87 === 'exact') {
+      if (typeof opts.fpuExact !== 'function') throw new Error("x87: 'exact' needs fpuExact: installFPUExact from src/fpu-exact.js");
+      opts.fpuExact(this.cpu);
+    }
     installMMX(this.cpu);                           // MMX register file (src/mmx.js)
     installSSE(this.cpu);                           // XMM register file + the SSE subset (src/sse.js)
     // FLDCW changing PRECISION CONTROL costs nothing here: the few blocks whose arithmetic has single
@@ -66,6 +75,7 @@ export class Machine {
     // float to an int between two FLDCW that set PC to single and back, so a program doing that per
     // pixel (Mesa, XFree86 3.3.2's gamma table) spent nearly all its time revalidating.
     this.rec = new Recompiler(this.cpu);
+    this.longMode = opts.longMode || null;          // the x86-64 profile's hand-over (enterLongMode)
     // Paging plumbing. Memory needs the CPU to walk CR3, and any change to the mapping invalidates
     // both the software TLB and every translated block (their emitted addresses assumed the old
     // one). Enabling paging also forces the `paged` memory strategy: it is the only emission that
@@ -143,7 +153,15 @@ export class Machine {
     // so a guest got 2.79x less work per frame here than in the configuration every dosdiff and
     // dbx-oracle comparison is made against. 182584 reproduces DOSBox's count exactly, digit for
     // digit — one comparable unit, at last. See docs/notes/timing.md §6.
-    this.pitReload = (typeof process !== 'undefined' && process.env && +process.env.MIRAGE_PITRELOAD) || 182584;
+    //
+    // `opts.mips` (or MIRAGE_MIPS) gives the machine another speed: that many million instructions a
+    // guest second, in every mode (long mode's LONG_SCALE then 1, src/cpu64/pclong.js). The default
+    // stays the reference above, which the DOS corpus and every oracle comparison are timed by.
+    const env = typeof process !== 'undefined' && process.env ? process.env : {};
+    this.mips = +opts.mips || +env.MIRAGE_MIPS || 0;
+    // The x86-64 PC's TSC ticks at long mode's instruction rate in every mode (src/cpuid.js LONG_SCALE).
+    if (this.cpu.profile && this.cpu.profile.longMode && !this.mips) this.cpu.tscScale = LONG_SCALE;
+    this.pitReload = +env.MIRAGE_PITRELOAD || (this.mips ? Math.round(this.mips * 1e6 / PIT_HZ) : 182584);
     this.nextTimerCycle = this.pitReload;           // cpu.cycles threshold for the next INT 8
     this.devDeadline = Infinity;                    // the next device event, in cycles (armDevice)
     this.nextEvent = this.nextTimerCycle;           // the earlier of the two (rearm)
@@ -740,6 +758,8 @@ export class Machine {
   tickTimer(force = false) {
     // Only to reproduce ROADMAP F8 (our DPMI host answering under a booted kernel): see reclaimVector.
     if (this.reclaimMultiplex) this.reclaimVector(0x2f);
+    // An I/O APIC that has the PIT's pin unmasked takes the tick for the local APIC (src/apic.js).
+    if (this.ioapic && this.ioapic.take(0)) { this.timerLatched = false; return; }
     // With IF clear the tick is not LOST: IRQ0 stays requested in the PIC until something lets it
     // in. On a PC the thing that lets it in is often a BIOS service — see biosIrqWindow. `force`
     // is that window.
@@ -758,7 +778,8 @@ export class Machine {
     const pic = this.pic;
     if (pic) {
       pic.raise(0);
-      if (pic.pending() !== 0) return;        // masked, or an ISR of equal/higher priority is open
+      if (pic.pending() !== 0 || this.picCut) return;   // masked, an ISR of equal/higher priority is open,
+                                              // or the local APIC no longer passes the 8259 through
       pic.acknowledge();                      // clears IRR bit 0, sets ISR bit 0
     }
     this.cpu.halted = false;                  // the timer IRQ wakes a HLT even with the BIOS-default
@@ -825,7 +846,7 @@ export class Machine {
   serviceTimer(force = false) {
     if (this.cpu.cycles - this.nextTimerCycle > 8 * this.pitReload) this.nextTimerCycle = this.cpu.cycles;
     this.nextTimerCycle += this.pitReload;
-    this.cpu.deadline = this.nextTimerCycle;   // a running tier-2 region bails here to let the next tick fire
+    this.cpu.deadline = this.lapic ? Math.min(this.nextTimerCycle, this.devDeadline) : this.nextTimerCycle;   // a running tier-2 region bails here to let the next tick fire
     this.tickTimer(force);
   }
 
@@ -876,7 +897,7 @@ export class Machine {
     const floor = (typeof process !== 'undefined' && process.env && +process.env.MIRAGE_PITFLOOR) || (this.pitBase >> 6);
     this.pitReload = Math.max(floor, r);
     this.nextTimerCycle = this.cpu.cycles + this.pitReload;
-    this.cpu.deadline = this.nextTimerCycle;
+    this.cpu.deadline = this.lapic ? Math.min(this.nextTimerCycle, this.devDeadline) : this.nextTimerCycle;
     this.rearm();
   }
 
@@ -915,11 +936,12 @@ export class Machine {
 
   /** Raise IRQ1 (keyboard) into a guest-installed INT 9 handler, if any. */
   raiseKeyboardIRQ() {
+    if (this.ioapic && this.ioapic.take(1)) return true;
     if (!(this.cpu.flags & IF)) return false;
     const pic = this.pic;
     if (pic) {
       pic.raise(1);
-      if (pic.pending() !== 1) return false;  // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== 1 || this.picCut) return false;  // masked, or a higher-priority ISR is still open
     }
     if (this.dpmiIrq(9, pic)) return true;
     // In protected mode — V86 included — through the IDT, like IRQ0 and IRQ12. There was no such
@@ -950,6 +972,7 @@ export class Machine {
   serviceHwInts() {
     if (!this.hwIrqPending || !(this.cpu.flags & IF)) return;
     this.hwIrqPending = false;
+    if (this.lapic) this.lapic.deliver();                            // src/apic.js: its IRR first
     if (this.timerLatched && !this.timerAuto) this.tickTimer();      // a tick that came while IF was clear
     // Two sources share the guard. Raising IRQ1 for a mouse packet delivered the keyboard ISR a
     // stale scancode, so each is raised only for itself.
@@ -973,7 +996,7 @@ export class Machine {
    */
   drainPIC() {
     const cpu = this.cpu, pic = this.pic;
-    if (!pic || !(cpu.flags & IF) || !(cpu.cr0 & 1) || (this.dpmi && this.dpmi.active)) return;
+    if (!pic || this.picCut || !(cpu.flags & IF) || !(cpu.cr0 & 1) || (this.dpmi && this.dpmi.active)) return;
     const irq = pic.pending();
     if (irq < 0) return;
     const vec = pic.acknowledge();
@@ -992,8 +1015,12 @@ export class Machine {
   /** A device event due at a CYCLE count, checked by the run loop at every block boundary with IF set
    *  — the Sound Blaster's end of block, which a driver probing for its IRQ waits a few ms for. Each
    *  device re-arms devDeadline in its own poll. */
-  armDevice(cycle) { if (cycle < this.devDeadline) this.devDeadline = cycle; if (cycle < this.nextEvent) this.nextEvent = cycle; }
-  serviceDevices() { this.devDeadline = Infinity; if (this.sbPoll) this.sbPoll(); }
+  armDevice(cycle) {
+    if (cycle < this.devDeadline) this.devDeadline = cycle;
+    if (cycle < this.nextEvent) this.nextEvent = cycle;
+    if (this.lapic && cycle < this.cpu.deadline) this.cpu.deadline = cycle;   // its timer ends a tier-2 region too
+  }
+  serviceDevices() { this.devDeadline = Infinity; if (this.sbPoll) this.sbPoll(); if (this.lapicPoll) this.lapicPoll(); }
   /** nextEvent: the earliest of the next PIT tick (headless) and the next device event, which the run
    *  loop compares cpu.cycles with once per block. Recomputed whenever either moves. */
   rearm() { this.nextEvent = Math.min(this.timerAuto ? this.nextTimerCycle : Infinity, this.devDeadline); }
@@ -1006,10 +1033,11 @@ export class Machine {
   lowerIRQ(n) { this.irqPendingMask &= ~(1 << n); if (this.pic) this.pic.lower(n); }
   deliverIRQ(n) {
     const cpu = this.cpu, pic = this.pic;
+    if (this.ioapic && this.ioapic.take(n)) return true;
     if (!(cpu.flags & IF)) return false;
     if (pic) {
       pic.raise(n);
-      if (pic.pending() !== n) return false;          // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== n || this.picCut) return false;   // masked, or a higher-priority ISR is still open
       pic.acknowledge();
     }
     cpu.halted = false;
@@ -1045,10 +1073,11 @@ export class Machine {
    *  false when the PIC will not take it yet; the packet stays pending. */
   raiseMouseIRQ() {
     const cpu = this.cpu, pic = this.pic;
+    if (this.ioapic && this.ioapic.take(12)) { this.mouseIrqPending = false; return true; }
     if (!(cpu.flags & IF)) return false;
     if (pic) {
       pic.raise(12);
-      if (pic.pending() !== 12) return false;   // masked, or a higher-priority ISR is still open
+      if (pic.pending() !== 12 || this.picCut) return false;   // masked, or a higher-priority ISR is still open
       pic.acknowledge();
     }
     this.mouseIrqPending = false;
@@ -1077,14 +1106,36 @@ export class Machine {
     // would deadlock: advance to the next timer deadline and deliver the tick to wake it. (The
     // browser path uses wall-clock tickTimer instead.) Moktar's GAME.TDT does STI;HLT between
     // its decryption passes; without this it never resumes headless.
-    if (this.cpu.halted && this.timerAuto && (this.cpu.flags & IF)) {
-      if (this.cpu.cycles < this.nextTimerCycle) this.cpu.cycles = this.nextTimerCycle;
-      this.serviceTimer();                       // fires INT 8; tickTimer clears cpu.halted
+    if (this.cpu.halted && (this.timerAuto || (this.lapic && this.devDeadline !== Infinity)) && (this.cpu.flags & IF)) {
+      if (this.lapic) {
+        // With a local APIC the next event may be its timer rather than the PIT (src/apic.js). Its
+        // timer counts guest cycles, which a halted CPU does not make: in the page too (no timerAuto)
+        // a HLT skips to it, or an OS that stopped the PIT for it would never wake.
+        const t = Math.min(this.nextTimerCycle, this.devDeadline);
+        if (this.cpu.cycles < t) this.cpu.cycles = t;
+        this.serviceEvents();
+        if (this.hwIrqPending) this.serviceHwInts();
+      } else {
+        if (this.cpu.cycles < this.nextTimerCycle) this.cpu.cycles = this.nextTimerCycle;
+        this.serviceTimer();                     // fires INT 8; tickTimer clears cpu.halted
+      }
     }
     if (this.rtcPoll) this.rtcPoll();          // the RTC's periodic interrupt (src/rtc.js)
     if (this.sbPoll) this.sbPoll();            // the Sound Blaster plays what DMA has for it (src/sb.js)
     if (this.preempt) this.preempt();          // MIRAGE-LINUX: a process that kept the CPU its quantum gives way
-    return this.rec.run(this, maxBlocks);
+    const n = this.rec.run(this, maxBlocks);
+    // The x86-64 profile's far transfer into 64-bit code (cpu.js `longEntry`): cpu64 takes over.
+    if (this.cpu.longEntry) this.enterLongMode();
+    return n;
+  }
+
+  /** Hand the CPU over to cpu64 at the long-mode transition. `opts.longMode` is the function that
+   *  does it (src/cpu64/pclong.js's enterLongMode), passed by whoever builds an x86-64 machine, so a
+   *  machine that never asks for one does not load the 64-bit CPU. */
+  enterLongMode() {
+    this.cpu.longEntry = false;
+    if (!this.longMode) { const e = new Error('long mode entered, but this machine was built without opts.longMode (src/cpu64/pclong.js)'); if (this.onError) { this.onError(e); return; } throw e; }
+    this.longMode(this);
   }
 
   /** A handler calls this to wait on input: yield, and arrange for the service to be re-entered.

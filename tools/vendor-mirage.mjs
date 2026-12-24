@@ -1,10 +1,14 @@
-// vendor-mirage.mjs — copy MIRAGE's CPU core into src/vendor/mirage/, at a recorded commit.
+// vendor-mirage.mjs — copy MIRAGE's CPU core and its sound cards into src/vendor/mirage/, at a recorded commit.
 //
 // PRISM translates source; the bytes a program writes at run time (Wolf3D's compiled scalers) need
 // an x86 CPU, and MIRAGE has one held to its own oracles (https://github.com/jfrelat-lab/mirage).
 // The page cannot import a sibling checkout, so the core ships here: machine.js and exactly what it
 // imports -- the CPU, its recompiler, memory, the FPU, SSE and MMX -- and no device, BIOS or DOS.
 // Nothing in src/ loads it unless a target names `x86: { executor: "mirage" }` (src/asm/x86-mirage.js).
+//
+// So do its Sound Blaster 16, 8237 DMA, OPL3, MPU-401 with its General MIDI synthesizer, and the mixer
+// that turns them into samples. MIRAGE stays their source: its references for them (Nuked-OPL3,
+// DOSBox-X, QEMU) are there. What they ask of a machine is src/env/soundcard.js's to answer.
 //
 // The copy is verbatim, so a refresh is this script again, and VENDOR.json says which commit the
 // files are and lists them with their hashes; `--check` fails when the copy no longer matches.
@@ -51,7 +55,7 @@ const walk = (f) => {
   for (const m of s.matchAll(/^\s*import\s*['"](\.[^'"]+)['"]/gm)) walk(resolve(dirname(f), m[1]));
   for (const m of s.matchAll(/import\(\s*['"](\.[^'"]+)['"]\s*\)/g)) walk(resolve(dirname(f), m[1]));
 };
-walk(join(src, 'machine.js'));
+for (const f of ['machine.js', 'sb.js', 'dma.js', 'opl.js', 'midi.js', 'audio.js']) walk(join(src, f));
 
 if (existsSync(OUT)) for (const f of readdirSync(OUT)) rmSync(join(OUT, f), { recursive: true });
 mkdirSync(OUT, { recursive: true });
@@ -66,7 +70,7 @@ for (const f of [...seen].sort()) {
 }
 writeFileSync(join(OUT, 'LICENSE'), readFileSync(join(from, 'LICENSE')));
 writeFileSync(join(OUT, 'VENDOR.json'), `${JSON.stringify({
-  _doc: 'MIRAGE\'s CPU core, copied verbatim by tools/vendor-mirage.mjs: machine.js and what it imports. Do not edit here; change MIRAGE and vendor again.',
+  _doc: 'MIRAGE\'s CPU core and sound cards, copied verbatim by tools/vendor-mirage.mjs: machine.js, the sound devices and what they import. Do not edit here; change MIRAGE and vendor again.',
   repo: 'https://github.com/jfrelat-lab/mirage', commit, subject, files,
 }, null, 2)}\n`);
 console.log(`vendored MIRAGE ${commit.slice(0, 7)} "${subject}": ${Object.keys(files).length} files -> src/vendor/mirage`);

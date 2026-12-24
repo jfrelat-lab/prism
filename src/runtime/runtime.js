@@ -2922,7 +2922,8 @@ export function installRealClock(M, { now, speed = () => 100, paused = () => fal
     return micros;
   }
 
-  M.rt.clock = () => { M.pollThreads?.(); const us = advance(); return (M.clockOf ? M.clockOf(us) : us) >>> 0; };
+  // A virtual PC (src/env/pcirq.js) has one time, its interrupts': its host holds that to the wall.
+  if (!M.vclock) M.rt.clock = () => { M.pollThreads?.(); const us = advance(); return (M.clockOf ? M.clockOf(us) : us) >>> 0; };
   /*
    * gettimeofday too, from the same scaled clock. Doom times itself with it rather than with clock(),
    * so leaving it on the deterministic counter meant Doom ran as fast as the host could go — the same
@@ -3000,6 +3001,8 @@ export function installSpinDamping(M, {
   for (const name of Object.keys(limit)) {
     const inner = M.rt[name];
     if (typeof inner !== 'function') continue;
+    // On a virtual PC (src/env/pcirq.js) the loop's own iterations are what moves its clock.
+    if (name === 'clock' && M.vclock) continue;
     stats.maxRun[name] = 0;
     stats.learned[name] = 0;
 
