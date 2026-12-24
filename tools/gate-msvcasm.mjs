@@ -732,6 +732,13 @@ int b_field(Ctx *c) { __asm { mov esi, [c]
   mov eax, [esi]Ctx.Count
   add eax, Ctx.Src } }
 int b_enum(void) { __asm { mov eax, SEVEN } }
+int shiftmem[8] = { 0, 1, 2, 3, 40, 5, 6, 7 };
+int b_consts(int x) { __asm { mov eax, x
+  and eax, not 7
+  lea esi, shiftmem
+  add eax, [esi + ((0x40 >> 4) * 4)]
+  add eax, [esi + ((0x43 & 0xf) * 4)]
+  add eax, (1 << 4) + 1 } }
 int b_labels(int n) { __asm {
     xor eax, eax
     mov ecx, n
@@ -941,6 +948,7 @@ function probes() {
   p.mod.dv.setInt32(ctx + 4, 30, true); p.mod.dv.setInt32(ctx + 8, 12, true);
   B('[esi]Type.field and Type.field as offsets', call('b_field', ctx), 16);
   B('an enum constant', call('b_enum'), 7);
+  B('constants with NOT, >>, << and & (fried, genbitmap.cpp)', call('b_consts', 23), 16 + 40 + 3 + 17);
   B('a label before an instruction', call('b_labels', 10), 55);
   B('lea reg,label + jmp reg (Bitmap_Inner\'s dispatch), first way', call('b_computed', 0), 100);
   B('lea reg,label + jmp reg, the other way', call('b_computed', 1), 200);

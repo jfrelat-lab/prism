@@ -1067,6 +1067,8 @@ export const exprMethods = {
       }
       // C++11 nullptr: a null pointer constant that converts to no integer -- C's NULL, ((void *)0), is
       // exactly that here (convert), so an overload taking a pointer wins over one taking an int.
+      // an operand already lowered, inside a call the front end makes itself (ownArrayNew)
+      case 'lowered': return n.e;
       case 'nullptr': return { c: '((void *)0)', t: T.ptr(T.VOID), lv: false, zero: true };
       case 'lambda': return this.lambda(n, cx);
       // A braced list has no type of its own: what it initialises gives it one (convert, braceConv).
@@ -1884,6 +1886,7 @@ export const exprMethods = {
     this.needMalloc();
     if (cx.constOnly) cx.dynamic = true;
     const cls = t.k === 'class' ? this.complete(t.cls, n) : null;
+    const inner = t.k === 'array' ? this.isClassy(t) : null;
     /*
      * `new Area[n][MAX_AREAS_NUMBER]` of a class with a constructor: the n arrays are n * MAX objects in
      * a row, made by the same helper as `new Area[n * MAX]` -- the count kept in front -- and handed
@@ -1894,6 +1897,7 @@ export const exprMethods = {
      * <new> operator new[](size_t, void *) is the Itanium ABI's reserved placement form, so no count is
      * kept in front and delete[] is never applied to the result.
      */
+    if (n.place && n.place.length > 1 && counted && !inner) return this.ownArrayNew(n, t, pt, cls, countOf(), cx);
     if (n.place && counted) {
       if (n.place.length !== 1 || t.k === 'array') this.fail('placement new of an array', n);
       const count = countOf();
@@ -1901,7 +1905,6 @@ export const exprMethods = {
       if (!cls || !this.defaultCtor(cls, n)) return { c: `((${this.ct(pt)})(${at}))`, t: pt, lv: false };
       return { c: `${this.arrayHelper(cls, 'place')}(${at}, ${count})`, t: pt, lv: false };
     }
-    const inner = t.k === 'array' ? this.isClassy(t) : null;
     if (inner && counted && (this.defaultCtor(inner, n) || this.dtorOf(inner))) {
       const count = countOf();
       const per = `(sizeof(${this.ct(t)}) / sizeof(${this.ct({ k: 'class', cls: inner })}))`;
@@ -1940,6 +1943,23 @@ export const exprMethods = {
     if (!pick.f) return { c: `(${alloc}, ${p})`, t: pt, lv: false };
     this.use(pick.f);
     return { c: `(${alloc}, ${pick.f.cname}(${[p, ...pick.cArgs].join(', ')}), ${p})`, t: pt, lv: false };
+  },
+  /*
+   * `new (file, line) T[n]`: the memory comes from the program's operator new[](size_t, ...), called with
+   * the whole size first (5.3.4/12), and delete[] is applied to the result, so the count goes in front as
+   * for a plain new[]. Visual C++ falls back on operator new when no operator new[] is declared -- the
+   * debug allocator of farbrausch's werkkzeug3 declares only that one; g++ refuses the program.
+   */
+  ownArrayNew(n, t, pt, cls, count, cx) {
+    const named = (name) => ({ parts: [{ name }], global: false });
+    const declared = this.lookupName(named('operatornew[]'), cx.env);
+    if (!declared && !this.msvc) this.fail("no operator new[] takes these placement arguments", n);
+    const built = cls && (this.defaultCtor(cls, n) || this.dtorOf(cls));
+    const k = this.temp(cx, T.UINT);
+    const size = { k: 'lowered', e: { c: `(${built ? '8 + ' : ''}${k} * sizeof(${this.ct(t)}))`, t: T.UINT, lv: false }, loc: n.loc };
+    const mem = this.expr({ k: 'call', fn: { k: 'id', name: named(declared ? 'operatornew[]' : 'operatornew'), loc: n.loc }, args: [size, ...n.place], loc: n.loc }, cx).c;
+    const c = built ? `${this.arrayHelper(cls, 'at')}(${mem}, ${k})` : `(${this.ct(pt)})(${mem})`;
+    return { c: `(${k} = ${count}, ${c})`, t: pt, lv: false };
   },
   deleteExpr(n, cx) {
     const e = this.builtinOperand(this.expr(n.e, cx), cx, n);
@@ -1985,7 +2005,7 @@ export const exprMethods = {
   },
   /** new T[n] and delete[] for a class that is constructed or destroyed: the count is kept in front. */
   arrayHelper(cls, which) {
-    const nw = `__newarr_${cls.cname}`, dl = `__delarr_${cls.cname}`, pl = `__placearr_${cls.cname}`;
+    const nw = `__newarr_${cls.cname}`, dl = `__delarr_${cls.cname}`, pl = `__placearr_${cls.cname}`, al = `__newarrat_${cls.cname}`;
     if (!cls.arrayHelpers) {
       cls.arrayHelpers = true;
       const ctor = this.defaultCtor(cls), dtor = this.dtorOf(cls);
@@ -2003,9 +2023,10 @@ export const exprMethods = {
       const extra = made.e;
       const after = [].concat(made.after ?? []).filter(Boolean).join(' ');
       const temps = fn.temps.length ? `  ${fn.temps.join(' ')}\n` : '';
-      this.out.protos.push(`static ${st} *${nw}(unsigned int n);`, `static void ${dl}(${st} *p);`, `static ${st} *${pl}(void *at, unsigned int n);`);
+      this.out.protos.push(`static ${st} *${nw}(unsigned int n);`, `static void ${dl}(${st} *p);`, `static ${st} *${pl}(void *at, unsigned int n);`, `static ${st} *${al}(void *mem, unsigned int n);`);
       this.out.bodies.push(
-        `static ${st} *${nw}(unsigned int n) {\n  unsigned int *h = (unsigned int *)malloc(8 + n * sizeof(${st}));\n  ${st} *p = (${st} *)(h + 2);\n  unsigned int i;\n${temps}  h[0] = n;\n`
+        `static ${st} *${nw}(unsigned int n) { return ${al}(malloc(8 + n * sizeof(${st})), n); }`,
+        `static ${st} *${al}(void *mem, unsigned int n) {\n  unsigned int *h = (unsigned int *)mem;\n  ${st} *p = (${st} *)(h + 2);\n  unsigned int i;\n${temps}  h[0] = n;\n`
         + `${ctor ? `  for (i = 0; i < n; i++) { ${ctor.cname}(${['&p[i]', ...extra].join(', ')}); ${after} }\n` : ''}  return p;\n}`,
         `static ${st} *${pl}(void *at, unsigned int n) {\n  ${st} *p = (${st} *)at;\n  unsigned int i;\n${temps}`
         + `${ctor ? `  for (i = 0; i < n; i++) { ${ctor.cname}(${['&p[i]', ...extra].join(', ')}); ${after} }\n` : ''}  return p;\n}`,
@@ -2013,7 +2034,7 @@ export const exprMethods = {
         + `${dtor ? `  for (i = h[0]; i > 0; i--) ${dtor.cname}(&p[i - 1]);\n` : ''}  free((void *)h);\n}`,
       );
     }
-    return which === 'new' ? nw : which === 'place' ? pl : dl;
+    return { new: nw, place: pl, at: al, delete: dl }[which];
   },
 
 };

@@ -41,6 +41,18 @@ static int next_handle = 1;
 
 static int screen_w = 640, screen_h = 480;
 
+/* The C runtime's aligned pair (<malloc.h>): malloc's own pointer is kept in the word in front of the block. */
+void *_aligned_malloc(size_t size, size_t align)
+{
+    char *raw = (char *)malloc(size + align + sizeof(void *));
+    size_t at;
+    if (!raw) return NULL;
+    at = ((size_t)raw + sizeof(void *) + align - 1) & ~(align - 1);
+    ((void **)at)[-1] = raw;
+    return (void *)at;
+}
+void _aligned_free(void *p) { if (p) free(((void **)p)[-1]); }
+
 /*
  * ---- THE WINDOW.
  *

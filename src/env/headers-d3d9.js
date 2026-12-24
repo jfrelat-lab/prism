@@ -957,6 +957,12 @@ HRESULT WINAPI OleLoadPicture(LPSTREAM lpstream, LONG lSize, BOOL fRunmode, REFI
 export const CRTDBG_H = `#ifndef _PRISM_CRTDBG_H
 #define _PRISM_CRTDBG_H
 #define _CRTDBG_ALLOC_MEM_DF        0x01
+/* without _DEBUG the debug allocator's names are malloc and free (Visual C++'s own macros) */
+#define _NORMAL_BLOCK               1
+#define _malloc_dbg(size, type, file, line) malloc(size)
+#define _calloc_dbg(n, size, type, file, line) calloc(n, size)
+#define _realloc_dbg(p, size, type, file, line) realloc(p, size)
+#define _free_dbg(p, type)          free(p)
 #define _CRTDBG_DELAY_FREE_MEM_DF   0x02
 #define _CRTDBG_CHECK_ALWAYS_DF     0x04
 #define _CRTDBG_CHECK_CRT_DF        0x10

@@ -815,6 +815,7 @@ typedef struct tagLOGPALETTE {
     WORD palVersion, palNumEntries; PALETTEENTRY palPalEntry[1];
 } LOGPALETTE, *LPLOGPALETTE;
 typedef LRESULT (CALLBACK *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+typedef INT_PTR (CALLBACK *DLGPROC)(HWND, UINT, WPARAM, LPARAM);
 typedef struct tagWNDCLASS {
     UINT style; WNDPROC lpfnWndProc; int cbClsExtra, cbWndExtra;
     HINSTANCE hInstance; HICON hIcon; HCURSOR hCursor; HBRUSH hbrBackground;

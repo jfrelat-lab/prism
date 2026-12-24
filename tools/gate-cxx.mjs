@@ -2713,6 +2713,30 @@ inline void operator delete(void *, Wrap, void *) {}
 struct P { int a, b; P(int x) : a(x), b(x * 2) {} };
 int main() { void *m = malloc(sizeof(P)); P *p = new(Wrap(), m) P(21); printf("%d %d\\n", p->a, p->b); free(m); return 0; }
 `);
+// ...and its operator new[], given the whole size, for an array that delete[] takes back: the count is evaluated
+// once, and the objects are built and destroyed
+C('new-array-own-operator', `
+#include <stdio.h>
+#include <stdlib.h>
+static int asked, line;
+void *operator new[](size_t n, const char *f, int l) { asked = (int)n; line = l + f[0]; return malloc(n); }
+void operator delete[](void *p, const char *, int) { free(p); }
+static int alive;
+struct P { int a; P() : a(++alive) {} ~P() { alive--; } };
+struct Q { int a, b; };
+int main() {
+    int k = 3;
+    short *s = new("A", 5) short[k++];
+    printf("%d %d %d\\n", asked, line, k);
+    Q *q = new("A", 6) Q[4]; q[3].b = 9;
+    printf("%d %d\\n", asked, q[3].b);
+    P *p = new("B", 7) P[k];
+    printf("%d %d %d %d\\n", line, p[0].a, p[3].a, alive);
+    delete[] p; delete[] q; delete[] s;
+    printf("%d\\n", alive);
+    return 0;
+}
+`);
 // a function template of a namespace defined from outside it, whose parameter is const only there
 C('namespace-template-out-of-line', `
 #include <stdio.h>
@@ -2850,7 +2874,12 @@ if (!FILTER) {
   // pointer to the other (_start.cpp hands ExtTextOutW an sU16 string).
   const WCHAR = '#include <stdio.h>\nstatic int len(const wchar_t *s) { int n = 0; while (s[n]) n++; return n; }\n'
     + 'int main() { unsigned short s[] = { 104, 105, 0 }; printf("%d %d\\n", (int)sizeof(wchar_t), len(s)); return 0; }\n';
+  // C4291's neighbour: an array new with placement arguments takes operator new when no operator new[] is declared.
+  const NEWLINE = '#include <stdio.h>\n#include <stdlib.h>\nstatic int asked;\nvoid *operator new(size_t n, const char *, int) { asked = (int)n; return malloc(n); }\n'
+    + '#define new new(__FILE__, __LINE__)\nint main() { int *p = new int[6]; p[5] = 1; printf("%d\\n", asked); delete[] p; return 0; }\n';
   option.push(
+    ['msvc: new(file, line) T[n] through operator new', out(NEWLINE, 'unit.cpp', MSVC) === '24'],
+    ['...refused as g++ would', out(NEWLINE, 'unit.cpp').startsWith('refused')],
     ['msvc: wchar_t is unsigned short (/Zc:wchar_t-)', out(WCHAR, 'unit.cpp', MSVC) === '2 2'],
     ['...refused as g++ would', out(WCHAR, 'unit.cpp').startsWith('refused')],
     ['msvc: its keywords (__int64, __forceinline, __stdcall, __w64, __declspec)', out(KEYWORDS, 'unit.cpp', MSVC) === '6 7'],

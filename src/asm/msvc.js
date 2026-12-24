@@ -116,7 +116,7 @@ function expression(toks) {
   const factor = () => {
     const t = toks[i++];
     if (!t) fail('an operand that ends too soon');
-    if (isP(t, '(')) { const v = sum(); if (!isP(toks[i++], ')')) fail('an unclosed parenthesis'); return v; }
+    if (isP(t, '(')) { const v = whole(); if (!isP(toks[i++], ')')) fail('an unclosed parenthesis'); return v; }
     if (isP(t, '-')) { const v = factor(); if (!pure(v)) fail('negating a register'); return { c: -v.c, regs: [], sym: null }; }
     if (isP(t, '+')) return factor();
     if (t.k === NUM) return { c: number(t.v), regs: [], sym: null };
@@ -148,7 +148,34 @@ function expression(toks) {
     }
     return v;
   };
-  const v = sum();
+  // C's shifts and `&`, and MASM's NOT, on constants: `[edi + ((0x41 & 0xf) * 2)]`, `[esi + ((0x40 >> 4) * 4)]`,
+  // `and eax, not 7`. As in both languages they bind looser than a sum, NOT the loosest.
+  const shift = () => {
+    let v = sum();
+    while (isP(toks[i], '<<') || isP(toks[i], '>>')) {
+      const left = toks[i++].v === '<<', w = sum();
+      if (!pure(v) || !pure(w)) fail('shifting a register or a symbol');
+      v = { c: left ? v.c << w.c : v.c >>> w.c, regs: [], sym: null };
+    }
+    return v;
+  };
+  const whole = () => {
+    if (lc(toks[i]) !== 'not') {
+      let v = shift();
+      while (isP(toks[i], '&')) {
+        i++;
+        const w = shift();
+        if (!pure(v) || !pure(w)) fail('masking a register or a symbol');
+        v = { c: v.c & w.c, regs: [], sym: null };
+      }
+      return v;
+    }
+    i++;
+    const v = whole();
+    if (!pure(v)) fail('NOT of a register or a symbol');
+    return { c: ~v.c, regs: [], sym: null };
+  };
+  const v = whole();
   if (i !== toks.length) fail(`'${toks[i].v}' in an operand`);
   return v;
 }

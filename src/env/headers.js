@@ -3883,7 +3883,7 @@ struct count_info { int bytes; int blocks; int ptr; };
      <libgen.h> versions do): the trailing slashes are cut where they stand. */
   'libgen.h': '#ifndef _PRISM_LIBGEN_H\n#define _PRISM_LIBGEN_H\nchar *basename(char *path);\nchar *dirname(char *path);\n#endif\n',
   // MSVC's and glibc's malloc.h both declare alloca; MSVC's spells it _alloca too
-  'malloc.h': '#include <stdlib.h>\nvoid *alloca(unsigned long n);\nvoid *_alloca(unsigned long n);\nsize_t malloc_usable_size(void *p);\n',
+  'malloc.h': '#include <stdlib.h>\nvoid *alloca(unsigned long n);\nvoid *_alloca(unsigned long n);\nsize_t malloc_usable_size(void *p);\n#define _msize(p) malloc_usable_size(p)\n/* defined in win32.c */\nvoid *_aligned_malloc(size_t size, size_t align);\nvoid _aligned_free(void *p);\n',
   /*
    * <pthread.h>, its types in glibc's i386 sizes (a program embeds them in its own structures) and the calls Doom 3's
    * posix layer makes. Declarations: there is one thread of control here, and what pthread_create does with a
