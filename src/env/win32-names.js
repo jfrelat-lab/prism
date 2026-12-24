@@ -96,7 +96,7 @@ export const WIN32_NAMES = new Set(`
   TrackPopupMenuEx TranslateAccelerator TranslateAcceleratorA TranslateAcceleratorW TranslateMessage
   UnhookWindowsHookEx UnionRect UnpackDDElParam UnrealizeObject UnregisterClass UnregisterClassA UnregisterClassW
   UnregisterDeviceNotification UnregisterHotKey UpdateColors UpdateWindow ValidateRect ValidateRgn VkKeyScan
-  VkKeyScanA WaitForInputIdle WaitMessage WinHelp WinHelpA WinHelpW WindowFromDC WindowFromPoint _TrackMouseEvent
+  VkKeyScanA VkKeyScanW WaitForInputIdle WaitMessage WinHelp WinHelpA WinHelpW WindowFromDC WindowFromPoint _TrackMouseEvent
   keybd_event mouse_event wsprintf wsprintfA wsprintfW wvsprintf wvsprintfA
 `.trim().split(/\s+/));
 
