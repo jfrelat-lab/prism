@@ -31,7 +31,7 @@ const MUTATIONS = {
   srgbwrite_format_test: ['const srgbTarget = (k) => !!rs', 'const srgbTarget = (k) => false && !!rs'],
   test_mipmap_autogen: ['if (t?.stale)', 'if (false)'],
   test_blend: ["{ 7: 'ONE', 8: 'ZERO', 11: 'ZERO' }", '{}'],
-  test_max_index16: ['if (wide.includes(0xffff))', 'if (false)'],
+  test_max_index16: [': hasRestart(idx.ib, idx.offset, n))', ': false)'],
   test_mismatched_sample_types: ['if (!dims) return o;', 'return o;'],
   lighting_test: ['determinant(m) == 0.0 ? mat3(m)', 'false ? mat3(m)'],
   test_uninitialized_varyings: ["=== 'prism_col0' ? '1.0' : '0.0'", "=== 'prism_col0' ? '0.0' : '0.0'"],

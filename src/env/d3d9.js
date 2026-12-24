@@ -1035,7 +1035,16 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.bindBuffer(target, buf); g.bufferData(target, length, g.DYNAMIC_DRAW);
     return { kind, bytes: new Uint8Array(length), buf };
   }
-  // v: { bytes } or { buf, base, first }; idx: null, { bytes, fmt } or { buf, offset, fmt }
+  // `n` 16-bit indices at byte `o`, in place where they are aligned.
+  const indices16 = (from, o, n) => ((from.byteOffset + o) % 2 ? new Uint16Array(from.slice(o, o + 2 * n).buffer) : new Uint16Array(from.buffer, from.byteOffset + o, n));
+  /** Whether a range of an index buffer holds 0xffff: looked for once, until the buffer is written (bufferWrite). A scene draws the same ranges every frame. */
+  function hasRestart(ib, o, n) {
+    const key = o * 0x1000000 + n;
+    let has = ib.restarts.get(key);
+    if (has === undefined) ib.restarts.set(key, has = indices16(ib.bytes, o, n).includes(0xffff));
+    return has;
+  }
+  // v: { bytes } or { buf, base, first }; idx: null, { bytes, fmt } or { buf, offset, fmt, from, ib }
   function draw(type, primCount, stride, v, idx = null) {
     const indexed = !!idx;
     const L = layout();
@@ -1121,8 +1130,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     }
     // WebGL always takes a 16-bit index 0xffff as a primitive restart, Direct3D 9 never: those go up as 32 bits
     if (idx && idx.fmt !== 102 && (v.bytes?.length ?? get(streams[0].vb, 'vb').bytes.length) >= 0xffff * stride) {
-      const from = idx.bytes ?? idx.from, o = idx.offset ?? 0, dv = new DataView(from.buffer, from.byteOffset + o, 2 * n), wide = Uint32Array.from({ length: n }, (_, k) => dv.getUint16(2 * k, true));
-      if (wide.includes(0xffff)) idx = { bytes: new Uint8Array(wide.buffer), fmt: 102 };
+      if (idx.bytes ? indices16(idx.bytes, 0, n).includes(0xffff) : hasRestart(idx.ib, idx.offset, n)) {
+        idx = { bytes: new Uint8Array(Uint32Array.from(indices16(idx.bytes ?? idx.from, idx.offset ?? 0, n)).buffer), fmt: 102 };
+      }
     }
     if (idx) {
       if (idx.bytes) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ibo); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx.bytes, g.STREAM_DRAW); } else g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, idx.buf);
@@ -1298,10 +1308,11 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
 
     // buffers
     createVertexBuffer: (length) => add(makeBuffer('vb', length)),
-    createIndexBuffer: (length, usage, format) => add({ ...makeBuffer('ib', length), format }),
+    createIndexBuffer: (length, usage, format) => add({ ...makeBuffer('ib', length), format, restarts: new Map() }),
     bufferWrite: (h, offset, bytes) => {
       const b = objects.get(h);
       b.bytes.set(bytes, offset);
+      b.restarts?.clear();
       g.bindVertexArray(null);
       const target = b.kind === 'ib' ? g.ELEMENT_ARRAY_BUFFER : g.ARRAY_BUFFER;
       g.bindBuffer(target, b.buf); g.bufferSubData(target, offset, bytes);
@@ -1325,7 +1336,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     drawIndexedPrimitive: (type, baseVertex, minIndex, numVertices, startIndex, primCount) => {
       const s = streams[0], b = get(s.vb, 'vb'), ib = get(indices, 'ib');
       const fmt = indexFormat || ib.format, size = fmt === 102 ? 4 : 2;
-      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes });
+      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes, ib });
       return OK;
     },
 
