@@ -27,7 +27,8 @@
   "x86": { "executor": "mirage", "builders": ["SetupScaling"] },
   "_x86": "WL_SCALE.C compiles its scalers at run time; they run on MIRAGE's CPU (src/asm/x86-mirage.js). SetupScaling builds them all, so every translation is dropped when it returns.",
 
-  "env": ["stdio", "borland", "dos", "pcirq", "ega", "vgadac"],
+  "env": { "stdio": {}, "borland": {}, "dos": {}, "pcirq": { "auto": true }, "ega": {}, "vgadac": {} },
+  "_env": "auto: the page slows the simulated PC (src/env/pcirq.js) on a host that cannot follow. At the default of 1 the game draws its 70 pictures a second for about 14% of an M1's core; at 4, 47.",
   "tasm": ["WHACK_A.ASM", "WL_ASM.ASM", "WL_DR_A.ASM", "ID_SD_A.ASM", "ID_US_A.ASM", "ID_VL_A.ASM", "ID_VH_A.ASM"],
 
   "dataObjects": [

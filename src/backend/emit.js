@@ -26,7 +26,7 @@ import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos, caseKey } from './structure.js';
 import { switchComputedGotos } from './cgoto.js';
 import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
-import { lowerBorlandAsm, emitInstruction, REGISTER_DECLS, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
+import { lowerBorlandAsm, emitInstruction, registerDecls, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
 import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DECLS, MsvcAsmError } from '../asm/msvc.js';
 
@@ -897,7 +897,7 @@ export class FunctionEmitter {
     // Under a 16-bit model the stack is a few kilobytes of DGROUP with the near heap right below it:
     // running past its floor would write the heap, silently. i386's megabyte is left unchecked.
     if (this.frameSize && this.ty.INT.size === 2) body.push(`if(_fp<${this.mod.stackLimit})M.stackOverflow(_fp);`);
-    if (this.usesRegs) body.push(REGISTER_DECLS);
+    if (this.usesRegs) body.push(registerDecls(this.out));
     if (this.usesRegs && this.asmEntry) for (const [k, v] of Object.entries(this.asmEntry)) if (!k.startsWith('_')) body.push(`$r.${k}=${v & 0xffff};`);
     if (this.usesRegs && this.isHardErr) body.push(`if(!M.criticalError)throw new Error(${JSON.stringify(`${d.name}: a critical-error handler entered with no critical error`)});$r.di=M.criticalError.di&65535;`);
     if (this.usesMsvcRegs) body.push(MSVC_REGISTER_DECLS);

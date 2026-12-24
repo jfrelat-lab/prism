@@ -80,25 +80,32 @@ const SIGN = { 1: 0x80, 2: 0x8000 };
 const W16 = ['ax', 'bx', 'cx', 'dx', 'si', 'di', 'bp', 'ds', 'es'];
 const H8 = [['al', 'ax', 0], ['ah', 'ax', 8], ['bl', 'bx', 0], ['bh', 'bx', 8],
   ['cl', 'cx', 0], ['ch', 'cx', 8], ['dl', 'dx', 0], ['dh', 'dx', 8]];
-export const REGISTER_FILE = '{' + [
-  ...W16.map((r) => `${r}:0`), 'cf:0', 'zf:0', 'sf:0', 'of:0', 'df:0',
+/** Its class, in the module's prologue: a literal with these accessors costs about 40 closures an invocation. */
+const REGISTER_CLASS = 'class $Regs16{constructor(){' + [
+  ...W16.map((r) => `this.${r}=0`), 'this.cf=0', 'this.zf=0', 'this.sf=0', 'this.of=0', 'this.df=0'].join(';') + '}' + [
   // IF is the machine's (M.cpu), not the invocation's: CLI here masks the timer everywhere.
-  'get if(){return M.cpu.if},set if(v){const was=M.cpu.if;M.cpu.if=v&1;if(!was&&(v&1))M.irqPoll?.(this)}',
-  ...W16.map((r) => `get ${r.toUpperCase()}(){return this.${r}},set ${r.toUpperCase()}(v){this.${r}=v&65535}`),
+  'get if(){return M.cpu.if}set if(v){const was=M.cpu.if;M.cpu.if=v&1;if(!was&&(v&1))M.irqPoll?.(this)}',
+  ...W16.map((r) => `get ${r.toUpperCase()}(){return this.${r}}set ${r.toUpperCase()}(v){this.${r}=v&65535}`),
   // The flags word Borland's _FLAGS reads (PUSHF): CF, ZF, SF, IF and DF, with bit 1 set. A flag
   // this machine could not know holds 2, and reading it through the word is refused like any other.
   'get FLAGS(){if(this.cf>1||this.zf>1||this.sf>1||this.of>1)throw new Error("Borland _FLAGS: a flag whose value is undefined here");'
     + 'return 2|this.cf|(this.zf<<6)|(this.sf<<7)|(this.if<<9)|(this.df<<10)|(this.of<<11)}',
   'set FLAGS(v){this.cf=v&1;this.zf=(v>>6)&1;this.sf=(v>>7)&1;this.if=(v>>9)&1;this.df=(v>>10)&1;this.of=(v>>11)&1}',
   ...H8.map(([h, r, sh]) => (sh
-    ? `get ${h.toUpperCase()}(){return this.${r}>>>8},set ${h.toUpperCase()}(v){this.${r}=(this.${r}&255)|((v&255)<<8)}`
-    : `get ${h.toUpperCase()}(){return this.${r}&255},set ${h.toUpperCase()}(v){this.${r}=(this.${r}&65280)|(v&255)}`)),
-].join(',') + '}';
+    ? `get ${h.toUpperCase()}(){return this.${r}>>>8}set ${h.toUpperCase()}(v){this.${r}=(this.${r}&255)|((v&255)<<8)}`
+    : `get ${h.toUpperCase()}(){return this.${r}&255}set ${h.toUpperCase()}(v){this.${r}=(this.${r}&65280)|(v&255)}`)),
+].join('') + '}\n';
 
-/** The locals a function using the register file declares. */
-export const REGISTER_DECLS = `var $r=${REGISTER_FILE},$t=0,$u=0,$v=0,$v2=0,$stk=[],$fb=new Map(),`
-  // The segment an invocation's views of the far pointer at address a are relative to (see above).
-  + '$fvb=(a,L)=>{let s=$fb.get(a);if(s===undefined||L-s*16<0||L-s*16>65535){s=L>>>4;$fb.set(a,s);}return s;};';
+/** The class, for a module any of whose functions uses it. */
+export const registerClass = (pieces) => (pieces.some((p) => p.includes('new $Regs16(')) ? REGISTER_CLASS : '');
+
+/** The locals a function using the register file declares, `body` being its code: the asm's stack and views only if used. */
+export function registerDecls(body) {
+  const stack = body.some((l) => String(l).includes('$stk')), views = body.some((l) => String(l).includes('$fvb'));
+  return 'var $r=new $Regs16(),$t=0,$u=0,$v=0,$v2=0' + (stack ? ',$stk=[]' : '')
+    // The segment an invocation's views of the far pointer at address a are relative to (see above).
+    + (views ? ',$fb=new Map(),$fvb=(a,L)=>{let s=$fb.get(a);if(s===undefined||L-s*16<0||L-s*16>65535){s=L>>>4;$fb.set(a,s);}return s;}' : '') + ';';
+}
 
 /**
  * Conditions, as JavaScript over the flags this file computes. A flag holding 2 is UNKNOWN: set by

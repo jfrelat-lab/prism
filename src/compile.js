@@ -13,6 +13,7 @@ import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindo
 import { promoteStatics } from './backend/promote.js';
 import { unwrapForks } from './backend/forkwrap.js';
 import { compileAux, AuxError } from './asm/pragma-aux.js';
+import { registerClass } from './asm/borland.js';
 import { HEADERS } from './env/headers.js';
 import { allegroBuiltins } from './env/allegro.js';
 import { djBuiltins } from './env/dj.js';
@@ -1188,7 +1189,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
 
   finalizeHeap(M);
 
-  const src = `"use strict";\nreturn function(M,F,D){\n${MATH_HEAD}${pieces.join('\n')}\n` +
+  const src = `"use strict";\nreturn function(M,F,D){\n${registerClass(pieces)}${MATH_HEAD}${pieces.join('\n')}\n` +
     // `emitted` holds the C names; the module writes the JavaScript identifiers, which differ
     // whenever the C name is a JS reserved word (`in`, `new`, `class`…).
     `${moduleEpilogue(emitted)}};`;
@@ -1835,7 +1836,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     'const _w16=(a,v)=>{if(_iw(a)){M.win.w8(a,v&255);M.win.w8(a+1,(v>>>8)&255);}else D.setUint16(a,v&65535,1);};',
     'const _w32=(a,v)=>{if(_iw(a)){for(let k=0;k<4;k++)M.win.w8(a+k,(v>>>(8*k))&255);}else D.setInt32(a,v,1);};',
   ].join('\n') + '\n' : '';
-  const head = `"use strict";\nreturn function(M,F,D${paged ? ',xr,xw' : ''}){\n` + WIN + MATH_HEAD;
+  const head = `"use strict";\nreturn function(M,F,D${paged ? ',xr,xw' : ''}){\n` + WIN + registerClass(pieces) + MATH_HEAD;
   const src = head + pieces.join('\n') + '\n' + moduleEpilogue(emitted) + '};';
   /*
    * Which stretch of `src` each unit's functions occupy: [file, start, end] runs, in order. Units are

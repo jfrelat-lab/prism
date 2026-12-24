@@ -61,7 +61,17 @@ export async function installX86Mirage(program, { builders = [], Machine = null 
     program.F[name] = wrapped;
     program.mod.bindFunc(name, wrapped);
   }
-  M.codeWritten = (addr, len) => mach.rec.invalidate(addr, len);
+  // A byte planted and lifted again brings back code that was translated before: MIRAGE's memo, which it uses under
+  // paging, keeps a block with the bytes it came from.
+  const { rec } = mach, translate = rec.translate;
+  rec.translate = function (lin, ip0) {
+    const key = this._memoKey(lin, ip0), known = this._memoGet(key);
+    if (known) return known;
+    const blk = translate.call(this, lin, ip0);
+    if (!blk.vol && !this._udSeen) this._memoPut(key, blk);
+    return blk;
+  };
+  M.codeWritten = (addr, len) => rec.invalidate(addr, len);
 
   const W = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'];
   M.x86exec = (R, owners) => {
