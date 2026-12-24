@@ -3,14 +3,11 @@
 // 1. A small Watcom program finds the card, plays five bytes by DMA and takes its interrupt: the time of
 //    that interrupt is the five bytes', and the samples pulled are the bytes.
 // 2. Rise of the Triad's title music: the state of the FM chip at each note, against the shipped ROTT.EXE.
-//    The published driver is newer than that program: it uses the OPL3 of an SB16 and plays sixteen MIDI
-//    channels where the older one plays ten. The run is held to an SB Pro and ten channels, and the notes
-//    are then the same ones.
 //
 //   node tools/gate-soundcard.mjs [--data=~/games/rott]
 //   node tools/gate-soundcard.mjs --capture --mirage=DIR --game=DIR    ROTT.EXE 1.3 run by MIRAGE
 //
-// RED CONTROLS: a masked interrupt, a card at another port, sixteen channels.
+// RED CONTROLS: a masked interrupt, a card at another port, another instrument.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -48,8 +45,7 @@ if (process.argv.includes('--capture')) {
   const { makeMachine } = await from('tools/harness.mjs'), { VFS } = await from('src/vfs.js'), { installAudio, clock } = await from('src/audio.js');
   const vfs = new VFS(), dir = arg('game');
   for (const f of readdirSync(dir)) vfs.addFile(`\\${f.toUpperCase()}`, new Uint8Array(readFileSync(join(dir, f))));
-  // The configuration of the target, in the version this program reads.
-  for (const [n, x] of Object.entries(loadTarget(join(ROOT, 'targets', 'rott.json')).files)) vfs.addFile(`\\${n}`, new TextEncoder().encode(x.replace('Version 14', 'Version 13')));
+  for (const [n, x] of Object.entries(loadTarget(join(ROOT, 'targets', 'rott.json')).files)) vfs.addFile(`\\${n}`, new TextEncoder().encode(x));
   vfs.chdir('\\');
   const { mc, dos } = makeMachine({ vfs, mem: 32 }), audio = installAudio(mc);
   dos.load(vfs.readFile('\\ROTT.EXE'), '', 'C:\\ROTT.EXE');
@@ -111,28 +107,29 @@ say(/reset (?!aa)/.test(five({ port: '0x240' }).stdout), 'RED: no card at 240h')
 
 // ---- 2. the music
 const dataDir = arg('data') ?? join(homedir(), 'games', 'rott');
-if (!existsSync(join(dataDir, 'HUNTBGIN.WAD')) || !existsSync(join(ROOT, 'corpus', 'rott'))) console.log('SKIPPED: the music needs HUNTBGIN.WAD and corpus/rott');
+if (!existsSync(join(dataDir, 'HUNTBGIN.WAD')) || !existsSync(join(ROOT, 'corpus', 'gamesrc-ver', 'rott'))) console.log('SKIPPED: the music needs HUNTBGIN.WAD and corpus/gamesrc-ver');
 else {
   const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')).notes;
-  const music = (channels) => {
+  const music = (mutate = null) => {
     const target = loadTarget(join(ROOT, 'targets', 'rott.json'));
     const files = Object.fromEntries(readdirSync(dataDir).map((f) => [f, new Uint8Array(readFileSync(join(dataDir, f)))]));
-    for (const [n, x] of Object.entries(target.files)) files[n] = new TextEncoder().encode(x.replace('SBType 6', 'SBType 3'));
+    for (const [n, x] of Object.entries(target.files)) files[n] = new TextEncoder().encode(x);
     const { program: p } = buildTarget(target, { root: ROOT, envExtra: { stdio: { files } } });
-    if (channels) p.M.mod.dv.setInt32(p.M.mod.symbols.get('audiolib_SOURCE_AL_MIDI$AL_MaxMidiChannel').addr, channels - 1, true);
+    mutate?.(p.M.mod);
     const notes = tap(p.M.soundcard.machine.opl.core, () => p.M.vclock.us / 1e6), sp = p.M.sp_;
     p.M.sp_ = (...a) => { sp(...a); if (p.M.vclock.us > SECONDS * 1e6) throw new Error('__done'); };
     try { p.run(['ROTT.EXE']); } catch (e) { if (e.message !== '__done') throw e; }
     return notes;
   };
   const same = (a) => { let i = 0; while (i < a.length && a[i][1] === golden[i]?.[1]) i++; return i; };
-  const notes = music(10), n = same(notes);
+  const notes = music(), n = same(notes);
   // One note in the shipped program is late by a screen's loading, and everything after it: the steps between notes are compared.
   const off = notes.slice(1, n).filter(([t], i) => Math.abs((t - notes[i][0]) - (golden[i + 1][0] - golden[i][0])) > 5).length;
   say(notes.length > 150 && n === notes.length, "Rise of the Triad's title music: every note is ROTT.EXE's", `${n} of ${notes.length}`);
   say(off <= 1, 'and at the same time, to 5 ms, but for one pause', `${off} other`);
-  const all = music(0);
-  say(same(all) < all.length, 'RED: the published driver\'s sixteen channels', `${same(all)} of ${all.length}`);
+  // The attack of every instrument's modulator, one bit off (GMTIMBRE.C: 13 bytes an instrument).
+  const other = music((m) => { const { addr } = m.symbols.get('ADLIB_TimbreBank'); for (let i = 0; i < 128; i++) m.u8[addr + 13 * i + 4] ^= 0x10; });
+  say(other.length > 150 && same(other) < 10, 'RED: another instrument', `${same(other)} of ${other.length}`);
 }
 console.log(bad ? `FAIL gate-soundcard: ${bad}` : 'gate-soundcard: OK');
 process.exit(bad ? 1 : 0);

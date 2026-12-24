@@ -14504,8 +14504,8 @@
    }
   },
   "rott": {
-   "checked": 940,
-   "exempt": 344,
+   "checked": 928,
+   "exempt": 352,
    "notEmitted": 0,
    "functions": {
     "AL_AllNotesOff": [
@@ -15776,16 +15776,8 @@
      0,
      1
     ],
-    "MIDI_SetSongPosition": [
-     1,
-     0
-    ],
-    "MIDI_SetSongTick": [
-     1,
-     0
-    ],
-    "MIDI_SetSongTime": [
-     1,
+    "MIDI_SetPosition": [
+     3,
      0
     ],
     "MIDI_SetVolume": [
@@ -15844,26 +15836,6 @@
      0,
      1
     ],
-    "MV_16BitReverb": [
-     1,
-     0
-    ],
-    "MV_16BitReverbFast": [
-     1,
-     0
-    ],
-    "MV_8BitReverb": [
-     1,
-     0
-    ],
-    "MV_8BitReverbFast": [
-     1,
-     0
-    ],
-    "MV_CreateVolumeTable": [
-     1,
-     1
-    ],
     "MV_Init": [
      1,
      1
@@ -15872,35 +15844,27 @@
      1,
      0
     ],
-    "MV_Mix16BitMono": [
+    "MV_Mix16Bit1ChannelFast": [
      1,
      0
     ],
-    "MV_Mix16BitMono16": [
+    "MV_Mix16BitMonoFast": [
      1,
      0
     ],
-    "MV_Mix16BitStereo": [
+    "MV_Mix16BitStereoFast": [
      1,
      0
     ],
-    "MV_Mix16BitStereo16": [
+    "MV_Mix8Bit1ChannelFast": [
      1,
      0
     ],
-    "MV_Mix8BitMono": [
+    "MV_Mix8BitMonoFast": [
      1,
      0
     ],
-    "MV_Mix8BitMono16": [
-     1,
-     0
-    ],
-    "MV_Mix8BitStereo": [
-     1,
-     0
-    ],
-    "MV_Mix8BitStereo16": [
+    "MV_Mix8BitStereoFast": [
      1,
      0
     ],
@@ -15987,6 +15951,10 @@
     "OpenSpaceBall": [
      1,
      0
+    ],
+    "PCFX_UseLookup": [
+     0,
+     1
     ],
     "ParseBattleFile": [
      0,
@@ -16494,7 +16462,7 @@
     ],
     "SetupGameLevel": [
      0,
-     2
+     1
     ],
     "SetupGameMaster": [
      2,
@@ -17080,6 +17048,10 @@
      1,
      0
     ],
+    "audiolib_SOURCE_ADLIBFX$ADLIBFX_SendOutput": [
+     2,
+     0
+    ],
     "audiolib_SOURCE_AL_MIDI$AL_CalcPitchInfo": [
      1,
      0
@@ -17095,6 +17067,10 @@
     "audiolib_SOURCE_AL_MIDI$AL_SetChannelVolume": [
      1,
      0
+    ],
+    "audiolib_SOURCE_AWE32$InitMPU": [
+     6,
+     6
     ],
     "audiolib_SOURCE_AWE32$ShutdownMPU": [
      2,
@@ -17115,26 +17091,6 @@
     "audiolib_SOURCE_GUSWAVE$GUSWAVE_InitVoices": [
      0,
      3
-    ],
-    "audiolib_SOURCE_MIDI$_MIDI_AdvanceTick": [
-     2,
-     0
-    ],
-    "audiolib_SOURCE_MIDI$_MIDI_InitEMIDI": [
-     5,
-     0
-    ],
-    "audiolib_SOURCE_MIDI$_MIDI_InterpretControllerInfo": [
-     0,
-     2
-    ],
-    "audiolib_SOURCE_MIDI$_MIDI_MetaEvent": [
-     0,
-     1
-    ],
-    "audiolib_SOURCE_MIDI$_MIDI_ProcessNextTick": [
-     2,
-     0
     ],
     "audiolib_SOURCE_MIDI$_MIDI_ReadDelta": [
      1,
@@ -17161,12 +17117,12 @@
      0
     ],
     "audiolib_SOURCE_MULTIVOC$MV_CalcPanTable": [
-     2,
-     0
+     1,
+     1
     ],
     "audiolib_SOURCE_MULTIVOC$MV_CalcVolume": [
-     1,
-     2
+     0,
+     4
     ],
     "audiolib_SOURCE_MULTIVOC$MV_GetNextVOCBlock": [
      1,
@@ -17180,13 +17136,9 @@
      1,
      0
     ],
-    "audiolib_SOURCE_MULTIVOC$MV_PlayVoice": [
-     1,
-     0
-    ],
     "audiolib_SOURCE_MULTIVOC$MV_ServiceVoc": [
      2,
-     0
+     3
     ],
     "audiolib_SOURCE_SNDSCAPE$parse": [
      2,
@@ -17209,7 +17161,7 @@
      0
     ],
     "audiolib_SOURCE_TASK_MAN$TS_ServiceSchedule": [
-     2,
+     1,
      0
     ],
     "audiolib_SOURCE_TASK_MAN$TS_SetTimerToMaxTaskRate": [

@@ -1,7 +1,8 @@
-// gate-mixers.mjs — Apogee's sound mixers and reverbs (audiolib's MV_MIX, MV_MIX16 and MVREVERB) as C
-// (src/asm/tasm32.js), against the .OBJ files Turbo Assembler made of them, shipped beside the source.
+// gate-mixers.mjs — Apogee's sound mixers and reverbs as C (src/asm/tasm32.js), against the object code Turbo
+// Assembler made of them: MV_MIX, MV_MIX16 and MVREVERB of the 2002 release against the .OBJ files shipped beside
+// them, and MV_MIX5, which targets/rott.json builds, against Apogee's library 1.04 (AUDIO_WF.LIB).
 //
-// These twelve routines rewrite their own constants before each loop: table addresses and the right
+// These routines rewrite their own constants before each loop: table addresses and the right
 // channel's offset in displacements, the rate and the sample size in additions, a count in a shift. The
 // object code runs under Unicorn on a copy of PRISM's memory; the whole arena and the mixer's variables
 // must agree after each call.
@@ -26,11 +27,26 @@ const GOLDEN = join(ROOT, 'goldens', 'mixers.json');
 const PY = process.argv.find((a) => a.startsWith('--python='))?.slice(9) ?? process.env.PRISM_PYTHON ?? 'python3';
 const LIB = join(ROOT, 'corpus', 'rott', 'audiolib');
 if (!existsSync(LIB)) { console.log('SKIP gate-mixers: corpus/rott missing (see targets/rott.json)'); process.exit(0); }
+const LIB104 = join(ROOT, 'corpus', 'gamesrc-ver', 'audiolib');
+if (!existsSync(LIB104)) { console.log('SKIP gate-mixers: corpus/gamesrc-ver/audiolib missing (see targets/rott.json)'); process.exit(0); }
 const PER_PROC = 24, ARENA = 0x80000, SRC = 0x40000;
 const VARS = ['MV_HarshClipTable', 'MV_MixDestination', 'MV_MixPosition', 'MV_LeftVolume', 'MV_RightVolume', 'MV_SampleSize', 'MV_RightChannelOffset'];
-const headers = [readFileSync(join(LIB, 'SOURCE', '_MULTIVC.H'), 'latin1')];
-const modules = ['MV_MIX', 'MV_MIX16', 'MVREVERB'].map((f) => ({ file: f, ...tasm32ToC(readFileSync(join(LIB, 'SOURCE', `${f}.ASM`), 'latin1'), { file: f, headers }) }));
+const read = (f, dir) => ({ file: f, ...tasm32ToC(readFileSync(join(dir, 'SOURCE', `${f}.ASM`), 'latin1'), { file: f, headers: [readFileSync(join(dir, 'SOURCE', '_MULTIVC.H'), 'latin1')] }) });
+const modules = [...['MV_MIX', 'MV_MIX16', 'MVREVERB'].map((f) => read(f, LIB)), read('MV_MIX5', LIB104)];
 const PROCS = modules.flatMap((m) => m.procs);
+
+/** The .OBJ file of a module: a file of the release's, or a member of the library, on a page of its own; the file was mv_mix.asm then. */
+function objectOf(file) {
+  if (file !== 'MV_MIX5') return new Uint8Array(readFileSync(join(LIB, 'OBJ', `${file}.OBJ`)));
+  const lib = readFileSync(join(LIB104, 'origlibs', '104', 'AUDIO_WF.LIB')), page = lib.readUInt16LE(1) + 3;
+  for (let at = page; at < lib.length; at += page) {
+    if (lib[at] !== 0x80 || !/mv_mix.asm$/i.test(lib.toString('latin1', at + 4, at + 4 + lib[at + 3]))) continue;
+    let end = at;
+    while ((lib[end] & 0xfe) !== 0x8a) end += lib.readUInt16LE(end + 1) + 3;
+    return new Uint8Array(lib.subarray(at, end + lib.readUInt16LE(end + 1) + 3));
+  }
+  throw new Error('AUDIO_WF.LIB has no mv_mix');
+}
 
 function build(mutate = (s) => s) {
   const data = `${VARS.map((v) => `unsigned ${v};`).join('\n')}\nunsigned char arena[${ARENA}];\n`;
@@ -98,7 +114,7 @@ if (process.argv.includes('--capture')) {
   let at = 0x10000000;
   const placed = [], entry = {}, objs = [];
   for (const m of modules) {
-    const o = readOmf(new Uint8Array(readFileSync(join(LIB, 'OBJ', `${m.file}.OBJ`))), m.file), seg = {};
+    const o = readOmf(objectOf(m.file), m.file), seg = {};
     for (const s of o.segments) { seg[s.name] = at; at += (s.size + 0xfff) & ~0xfff; }
     for (const q of o.publics) entry[q.name.replace(/_$/, '')] = seg[q.seg] + q.offset;
     objs.push({ o, seg });
@@ -126,7 +142,7 @@ if (process.argv.includes('--capture')) {
   const out = JSON.parse(readFileSync(join(dir, 'out.json'), 'utf8'));
   out.forEach((x, i) => { if (x.fail) say(false, `Unicorn: ${cases[i].proc} #${cases[i].k}`, x.fail); });
   if (bad) process.exit(1);
-  writeFileSync(GOLDEN, `${JSON.stringify({ from: 'audiolib/OBJ/MV_MIX.OBJ, MV_MIX16.OBJ and MVREVERB.OBJ under Unicorn', arena: base.globalAddrs.arena, golden: out.map((x) => x.mem) })}\n`);
+  writeFileSync(GOLDEN, `${JSON.stringify({ from: 'audiolib/OBJ/MV_MIX.OBJ, MV_MIX16.OBJ and MVREVERB.OBJ, and mv_mix5 of the 1.04 library, under Unicorn', arena: base.globalAddrs.arena, golden: out.map((x) => x.mem) })}\n`);
   console.log(`captured ${out.length} calls of ${PROCS.length} routines`);
 }
 
