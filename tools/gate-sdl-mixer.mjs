@@ -148,5 +148,22 @@ report(spun === spinRef, 'and here, by the safepoints', JSON.stringify(spun.spli
 const unpumped = spin(true);
 report(unpumped !== spinRef, 'control: safepoints that leave the audio alone', JSON.stringify(unpumped.split('\n')[0]));
 
+/*
+ * SDL_LockAudio (tests/sdl/lock.c), under SDL 1.2 and SDL 2: the callback, which the safepoints and SDL's calls run,
+ * stays out while the program holds it.
+ */
+copyFileSync(join(ROOT, 'tests', 'sdl', 'lock.c'), join(SCRATCH, 'sdlmix', 'lock.c'));
+const lockRef = sh('cd /work/sdlmix && gcc -O1 -o lock lock.c -I/usr/include/SDL -lSDL && SDL_AUDIODRIVER=dummy timeout 20 ./lock; echo "(exit $?)"').stdout;
+report(lockRef === '0 torn, the callback ran\n(exit 0)\n', 'SDL_LockAudio on real SDL keeps its audio thread out', JSON.stringify(lockRef));
+for (const env of ['sdl12', 'sdl2']) for (const broken of [false, true]) {
+  const { program } = buildTarget({ name: `sdl-lock-${env}`, dir: 'tests/sdl', units: { list: ['lock.c'] }, env: ['stdio', env], compile: { memory: 16, safepoints: true } },
+    { root: ROOT, envExtra: { stdio: { files: {} }, [env]: { clock: freeRunningClock() } } });
+  if (broken) program.M.rt.SDL_LockAudio = () => {};
+  program.M.leashDeadline = performance.now() + 15000;
+  let out; try { const r = program.run(['lock']); out = `${r.stdout}(exit ${r.code})\n`; } catch (e) { out = `threw: ${e.message.split('\n')[0]}`; }
+  if (broken) report(out !== lockRef && out.includes('the callback ran'), `control: ${env} with a lock that holds nothing`, JSON.stringify(out));
+  else report(out === lockRef, `and on ${env}`, JSON.stringify(out));
+}
+
 if (bad) { console.log(`\n${bad} check(s) failed.`); process.exit(1); }
 console.log('\nSound effects are mixed as SDL_mixer 1.2 mixes them.');

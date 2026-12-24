@@ -393,7 +393,18 @@ Uint32 SDL_WasInit(Uint32 flags);
 char *SDL_GetError(void);
 void SDL_SetError(const char *fmt, ...);
 void SDL_ClearError(void);
-#define SDL_OutOfMemory() SDL_SetError("Out of memory")
+typedef enum { SDL_ENOMEM, SDL_EFREAD, SDL_EFWRITE, SDL_EFSEEK, SDL_UNSUPPORTED, SDL_LASTERROR } SDL_errorcode;
+void SDL_Error(SDL_errorcode code);
+#define SDL_OutOfMemory() SDL_Error(SDL_ENOMEM)
+/* SDL_cpuinfo.h: none of what it asks about, so that a library takes its C path */
+SDL_bool SDL_HasRDTSC(void);
+SDL_bool SDL_HasMMX(void);
+SDL_bool SDL_HasMMXExt(void);
+SDL_bool SDL_Has3DNow(void);
+SDL_bool SDL_Has3DNowExt(void);
+SDL_bool SDL_HasSSE(void);
+SDL_bool SDL_HasSSE2(void);
+SDL_bool SDL_HasAltiVec(void);
 void SDL_Delay(Uint32 ms);
 Uint32 SDL_GetTicks(void);
 
@@ -930,7 +941,7 @@ export const SDL12_HEADERS = {
   'SDL_net.h': SDL_NET_12,
   'SDL/SDL_net.h': SDL_NET_12,
   // SDL's headers for one subject each: a library over SDL includes those it needs (SDL_mixer.h itself does). SDL.h holds them all here.
-  ...Object.fromEntries(['joystick', 'rwops', 'audio', 'timer', 'version', 'error', 'video', 'events', 'keyboard', 'keysym', 'mouse', 'active', 'config', 'platform']
+  ...Object.fromEntries(['joystick', 'rwops', 'audio', 'timer', 'version', 'error', 'video', 'events', 'keyboard', 'keysym', 'mouse', 'active', 'config', 'platform', 'cpuinfo', 'quit']
     .map((n) => [`SDL_${n}.h`, '#include "SDL.h"\n'])),
   'begin_code.h': '#include "SDL_stdinc.h"\n',
   'close_code.h': '',

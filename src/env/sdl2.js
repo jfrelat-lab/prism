@@ -158,7 +158,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
    */
   const pumpAudioDue = () => {
     const a = state.audio;
-    if (!a || a.paused || !a.callback || !a.spec.freq || !a.spec.samples) return;
+    if (!a || a.locks || a.paused || !a.callback || !a.spec.freq || !a.spec.samples) return;
     const due = Math.floor(((state.clock.now() - a.t0) * a.spec.freq) / (1000 * a.spec.samples)) + 1;
     while (a.done < due) {
       if (!a.buffer) a.buffer = M.rt.malloc(a.size);
@@ -514,9 +514,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       m.relX = 0; m.relY = 0;
       return m.buttons >>> 0;
     },
-    /* No audio thread here, so there is nothing to lock against -- see src/env/sdl12.js. */
-    SDL_LockAudio: () => 0,
-    SDL_UnlockAudio: () => 0,
+    /* No audio thread: the callback runs inside SDL's calls, and not while the program holds the lock (pumpAudioDue). */
+    SDL_LockAudio: () => { if (state.audio) state.audio.locks = (state.audio.locks ?? 0) + 1; },
+    SDL_UnlockAudio: () => { if (state.audio?.locks) state.audio.locks--; },
 
     // ---------------------------------------------------------------- events
     SDL_PollEvent: (evt) => {
@@ -711,8 +711,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       if (a.paused && !(pause | 0)) { a.t0 = state.clock.now(); a.done = 0; }
       a.paused = !!(pause | 0);
     },
-    SDL_LockAudioDevice: () => 0,
-    SDL_UnlockAudioDevice: () => 0,
+    SDL_LockAudioDevice: () => api.SDL_LockAudio(),
+    SDL_UnlockAudioDevice: () => api.SDL_UnlockAudio(),
     /*
      * No conversion is needed, because `obtained` matched `desired`. Returning 0 is SDL's own way of
      * saying that, and it is TRUE here rather than convenient -- a caller that got 1 would then run

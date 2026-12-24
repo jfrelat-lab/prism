@@ -73,12 +73,14 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
     Atomics.store(ctrl, SLOT.AUDIO_WRITE, audioWritten);
   };
 
+  const presented = () => { Atomics.add(ctrl, SLOT.FRAME, 1); reader.endFrame(); };
+
   /*
    * AN OPENGL DISPLAY: the frame gl.js drew, published at every SDL_GL_SwapBuffers by glPublisher.
    */
   sdl.state.onSwap = (gl) => {
     publishGL?.(gl);
-    reader.endFrame();
+    presented();
     pace();
   };
 
@@ -94,10 +96,11 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
      * OpenGL one above, converted whole at every present: a component's high bits repeated into its
      * low ones, so that 31 is white. A 5-5-5 display (the masks say which) the same way. A 32-bit
      * one is R,G,B,A in memory (src/env/sdl12.js DEFAULT_MASKS) and only needs R and B swapped:
-     * Chocolate Doom asks for the display's own depth, and that depth is 32.
+     * Chocolate Doom asks for the display's own depth, and that depth is 32. A 24-bit one, Frozen
+     * Bubble's, is B,G,R already.
      */
     const depth = sdl.state.depth;
-    if (depth === 15 || depth === 16 || depth === 32) {
+    if (depth === 15 || depth === 16 || depth === 24 || depth === 32) {
       if (!out || w !== outW || h !== outH) {
         if (out) prog.M.rt.free(out);
         out = prog.M.rt.malloc(w * h * 4);
@@ -111,6 +114,17 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
       }
       const u8 = prog.M.u8, pitch = prog.M.mod.dv.getUint16(sdl.state.surface + 16, true);
       const g6 = depth === 16;
+      if (depth === 24) {
+        for (let y = 0; y < h; y++) {
+          let src = pixels + y * pitch, dst = out + y * w * 4;
+          for (let x = 0; x < w; x++, src += 3, dst += 4) {
+            u8[dst] = u8[src]; u8[dst + 1] = u8[src + 1]; u8[dst + 2] = u8[src + 2]; u8[dst + 3] = 255;
+          }
+        }
+        presented();
+        pace();
+        return;
+      }
       if (depth === 32) {
         for (let y = 0; y < h; y++) {
           let src = pixels + y * pitch, dst = out + y * w * 4;
@@ -118,7 +132,7 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
             u8[dst] = u8[src + 2]; u8[dst + 1] = u8[src + 1]; u8[dst + 2] = u8[src]; u8[dst + 3] = 255;
           }
         }
-        reader.endFrame();
+        presented();
         pace();
         return;
       }
@@ -133,7 +147,7 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
           u8[dst + 3] = 255;
         }
       }
-      reader.endFrame();
+      presented();
       pace();
       return;
     }
@@ -147,7 +161,7 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
       Atomics.store(ctrl, SLOT.TEXTMODE, 0);
       log(`SDL 1.2 display ${w}x${h}, 8-bit`);
     }
-    reader.endFrame();
+    presented();
     pace();
   };
 }

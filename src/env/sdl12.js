@@ -23,9 +23,9 @@
 //
 // THE AUDIO CALLBACK is the one real design question, and this build answers it more simply than
 // SDL2's does. Real SDL runs the mixing callback on its own thread and the program guards against
-// it with SDL_LockAudio; there are no threads here, so the lock pair is honestly a no-op -- there
-// is nothing to race with -- and the callback registered through Mix_SetPostMix is RECORDED and
-// pulled by pumpAudio(), the same answer safepoints give for the timer. What this build does NOT
+// it with SDL_LockAudio; there are no threads here: the callback registered through Mix_SetPostMix is
+// RECORDED and pulled by pumpAudio(), in SDL's calls and at the safepoints -- in the middle of the
+// program's own code, so the lock puts it off (state.audioLocks). What this build does NOT
 // need is thread emulation: SDL_CreateThread and the semaphores live inside #ifdef USE_KAILLERA in
 // sdl/interrpt.c, the netplay lobby, which this target does not select.
 //
@@ -82,10 +82,12 @@ const F_RLOSS = 6, F_RSHIFT = 10;
 const A_FREQ = 0, A_FORMAT = 4, A_CHANNELS = 6, A_SILENCE = 7, A_SAMPLES = 8, A_SIZE = 12, A_CALLBACK = 16, A_USERDATA = 20, A_BYTES = 24;
 const AUDIO_U8 = 0x0008, AUDIO_S16LSB = 0x8010;
 /* The masks SDL gives a display of each depth when the program names none: 16 bits is 5-6-5, the
-   format of every X server and frame buffer of the period; 15 is 5-5-5. 32 keeps this file's RGBA. */
+   format of every X server and frame buffer of the period; 15 is 5-5-5; 24 has red high, as SDL's shadow
+   surface of that depth. 32 keeps this file's RGBA. */
 const DEFAULT_MASKS = {
   15: [0x7c00, 0x03e0, 0x001f, 0],
   16: [0xf800, 0x07e0, 0x001f, 0],
+  24: [0xff0000, 0x00ff00, 0x0000ff, 0],
   32: [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000],
 };
 const CD_ERROR = -1;
@@ -132,6 +134,8 @@ import { isPng } from './png.js';
 import { audioCvtApi } from './sdl12-audiocvt.js';
 import { guestOf, perSpace } from '../runtime/guest.js';
 
+const CPU_ASKED = ['RDTSC', 'MMX', 'MMXExt', '3DNow', '3DNowExt', 'SSE', 'SSE2', 'AltiVec'].map((n) => `SDL_Has${n}`);
+
 export function installSDL12(M, { onPresent = null, onPalette = null, keyboard = null,
                                  clock = freeRunningClock(), threads = null } = {}) {
   const G = guestOf(M);
@@ -147,6 +151,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
    */
   const state = {
     onPresent,
+    audioLocks: 0,          // SDL_LockAudio's depth
     onPalette,
     keyboard,
     width: 0,
@@ -522,12 +527,17 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     return { bits: G.get8(fmt + F_BITS), colors: palette ? G.get32(palette + P_COLORS) : 0,
       masks: at(F_RMASK, (o, i) => G.get32(fmt + o + 4 * i)), shifts: at(F_RSHIFT, (o, i) => G.get8(fmt + o + i)), losses: at(F_RLOSS, (o, i) => G.get8(fmt + o + i)) };
   };
+  /* One component of a pixel, widened as getRGB does: a program asks for it a pixel at a time, so nothing is made. */
+  const component = (fmt, i, pixel) => {
+    const v = ((pixel & G.get32(fmt + F_RMASK + 4 * i)) >>> G.get8(fmt + F_RSHIFT + i)) >>> 0, loss = G.get8(fmt + F_RLOSS + i);
+    return ((v << loss) + (v >>> (8 - 2 * loss))) & 0xff;
+  };
   /** SDL_MapRGBA; SDL_MapRGB is it with an opaque alpha. No format is the display's, 8 bits. */
   const mapColour = (fmt, r, g, b, a) => {
     if (!fmt) return mapToPalette(r, g, b);
-    const fi = formatAt(fmt);
-    if (fi.bits === 8) return mapToPalette(r, g, b, fi.colors);
-    return ([r, g, b].reduce((p, v, i) => p | ((v >> fi.losses[i]) << fi.shifts[i]), 0) | (((a >> fi.losses[3]) << fi.shifts[3]) & fi.masks[3])) >>> 0;
+    if (G.get8(fmt + F_BITS) === 8) return mapToPalette(r, g, b, formatAt(fmt).colors);
+    const put = (v, i) => (v >> G.get8(fmt + F_RLOSS + i)) << G.get8(fmt + F_RSHIFT + i);
+    return (put(r, 0) | put(g, 1) | put(b, 2) | (put(a, 3) & G.get32(fmt + F_RMASK + 12))) >>> 0;
   };
 
   const pumpAudio = (buffer, bytes) => pumpMixer(M, state, buffer, bytes);
@@ -585,6 +595,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_GetError: () => state.error,
     SDL_SetError: (fmt, va) => { state.setError(format(M, fmt, va ?? [])); },
     SDL_ClearError: () => { state.setError(''); },
+    SDL_Error: (code) => { state.setError(['Out of memory', 'Error reading from datastream', 'Error writing to datastream', 'Error seeking in datastream'][code] ?? 'Unknown SDL error'); },
+    ...Object.fromEntries(CPU_ASKED.map((n) => [n, () => 0])),
     // A limiter built on sleeping SPINS when the sleep does nothing, so the host answers instead.
     SDL_Delay: (ms) => { state.clock.delay(ms | 0); state.pump(); return 0; },
     SDL_GetTicks: () => { state.pump(); return state.clock.now(); },
@@ -848,13 +860,16 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     SDL_CreateRGBSurfaceFrom: (pixels, w, h, depth, pitch, r, g, b, a) =>
       makeSurface(w | 0, h | 0, depth | 0, { masks: [r >>> 0, g >>> 0, b >>> 0, a >>> 0], pixels, pitch: pitch | 0 }),
     SDL_GetRGB: (pixel, fmt, rp, gp, bp) => {
+      if (G.get8(fmt + F_BITS) !== 8) {
+        if (rp) G.set8(rp, component(fmt, 0, pixel)); if (gp) G.set8(gp, component(fmt, 1, pixel)); if (bp) G.set8(bp, component(fmt, 2, pixel));
+        return;
+      }
       const [r, g, b] = getRGB(formatAt(fmt), pixel >>> 0);
       if (rp) G.set8(rp, r); if (gp) G.set8(gp, g); if (bp) G.set8(bp, b);
     },
     SDL_GetRGBA: (pixel, fmt, rp, gp, bp, ap) => {
-      const fi = formatAt(fmt), loss = fi.losses[3], v = ((pixel & fi.masks[3]) >>> fi.shifts[3]) >>> 0;
       api.SDL_GetRGB(pixel, fmt, rp, gp, bp);
-      if (ap) G.set8(ap, fi.bits === 8 || !fi.masks[3] ? 255 : ((v << loss) + (v >>> (8 - 2 * loss))) & 0xff);
+      if (ap) G.set8(ap, G.get8(fmt + F_BITS) === 8 || !G.get32(fmt + F_RMASK + 12) ? 255 : component(fmt, 3, pixel));
     },
 
     /*
@@ -1101,6 +1116,8 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
       while (api.SDL_PollEvent(0)) api.SDL_PollEvent(k.bitbucket ||= M.rt.malloc(E_SIZE));
       return was;
     },
+    /* SDL_events.c: looked for again every 10 ms */
+    SDL_WaitEvent: (ev) => { while (!api.SDL_PollEvent(ev)) api.SDL_Delay(10); return 1; },
     SDL_PollEvent: (ev) => {
       const { wanted } = kept();
       if (!state.filter && (wanted & INPUT_EVENTS) === INPUT_EVENTS) return nextEvent(ev);
@@ -1194,12 +1211,12 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
 
     /*
      * ---- audio ----------------------------------------------------------------------------
-     * The lock pair is a NO-OP and that is the honest answer, not a shortcut: it exists to keep the
-     * program's data away from SDL's audio thread, and there is no audio thread here. Making it a
-     * real lock would be inventing a hazard in order to guard against it.
+     * There is no audio thread, but the callback runs at the safepoints of the program's loops (M.sp_ below),
+     * in the middle of what the lock guards: SDL_mixer opening a tune while it mixes one had the decoder
+     * called half way through. Held, the lock puts the sound off (pumpAll).
      */
-    SDL_LockAudio: () => 0,
-    SDL_UnlockAudio: () => 0,
+    SDL_LockAudio: () => { if (state.audioOpen) state.audioLocks++; },
+    SDL_UnlockAudio: () => { if (state.audioLocks) state.audioLocks--; },
     /*
      * Mutexes, for the same reason and with the same answer as the audio lock: the threads they
      * keep apart are not here. A mutex is a guest block, so it is non-NULL and its own; taking one
@@ -1352,7 +1369,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   };
   const pumpAll = () => {
     if (state.audioOpen && M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES;
-    mixerPump();
+    if (!state.audioLocks) mixerPump();
     // SDL_AddTimer's timers, each as SDL_SetTimer's below, its parameter passed; removed by
     // SDL_RemoveTimer or by returning 0.
     for (const t of [...(state.timers ?? [])]) {
@@ -1388,7 +1405,7 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
   // From the moment a device opens, not from the program's next call into SDL: a wait may come first.
   for (const name of ['Mix_OpenAudio', 'SDL_OpenAudio']) {
     const open = api[name];
-    if (open) api[name] = (...a) => { const r = open(...a); if (state.audioOpen && M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES; return r; };
+    if (open) api[name] = (...a) => { state.audioLocks = 0; const r = open(...a); if (state.audioOpen && M.spBudget > AUDIO_EDGES) M.spBudget = AUDIO_EDGES; return r; };
   }
   const sp = M.sp_;
   M.sp_ = (...a) => {
@@ -1431,6 +1448,7 @@ export function sdl12Builtins(T) {
     SDL_Delay: f(V, U),
     SDL_GetTicks: f(U),
     SDL_SetError: { ret: V, params: [P], variadic: true },
+    SDL_Error: f(V, I), ...Object.fromEntries(CPU_ASKED.map((n) => [n, f(I)])),
     SDL_RWFromFile: f(P, P, P), SDL_LoadWAV_RW: f(P, P, I, P, P, P), SDL_FreeWAV: f(V, P), SDL_RWFromMem: f(P, P, I), SDL_LoadBMP_RW: f(P, P, I), prism_RW_bytes: f(P, P, P, I), prism_IMG_LoadPNG: f(P, P, I),
 
     SDL_SetVideoMode: f(P, I, I, I, U),
