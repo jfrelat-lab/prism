@@ -3451,6 +3451,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // Inside a list being compiled, recorded as what they draw (LIST_DEREF): these two are api's own,
     // outside the wrapper that records exec's calls.
     glDrawArrays: (mode, first, count) => {
+      if (count < 0) { s.error ||= 0x0501; return; }            // GL_INVALID_VALUE, nothing drawn
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawArrays([mode, first, count])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
       const indexAt = (i) => first + i;
       indexAt.first = first;
@@ -3462,6 +3463,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       s.fromArrays = true; exec.glEnd(); s.fromArrays = false;
     },
     glDrawElements: (mode, count, type, ptr) => {
+      if (count < 0) { s.error ||= 0x0501; return; }
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawElements([mode, count, type, ptr])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
       if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).at;
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;

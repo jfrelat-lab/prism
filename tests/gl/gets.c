@@ -74,6 +74,17 @@ static void pixelMaps(void) {
   glGetIntegerv(GL_MAX_PIXEL_MAP_TABLE, &n); printf("max-pixel-map %d\n", n);
 }
 
+/* a negative count: GL_INVALID_VALUE, nothing drawn */
+static void counts(void) {
+  static const GLfloat v[6] = { 0, 0, 1, 0, 1, 1 };
+  static const GLushort i[3] = { 0, 1, 2 };
+  glEnableClientState(GL_VERTEX_ARRAY); glVertexPointer(2, GL_FLOAT, 0, v);
+  glDrawArrays(GL_TRIANGLES, 0, -3); printf("arrays -3: 0x%x\n", glGetError());
+  glDrawElements(GL_TRIANGLES, -23424, GL_UNSIGNED_SHORT, i); printf("elements -23424: 0x%x\n", glGetError());
+  glDrawElements(GL_TRIANGLES, 0, GL_UNSIGNED_SHORT, i); printf("elements 0: 0x%x\n", glGetError());
+  glDisableClientState(GL_VERTEX_ARRAY);
+}
+
 static void lights(void) {
   GLfloat f[4]; GLint i[4];
   static const GLint amb[4] = { 0x7fffffff, 0x3fffffff, 0, -0x40000000 };
@@ -258,7 +269,7 @@ int main(int argc, char **argv) {
   bits();
   indexState();
   pixelMaps();
-  lights();
+  counts(); lights();
   textureMatrix();
   interleaved();
   texgenEnvParams();
