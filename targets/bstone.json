@@ -66,6 +66,7 @@
     "pcirq": {
       "auto": true
     },
+    "soundcard": {},
     "ega": {},
     "vgadac": {}
   },

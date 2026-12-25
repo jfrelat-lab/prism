@@ -3,6 +3,8 @@
   "target": "keendreams",
   "platform": "borland16",
   "subtitle": "id Software / Softdisk, 1991 · Borland C++ 2.0, MODEL MEDIUM, three TASM modules · 16-bit real mode, EGA",
+  "args": "/NOAL",
+  "_args": "Its KDREAMS.AUD holds sounds for the PC speaker only, and with an AdLib in the PC the game would use that and be silent.",
   "needsData": {
     "hint": "the shareware 1.13 data (KDREAMS.EGA, KDREAMS.MAP, KDREAMS.AUD, ...) with the static/ headers tools/keen-static.mjs extracts from its own KDREAMS.EXE",
     "dir": "keendreams",

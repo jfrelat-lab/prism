@@ -52,8 +52,9 @@ const MIN_SCREENS = 600, DEMO_AFTER = 125;
 const VIRTUAL_SECONDS = Number(process.env.WOLF_SECONDS ?? 140), REF_SECONDS = 150;
 const KEY_MS = 2000, PRISM_KEYS = [[KEY_MS, 57], [KEY_MS + 100, 185]];   // space at the signon
 
-// The machine PRISM's env is: no Sound Blaster, no AdLib (src/env has neither yet). Wolf3D's logic reads
-// what it found -- SpawnTrans and the SS death time their animations by SoundBlasterPresent/DigiMode.
+// The reference PC has no sound card and PRISM's has one: the signon, which lists what the game found, is left out.
+// The game's logic reads it too -- SpawnTrans and the SS death time their animations by SoundBlasterPresent/DigiMode.
+const SIGNON_MS = 2100;                                   // the space, and the sound's start-up under "Working..."
 const SOUNDLESS = ['-set', 'sblaster sbtype=none', '-set', 'sblaster oplmode=none', '-set', 'gus gus=false'];
 const W = 320, H = 200;
 const hash = (a) => createHash('sha1').update(a).digest('hex').slice(0, 16);
@@ -133,7 +134,7 @@ const t0 = performance.now();
 let ended = 'at the time bound';
 try { ended = `exited ${p.run(['C:\\WOLF3D.EXE']).code}`; } catch (e) { if (e.message !== '__done') throw e; }
 
-const stable = [...seen].filter(([, s]) => s.held >= STABLE && s.first * 1000 > KEY_MS);
+const stable = [...seen].filter(([, s]) => s.held >= STABLE && s.first * 1000 > SIGNON_MS);
 const missing = stable.filter(([h]) => !ref.has(h));
 let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(64)} ${detail}`); };
