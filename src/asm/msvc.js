@@ -34,12 +34,15 @@
 // file accepts reads. PF and AF are not computed, and jp/jnp are refused by name.
 //
 // Everything outside the subset is REFUSED BY NAME at compile time: ESP and EBP as operands (the
-// frame is PRISM's, not Visual C++'s), call, int, the x87, SSE registers, string instructions.
+// frame is PRISM's, not Visual C++'s), int, the scanning string instructions, SSE's approximations and SSE2.
+// The SSE registers are the machine's as the MMX ones are (src/asm/sse-rt.js); a MOVAPS off its 16-byte
+// alignment, a fault on the chip, goes through.
 // The instruction semantics are checked against Unicorn in 32-bit protected mode
 // (tools/gate-msvcasm.mjs); the C-facing half -- names, fields, labels, the return in EAX -- by
 // executing it.
 import { ID, NUM, PUNCT } from '../cpp/token.js';
 import { MMX_BINARY, MMX_SHIFT, MM_SCRATCH } from './msvc-rt.js';
+import { SSE_PACKED, SSE_SCALAR, SSE_CMP } from './sse-rt.js';
 
 export class MsvcAsmError extends Error {}
 const fail = (m) => { throw new MsvcAsmError(m); };
@@ -50,7 +53,7 @@ const SUB = {
   al: ['eax', 1, 0], cl: ['ecx', 1, 0], dl: ['edx', 1, 0], bl: ['ebx', 1, 0],
   ah: ['eax', 1, 8], ch: ['ecx', 1, 8], dh: ['edx', 1, 8], bh: ['ebx', 1, 8],
 };
-const PTR_SIZE = { byte: 1, word: 2, dword: 4, qword: 8, mmword: 8, tbyte: 10, real4: 4, real8: 8, real10: 10 };
+const PTR_SIZE = { byte: 1, word: 2, dword: 4, qword: 8, mmword: 8, xmmword: 16, tbyte: 10, real4: 4, real8: 8, real10: 10 };
 const MASK = { 1: 0xff, 2: 0xffff, 4: 0xffffffff };
 
 /** The register file one invocation declares. */
@@ -69,7 +72,12 @@ const CC = {
   jecxz: '($e.ecx===0)',
 };
 const ALU = new Set(['add', 'sub', 'and', 'or', 'xor', 'cmp', 'test', 'adc', 'sbb']);
-const KNOWN = new Set([...ALU, ...MMX_BINARY, ...MMX_SHIFT, 'mov', 'movzx', 'movsx', 'lea', 'inc', 'dec', 'neg', 'not',
+/** SSE's moves and conversions, and the hints, which do nothing. */
+const SSE_OTHER = new Set(['movaps', 'movups', 'movntps', 'movss', 'movlps', 'movhps', 'movlhps', 'movhlps', 'shufps', 'cmpps', 'cmpss',
+  'movmskps', 'cvtsi2ss', 'cvttss2si', 'cvtss2si', 'comiss', 'ucomiss']);
+const HINTS = new Set(['prefetchnta', 'prefetcht0', 'prefetcht1', 'prefetcht2', 'sfence']);
+const isSSE = (op) => SSE_PACKED.has(op) || SSE_SCALAR.has(op) || SSE_OTHER.has(op);
+const KNOWN = new Set([...ALU, ...SSE_PACKED, ...SSE_SCALAR, ...SSE_OTHER, ...HINTS, 'cpuid', 'align', ...MMX_BINARY, ...MMX_SHIFT, 'mov', 'movzx', 'movsx', 'lea', 'inc', 'dec', 'neg', 'not',
   'shl', 'sal', 'shr', 'sar', 'imul', 'push', 'pop', 'xchg', 'cdq', 'nop', 'jmp', 'clc', 'stc', 'cmc',
   'movq', 'movd', 'movntq', 'emms', 'pshufw', 'pinsrw', 'pextrw', 'pmovmskb', ...Object.keys(CC),
   'mul', 'div', 'idiv', 'shld', 'shrd', 'cwde', 'cbw', 'cwd', 'sahf', 'lahf', 'rdtsc',
@@ -217,7 +225,7 @@ function operand(toks) {
     if (R32.includes(r)) return { kind: 'reg', reg: r, size: 4 };
     if (SUB[r]) return { kind: 'reg', reg: r, size: SUB[r][1] };
     if (isMM(r)) return { kind: 'mm', n: Number(r[2]), size: 8 };
-    if (/^xmm[0-7]$/.test(r)) fail(`the SSE register ${r}`);
+    if (/^xmm[0-7]$/.test(r)) return { kind: 'xmm', n: Number(r[3]), size: 16 };
     if (r === 'st') return { kind: 'st', i: 0 };
     if (SEGS.has(r)) return { kind: 'seg', reg: r, size: 2 };
   }
@@ -425,6 +433,59 @@ function flagsJs(k, a, b, r, w) {
   }
 }
 
+/** SSE: `$x.s` holds the registers (src/asm/sse-rt.js). A memory operand's size is the instruction's. */
+function emitSSE(op, ops, env, { addr, rd, wr, need }) {
+  const at = (k) => (k ? `($t+${4 * k}|0)` : '$t');
+  const x = (o) => { if (o?.kind !== 'xmm') fail(`${op} wants an SSE register, not a ${o?.kind} operand`); return o.n; };
+  const mem = (o, size) => { if (o.size && o.size !== size) fail(`a ${o.size}-byte memory operand where ${size} bytes are wanted`); return `$t=${addr(o)};`; };
+  /** A source of `n` lanes: a register number, after loading memory into the scratch one. */
+  const src = (o, n) => {
+    if (o.kind === 'xmm') return { pre: '', n: o.n };
+    if (o.kind !== 'mem') return fail(`a ${o.kind} operand as an SSE source`);
+    return { pre: `${mem(o, 4 * n)}$x.s.ld(${[0, 1, 2, 3].map((k) => (k < n ? env.load(at(k), 4) : '0')).join(',')});`, n: MM_SCRATCH };
+  };
+  const store = (o, r, from, n) => mem(o, 4 * n) + Array.from({ length: n }, (_, k) => `${env.store(at(k), 4, `$x.s.get(${r},${from + k})`)};`).join('');
+  const imm = (o) => (o?.kind === 'imm' ? o.value & 0xff : fail(`${op} without an immediate`));
+  const [d, s] = ops;
+  if (op === 'shufps') { need(3); const b = src(s, 4); return `${b.pre}$x.s.shufps(${x(d)},${b.n},${imm(ops[2])});`; }
+  if (op === 'cmpps' || op === 'cmpss') {
+    need(3);
+    const b = src(s, op === 'cmpps' ? 4 : 1), k = imm(ops[2]);
+    return `${b.pre}$x.s.cmp${SSE_CMP[k] ?? fail(`${op}'s predicate ${k}`)}${op.slice(3)}(${x(d)},${b.n});`;
+  }
+  need(2);
+  if (SSE_PACKED.has(op) || SSE_SCALAR.has(op)) { const b = src(s, SSE_PACKED.has(op) ? 4 : 1); return `${b.pre}$x.s.${op}(${x(d)},${b.n});`; }
+  switch (op) {
+    case 'movntps': if (d.kind !== 'mem') fail('movntps to a register');
+    // falls through
+    case 'movaps': case 'movups': {
+      if (d.kind === 'mem') return store(d, x(s), 0, 4);
+      const b = src(s, 4);
+      return `${b.pre}$x.s.movaps(${x(d)},${b.n});`;
+    }
+    case 'movss': {
+      if (d.kind === 'mem') return store(d, x(s), 0, 1);
+      const b = src(s, 1);                               // from memory the other three lanes become 0
+      return `${b.pre}$x.s.${s.kind === 'mem' ? 'movaps' : 'movss'}(${x(d)},${b.n});`;
+    }
+    case 'movlps': case 'movhps': {
+      const lane = op === 'movhps' ? 2 : 0;
+      if (d.kind === 'mem') return store(d, x(s), lane, 2);
+      if (s.kind !== 'mem') fail(`${op} between registers`);
+      return `${mem(s, 8)}$x.s.set(${x(d)},${lane},${env.load(at(0), 4)});$x.s.set(${x(d)},${lane + 1},${env.load(at(1), 4)});`;
+    }
+    case 'movlhps': return `$x.s.set(${x(d)},2,$x.s.get(${x(s)},0));$x.s.set(${x(d)},3,$x.s.get(${x(s)},1));`;
+    case 'movhlps': return `$x.s.set(${x(d)},0,$x.s.get(${x(s)},2));$x.s.set(${x(d)},1,$x.s.get(${x(s)},3));`;
+    case 'movmskps': return wr(d, `$x.s.movmskps(${x(s)})`, 4);
+    case 'cvtsi2ss': return `$x.s.cvtsi2ss(${x(d)},${rd(s, 4)});`;
+    case 'cvttss2si': case 'cvtss2si': { const b = src(s, 1); return `${b.pre}${wr(d, `$x.s.toInt(${b.n},${op === 'cvttss2si'})`, 4)}`; }
+    default: {                                            // comiss, ucomiss: ZF, PF, CF; the others cleared
+      const b = src(s, 1);
+      return `${b.pre}$u=$x.s.com(${x(d)},${b.n});$e.cf=$u&1;$e.zf=$u>>1;$e.pf=$u===3?1:0;$e.sf=0;$e.of=0;`;
+    }
+  }
+}
+
 export function emitInstruction(ins, env) {
   const { op, ops = [] } = ins;
   const line = `/* ${ins.text.replace(/\*\//g, '* /')} */`;
@@ -503,6 +564,8 @@ function emit(ins, op, ops, env) {
   if (MACHINE.has(op) && !ins.machine) fail(`the instruction '${op}' outside a Watcom #pragma aux routine`);
   const mm = (o) => { if (o.kind !== 'mm') fail(`${op} wants an MMX register, not a ${o.kind} operand`); return o.n; };
 
+  if (HINTS.has(op) || op === 'align') return '';
+  if (isSSE(op)) return emitSSE(op, ops, env, { addr, rd, wr, need });
   if (X87.has(op)) return emitX87(op, ops, env, { addr, memSize, rd, wr, need });
   if (op === 'lealabel') return `${wrReg(ops[0].reg, String(env.labelIndex(ins.label)))}`;
 
@@ -520,6 +583,7 @@ function emit(ins, op, ops, env) {
 
   switch (op) {
     case 'nop': return '';
+    case 'cpuid': return '$t=$x.cpuid($e.eax);$e.eax=$t[0]|0;$e.ebx=$t[1]|0;$e.ecx=$t[2]|0;$e.edx=$t[3]|0;';
     case 'emms': return '$f.emms();';
     case 'clc': return '$e.cf=0;';
     case 'stc': return '$e.cf=1;';

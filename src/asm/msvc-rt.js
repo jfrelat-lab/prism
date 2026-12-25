@@ -15,6 +15,8 @@
 // The x87 aliasing is not modelled: an MMX register's value is not visible through the x87 stack.
 // No program of the period stores x87 registers to read MMX ones back.
 
+import { makeSSE } from './sse-rt.js';
+
 export const MM_SCRATCH = 8;
 
 /*
@@ -85,6 +87,14 @@ export function makeX86() {
     buf, u8, u16, i16, u32, i32,
     /** Parity of a byte, for PF: 1 when its count of set bits is even. */
     par: PARITY,
+    /**
+     * CPUID, [eax, ebx, ecx, edx]: a Pentium III, for what src/asm implements -- FPU, TSC, CMOV's bit clear because
+     * it is not translated, MMX, FXSR and SSE. No extended leaf.
+     */
+    cpuid(leaf) {
+      if (leaf === 0) return [1, 0x756e6547, 0x6c65746e, 0x49656e69];
+      return leaf === 1 ? [0x68a, 0, 0, 0x03800011] : [0, 0, 0, 0];
+    },
     /** The time-stamp counter: virtual, a fixed step per read, so a run is reproducible. */
     tsc: 0,
     rdtsc() { X.tsc += 1000; return X.tsc; },
@@ -143,6 +153,8 @@ export function makeX86() {
     pmovmskb: (s) => { let m = 0; for (let k = 0; k < 8; k++) m |= (u8[s * 8 + k] >> 7) << k; return m; },
   };
   X.f = makeX87(Pf32, Pf64, Pu32, Pu16);
+  let sse = null;
+  Object.defineProperty(X, 's', { get: () => (sse ??= makeSSE()) });
   return X;
 }
 

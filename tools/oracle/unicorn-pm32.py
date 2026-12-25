@@ -2,7 +2,7 @@
 """unicorn-pm32.py — run 32-bit flat snippets under Unicorn, as the reference for MSVC inline asm.
 
 src/asm/msvc.js translates Visual C++'s __asm blocks: general and MMX instructions, the integer MMX
-instructions SSE added among them. tools/gate-msvcasm.mjs generates random snippets, assembles each
+instructions SSE added and SSE's own among them. tools/gate-msvcasm.mjs generates random snippets, assembles each
 with `nasm -f bin` (bits 32), and asks this script for the end state. The CPU is a Pentium III, the
 first with every instruction the translator accepts (pmaxsw, pshufw...).
 
@@ -24,7 +24,7 @@ import json
 import sys
 
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_PROT_ALL, UcError
-from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_EFLAGS, UC_X86_REG_ESP, UC_CPU_X86_PENTIUM3
+from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_EFLAGS, UC_X86_REG_ESP, UC_X86_REG_CR4, UC_CPU_X86_PENTIUM3
 
 
 def fill_bytes(seed, n):
@@ -46,6 +46,7 @@ def run(case, layout):
     if case.get('fill', True):
         mu.mem_write(layout['buf'], fill_bytes(case['seed'], layout['size']))
     mu.reg_write(UC_X86_REG_ESP, 0x3ff000)
+    mu.reg_write(UC_X86_REG_CR4, 0x600)                   # OSFXSR and OSXMMEXCPT: the SSE registers, as Windows sets them
     end = layout['code'] + len(code) - 1
     try:
         mu.emu_start(layout['code'], end, count=2_000_000)

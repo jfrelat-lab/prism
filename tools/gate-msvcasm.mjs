@@ -4,7 +4,7 @@
 //    included) with CF/ZF/SF/OF at the three widths, shifts and rotates by a constant and by cl, bswap, imul in its three forms, lea and scaled
 //    addresses, movzx/movsx, push/pop, forward conditional jumps, and every MMX instruction the
 //    translator knows, with register and memory sources, shifts past the lane width, and the integer
-//    MMX instructions SSE added -- are rendered twice from one description: as an __asm block inside
+//    MMX instructions SSE added, and SSE's own on floats -- are rendered twice from one description: as an __asm block inside
 //    a C function for PRISM, and as NASM for Unicorn (a Pentium III). Both start from the same buffer
 //    (filled from the case's seed by the same generator on both sides), point EBX at it, and store
 //    their general and MMX registers into it at the end; the buffers and the four flags must agree.
@@ -39,7 +39,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'msvc-asm.json');
 const CAPTURE = process.argv.includes('--capture');
 const PY = process.argv.find((a) => a.startsWith('--python='))?.slice(9) ?? process.env.PRISM_PYTHON ?? 'python3';
-const CASES = 600, FPU_CASES = 600;
+const CASES = 600, FPU_CASES = 600, SSE_CASES = 600;
 
 // The buffer: data the snippet reads and writes below DATA_END, edge constants for the MMX
 // registers at MMINIT, and the results at OUT (eax ecx edx esi edi, then mm0..mm7).
@@ -373,6 +373,46 @@ function fpuSnippet(seed) {
 }
 
 /*
+ * SSE. The registers start from a table of floats -- ordinary ones, zeros of both signs, infinities, denormals, NaNs quiet
+ * and signalling -- and are stored at the end where the MMX registers and the x87 stack are not (XMMOUT).
+ */
+const XMMTAB = 0xb00, XMMOUT = 0xc00;
+function sseSnippet(seed) {
+  const r = rng(seed), out = [];
+  for (const name of R[4]) out.push(L('mov', reg(name), imm(r.val(0xffffffff))));
+  const EDGE = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7fc00001, 0xffc12345, 0x7f812345, 1, 0x80000001, 0x7f7fffff,
+    0x3f000000, 0x3fc00000, 0x40200000, 0xc0200000, 0x4f000000, 0xcf000000, 0x4effffff];
+  for (let k = 0; k < 32; k++) out.push(L('mov', mem(XMMTAB + 4 * k, 4), imm(r.int(3) ? floatBits((r.int(2) ? -1 : 1) * (1 + r.u32() / 2 ** 32) * 2 ** (r.int(40) - 20)) : r.pick(EDGE))));
+  for (let k = 0; k < 8; k++) out.push(L('movups', reg(`xmm${k}`), mem(XMMTAB + 4 * r.int(29), 16, false)));
+  const x = () => reg(`xmm${r.int(8)}`), gp = () => reg(r.pick(R[4]));
+  const m16 = () => mem(XMMTAB + 16 * r.int(8), 16, false), m4 = () => mem(XMMTAB + 4 * r.int(32), 4), m8 = () => mem(XMMTAB + 8 * r.int(16), 8, false);
+  const to = (n) => mem(16 * r.int(XMMTAB / 16), n, n === 4);
+  const ARITH = ['add', 'sub', 'mul', 'div', 'min', 'max', 'sqrt'], CMP = ['eq', 'lt', 'le', 'unord', 'neq', 'nlt', 'nle', 'ord'];
+  const count = 10 + r.int(16);
+  let lab = 0;
+  for (let i = 0; i < count; i++) {
+    const kind = r.int(16);
+    if (kind < 4) out.push(L(`${r.pick(ARITH)}ps`, x(), r.int(3) ? x() : m16()));
+    else if (kind < 6) out.push(L(`${r.pick(ARITH)}ss`, x(), r.int(3) ? x() : m4()));
+    else if (kind === 6) out.push(L(`cmp${r.pick(CMP)}ps`, x(), r.int(3) ? x() : m16()));
+    else if (kind === 7) out.push(r.int(2) ? L(`cmp${r.pick(CMP)}ss`, x(), r.int(3) ? x() : m4()) : L('cmpps', x(), x(), imm(r.int(8))));
+    else if (kind === 8) out.push(L(r.pick(['andps', 'andnps', 'orps', 'xorps']), x(), r.int(3) ? x() : m16()));
+    else if (kind === 9) out.push(L('shufps', x(), r.int(3) ? x() : m16(), imm(r.int(256))));
+    else if (kind === 10) out.push(L(r.pick(['unpcklps', 'unpckhps']), x(), r.int(3) ? x() : m16()));
+    else if (kind === 11) out.push(L(r.pick(['movlhps', 'movhlps', 'movaps', 'movss']), x(), x()));
+    else if (kind === 12) out.push(r.int(2) ? L('movss', x(), m4()) : L(r.pick(['movlps', 'movhps']), x(), m8()));
+    else if (kind === 13) { const op = r.pick(['movaps', 'movups', 'movntps', 'movss', 'movlps', 'movhps']); out.push(L(op, to(op === 'movss' ? 4 : op[4] === 'l' || op[4] === 'h' ? 8 : 16), x())); }
+    else if (kind === 14) { const op = r.pick(['cvtsi2ss', 'cvttss2si', 'cvtss2si', 'movmskps']); out.push(op === 'cvtsi2ss' ? L(op, x(), gp()) : L(op, gp(), op !== 'movmskps' && r.int(3) === 0 ? m4() : x())); }
+    else {
+      const k = lab++, j = r.pick(['jz', 'jc', 'jbe', 'ja', 'jp', 'jnp']);
+      out.push(L(r.pick(['comiss', 'ucomiss']), x(), r.int(3) ? x() : m4()), { m: `${j} L${k}`, n: `${j} L${k}` }, L('inc', reg('edx')), { label: `L${k}` });
+    }
+  }
+  for (let k = 0; k < 8; k++) out.push(L(k & 1 ? 'movaps' : 'movntps', mem(XMMOUT + 16 * k, 16, false), reg(`xmm${k}`)));
+  return { lines: out, skip: ['c', 'z', 's', 'o', 'p'] };
+}
+
+/*
  * PART D: the x87 operations Unicorn's QEMU 5 computes in host double -- fprem, the transcendentals
  * -- asked instead of the oracle container's x87 (a newer QEMU, whose x87 is 80-bit floatx80, run by
  * Docker under linux/386). Each entry sets a control word, pushes its inputs (the last on top), runs
@@ -548,6 +588,7 @@ let GRID = null;
 function generate(kind, seed, index) {
   if (kind === 'int') return snippet(seed);
   if (kind === 'grid') return (GRID ??= edgeGrid())[index];
+  if (kind === 'sse') return sseSnippet(seed);
   return fpuSnippet(seed);
 }
 const linesHash = (lines) => createHash('sha256').update(JSON.stringify(lines.map((l) => (l.label ? `${l.label}:` : l.m)))).digest('hex').slice(0, 16);
@@ -556,17 +597,17 @@ function capture() {
   const dir = mkdtempSync(join(tmpdir(), 'msvcasm-'));
   const cases = [];
   const grid = edgeGrid();
-  const N = CASES + grid.length + FPU_CASES;
+  const N = CASES + grid.length + FPU_CASES + SSE_CASES;
   for (let k = 0; k < N; k++) {
-    const kind = k < CASES ? 'int' : k < CASES + grid.length ? 'grid' : 'fpu';
-    const seed = kind === 'int' ? 0x3a5e0000 + k * 7919 : kind === 'fpu' ? 0x0f870000 + k * 104729 : 0;
-    const { lines, skip } = kind === 'int' ? snippet(seed) : kind === 'grid' ? grid[k - CASES] : fpuSnippet(seed);
+    const kind = k < CASES ? 'int' : k < CASES + grid.length ? 'grid' : k < CASES + grid.length + FPU_CASES ? 'fpu' : 'sse';
+    const seed = kind === 'int' ? 0x3a5e0000 + k * 7919 : kind === 'fpu' ? 0x0f870000 + k * 104729 : kind === 'sse' ? 0x55e00000 + k * 15485863 : 0;
+    const { lines, skip } = generate(kind, seed, k - CASES);
     const src = join(dir, `c${k}.asm`), bin = join(dir, `c${k}.bin`);
     const fpu = kind === 'fpu';
     writeFileSync(src, nasmSource(lines, fpu));
     const a = spawnSync('nasm', ['-f', 'bin', src, '-o', bin], { encoding: 'utf8' });
     if (a.status !== 0) throw new Error(`nasm on case ${k}: ${a.stderr}\n${nasmSource(lines, fpu)}`);
-    cases.push({ seed, lines, skip, code: readFileSync(bin).toString('hex'), fill: kind === 'int' || kind === 'fpu', kind });
+    cases.push({ seed, lines, skip, code: readFileSync(bin).toString('hex'), fill: kind !== 'grid', kind });
   }
   const r = spawnSync(PY, [join(ROOT, 'tools/oracle/unicorn-pm32.py')], {
     input: JSON.stringify({ layout: LAYOUT, cases: cases.map((c) => ({ code: c.code, seed: c.seed, fill: c.fill })) }),
@@ -590,7 +631,7 @@ function capture() {
   console.log(`captured ${cases.length} cases (${errs} that Unicorn could not finish) -> goldens/msvc-asm.json`);
 }
 
-/** Build every case once; `check(builds, x86)` then runs them all against one MMX runtime. */
+/** Build every case once; `check(g, builds, mutate)` then runs them all, each on registers of its own. */
 function buildAll(g) {
   const globals = ['unsigned char g_mem[4096];', ...['cf', 'zf', 'sf', 'of', 'pf'].map((f) => `unsigned g_${f};`)].join('\n');
   const BATCH = 250, builds = [];
@@ -611,14 +652,14 @@ function ulpDistance(a, b) {
   return Number(d < 0n ? -d : d);
 }
 
-function check(g, builds, x86 = null) {
+function check(g, builds, mutate = null) {
   let pass = 0, skipped = 0, firstBad = null;
   const byKind = {};
   const BATCH = 250;
   for (let k = 0; k < g.cases.length; k++) {
     const c = g.cases[k];
     const p = builds[Math.floor(k / BATCH)];
-    if (x86) p.M._x86 = x86; else p.M._x86 = makeX86();
+    p.M._x86 = makeX86(); mutate?.(p.M._x86);
     const failed = new Map((p.failures ?? []).map((f) => [f.fn, f.message]));
     const dv = p.mod.dv, u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     const at = (n) => p.mod.symbols.get(n).addr;
@@ -660,7 +701,7 @@ function check(g, builds, x86 = null) {
     }
     const kind = c.kind ?? 'int';
     byKind[kind] ??= { pass: 0, n: 0 }; byKind[kind].n++;
-    if (why.length) { if (!firstBad) firstBad = { k, why, lines: c.lines }; if (process.env.ALLBAD && !x86) console.log(`  case ${k} (${kind}): ${why.join('; ')}`); } else { pass++; byKind[kind].pass++; }
+    if (why.length) { if (!firstBad) firstBad = { k, why, lines: c.lines }; if (process.env.ALLBAD && !mutate) console.log(`  case ${k} (${kind}): ${why.join('; ')}`); } else { pass++; byKind[kind].pass++; }
   }
   return { pass, n: g.cases.length - skipped, skipped, firstBad, byKind };
 }
@@ -677,16 +718,28 @@ function replay() {
   if (drifted) { report(false, 'A. the snippets are the ones captured', `${drifted} differ: the generator changed, run --capture`); return; }
   const builds = buildAll(g);
   const { pass, n, skipped, firstBad, byKind } = check(g, builds);
-  report(pass === n, `A. Unicorn 32-bit: ${pass}/${n} cases agree`, skipped ? `(${skipped} Unicorn could not finish)` : '');
-  const KIND = { int: 'random integer and MMX snippets', grid: 'the flag grid', fpu: 'x87 snippets, exact' };
+  /*
+   * Unicorn's QEMU 5 picks between two NaNs by the x87's rule for SSE too: a quiet one over a signalling one, else
+   * the larger significand. The SDM gives SSE the first operand. The cases that part there, and no others, must
+   * agree once PRISM is given that rule.
+   */
+  const qemuNaNs = (X) => { X.s.twoNaNs = (a, b) => { const q = (v) => (v >>> 22) & 1, m = (v) => v & 0x7fffff; return q(a) !== q(b) ? (q(a) ? a : b) : m(a) !== m(b) ? (m(a) > m(b) ? a : b) : (a >>> 0) < (b >>> 0) ? a : b; }; };
+  const asQemu = check({ ...g, cases: g.cases.map((c) => (c.kind === 'sse' ? c : { ...c, want: { error: 'not asked' } })) }, builds, qemuNaNs);
+  const two = byKind.sse.n - byKind.sse.pass;
+  report(asQemu.pass === asQemu.n && two > 0 && two < 40, `A. SSE with Unicorn's choice of two NaNs: ${asQemu.pass}/${asQemu.n}`, `${two} of them differ by that choice alone`);
+  report(pass === n - two, `A. Unicorn 32-bit: ${pass}/${n - two} other cases agree`, skipped ? `(${skipped} Unicorn could not finish)` : '');
+  const KIND = { int: 'random integer and MMX snippets', grid: 'the flag grid', fpu: 'x87 snippets, exact', sse: 'SSE snippets, exact' };
   for (const [k, v] of Object.entries(byKind)) console.log(`        ${KIND[k] ?? k}: ${v.pass}/${v.n}`);
-  if (firstBad) {
+  if (firstBad && pass !== n - two) {
     console.log(`       first disagreement, case ${firstBad.k}: ${firstBad.why.slice(0, 4).join('; ')}`);
     for (const l of firstBad.lines) console.log(`         ${l.label ? `${l.label}:` : l.m}`);
   }
   // Each mutation of the MMX runtime must be caught.
   const MUTATIONS = {
     'pmulhw >> 15': (X) => { X.pmulhw = (d, s) => { for (let k = 0; k < 4; k++) X.i16[d * 4 + k] = Math.imul(X.i16[d * 4 + k], X.i16[s * 4 + k]) >> 15; }; },
+    'minps gives the destination for a NaN': (X) => { const { f, u } = X.s; X.s.minps = (d, s) => { for (let k = 0; k < 4; k++) if (f[s * 4 + k] < f[d * 4 + k]) u[d * 4 + k] = u[s * 4 + k]; }; },
+    'cvtss2si truncates': (X) => { const t = X.s.toInt; X.s.toInt = (s) => t(s, true); },
+    'a new NaN is positive': (X) => { const { f } = X.s; X.s.mulps = (d, s) => { for (let k = 0; k < 4; k++) f[d * 4 + k] *= f[s * 4 + k]; }; },
     'paddsw wraps': (X) => { const w = X.paddw; X.paddsw = w; },
     'psrlw keeps a count past 15': (X) => { X.psrlw = (d, s, imm) => { const c = (s < 0 ? imm : X.u32[s * 2]) & 15; for (let k = 0; k < 4; k++) X.u16[d * 4 + k] >>>= c; }; },
   };
@@ -698,16 +751,14 @@ function replay() {
     'fcom reverses below and above': (X) => { const c = X.f.com; X.f.com = (a, b) => c(b, a); },
   };
   for (const [name, mutate] of Object.entries(MUTATIONS)) {
-    const X = makeX86(); mutate(X);
-    const m = check(g, builds, X);
-    report(m.pass < m.n, `   mutation '${name}' is caught`, `${m.n - m.pass} cases red`);
+    const m = check(g, builds, mutate);
+    report(m.pass < pass, `   mutation '${name}' is caught`, `${pass - m.pass} more cases red`);
   }
   replayX87(g);
   for (const [name, mutate] of Object.entries(X87_MUTATIONS)) {
-    const X = makeX86(); mutate(X);
-    const c = check(g, builds, X), d = replayX87(g, mutate);
-    const red = (c.n - c.pass) + (d.n - d.pass);
-    report(red > 0, `   mutation '${name}' is caught`, `${c.n - c.pass} cases and ${d.n - d.pass} entries red`);
+    const c = check(g, builds, mutate), d = replayX87(g, mutate);
+    const red = (pass - c.pass) + (d.n - d.pass);
+    report(red > 0, `   mutation '${name}' is caught`, `${pass - c.pass} more cases and ${d.n - d.pass} entries red`);
   }
 }
 
@@ -930,8 +981,9 @@ const REFUSE = [
   ['an x87 instruction outside the subset', 'float x; void f(void) { __asm { fld x \n fxtract } }', /fxtract/],
   ['a string instruction that compares', 'void f(void) { __asm { rep scasb } }', /scasb/],
   ['an unknown label', 'void f(void) { __asm { jmp nowhere } }', /nowhere/],
+  ['an SSE approximation', 'void f(void) { __asm { rsqrtps xmm0,xmm1 } }', /rsqrtps/],
   ['an unsized operand', 'struct S { int a, b; } s; void f(void) { __asm { inc [s] } }', /size/],
-  ['an unknown instruction', 'void f(void) { __asm { cpuid } }', /cpuid/],
+  ['an unknown instruction', 'void f(void) { __asm { addpd xmm0,xmm1 } }', /addpd/],
   ['a model that is not flat', 'void f(void) { __asm { nop } }', /flat/, { model: 'dos16m' }],
 ];
 
