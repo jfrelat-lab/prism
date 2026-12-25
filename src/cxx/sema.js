@@ -1058,7 +1058,7 @@ export class Sema {
     return this.instantiateFunction(ft, out, node);
   }
   /**
-   * Deduce from one parameter written `specs derivs` and the type of its argument: T, T*, T&, const T&.
+   * Deduce from one parameter written `specs derivs` and the type of its argument: T, T*, T&, const T&, T (&)[N].
    * False when the argument cannot match or contradicts an earlier deduction.
    */
   deduceOne(specs, derivs, argT, bind, names) {
@@ -1081,6 +1081,14 @@ export class Sema {
         if (a.k !== 'func' || d.params.length !== a.params.length) return false;
         if (!d.params.every((p, i) => this.deduceOne(p.specs, p.decl.derivs, a.params[i], bind, names))) return false;
         a = a.ret;
+        continue;
+      }
+      if (d.k === 'array') {
+        // T (&)[N]: the elements' type and the number of them.
+        if (a.k !== 'array') return false;
+        const e = d.size, n = e?.k === 'id' && e.name.parts.length === 1 && !e.name.global ? e.name.parts[0].name : null;
+        if (n && names.includes(n) && !this.bindOne(bind, n, { k: 'tvalue', value: a.n })) return false;
+        a = T.elemOf(a);
         continue;
       }
       if (d.k !== 'ptr') return true;          // not a form deduced from: left to the instance's conversions

@@ -232,6 +232,16 @@ int asprintf(char **out, const char *fmt, ...);
 /* MSVC's names for them (Doom 3's idStr::vsnPrintf) */
 int _snprintf(char *dst, size_t n, const char *fmt, ...);
 int _vsnprintf(char *dst, size_t n, const char *fmt, char *ap);
+#if defined(__cplusplus) && defined(_MSC_VER) && _MSC_VER >= 1400
+/* Visual C++ 2005's: what does not fit empties the buffer. Its invalid-parameter handler, which ends the program, is not called. */
+char *__prism_va_start(void);
+extern "C++" {
+inline int vsprintf_s(char *dst, size_t size, const char *fmt, char *ap) { int n = vsnprintf(dst, size, fmt, ap); if (n >= 0 && (size_t)n < size) return n; if (size) dst[0] = 0; return -1; }
+inline int sprintf_s(char *dst, size_t size, const char *fmt, ...) { char *ap = __prism_va_start(); int n = vsprintf_s(dst, size, fmt, ap); return n; }
+template <size_t N> inline int vsprintf_s(char (&dst)[N], const char *fmt, char *ap) { return vsprintf_s(&dst[0], N, fmt, ap); }
+template <size_t N> inline int sprintf_s(char (&dst)[N], const char *fmt, ...) { char *ap = __prism_va_start(); int n = vsprintf_s(&dst[0], N, fmt, ap); return n; }
+}
+#endif
 FILE *fopen(const char *name, const char *mode);
 FILE *freopen(const char *name, const char *mode, FILE *stream);
 FILE *tmpfile(void);

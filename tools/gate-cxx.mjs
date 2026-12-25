@@ -418,6 +418,32 @@ int main() {
 }
 `);
 
+// An array's element type and length deduced from a reference to it (14.8.2.4), the way Visual C++'s <stdio.h> writes
+// vsprintf_s and the V2 synthesiser its delay lines': a string literal's, a member's, two dimensions; a pointer is not
+// one; a plain T, const T & beside it; the length alone where the type is given.
+C('array-reference-templates', `
+#include <stdio.h>
+template<typename T, int N> int count(T (&)[N]) { return N; }
+template<typename T, int N> int bytes(const T (&a)[N]) { return sizeof a; }
+template<int N> int length(const char (&)[N]) { return N; }
+template<int R, int C> int area(int (&m)[R][C]) { m[R - 1][C - 1] = 7; return R * 100 + C; }
+template<typename T> const char *which(T *) { return "pointer"; }
+template<typename T, int N> const char *only(T (&)[N], int) { return "array"; }
+template<typename T> const char *only(T, long) { return "other"; }
+struct Delay { float *buf; int len; void set(float *b, int n) { buf = b; len = n; } template<int N> void init(float (&b)[N]) { set(b, N); } };
+struct Chorus { float left[1309], right[37]; Delay a, b; void init() { a.init(left); b.init(right); } };
+template<unsigned N> int fill(char (&to)[N], char c) { for (unsigned i = 0; i + 1 < N; i++) to[i] = c; to[N - 1] = 0; return N; }
+int main() {
+  int m[3][5]; short s[7]; const double d[4] = { 1, 2, 3, 4 }; char text[6]; char *p = text; static Chorus c;
+  printf("%d %d %d %d\\n", count(s), count(m), bytes(d), bytes(s));
+  printf("%d %d\\n", length("four"), length(""));
+  printf("%d", area(m)); printf(" %d\\n", m[2][4]);
+  printf("%s %s %s\\n", which(s), only(s, 0), only(p, 0L));
+  c.init(); printf("%d %d %d\\n", c.a.len, c.b.len, c.b.buf == c.right);
+  printf("%d %s\\n", fill(text, 'x'), text);
+  return 0;
+}
+`);
 // Function templates, value parameters, an explicit specialisation and a default argument, the way
 // ScummVM 0.6.1 writes them: common/util.h's MIN/MAX/SWAP, the scalers' template<int bitFormat>
 // over ColorMasks<565> and <555>, and Common::Map's comparator.
@@ -2868,6 +2894,10 @@ if (!FILTER) {
   // the reference's own type the binding is the real one, and the overload taking it wins.
   const REFTEMP = '#include <stdio.h>\nstatic void adv(const char *&p) { p++; }\nstatic int pick(const char *&) { return 1; }\nstatic int pick(const char *const &) { return 2; }\n'
     + 'int main() { char buf[] = "ab"; char *q = buf; const char *r = buf; adv(q); adv(r); printf("%c%c %d\\n", *q, *r, pick(r)); return 0; }\n';
+  // The documentation's words: the characters written; for the counted form's _TRUNCATE no case, PRISM has none. What does
+  // not fit empties the buffer and, once a handler lets the call return, is -1: here there is no handler to call.
+  const SECURE = '#define _MSC_VER 1400\n#include <stdio.h>\n#include <stdarg.h>\nstatic int put(const char *f, ...) { char b[6]; va_list a; va_start(a, f); int n = vsprintf_s(b, f, a); va_end(a); printf("%d %s|", n, b); return n; }\n'
+    + 'int main() { char b[8]; int n = sprintf_s(b, "a-%d-b", 1); printf("%d %s|", n + 2, b); put("%d", 12345); n = sprintf_s(b, 4, "%d", 12345); printf("%d [%s]", n, b); return 0; }\n';
   const FNVOID = '#include <stdio.h>\nstatic int h(int a) { return a * 3; }\nstruct H { int id; void *fn; };\nstatic H table[] = { 1, h };\n'
     + 'int main() { printf("%d\\n", ((int (*)(int))table[0].fn)(table[0].id + 4)); return 0; }\n';
   // /Zc:wchar_t-, VC 7.1's default: wchar_t IS unsigned short, two bytes, and a pointer to one is a
@@ -2896,6 +2926,8 @@ if (!FILTER) {
     ['...refused as g++ would', out(FORSCOPE, 'unit.cpp').startsWith('refused')],
     ['msvc: a reference to non-const binds a temporary, after any real binding', out(REFTEMP, 'unit.cpp', MSVC) === 'ab 1'],
     ['...refused as g++ would', out(REFTEMP, 'unit.cpp').startsWith('refused')],
+    ['msvc: <stdio.h> since Visual C++ 2005 has the _s forms, the array\'s length deduced', out(SECURE, 'unit.cpp', MSVC) === '7 a-1-b|5 12345|-1 []'],
+    ['msvc: and none before', /^refused: .*sprintf_s/.test(out(SECURE.replace('1400', '1310'), 'unit.cpp', MSVC))],
     ['msvc: a function converts to void *', out(FNVOID, 'unit.cpp', MSVC) === '15'],
     ['...refused as g++ would', out(FNVOID, 'unit.cpp').startsWith('refused')],
   );

@@ -131,7 +131,7 @@ class CxxParser {
     this.cLinkage = cLinkage;
     this.scope = new PScope();
     this.root = this.scope;
-    this.linkage = null;                   // 'C' inside extern "C" { }
+    this.linkage = null;                   // 'C' inside extern "C" { }, 'C++' inside extern "C++" { }, in a C header too
     this.keywords = KEYWORDS;
     this.std11 = false;
   }
@@ -242,7 +242,7 @@ class CxxParser {
       this.next();
       const lang = this.next().v.replace(/^"|"$/g, '');
       const saved = this.linkage;
-      this.linkage = lang === 'C' ? 'C' : null;
+      this.linkage = lang === 'C' ? 'C' : 'C++';
       try {
         if (this.eatP('{')) {
           const items = [];
@@ -823,7 +823,7 @@ class CxxParser {
    */
   declaration({ top = false, member = false, cls = null, template = null } = {}) {
     const loc = this.loc();
-    const cLink = this.linkage === 'C' || this.cLinkage(this.peek());
+    const cLink = this.linkage ? this.linkage === 'C' : this.cLinkage(this.peek());
     const specs = this.declSpecifiers();
     const out = [];
     if (specs.type && (specs.type.k === 'class' || specs.type.k === 'enum')) {
