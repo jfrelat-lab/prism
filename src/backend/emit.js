@@ -25,6 +25,7 @@ import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos, caseKey } from './structure.js';
 import { switchComputedGotos } from './cgoto.js';
+import * as P64 from './pair64.js';
 import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, registerDecls, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
@@ -158,7 +159,7 @@ export const paramIdent = (n) => `_p_${jsIdent(n)}`;
  * SQLite indexed a buffer with an i64 length.
  */
 function indexJs(ty, v) {
-  return is64(ty.decay(v.type ?? ty.INT)) ? `Number(BigInt.asIntN(32,${v.js}))` : `${v.js}|0`;
+  return is64(ty.decay(v.type ?? ty.INT)) ? coerce(ty, v.js, ty.decay(v.type), ty.INT) : `${v.js}|0`;
 }
 
 
@@ -303,12 +304,14 @@ const WIN_SET = { setUint8: '_w8', setInt8: '_w8', setUint16: '_w16', setInt16: 
 export const loadExpr = (addr, t) => {
   const a = accessor(t);
   if (!a) unsup(`loading a ${T.typeName(t)}`);
+  if (P64.pairsOn() && is64(t)) return P64.spell(P64.load(addr, (at) => `D.getInt32(${at},1)`), t.signed);
   if (WINDOW && WIN_GET[a.get]) return `${WIN_GET[a.get]}(${addr})`;
   return `D.${a.get}(${PAGED ? `xr(${addr})` : addr}${a.endian ? ',1' : ''})`;
 };
 const storeExpr = (addr, t, val) => {
   const a = accessor(t);
   if (!a) unsup(`storing a ${T.typeName(t)}`);
+  if (is64(t) && P64.isPair(val)) return P64.store(addr, P64.pairOf(val), (at, half) => `D.setInt32(${at},${half},1)`);
   if (WINDOW && WIN_SET[a.set]) return `${WIN_SET[a.set]}(${addr},${val})`;
   return `D.${a.set}(${PAGED ? `xw(${addr})` : addr},${val}${a.endian ? ',1' : ''})`;
 };
@@ -335,10 +338,8 @@ const zeroDone = (addr, n) => {
 const WIDE = new Set(['long double']);
 
 /**
- * A 64-bit integer is a BigInt here. Lowering it to i32 pairs is the optimiser's job (roadmap P0.5c,
- * P13.2), or WASM's native i64 (P13.3); this is the compact/generic path: BigInt is correct by
- * construction (arbitrary precision plus an explicit 64-bit mask) where pairs need a twenty-function
- * helper library and a return-value convention. The cost is speed, measured before it is paid.
+ * A 64-bit integer is a BigInt at a call and two 32-bit halves between calls (pair64.js); a BigInt everywhere under a
+ * 16-bit int, a memory map or a device window.
  *
  * The hazard is that JS throws on mixing BigInt with Number, so EVERY conversion in or out has to be
  * explicit — which is why `coerce` handles i64 before anything else.
@@ -380,6 +381,9 @@ function coerce(ty, js, from, to) {
 
   // 64-bit conversions come first: nothing below may see a BigInt on one side and a Number on the
   // other, because JS throws rather than converting.
+  if (is64(to) && P64.pairsOn() && !(is64(from) && !P64.isPair(js))) {
+    return P64.spell(is64(from) ? P64.pairOf(js) : T.isFloat(from) ? P64.fromDouble(js) : P64.widen(js, T.isUnsigned(from)), to.signed);
+  }
   if (is64(to)) {
     if (is64(from)) return mask64(js, to);
     // Truncated in every mode (/QIfist leaves 64 bits to _ftol), through a helper: BigInt() throws on
@@ -388,6 +392,10 @@ function coerce(ty, js, from, to) {
     return mask64(`BigInt(${T.isUnsigned(from) ? `(${js})>>>0` : `(${js})|0`})`, to);
   }
   if (is64(from)) {
+    const p = P64.isPair(js) ? P64.pairOf(js) : null;
+    if (to.name === '_Bool') return `(${p ? P64.truth(p) : `(${js})!==0n`}?1:0)`;
+    if (p && T.isFloat(to)) return to.name === 'float' ? `Math.fround(${P64.toDouble(p, from.signed)})` : P64.toDouble(p, from.signed);
+    if (p) return coerce(ty, P64.read(p, p.lo), ty.INT, to);
     if (T.isFloat(to)) return to.name === 'float' ? `Math.fround(Number(${js}))` : `Number(${js})`;
     // Narrowing to 32 bits or less: truncate in BigInt, then leave the BigInt world exactly once.
     return coerce(ty, `Number(BigInt.asIntN(32,${js}))`, ty.INT, to);
@@ -561,6 +569,12 @@ export class FunctionEmitter {
   }
 
   emit() {
+    const pairs = this.ty.INT.size === 4 && !PAGED && !WINDOW && !globalThis.process?.env?.PRISM_NO_PAIR64;
+    const was = P64.openPairs(pairs ? () => { const t = this.newTmp(); this.#declareTmp(t); return t; } : null);
+    try { return this.#emit(); } finally { P64.closePairs(was); }
+  }
+
+  #emit() {
     let d = this.decl;
 
     /*
@@ -822,6 +836,10 @@ export class FunctionEmitter {
         const off = this.slot(p.type.size, p.type.align);
         this.locals.set(p.name, { kind: 'slot', off, type: p.type });
         pre.push({ off, type: p.type, from: paramIdent(p.name) });
+      } else if (is64(p.type) && P64.pairsOn()) {
+        const js = `_v_${this.#uniq(p.name)}`, from = paramIdent(p.name);
+        this.out.push(`var ${js}=Number(BigInt.asIntN(32,${from})),${js}$h=Number(BigInt.asIntN(32,${from}>>32n));`);
+        this.locals.set(p.name, { kind: 'var', js: P64.variable(js, p.type.signed), type: p.type });
       } else {
         this.locals.set(p.name, { kind: 'var', js: paramIdent(p.name), type: p.type });
       }
@@ -834,9 +852,10 @@ export class FunctionEmitter {
       const back = [];
       for (const x of this.ctx.transfer) {
         const js = `_v_${this.#uniq(x.name)}`;
-        this.locals.set(x.name, { kind: 'var', js, type: x.type });
-        this.out.push(`var ${js}=${x.cell};`);
-        if (x.write) back.push(`${x.cell}=${js};`);
+        this.locals.set(x.name, { kind: 'var', js: x.cells.length > 1 ? P64.variable(js, x.type.signed) : js, type: x.type });
+        const names = [js, `${js}$h`];
+        this.out.push(x.cells.map((c, k) => `var ${names[k]}=${c};`).join(''));
+        if (x.write) back.push(...x.cells.map((c, k) => `${c}=${names[k]};`));
       }
       this.xferOut = back.join('');
     }
@@ -951,19 +970,19 @@ export class FunctionEmitter {
    * throws when a label sits inside a nested block — that case needs control-flow flattening.
    */
   /**
-   * Where a region's copy of local `l` passes: a cell of a typed array of this function's, at module
+   * Where a region's copy of local `l` passes: a cell (two for a 64-bit one's halves) of a typed array of this function's, at module
    * level -- one per worker, so per thread. A cell is live only from its store to the load that
    * immediately follows it (the region's entry, or the caller right after the call returns), so a
    * recursive call through the region cannot disturb one in use. A value of a local's type is the
    * same number after the round trip: ints are int32 (unsigned too), floats are doubles.
    */
-  #xferCell(l) {
+  #xferCells(l) {
     const cells = (this.xferCells ??= { map: new Map(), n: { i: 0, f: 0, b: 0, u: 0 } });
     let c = cells.map.get(l);
     if (!c) {
-      const t = l.type;
-      const kind = is64(t) ? (t.signed ? 'b' : 'u') : T.isFloat(t) ? 'f' : 'i';
-      c = `$x${kind}$${jsIdent(this.decl.name)}[${cells.n[kind]++}]`;
+      const t = l.type, halves = P64.halves(l.js);
+      const kind = halves ? 'i' : is64(t) ? (t.signed ? 'b' : 'u') : T.isFloat(t) ? 'f' : 'i';
+      c = (halves ?? [l.js]).map(() => `$x${kind}$${jsIdent(this.decl.name)}[${cells.n[kind]++}]`);
       cells.map.set(l, c);
     }
     return c;
@@ -1180,7 +1199,8 @@ export class FunctionEmitter {
      * share one. `$` is the separator because no C identifier can contain it.
      */
     const js = `_v_${this.#uniq(d.name)}`;
-    this.locals.set(d.name, { kind: 'var', js, type: d.type });
+    const pair = is64(d.type) && P64.pairsOn();
+    this.locals.set(d.name, { kind: 'var', js: pair ? P64.variable(js, d.type.signed) : js, type: d.type });
     /*
      * A scalar's initialiser may be "optionally enclosed in braces" (C89 3.5.7), as the slot path
      * (#initDynamic) already allowed: Blender writes `PyGILState_STATE gilstate = {0};`. `{}` is zero.
@@ -1192,7 +1212,18 @@ export class FunctionEmitter {
       e = v?.expr;
     }
     const init = e ? this.#rvalCoerced(e, d.type) : (is64(d.type) ? '0n' : '0');
+    if (pair) {
+      const p = P64.pairOf(init);
+      this.out.push(`${p.seq.map((x) => `${x};`).join('')}var ${js}=${p.lo},${js}$h=${p.hi};`);
+      return;
+    }
     this.out.push(`var ${js}=${init};`);
+  }
+
+  /** An assignment to a JS variable, as an expression whose value is the variable's. */
+  #setVar(varJs, v, type) {
+    const names = P64.halves(varJs);
+    return names ? P64.spell(P64.into(names, P64.pairOf(v)), type.signed) : `(${varJs}=${v})`;
   }
 
   /**
@@ -1933,7 +1964,7 @@ export class FunctionEmitter {
         this.out.push(mark ? `M.sp=${mark};}` : '}');
         return;
       }
-      case 'exprstmt': { const r = this.#rval(s.expr); this.out.push((r.done ?? r.js) + ';'); return; }
+      case 'exprstmt': { const r = this.#rval(s.expr); this.out.push(`${r.done ?? P64.effects(r.js)};`); return; }
       case 'outlined': {
         // An arm outline.js moved into a nested function: call it with this frame, then take the
         // way out its code names, as the arm itself would have.
@@ -1948,16 +1979,16 @@ export class FunctionEmitter {
           for (const name of s.transfer.refs) {
             const l = this.locals.get(name);
             if (!l || l.kind !== 'var') continue;     // a slot or a global: reached through _up
-            transfer.push({ name, type: l.type, cell: this.#xferCell(l), js: l.js, write: s.transfer.writes.includes(name) });
+            transfer.push({ name, type: l.type, cells: this.#xferCells(l), names: P64.halves(l.js) ?? [l.js], write: s.transfer.writes.includes(name) });
           }
-          this.out.push(transfer.map((x) => `${x.cell}=${x.js};`).join(''));
+          this.out.push(transfer.map((x) => x.cells.map((c, k) => `${c}=${x.names[k]};`).join('')).join(''));
         }
         // A region inside a region: the frame it reaches is still the function's (_up here), and the
         // names it resolves are the function's scope with this region's own on top.
         const scope = this.parent ? new Map([...(this.ctx.parentScope ?? []), ...this.locals]) : new Map(this.locals);
         if (!this.nested.has(s.name)) this.nested.set(s.name, { jsName, decl: { ...s.decl, cname: this.decl.cname ?? this.decl.name }, scope, transfer: s.transfer ? transfer : null });
         const call = `${jsIdent(jsName)}(${this.parent ? '_up' : '_fp'})`;
-        const back = transfer.filter((x) => x.write).map((x) => `${x.js}=${x.cell};`).join('');
+        const back = transfer.filter((x) => x.write).map((x) => x.cells.map((c, k) => `${x.names[k]}=${c};`).join('')).join('');
         if (!s.exits.length) { this.out.push(call + ';' + back); return; }
         const t = this.newTmp(); this.#declareTmp(t);
         this.out.push(`${t}=${call};${back}`);
@@ -2037,7 +2068,7 @@ export class FunctionEmitter {
         this.#scoped(() => {
           if (s.init) this.#item(s.init.n === 'decls' ? s.init : s.init, escaped);
           const cond = s.cond ? this.#truth(s.cond) : 'true';
-          const step = s.step ? this.#rval(s.step).js : '';
+          const step = s.step ? P64.effects(this.#rval(s.step).js) : '';
           // Lean safepoints: a loop that provably ends carries none, and its trip count is charged
           // to the budget once, on entry -- so a handler that refills N edges still sees about N
           // iterations of work between two calls, and a long loop yields BEFORE it starts.
@@ -2112,7 +2143,7 @@ export class FunctionEmitter {
           // `return g(x);` in a void function -- a void call, which gcc accepts as C++ does: the
           // call still happens. Dropped with the value, Rosetta Code's Named parameters printed
           // nothing for its wrapper.
-          if (s.expr) this.out.push(this.#rval(s.expr).js + ';');
+          if (s.expr) this.out.push(`${P64.effects(this.#rval(s.expr).js)};`);
           if (this.hasFork) this.out.push(FORK_LEFT);
           this.out.push(FRAME_RESTORE);
           this.out.push('return;');
@@ -2474,7 +2505,7 @@ export class FunctionEmitter {
     if (!place) return;
     if (place.bitfield) { this.#initBitfield(place.addr, place.bitfield, js); return; }
     const v = coerce(this.ty, js, fromType ?? place.type, place.type);
-    if (place.varJs) { this.out.push(`${place.varJs}=${v};`); return; }
+    if (place.varJs) { this.out.push(`${P64.effects(this.#setVar(place.varJs, v, place.type))};`); return; }
     this.out.push(storeExpr(place.addr, place.type, v) + ';');
   }
 
@@ -2492,6 +2523,7 @@ export class FunctionEmitter {
       const p = this.#cxParts(v, v.type.complexOf);
       return `(${p.pin},((${p.re})!==0||(${p.im})!==0))`;
     }
+    if (P64.isPair(v.js) && is64(this.ty.decay(v.type))) return P64.truth(P64.pairOf(v.js));
     // A BigInt is never `!== 0` in the Number sense — the comparison has to use 0n.
     return is64(this.ty.decay(v.type ?? this.ty.INT)) ? `((${v.js})!==0n)` : `((${v.js})!==0)`;
   }
@@ -2974,7 +3006,7 @@ export class FunctionEmitter {
       case 'assign': return this.#assign(e);
       case 'cast': {
         const v = this.#rval(e.expr);
-        if (e.type.k === 'void') return { js: `(${v.js},0)`, type: T.VOID };
+        if (e.type.k === 'void') return { js: `(${P64.effects(v.js)},0)`, type: T.VOID };
         if (T.isComplex(e.type) || T.isComplex(v.type)) return this.#cxConvert(v, e.type);
         return { js: coerce(this.ty, v.js, this.ty.decay(v.type), e.type), type: e.type };
       }
@@ -2983,12 +3015,20 @@ export class FunctionEmitter {
         const a = e.then ? this.#rval(e.then) : null;
         const b = this.#rval(e.els);
         const type = a ? unifyCond(this.ty, a.type, b.type) : b.type;
+        if (is64(type) && P64.pairsOn()) {
+          const B = P64.pairOf(coerceTo(this.ty, b, type));
+          if (a) return { js: P64.spell(P64.choose(c, P64.pairOf(coerceTo(this.ty, a, type)), B), type.signed), type };
+          const A = P64.pairOf(coerceTo(this.ty, this.#rval(e.cond), type)), held = { ...A, seq: [] };
+          return { js: P64.spell(P64.after(A.seq.join(',') || '0', P64.choose(P64.truth(held), held, B)), type.signed), type };
+        }
         if (!a) { const t = this.newTmp(); return { js: `((${t}=${this.#rval(e.cond).js}),${t}!==0?${t}:${b.js})`, type, needsTmp: t }; }
         return { js: `(${c}?${coerceTo(this.ty, a, type)}:${coerceTo(this.ty, b, type)})`, type };
       }
       case 'comma': {
         const a = this.#rval(e.a), b = this.#rval(e.b);
-        return { js: `(${a.js},${b.js})`, type: b.type };
+        const first = P64.effects(a.js);
+        if (is64(b.type) && P64.isPair(b.js)) return { js: P64.spell(P64.after(first, P64.pairOf(b.js)), b.type.signed), type: b.type };
+        return { js: `(${first},${b.js})`, type: b.type };
       }
       case 'call': return this.#call(e);
       case 'preinc': case 'postinc': return this.#incdec(e);
@@ -3081,6 +3121,11 @@ export class FunctionEmitter {
     }
     const t = this.ty.promote(this.ty.decay(v.type));
     const V = coerce(this.ty, v.js, this.ty.decay(v.type), t);
+    if (is64(t) && P64.pairsOn()) {
+      if (e.op === '+') return { js: V, type: t };
+      const p = P64.pairOf(V);
+      return e.op === '!' ? { js: `(${P64.truth(p)}?0:1)`, type: this.ty.INT } : { js: P64.spell(P64.unary(e.op, p), t.signed), type: t };
+    }
     if (is64(t)) {
       switch (e.op) {
         case '+': return { js: V, type: t };
@@ -3189,7 +3234,7 @@ export class FunctionEmitter {
       if (T.isFloat(c)) return { js: `((${A})${CMP[op]}(${B})?1:0)`, type: this.ty.INT };
       // Both sides are already masked to the same 64-bit signedness, so a plain BigInt comparison
       // is correct — `>>>0` would throw on a BigInt.
-      if (is64(c)) return { js: `((${A})${CMP[op]}(${B})?1:0)`, type: this.ty.INT };
+      if (is64(c)) return { js: `(${P64.pairsOn() ? P64.compare(op, P64.pairOf(A), P64.pairOf(B), c.signed) : `(${A})${CMP[op]}(${B})`}?1:0)`, type: this.ty.INT };
       if (T.isUnsigned(c)) return { js: `(((${A})>>>0)${CMP[op]}((${B})>>>0)?1:0)`, type: this.ty.INT };
       return { js: `((${A})${CMP[op]}(${B})?1:0)`, type: this.ty.INT };
     }
@@ -3199,8 +3244,7 @@ export class FunctionEmitter {
       const A = coerce(this.ty, a.js, at, t);
       if (is64(t)) {
         // The count is an ordinary integer and must be converted; the result is masked back to 64.
-        const shb = `BigInt(${coerce(this.ty, b.js, bt, this.ty.INT)}&63)`;
-        return { js: mask64(`((${A})${op === '<<' ? '<<' : '>>'}${shb})`, t), type: t };
+        return { js: shift64(op, A, coerce(this.ty, b.js, bt, this.ty.INT), t), type: t };
       }
       // The COUNT is converted on its own -- a shift has no common type, C99 6.5.7p3 -- so a 64-bit
       // count on a 32-bit value becomes an ordinary number. Left as a BigInt, `&31` threw
@@ -3275,7 +3319,13 @@ export class FunctionEmitter {
         return { js: `(${first},M.copy(${at},${st},${rhsType.size}))`, type: rhsType };
       }
       const v = this.#rvalCoerced(e.rhs, rhsType);
-      if (l.varJs) return { js: `(${l.varJs}=${v})`, type: rhsType };
+      if (l.varJs) return { js: this.#setVar(l.varJs, v, rhsType), type: rhsType };
+      if (is64(rhsType) && P64.isPair(v)) {
+        const at = this.newTmp(); this.#declareTmp(at);
+        const p = P64.pairOf(v), first = `${at}=${l.addr}`;
+        const seq = leftFirst ? [first, ...p.seq] : [...p.seq, first];
+        return { js: this.#stored(seq, at, p, rhsType), type: rhsType };
+      }
       const t = this.newTmp();
       this.#declareTmp(t);
       if (leftFirst) {
@@ -3298,7 +3348,11 @@ export class FunctionEmitter {
      */
     const op = e.op.slice(0, -1);
     const rv = this.#rval(e.rhs);
-    const rt = this.newTmp(); this.#declareTmp(rt);
+    let rt, held;   // the right side's value, and the assignment that holds it
+    if (is64(rv.type) && P64.isPair(rv.js)) {
+      const p = P64.pairOf(rv.js);
+      held = P64.effects(rv.js); rt = P64.spell({ ...p, seq: [] }, rv.type.signed);
+    } else { rt = this.newTmp(); this.#declareTmp(rt); held = `${rt}=${rv.js}`; }
     const rhsVal = { js: rt, type: rv.type };
 
     /*
@@ -3310,28 +3364,38 @@ export class FunctionEmitter {
       const combined = this.#cxBinary({ js: at, type: l.type }, rhsVal, op);
       const back = this.#cxConvert(combined, rhsType);
       return {
-        js: `(${leftFirst ? `${at}=${l.addr},${rt}=${rv.js}` : `${rt}=${rv.js},${at}=${l.addr}`},M.copy(${at},${back.js},${rhsType.size}),${at})`,
+        js: `(${leftFirst ? `${at}=${l.addr},${held}` : `${held},${at}=${l.addr}`},M.copy(${at},${back.js},${rhsType.size}),${at})`,
         type: rhsType,
       };
     }
 
     if (l.varJs) {
       const combined = this.#binaryWithValue({ js: l.varJs, type: l.type }, rhsVal, op);
-      return {
-        js: `(${rt}=${rv.js},${l.varJs}=${coerce(this.ty, combined.js, combined.type, rhsType)})`,
-        type: rhsType,
-      };
+      const v = coerce(this.ty, combined.js, combined.type, rhsType), names = P64.halves(l.varJs);
+      if (names) return { js: P64.spell(P64.after(held, P64.into(names, P64.pairOf(v))), rhsType.signed), type: rhsType };
+      return { js: `(${held},${l.varJs}=${v})`, type: rhsType };
     }
     const at = this.newTmp(); this.#declareTmp(at);
     const t = this.newTmp(); this.#declareTmp(t);
     const combined = this.#binaryWithValue({ js: loadExpr(at, l.type), type: l.type }, rhsVal, op);
+    const v = coerce(this.ty, combined.js, combined.type, rhsType);
+    if (is64(rhsType) && P64.isPair(v)) {
+      const p = P64.pairOf(v), first = `${at}=${l.addr}`;
+      return { js: this.#stored([...(leftFirst ? [first, held] : [held, first]).filter((x) => x !== '0'), ...p.seq], at, p, rhsType), type: rhsType };
+    }
     // The address is computed once, so the lvalue is designated once; before the right-hand side
     // unless the program's compiler took it after (assignOrder above).
     return {
-      js: `(${leftFirst ? `${at}=${l.addr},${rt}=${rv.js}` : `${rt}=${rv.js},${at}=${l.addr}`},${t}=${coerce(this.ty, combined.js, combined.type, rhsType)},` +
+      js: `(${leftFirst ? `${at}=${l.addr},${held}` : `${held},${at}=${l.addr}`},${t}=${v},` +
         `${storeExpr(at, rhsType, t)},${t})`,
       type: rhsType,
     };
+  }
+
+  /** A 64-bit store at `at` after `seq`, as an expression whose value is what was stored. */
+  #stored(seq, at, p, type, value = p) {
+    const bare = (x) => ({ ...x, seq: [] });
+    return P64.spell({ ...value, seq: [...seq, storeExpr(at, type, P64.spell(bare(p), type.signed))] }, type.signed);
   }
 
   /** Like #binary but with the left side already evaluated. */
@@ -3357,8 +3421,7 @@ export class FunctionEmitter {
       const t = this.ty.promote(at);
       const A = coerce(this.ty, a.js, at, t);
       if (is64(t)) {
-        const shb = `BigInt(${coerce(this.ty, b.js, bt, this.ty.INT)}&63)`;
-        return { js: mask64(`((${A})${op}${shb})`, t), type: t };
+        return { js: shift64(op, A, coerce(this.ty, b.js, bt, this.ty.INT), t), type: t };
       }
       const sh = `((${coerce(this.ty, b.js, bt, this.ty.INT)})&31)`;
       return { js: fitInt(this.ty, op === '<<' ? `((${A})<<${sh})` : (T.isUnsigned(t) ? `((${A})>>>${sh})` : `((${A})>>${sh})`), t), type: t };
@@ -3410,11 +3473,21 @@ export class FunctionEmitter {
 
     if (l.varJs) {
       const nv = coerce(this.ty, this.#binaryWith(cur, one, op).js, l.type, l.type);
-      if (e.n === 'preinc') return { js: `(${l.varJs}=${nv})`, type: l.type };
+      if (e.n === 'preinc') return { js: this.#setVar(l.varJs, nv, l.type), type: l.type };
+      const names = P64.halves(l.varJs);
+      if (names) {
+        const was = P64.snapshot(P64.pairOf(l.varJs)), now = P64.into(names, P64.pairOf(nv));
+        return { js: P64.spell({ ...was, seq: [...was.seq, ...now.seq] }, l.type.signed), type: l.type };
+      }
       const t = this.newTmp(); this.#declareTmp(t);
       return { js: `(${t}=${l.varJs},${l.varJs}=${nv},${t})`, type: l.type };
     }
     const at = this.newTmp(); this.#declareTmp(at);
+    if (is64(l.type) && P64.pairsOn()) {
+      const was = P64.pairOf(loadExpr(at, l.type)), held = P64.spell({ ...was, seq: [] }, l.type.signed);
+      const now = P64.pairOf(coerce(this.ty, this.#binaryWith({ js: held, type: l.type }, one, op).js, l.type, l.type));
+      return { js: this.#stored([`${at}=${l.addr}`, ...was.seq, ...now.seq], at, now, l.type, e.n === 'preinc' ? now : was), type: l.type };
+    }
     const old = this.newTmp(); this.#declareTmp(old);
     const loaded = loadExpr(at, l.type);
     const nv = coerce(this.ty, this.#binaryWith({ js: old, type: l.type }, one, op).js, l.type, l.type);
@@ -4827,8 +4900,14 @@ function evalConstNumber(ty, e) {
   throw new EmitError('not a constant initialiser');
 }
 
-/** The 64-bit operators, in BigInt, each masked back to the type's width. */
+function shift64(op, A, count, t) {
+  if (P64.pairsOn()) return P64.spell(P64.shift(op === '<<', P64.pairOf(A), count, t.signed), t.signed);
+  return mask64(`((${A})${op}BigInt(${count}&63))`, t);
+}
+
+/** The 64-bit operators: on halves, or in BigInt, each masked back to the type's width. */
 function bin64(op, A, B, t) {
+  if (P64.pairsOn()) return P64.spell(P64.binary(op, P64.pairOf(A), P64.pairOf(B), t.signed), t.signed);
   const m = (x) => mask64(x, t);
   switch (op) {
     case '+': return m(`(${A})+(${B})`);

@@ -144,7 +144,7 @@ const MUTANTS = [
   ['truncates (C, not fistp)', (rt) => { rt.fist = (v) => (Number.isFinite(v) ? Math.trunc(v) | 0 : 0); }],
   ['rounds to nearest whatever the control word', (rt) => { const f = rt.fist; rt.fist = function (v) { const x = this.x86.f, cw = x.cw; x.cw &= ~0xc00; try { return f.call(this, v); } finally { x.cw = cw; } }; }],
   ['stores the 32-bit indefinite, not the 64-bit one\'s low dword', (rt) => { const f = rt.fist; rt.fist = function (v) { const r = this.x86.f.rint(v); return r >= -(2 ** 63) && r < 2 ** 63 ? f.call(this, v) : 0x80000000 | 0; }; }],
-  ['rounds a 64-bit integer too', (rt) => { rt.ftol64 = function (v) { const r = this.x86.f.rint(v); return r >= -(2 ** 63) && r < 2 ** 63 ? BigInt(r) : -(2n ** 63n); }; }],
+  ['rounds a 64-bit integer too', (rt) => { const whole = rt.ftoi64; rt.ftoi64 = function (v) { return whole.call(this, this.x86.f.rint(v)); }; }],
 ];
 for (const [what, mutate] of MUTANTS) {
   const p = compileProgram([{ file: 'qifist.cpp', source: SOURCE }], { resolve: builtinHeaderResolver({}), cxx: { compiler: 'msvc' }, collect: true, floatToInt: 'fist' });

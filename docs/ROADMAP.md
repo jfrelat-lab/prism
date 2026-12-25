@@ -54,7 +54,7 @@ default-buffering decision (P8.11).
 | P0.4 | ✅ | `src/parse/parser.js` + `src/sema/types.js` + `tools/gate-decl.mjs`. C89 complete (K&R definitions, implicit `int`, nested declarators), the useful C99, GNU … | — | [log](LOG.md#p0-4) |
 | P0.5 | ✅ | `src/link/module.js`, `src/backend/emit.js`, `src/runtime/runtime.js`, `src/env/headers.js`, `src/compile.js` + `tools/gate-run.mjs`. 22/22 programs behave identically … | — | [log](LOG.md#p0-5) |
 | P0.5b | 🟡 | Torture 1294 → 1438, c-testsuite 204 → 213, zero wrong answers throughout. | L | [log](LOG.md#p0-5b) |
-| P0.5c | ⚪ | Lower i64 to i32 pairs in the optimised output (P13.2), or to native i64 in WASM (P13.3). | L | [log](LOG.md#p0-5c) |
+| P0.5c | ✅ | A 64-bit integer is two int32 halves between calls (src/backend/pair64.js), a BigInt at a parameter, a result and the runtime's functions; still a BigInt throughout under a 16-bit int, a memory map or a device window. Native i64 stays WASM's (P13.3). | L | [log](LOG.md#p0-5c) |
 | P0.6 | ✅ | c-testsuite as a gate, gcc captured once: 182/219 then, 0 wrong answers; four real defects found | — | [log](LOG.md#p0-6) |
 | P0.6b | ✅ | `gcc.c-torture/execute`, 1592 programs, fetched from the gcc 12.2 tarball. 869/1558 pass, 0 unexplained wrong answers. Two tables (`__builtin_*` aliases and gcc's … | — | [log](LOG.md#p0-6b) |
 | P0.6c | ✅ | 37 miscompiles down to 6, torture 869 → 892. Seven causes: `aligned`/member-`packed` attributes, a half-fixed address-precedence bug worth 15 programs on its own, … | — | [log](LOG.md#p0-6c) |

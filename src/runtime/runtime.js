@@ -301,6 +301,28 @@ export function makeMachine(mod = new Module()) {
       const r = Math.trunc(v);
       return r >= -(2 ** 63) && r < 2 ** 63 ? BigInt(r) : -(2n ** 63n);
     },
+    // The same as two halves (src/backend/pair64.js): the low one, and the high one in M.hi64.
+    hi64: 0,
+    ftoi64(v) {
+      const r = Math.trunc(v);
+      if (!(r >= -(2 ** 63) && r < 2 ** 63)) { M.hi64 = -0x80000000; return 0; }
+      const h = Math.floor(r / 4294967296);
+      M.hi64 = h | 0;
+      return (r - h * 4294967296) | 0;
+    },
+    // kind: 1 signed, 2 the remainder. A double divides integers below 2^53 exactly once truncated; BigInt beyond.
+    div64(al, ah, bl, bh, kind) {
+      const signed = kind & 1, a = (signed ? ah : ah >>> 0) * 4294967296 + (al >>> 0), b = (signed ? bh : bh >>> 0) * 4294967296 + (bl >>> 0);
+      if (Math.abs(a) < 9007199254740992 && Math.abs(b) < 9007199254740992 && b !== 0) {
+        const q = Math.trunc(a / b), r = kind & 2 ? a - q * b : q, h = Math.floor(r / 4294967296);
+        M.hi64 = h | 0;
+        return (r - h * 4294967296) | 0;
+      }
+      const as = signed ? BigInt.asIntN : BigInt.asUintN, big = (l, h) => as(64, (BigInt(h) << 32n) | BigInt(l >>> 0));
+      const r = kind & 2 ? big(al, ah) % big(bl, bh) : big(al, ah) / big(bl, bh);
+      M.hi64 = Number(BigInt.asIntN(32, r >> 32n));
+      return Number(BigInt.asIntN(32, r));
+    },
     /*
      * The safepoint budget. Emitted loops decrement it and call sp_ when it runs out; the default
      * handler just refills it, so an uninstrumented run pays a decrement and nothing else. A harness
