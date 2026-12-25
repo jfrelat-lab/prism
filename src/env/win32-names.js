@@ -1,10 +1,10 @@
 // win32-names.js — the names src/env/win32-host.js defines (hostNames), for a build that has no MIRAGE at hand.
 // tools/gate-win32-host.mjs compares the list with MIRAGE's and names what differs.
 export const WIN32_NAMES = new Set(`
-  AbortDoc AbortPath ActivateKeyboardLayout AddFontResourceEx AddFontResourceExA AddFontResourceExW AdjustWindowRect
-  AdjustWindowRectEx AnimatePalette AppendMenu AppendMenuA Arc AttachThreadInput BeginDeferWindowPos BeginPaint
-  BeginPath BitBlt BringWindowToTop CallNextHookEx CallWindowProc CallWindowProcA CallWindowProcW
-  ChangeDisplaySettings ChangeDisplaySettingsA ChangeDisplaySettingsEx ChangeDisplaySettingsExA
+  AbortDoc AbortPath ActivateKeyboardLayout AddFontMemResourceEx AddFontResourceEx AddFontResourceExA
+  AddFontResourceExW AdjustWindowRect AdjustWindowRectEx AnimatePalette AppendMenu AppendMenuA Arc AttachThreadInput
+  BeginDeferWindowPos BeginPaint BeginPath BitBlt BringWindowToTop CallNextHookEx CallWindowProc CallWindowProcA
+  CallWindowProcW ChangeDisplaySettings ChangeDisplaySettingsA ChangeDisplaySettingsEx ChangeDisplaySettingsExA
   ChangeDisplaySettingsExW ChangeDisplaySettingsW CharLower CharLowerA CharLowerBuff CharLowerBuffA CharNext CharNextA
   CharPrev CharPrevA CharToOem CharToOemA CharToOemBuff CharToOemBuffA CharUpper CharUpperA CharUpperBuff
   CharUpperBuffA CheckDlgButton CheckMenuItem CheckRadioButton ChooseColor ChooseColorA ChooseFont ChooseFontA
@@ -25,32 +25,34 @@ export const WIN32_NAMES = new Set(`
   DrawTextExA DrawTextExW DrawTextW Ellipse EmptyClipboard EnableMenuItem EnableScrollBar EnableWindow
   EndDeferWindowPos EndDialog EndDoc EndPage EndPaint EndPath EnumChildWindows EnumClipboardFormats EnumDisplayDevices
   EnumDisplayDevicesA EnumDisplayDevicesW EnumDisplayMonitors EnumDisplaySettings EnumDisplaySettingsA
-  EnumDisplaySettingsExW EnumDisplaySettingsW EnumFontFamilies EnumFontFamiliesA EnumFonts EnumFontsA
-  EnumFontFamiliesEx EnumFontFamiliesExA EnumFontFamiliesExW EnumThreadWindows EnumWindows EqualRect EqualRgn Escape
+  EnumDisplaySettingsExW EnumDisplaySettingsW EnumFontFamilies EnumFontFamiliesA EnumFontFamiliesEx
+  EnumFontFamiliesExA EnumFontFamiliesExW EnumFonts EnumFontsA EnumThreadWindows EnumWindows EqualRect EqualRgn Escape
   ExcludeClipRect ExcludeUpdateRgn ExitWindowsEx ExtCreatePen ExtCreateRegion ExtSelectClipRgn ExtTextOut ExtTextOutA
   ExtTextOutW FillPath FillRect FillRgn FindText FindTextA FindWindow FindWindowA FindWindowEx FindWindowExA
-  FindWindowExW FlashWindow FlashWindowEx FrameRect GdiFlush GdiSetBatchLimit GetActiveWindow GetAsyncKeyState
-  GetBitmapBits GetBkColor GetBkMode GetCapture GetCaretPos GetCharABCWidths GetCharABCWidthsA GetCharWidth
-  GetCharWidthA GetClassInfo GetClassInfoA GetClassInfoEx GetClassInfoExA GetClassInfoExW GetClassInfoW GetClassLong
-  GetClassLongA GetClassLongPtr GetClassLongPtrA GetClassLongPtrW GetClassName GetClassNameA GetClientRect GetClipBox
-  GetClipCursor GetClipRgn GetClipboardData GetClipboardFormatName GetClipboardFormatNameA GetClipboardSequenceNumber
-  GetCurrentObject GetCurrentPositionEx GetCursor GetCursorInfo GetCursorPos GetDC GetDCEx GetDCOrgEx GetDIBColorTable
-  GetDIBits GetDesktopWindow GetDeviceCaps GetDeviceGammaRamp GetDialogBaseUnits GetDlgCtrlID GetDlgItem GetDlgItemInt
-  GetDlgItemText GetDlgItemTextA GetDlgItemTextW GetDoubleClickTime GetFileTitle GetFileTitleA GetFocus
-  GetForegroundWindow GetGlyphOutline GetGlyphOutlineA GetHGlobalFromStream GetICMProfileW GetKeyNameText
-  GetKeyNameTextA GetKeyState GetKeyboardLayout GetKeyboardLayoutList GetKeyboardLayoutName GetKeyboardLayoutNameA
-  GetKeyboardState GetKeyboardType GetLastActivePopup GetLayout GetMapMode GetMenu GetMenuCheckMarkDimensions
-  GetMenuItemCount GetMenuItemID GetMenuItemInfo GetMenuItemInfoA GetMenuItemRect GetMenuState GetMenuString
-  GetMenuStringA GetMenuStringW GetMessage GetMessageA GetMessageExtraInfo GetMessagePos GetMessageTime GetMessageW
-  GetMonitorInfo GetMonitorInfoA GetMonitorInfoW GetNearestColor GetNearestPaletteIndex GetNextDlgTabItem GetObject
-  GetObjectA GetObjectType GetOpenFileName GetOpenFileNameA GetOpenFileNameW GetOutlineTextMetrics
-  GetOutlineTextMetricsA GetPaletteEntries GetParent GetPixel GetPixelFormat GetPolyFillMode GetProp GetPropA GetPropW
-  GetQueueStatus GetROP2 GetRawInputData GetRawInputDeviceInfo GetRawInputDeviceInfoA GetRawInputDeviceList
-  GetRegionData GetRgnBox GetSaveFileName GetSaveFileNameA GetSaveFileNameW GetScrollInfo GetScrollPos GetScrollRange
-  GetStockObject GetSubMenu GetSysColor GetSysColorBrush GetSystemMenu GetSystemMetrics GetSystemPaletteEntries
-  GetSystemPaletteUse GetTabbedTextExtent GetTabbedTextExtentA GetTextAlign GetTextColor GetTextExtentExPoint
-  GetTextExtentExPointA GetTextExtentPoint GetTextExtentPoint32 GetTextExtentPoint32A GetTextExtentPoint32W
-  GetTextExtentPointA GetTextMetrics GetTextMetricsA GetTextMetricsW GetTopWindow GetUpdateRect GetUpdateRgn
+  FindWindowExW FlashWindow FlashWindowEx FrameRect GdiFlush GdiSetBatchLimit GetActiveWindow GetAncestor
+  GetAsyncKeyState GetBitmapBits GetBkColor GetBkMode GetCapture GetCaretBlinkTime GetCaretPos GetCharABCWidths
+  GetCharABCWidthsA GetCharWidth GetCharWidthA GetClassInfo GetClassInfoA GetClassInfoEx GetClassInfoExA
+  GetClassInfoExW GetClassInfoW GetClassLong GetClassLongA GetClassLongPtr GetClassLongPtrA GetClassLongPtrW
+  GetClassName GetClassNameA GetClientRect GetClipBox GetClipCursor GetClipRgn GetClipboardData GetClipboardFormatName
+  GetClipboardFormatNameA GetClipboardSequenceNumber GetCurrentObject GetCurrentPositionEx GetCursor GetCursorInfo
+  GetCursorPos GetDC GetDCEx GetDCOrgEx GetDIBColorTable GetDIBits GetDesktopWindow GetDeviceCaps GetDeviceGammaRamp
+  GetDialogBaseUnits GetDlgCtrlID GetDlgItem GetDlgItemInt GetDlgItemText GetDlgItemTextA GetDlgItemTextW
+  GetDoubleClickTime GetFileTitle GetFileTitleA GetFocus GetFontUnicodeRanges GetForegroundWindow GetGlyphOutline
+  GetGlyphOutlineA GetGlyphOutlineW GetHGlobalFromStream GetICMProfileW GetKeyNameText GetKeyNameTextA GetKeyState
+  GetKeyboardLayout GetKeyboardLayoutList GetKeyboardLayoutName GetKeyboardLayoutNameA GetKeyboardState
+  GetKeyboardType GetLastActivePopup GetLayout GetMapMode GetMenu GetMenuCheckMarkDimensions GetMenuItemCount
+  GetMenuItemID GetMenuItemInfo GetMenuItemInfoA GetMenuItemRect GetMenuState GetMenuString GetMenuStringA
+  GetMenuStringW GetMessage GetMessageA GetMessageExtraInfo GetMessagePos GetMessageTime GetMessageW GetMonitorInfo
+  GetMonitorInfoA GetMonitorInfoW GetNearestColor GetNearestPaletteIndex GetNextDlgTabItem GetObject GetObjectA
+  GetObjectType GetObjectW GetOpenFileName GetOpenFileNameA GetOpenFileNameW GetOutlineTextMetrics
+  GetOutlineTextMetricsA GetPaletteEntries GetParent GetPixel GetPixelFormat GetPolyFillMode GetProcessWindowStation
+  GetProp GetPropA GetPropW GetQueueStatus GetROP2 GetRawInputData GetRawInputDeviceInfo GetRawInputDeviceInfoA
+  GetRawInputDeviceList GetRegionData GetRgnBox GetSaveFileName GetSaveFileNameA GetSaveFileNameW GetScrollInfo
+  GetScrollPos GetScrollRange GetStockObject GetSubMenu GetSysColor GetSysColorBrush GetSystemMenu GetSystemMetrics
+  GetSystemPaletteEntries GetSystemPaletteUse GetTabbedTextExtent GetTabbedTextExtentA GetTextAlign GetTextColor
+  GetTextExtentExPoint GetTextExtentExPointA GetTextExtentPoint GetTextExtentPoint32 GetTextExtentPoint32A
+  GetTextExtentPoint32W GetTextExtentPointA GetTextMetrics GetTextMetricsA GetTextMetricsW GetThreadDesktop
+  GetTopWindow GetUpdateRect GetUpdateRgn GetUserObjectInformation GetUserObjectInformationA GetUserObjectInformationW
   GetViewportOrgEx GetWindow GetWindowDC GetWindowInfo GetWindowLong GetWindowLongA GetWindowLongPtr GetWindowLongPtrA
   GetWindowLongPtrW GetWindowLongW GetWindowOrgEx GetWindowPlacement GetWindowRect GetWindowRgn GetWindowText
   GetWindowTextA GetWindowTextLength GetWindowTextLengthA GetWindowTextLengthW GetWindowTextW GetWindowThreadProcessId
@@ -69,35 +71,36 @@ export const WIN32_NAMES = new Set(`
   LoadMenuA LoadMenuW LoadString LoadStringA LoadStringW LockWindowUpdate MapDialogRect MapVirtualKey MapVirtualKeyA
   MapVirtualKeyEx MapVirtualKeyExA MapVirtualKeyExW MapVirtualKeyW MapWindowPoints MessageBeep MessageBox MessageBoxA
   MessageBoxW ModifyMenu ModifyMenuA MonitorFromPoint MonitorFromRect MonitorFromWindow MoveToEx MoveWindow
-  MsgWaitForMultipleObjects OemToChar OemToCharA OemToCharBuff OemToCharBuffA OffsetClipRgn OffsetRect OffsetRgn
-  OffsetViewportOrgEx OleLoadPicture OleLoadPictureEx OpenClipboard PatBlt PeekMessage PeekMessageA PeekMessageW Pie
-  PolyBezierTo PolyPolygon PolyPolyline Polygon Polyline PostMessage PostMessageA PostMessageW PostQuitMessage
-  PostThreadMessage PostThreadMessageA PostThreadMessageW PrintDlg PrintDlgA PtInRect PtInRegion PtVisible
-  RealizePalette RectInRegion RectVisible Rectangle RedrawWindow RegisterClass RegisterClassA RegisterClassEx
-  RegisterClassExA RegisterClassExW RegisterClassW RegisterClipboardFormat RegisterClipboardFormatA
-  RegisterDeviceNotificationW RegisterHotKey RegisterRawInputDevices RegisterWindowMessage RegisterWindowMessageA
-  RegisterWindowMessageW ReleaseCapture ReleaseDC RemoveFontResourceEx RemoveFontResourceExA RemoveFontResourceExW
-  RemoveMenu RemoveProp RemovePropA RemovePropW ReplaceText ReplaceTextA ResetDC ResetDCA ResizePalette RestoreDC
-  ReuseDDElParam RoundRect SaveDC ScaleViewportExtEx ScaleWindowExtEx ScreenToClient ScrollDC SelectClipPath
-  SelectClipRgn SelectObject SelectPalette SendDlgItemMessage SendDlgItemMessageA SendInput SendMessage SendMessageA
-  SendMessageTimeout SendMessageTimeoutA SendMessageTimeoutW SendMessageW SetAbortProc SetActiveWindow SetBitmapBits
-  SetBkColor SetBkMode SetBrushOrgEx SetCapture SetClassLong SetClassLongA SetClassLongPtrW SetClipboardData SetCursor
-  SetCursorPos SetDIBColorTable SetDIBits SetDIBitsToDevice SetDeviceGammaRamp SetDlgItemInt SetDlgItemText
-  SetDlgItemTextA SetDlgItemTextW SetFocus SetForegroundWindow SetLayeredWindowAttributes SetLayout SetMapMode SetMenu
-  SetMenuItemBitmaps SetMenuItemInfo SetMenuItemInfoA SetMessageQueue SetPaletteEntries SetParent SetPixel
-  SetPixelFormat SetPolyFillMode SetProcessDPIAware SetProp SetPropA SetPropW SetROP2 SetRect SetRectEmpty SetRectRgn
-  SetScrollInfo SetScrollPos SetScrollRange SetStretchBltMode SetSysColors SetSystemPaletteUse SetTextAlign
-  SetTextCharacterExtra SetTextColor SetTimer SetViewportExtEx SetViewportOrgEx SetWindowExtEx SetWindowLong
-  SetWindowLongA SetWindowLongPtr SetWindowLongPtrA SetWindowLongPtrW SetWindowLongW SetWindowOrgEx SetWindowPlacement
-  SetWindowPos SetWindowRgn SetWindowText SetWindowTextA SetWindowTextW SetWindowsHookEx SetWindowsHookExA
-  SetWindowsHookExW ShowCaret ShowCursor ShowOwnedPopups ShowScrollBar ShowWindow StartDoc StartDocA StartPage
-  StretchBlt StretchDIBits StrokePath SwapBuffers SystemParametersInfo SystemParametersInfoA SystemParametersInfoW
-  TabbedTextOut TabbedTextOutA TextOut TextOutA TextOutW ToAscii ToAsciiEx ToUnicode TrackMouseEvent TrackPopupMenu
-  TrackPopupMenuEx TranslateAccelerator TranslateAcceleratorA TranslateAcceleratorW TranslateMessage
-  UnhookWindowsHookEx UnionRect UnpackDDElParam UnrealizeObject UnregisterClass UnregisterClassA UnregisterClassW
-  UnregisterDeviceNotification UnregisterHotKey UpdateColors UpdateWindow ValidateRect ValidateRgn VkKeyScan
-  VkKeyScanA VkKeyScanW WaitForInputIdle WaitMessage WinHelp WinHelpA WinHelpW WindowFromDC WindowFromPoint
-  _TrackMouseEvent keybd_event mouse_event wsprintf wsprintfA wsprintfW wvsprintf wvsprintfA
+  MsgWaitForMultipleObjects MsgWaitForMultipleObjectsEx OemToChar OemToCharA OemToCharBuff OemToCharBuffA
+  OffsetClipRgn OffsetRect OffsetRgn OffsetViewportOrgEx OleLoadPicture OleLoadPictureEx OpenClipboard PatBlt
+  PeekMessage PeekMessageA PeekMessageW Pie PolyBezierTo PolyPolygon PolyPolyline Polygon Polyline PostMessage
+  PostMessageA PostMessageW PostQuitMessage PostThreadMessage PostThreadMessageA PostThreadMessageW PrintDlg PrintDlgA
+  PtInRect PtInRegion PtVisible RealizePalette RectInRegion RectVisible Rectangle RedrawWindow RegisterClass
+  RegisterClassA RegisterClassEx RegisterClassExA RegisterClassExW RegisterClassW RegisterClipboardFormat
+  RegisterClipboardFormatA RegisterDeviceNotificationW RegisterHotKey RegisterRawInputDevices RegisterWindowMessage
+  RegisterWindowMessageA RegisterWindowMessageW ReleaseCapture ReleaseDC RemoveFontMemResourceEx RemoveFontResourceEx
+  RemoveFontResourceExA RemoveFontResourceExW RemoveMenu RemoveProp RemovePropA RemovePropW ReplaceText ReplaceTextA
+  ResetDC ResetDCA ResizePalette RestoreDC ReuseDDElParam RoundRect SaveDC ScaleViewportExtEx ScaleWindowExtEx
+  ScreenToClient ScrollDC SelectClipPath SelectClipRgn SelectObject SelectPalette SendDlgItemMessage
+  SendDlgItemMessageA SendDlgItemMessageW SendInput SendMessage SendMessageA SendMessageTimeout SendMessageTimeoutA
+  SendMessageTimeoutW SendMessageW SetAbortProc SetActiveWindow SetBitmapBits SetBkColor SetBkMode SetBrushOrgEx
+  SetCapture SetClassLong SetClassLongA SetClassLongPtrW SetClipboardData SetCursor SetCursorPos SetDIBColorTable
+  SetDIBits SetDIBitsToDevice SetDeviceGammaRamp SetDlgItemInt SetDlgItemText SetDlgItemTextA SetDlgItemTextW SetFocus
+  SetForegroundWindow SetLayeredWindowAttributes SetLayout SetMapMode SetMenu SetMenuDefaultItem SetMenuItemBitmaps
+  SetMenuItemInfo SetMenuItemInfoA SetMessageQueue SetPaletteEntries SetParent SetPixel SetPixelFormat SetPolyFillMode
+  SetProcessDPIAware SetProp SetPropA SetPropW SetROP2 SetRect SetRectEmpty SetRectRgn SetScrollInfo SetScrollPos
+  SetScrollRange SetStretchBltMode SetSysColors SetSystemPaletteUse SetTextAlign SetTextCharacterExtra SetTextColor
+  SetTimer SetViewportExtEx SetViewportOrgEx SetWindowExtEx SetWindowLong SetWindowLongA SetWindowLongPtr
+  SetWindowLongPtrA SetWindowLongPtrW SetWindowLongW SetWindowOrgEx SetWindowPlacement SetWindowPos SetWindowRgn
+  SetWindowText SetWindowTextA SetWindowTextW SetWindowsHookEx SetWindowsHookExA SetWindowsHookExW ShowCaret
+  ShowCursor ShowOwnedPopups ShowScrollBar ShowWindow StartDoc StartDocA StartPage StretchBlt StretchDIBits StrokePath
+  SwapBuffers SystemParametersInfo SystemParametersInfoA SystemParametersInfoW TabbedTextOut TabbedTextOutA TextOut
+  TextOutA TextOutW ToAscii ToAsciiEx ToUnicode TrackMouseEvent TrackPopupMenu TrackPopupMenuEx TranslateAccelerator
+  TranslateAcceleratorA TranslateAcceleratorW TranslateMessage UnhookWindowsHookEx UnionRect UnpackDDElParam
+  UnrealizeObject UnregisterClass UnregisterClassA UnregisterClassW UnregisterDeviceNotification UnregisterHotKey
+  UpdateColors UpdateWindow ValidateRect ValidateRgn VkKeyScan VkKeyScanA VkKeyScanW WaitForInputIdle WaitMessage
+  WinHelp WinHelpA WinHelpW WindowFromDC WindowFromPoint _TrackMouseEvent keybd_event mouse_event wsprintf wsprintfA
+  wsprintfW wvsprintf wvsprintfA
 `.trim().split(/\s+/));
 
 /** What a unit gives up to the host in a build that names the environment 'win32': user32, gdi32 and OLE's pictures, in src/env/win32*.c. */
