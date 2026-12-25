@@ -46,6 +46,8 @@ const KEYS = new Set(['std', 'language', 'compiler']);
  *   - a reference to non-const binds a temporary (warning C4239): mainplayer.cpp passes an sU8 *
  *     to KDoc::Init(const sU8 *&) -- sema-expr.js bindRef;
  *   - a function converts to void * (kkrieger_oplist.cpp's table of handlers) -- sema-expr.js coerce;
+ *   - `c ? "a" : "bc"` converts to char *, as either literal alone would (werkkzeug.cpp's
+ *     InitOk(this, ok ? "..." : "...", msg, 0)) -- sema-expr.js condExpr;
  *   - wchar_t is unsigned short (/Zc:wchar_t-, the default until 2005): _start.cpp passes an sU16 string
  *     to ExtTextOutW -- MSVC_DEFINES.
  */

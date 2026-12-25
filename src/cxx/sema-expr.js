@@ -1241,6 +1241,8 @@ export const exprMethods = {
       const p = `(${c} ? ${ac} : ${bc})`;
       return done({ c: `(*${p})`, t: a.t, lv: true, addr: p });
     }
+    // Visual C++: with a string literal on either side, the result converts to char * as the literal does.
+    const str = this.msvc && (a.str || b.str) ? { str: true } : null;
     a = this.decay(a); b = this.decay(b);
     let t;
     if (a.t.k === 'void' || b.t.k === 'void') t = T.VOID;
@@ -1253,7 +1255,7 @@ export const exprMethods = {
     } else this.fail(`?: between ${T.show(a.t)} and ${T.show(b.t)}`, n);
     if (a.t.k === 'ptr' && b.zero) b = { ...b, c: `((${this.ct(a.t)})0)` };
     if (b.t.k === 'ptr' && a.zero) a = { ...a, c: `((${this.ct(b.t)})0)` };
-    return done({ c: `(${c} ? ${a.c} : ${b.c})`, t, lv: false });
+    return done({ c: `(${c} ? ${a.c} : ${b.c})`, t, lv: false, ...str });
   },
   /** `c ? a : b` of two C values of type t: through a temporary when t is a class (see classChoice). */
   choice(c, a, b, t, cx) {

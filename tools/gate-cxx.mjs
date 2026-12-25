@@ -2877,8 +2877,13 @@ if (!FILTER) {
   // C4291's neighbour: an array new with placement arguments takes operator new when no operator new[] is declared.
   const NEWLINE = '#include <stdio.h>\n#include <stdlib.h>\nstatic int asked;\nvoid *operator new(size_t n, const char *, int) { asked = (int)n; return malloc(n); }\n'
     + '#define new new(__FILE__, __LINE__)\nint main() { int *p = new int[6]; p[5] = 1; printf("%d\\n", asked); delete[] p; return 0; }\n';
+  const CONDLIT = '#include <stdio.h>\nstatic char *f(char *s) { return s; }\n'
+    + 'int main(int c, char **v) { const char *q = "q"; printf("%s %s %s\\n", f(c ? "one" : "b"), f(c ? "b" : q), f(c > 5 ? "b" : q)); return 0; }\n';
   const NEWNEW = NEWLINE.replace('#include <stdlib.h>\n', '#include <stdlib.h>\n#include <new>\nvoid *operator new[](size_t n, int, int) { return malloc(n); }\n');
   option.push(
+    ['msvc: a ?: with a string literal on either side converts to char *', out(CONDLIT, 'unit.cpp', MSVC) === 'one b q'],
+    ['...refused as g++ would', out(CONDLIT, 'unit.cpp').startsWith('refused')],
+    ['msvc: ...and one with none is refused, as cl refuses it (C2664)', out(CONDLIT.replace('"b" : q', 'q : q'), 'unit.cpp', MSVC).startsWith('refused')],
     ['msvc: ...and when the operator new[] there are take other arguments', out(NEWNEW, 'unit.cpp', MSVC) === '24'],
     ['...refused as g++ would', out(NEWNEW, 'unit.cpp').startsWith('refused')],
     ['msvc: new(file, line) T[n] through operator new', out(NEWLINE, 'unit.cpp', MSVC) === '24'],
