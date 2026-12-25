@@ -894,8 +894,7 @@ HRESULT WINAPI Direct3DCreate9Ex(UINT SDKVersion, IDirect3D9Ex **d3d9ex);
 /*
  * <olectl.h>, with the IStream of objidl.h and the IPicture of ocidl.h that OleLoadPicture deals in:
  * what _start.cpp's LoadBitmapCore asks for to decode a GIF or a JPEG. Declared in the SDK's orders;
- * src/env/d3d9.c answers CreateStreamOnHGlobal with E_NOTIMPL, so the program's own "no picture"
- * path runs (it decodes no image format of its own).
+ * both functions are MIRAGE's, served by win32-host.js; without it src/env/win32-app.c answers E_NOTIMPL.
  */
 const OLE = {
   ISequentialStream: ['IUnknown', P(`
@@ -940,6 +939,10 @@ typedef struct tagSTATSTG {
 #define STREAM_SEEK_CUR 1
 #define STREAM_SEEK_END 2
 #define E_NOTIMPL ((HRESULT)0x80004001L)
+#ifndef E_POINTER
+#define E_POINTER ((HRESULT)0x80004003L)
+#endif
+#define STG_E_INVALIDFUNCTION ((HRESULT)0x80030001L)
 ${comDeclarations(OLE)}
 extern const GUID IID_IPicture, IID_IStream;
 #ifdef __cplusplus

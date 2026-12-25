@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <olectl.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -651,6 +652,9 @@ DWORD WINAPI GetTempPath(DWORD n, LPSTR buf)
     if (n > len) { strcpy(buf, d); return len; }
     return len + 1;
 }
+/* No streams or pictures without MIRAGE, whose own the host serves (win32-host.js): a program's "no picture" path runs. */
+HRESULT WINAPI CreateStreamOnHGlobal(HGLOBAL h, BOOL del, LPSTREAM *out) { (void)h; (void)del; *out = 0; return E_NOTIMPL; }
+HRESULT WINAPI OleLoadPicture(LPSTREAM s, LONG n, BOOL run, REFIID riid, LPVOID *out) { (void)s; (void)n; (void)run; (void)riid; *out = 0; return E_NOTIMPL; }
 HANDLE WINAPI FindResource(HMODULE mod, LPCSTR name, LPCSTR type)
 { (void)mod; (void)name; (void)type; return (HANDLE)0; }
 

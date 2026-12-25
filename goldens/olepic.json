@@ -1,0 +1,23 @@
+{
+ "reference": "Wine's oleaut32, ole32 and gdi32, the program built by Visual C++ Toolkit 2003",
+ "lines": [
+  "testimg.bmp 35050",
+  "stream 00000000 wrote 35050 at 35046 read 4 4600 then 0",
+  "load ok",
+  "type 1 size 6006 3942 = 227 149",
+  "twice as large 512x512 59795ccf: 342a2d a0a3f1 be3b2d 6f382f 000000 000000",
+  "beside it 512x512 67d8acd7: 342a2d be3b2d be3b2d 6f382f 000000 000000",
+  "references 0",
+  "references 0",
+  "testimg.jpg 5756",
+  "stream 00000000 wrote 5756 at 5752 read 4 ffd9 then 0",
+  "load ok",
+  "type 1 size 6006 3942 = 227 149",
+  "references 0",
+  "references 0",
+  "no picture",
+  "stream 00000000 wrote 64 at 60 read 4 b2b9 then 0",
+  "load failed",
+  "references 0"
+ ]
+}

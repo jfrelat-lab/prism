@@ -122,10 +122,6 @@ IDirect3D9 *WINAPI Direct3DCreate9(UINT version)
     return prism_d3d9_create(version);
 }
 
-/* No image codec here: LoadBitmapCore's own "no picture" path runs. */
-HRESULT WINAPI CreateStreamOnHGlobal(HGLOBAL h, BOOL del, LPSTREAM *out) { (void)h; (void)del; *out = 0; return E_NOTIMPL; }
-HRESULT WINAPI OleLoadPicture(LPSTREAM s, LONG n, BOOL run, REFIID riid, LPVOID *out) { (void)s; (void)n; (void)run; (void)riid; *out = 0; return E_NOTIMPL; }
-
 /* The GUIDs dsound.h and olectl.h declare are src/env/win32-app.c's, defined for every Win32 program. */
 
 /* d3d9.dll, for LoadLibrary and GetProcAddress (src/env/win32-app.c). */
