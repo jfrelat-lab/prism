@@ -122,7 +122,7 @@ export class Parser {
      * subtle: every struct in the program changes size, so nothing read out of a WAD lands in the
      * right field.
      */
-    this.pack = pack;
+    this.pack = this.buildPack = pack;
     this.aux = new Map();
     this.packStack = [];
     // Definitions a `#pragma aux` stands for (#auxFunction), handed to the translation unit after it.
@@ -185,7 +185,8 @@ export class Parser {
    * pragma it does not recognise.
    *
    *   #pragma pack(n)         members align to min(natural, n)
-   *   #pragma pack()          back to the default
+   *   #pragma pack()          back to the build's own (`pack`), as gcc's -fpack-struct and Watcom's /zp
+   *   #pragma pack(0)         natural alignment
    *   #pragma pack(push)      save the current value
    *   #pragma pack(push, n)   save it and set n
    *   #pragma pack(pop)       restore
@@ -251,8 +252,8 @@ export class Parser {
     const m = /^pragma\s*pack\((.*)\)$/.exec(text.replace(/\s+/g, ''));
     if (!m) return;
     const arg = m[1];
-    if (arg === '') { this.pack = null; return; }
-    if (arg === 'pop') { this.pack = this.packStack.pop() ?? null; return; }
+    if (arg === '') { this.pack = this.buildPack; return; }
+    if (arg === 'pop') { if (this.packStack.length) this.pack = this.packStack.pop(); return; }
     if (arg === 'push') { this.packStack.push(this.pack); return; }
     const push = /^push,(.+)$/.exec(arg);
     if (push) { this.packStack.push(this.pack); this.pack = +push[1] || null; return; }

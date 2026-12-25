@@ -41,17 +41,34 @@ for (const [what, got] of cases) {
   console.log(`${ok ? '  ok ' : ' BAD '} a pragma ${what.padEnd(36)} ${got}`);
 }
 
-// ...and one the parser must NOT merely skip.
-const packed = run('#pragma pack(1)\nstruct s { char c; int i; };\n'
-  + 'int f(void) { return sizeof(struct s) == 5; }\n'
-  + 'int g(void) { char probe[sizeof(struct s) == 5 ? 1 : -1]; return (int)sizeof probe; }');
-{
-  const ok = packed === 'compiles';
+// ...and one the parser must NOT merely skip. The sizes are the program's own answers: PRISM takes an array of -1
+// elements without a word, so a probe declared with one says nothing.
+const sizes = (pieces, options = {}) => {
+  const source = pieces.map((p, k) => `${p}\nstruct s${k} { char c; int i; };\n`).join('')
+    + pieces.map((_, k) => `int f${k}(void) { return sizeof(struct s${k}); }\n`).join('');
+  try {
+    const p = compileProgram([{ file: 'pp.c', source }], { resolve: builtinHeaderResolver({}), memory: 8 * 1024 * 1024, ...options });
+    return pieces.map((_, k) => p.F[`f${k}`]()).join(' ');
+  } catch (e) { return `stopped: ${e.message}`; }
+};
+// What i386 gcc answers, without an option and with -fpack-struct=1 (PRISM's `pack`, Watcom's /zp1): `pack()` goes
+// back to the option, not to natural alignment. pack(0) is natural alignment, and a pop of nothing changes nothing.
+const PACKS = ['', '#pragma pack(2)', '#pragma pack()', '#pragma pack(push, 4)', '#pragma pack()', '#pragma pack(pop)', '#pragma pack(0)', '#pragma pack(2)', '#pragma pack(pop)'];
+// A DOS header that packs a structure of its own leaves the program's alone: Heretic's sound table, /zp1.
+const WATCOM = { defines: { __WATCOMC__: '1100', __386__: '1' } };
+const layouts = [
+  ['the pack pragmas', sizes(PACKS), '8 6 8 8 8 8 8 6 6'],
+  ['the pack pragmas under pack: 1', sizes(PACKS, { pack: 1 }), '5 6 5 8 5 5 8 6 6'],
+  ["Watcom's <dos.h>", sizes(['#include <dos.h>'], WATCOM), '8'],
+  ["Watcom's <dos.h> under pack: 1", sizes(['#include <dos.h>'], { ...WATCOM, pack: 1 }), '5'],
+];
+for (const [what, got, want] of layouts) {
+  const ok = got === want;
   if (!ok) bad++;
-  console.log(`${ok ? '  ok ' : ' BAD '} #pragma pack(1) still packs${' '.repeat(18)}${ok ? 'sizeof is 5' : packed}`);
+  console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(45)} ${got}${ok ? '' : `, wanted ${want}`}`);
 }
 
-const total = cases.length + 1;
+const total = cases.length + layouts.length;
 console.log(bad ? `\n${bad} of ${total} WRONG`
-  : `\na directive may sit between any two tokens: ${total}/${total}`);
+  : `\na directive may sit between any two tokens, and pack() goes back to the build's own: ${total}/${total}`);
 process.exit(bad ? 1 : 0);

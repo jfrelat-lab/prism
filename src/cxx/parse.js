@@ -344,7 +344,7 @@ class CxxParser {
     this.packStack ??= [];
     const push = /^push(?:,(\d+))?$/.exec(arg);
     if (arg === '') this.pack = null;
-    else if (arg === 'pop') this.pack = this.packStack.pop() ?? null;
+    else if (arg === 'pop') { if (this.packStack.length) this.pack = this.packStack.pop(); }
     else if (push) { this.packStack.push(this.pack ?? null); if (push[1]) this.pack = +push[1] || null; }
     else if (/^\d+$/.test(arg)) this.pack = +arg || null;
     else this.fail(`#pragma pack(${arg}) is not understood`);
