@@ -196,9 +196,9 @@
     "flips": []
   },
   "texobj (display lists)": {
-    "calls": 1273,
+    "calls": 1172,
     "draws": 102,
-    "sha": "e9089b01ebc7783b2e42ec648715e4825b6380462679c43994734540c3bfc616",
+    "sha": "4f9cbbba13b7896741c20e59b831861bd629feb3afdfb3dac1d403ceee46e4e4",
     "state": "d5bab5afe25d506de37f6afee932a942558eda53bd7654a4fa08c113179a617f",
     "ranges": [
       [
@@ -209,9 +209,9 @@
     "flips": []
   },
   "quake3 q3dm1": {
-    "calls": 659372,
+    "calls": 659370,
     "draws": 45209,
-    "sha": "f4993a4969926872f61ca16ad2e06663b3108088ff116b3c093e9ab8066535dc",
+    "sha": "676a2e263c7f4b3f57f2c73b1f02247e8ac754e091904743274f447669010313",
     "state": "074991cac36eeeae28ad87f17200b030283f02df7897bd2fd199ca09bf5e76e6",
     "ranges": [
       [

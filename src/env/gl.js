@@ -4285,10 +4285,16 @@ void main() {
     g.texParameteri(target, g.TEXTURE_WRAP_S, WRAP[ws]); g.texParameteri(target, g.TEXTURE_WRAP_T, WRAP[wt]);
   };
   // The bound texture's levels: the program's range, within the levels there are.
-  const levelsTo = (target, t) => {
-    g.texParameteri(target, g.TEXTURE_BASE_LEVEL, t.baseLevel);
-    g.texParameteri(target, g.TEXTURE_MAX_LEVEL, Math.max(0, Math.min(t.maxLevel, t.levels.length - 1)));
+  // Sent when it is not what the WebGL texture has, a new one's being 0 to 1000: a program that uploads a texture again
+  // for each draw (texobj's display lists) sent both each time.
+  const levelRanges = new WeakMap();
+  const setLevels = (target, tx, base, max) => {
+    const had = levelRanges.get(tx) ?? [0, 1000];
+    if (had[0] !== base) g.texParameteri(target, g.TEXTURE_BASE_LEVEL, base);
+    if (had[1] !== max) g.texParameteri(target, g.TEXTURE_MAX_LEVEL, max);
+    levelRanges.set(tx, [base, max]);
   };
+  const levelsTo = (target, tx, t) => setLevels(target, tx, t.baseLevel, Math.max(0, Math.min(t.maxLevel, t.levels.length - 1)));
   function applyUnits(key) {
     const units = key.split('|').map((x) => x.split(',').map(Number));
     for (const u of units) {
@@ -4536,7 +4542,7 @@ void main() {
         const f = L.floats ?? Float32Array.from(L.data, (b) => b / 255);
         g.texImage2D(g.TEXTURE_2D, lv, L.float === 'half' ? g.RGBA16F : g.RGBA32F, L.w, L.h, 0, g.RGBA, g.FLOAT, f);
       });
-      levelsTo(g.TEXTURE_2D, t);
+      levelsTo(g.TEXTURE_2D, tx, t);
       key = null;
     },
     /* A cube map's six faces, every level, as one WebGL cube texture. */
@@ -4549,7 +4555,7 @@ void main() {
       t.faces.forEach((face, f) => face.levels.forEach((L, lv) => {
         if (L) g.texImage2D(g.TEXTURE_CUBE_MAP_POSITIVE_X + f, lv, g.RGBA, L.w, L.h, 0, g.RGBA, g.UNSIGNED_BYTE, L.data);
       }));
-      levelsTo(g.TEXTURE_CUBE_MAP, t);
+      levelsTo(g.TEXTURE_CUBE_MAP, tx, t);
       g.bindTexture(g.TEXTURE_CUBE_MAP, null);
       delete applied.texCube;
       key = null;
@@ -4707,7 +4713,7 @@ void main() {
       delete applied.tex3D;
       g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
       t.levels.forEach((L, lv) => { if (L) g.texImage3D(g.TEXTURE_3D, lv, g.RGBA, L.w, L.h, L.d, 0, g.RGBA, g.UNSIGNED_BYTE, L.data); });
-      levelsTo(g.TEXTURE_3D, t);
+      levelsTo(g.TEXTURE_3D, tx, t);
       key = null;
     },
     tri(a, b, c, flat, st) { begin(st, g.TRIANGLES, 3); push(a, flat); push(b, flat); push(c, flat); },
@@ -4903,14 +4909,14 @@ void main() {
     levelRange(id, t) {
       flush();
       g.bindTexture(g.TEXTURE_2D, gpuTex.get(id));
-      levelsTo(g.TEXTURE_2D, t);
+      levelsTo(g.TEXTURE_2D, gpuTex.get(id), t);
       delete applied.tex;
       key = null;
     },
     generateMipmap(id, t) {
       flush();
       g.bindTexture(g.TEXTURE_2D, gpuTex.get(id));
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_BASE_LEVEL, t.baseLevel); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAX_LEVEL, t.maxLevel);
+      setLevels(g.TEXTURE_2D, gpuTex.get(id), t.baseLevel, t.maxLevel);
       g.generateMipmap(g.TEXTURE_2D);
       delete applied.tex;
       key = null;
