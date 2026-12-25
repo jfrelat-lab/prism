@@ -111,7 +111,7 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   // ---- registers ----
   const temps = new Set(), inputs = [], outputs = [], ins_ = [], outs = [], locals = new Map(), helpers = new Set();
   const samplers = new Map(), texRegs = new Set();
-  let usesBump = false, usesC = false, usesI = false, usesB = false, usesP = false, usesA0 = false, usesAL = false, usesDepth = false;
+  let usesBump = false, usesC = false, lastC = 0, usesI = false, usesB = false, usesP = false, usesA0 = false, usesAL = false, usesDepth = false;
   const input = (name, decl, entry) => { if (!inputs.some((x) => x.name === name)) { inputs.push(entry); ins_.push(decl); } return name; };
   /*
    * A varying of another usage (vs_3_0 / ps_3_0: blendweight, normal, tangent, depth...) is prism_<usage><index> on both
@@ -151,8 +151,9 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
       `  ${name} = ${usage === 'color' && major < 3 ? `clamp(${name}_r, 0.0, 1.0)` : `${name}_r`};`, `out vec4 ${name};`);
   };
   // ps_1_x reads its constants clamped to [-1, 1] (Wine and DXVK alike), a def's as a SetPixelShaderConstantF's
-  const constAt = (n) => ps1 ? (defs.has(n) ? `vec4(${defs.get(n).map((v) => `${Math.min(1, Math.max(-1, +v))}`.replace(/^(-?\d+)$/, '$1.0')).join(', ')})` : (usesC = true, `clamp(prism_c[${n}], -1.0, 1.0)`))
-    : defs.has(n) && !relConst ? `vec4(${defs.get(n).join(', ')})` : (usesC = true, relConst ? `prism_cr[${n}]` : `prism_c[${n}]`);
+  const constAt = (n) => ps1 ? (defs.has(n) ? `vec4(${defs.get(n).map((v) => `${Math.min(1, Math.max(-1, +v))}`.replace(/^(-?\d+)$/, '$1.0')).join(', ')})` : (constUsed(n), `clamp(prism_c[${n}], -1.0, 1.0)`))
+    : defs.has(n) && !relConst ? `vec4(${defs.get(n).join(', ')})` : (constUsed(n), relConst ? `prism_cr[${n}]` : `prism_c[${n}]`);
+  function constUsed(n) { usesC = true; lastC = Math.max(lastC, n); }
   /** The register a parameter token names, as a vec4 (or the integer/bool forms where they are only used whole). */
   function reg(type, n, write) {
     switch (type) {
@@ -378,7 +379,8 @@ export function translateBytecode(tokens, { samplerDims = {}, projected = {} } =
   // a defi/defb register reads its literal, as def's: the shader's own value over the register file's
   const intConsts = usesI ? 'uniform ivec4 prism_i[16];' : null;
   const boolConsts = usesB ? 'uniform int prism_b[16];' : null;
-  const N = stage === 'vs' ? 256 : major >= 3 ? 224 : 32;
+  // As many constants as it names: a driver takes the whole array again at each draw that changes one of them.
+  const N = relConst ? (stage === 'vs' ? 256 : major >= 3 ? 224 : 32) : lastC + 1;
   const decls = [
     '#version 300 es', 'precision highp float;', 'precision highp int;', 'precision highp sampler3D;', 'precision highp samplerCube;',
     ...(usesC ? [`uniform vec4 prism_c[${N}];`] : []), ...(usesBump ? ['uniform vec4 prism_ff_bump[8], prism_ff_lum[8];'] : []), ...(intConsts ? [intConsts] : []), ...(boolConsts ? [boolConsts] : []),

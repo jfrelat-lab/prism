@@ -23,6 +23,7 @@
 // in Direct3D 11 as this one is in Direct3D 9.
 import { translateHLSL, blobHLSL, hlslConstants } from './hlsl.js';
 import { translateBytecode, bytecodeVersion } from './sm9.js';
+import { stateCached } from './gl-state.js';
 import { BLOCK_FORMATS, decodeBlocks } from './d3d9-blocks.js';
 
 const D3DOK_NOAUTOGEN = 0x0876086f, USAGE_DYNAMIC = 0x200;
@@ -145,7 +146,8 @@ export const headlessAnswers = { getDeviceCaps: caps, checkDeviceFormat: formatS
  * IDirect3D9, on a WebGL2 context; `onPresent()` after each Present. `census(message)`, when given (d3d9host.js's census
  * mode), takes a shader the translators refuse: it is made all the same, broken, and a draw with it fails by name.
  */
-export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
+export function createD3D9({ gl, onPresent = () => {}, census = null }) {
+  const { g, forget } = stateCached(gl);
   const floatRT = !!g.getExtension('EXT_color_buffer_float');
   g.getExtension('OES_texture_float_linear');
   const d3d = {
@@ -156,12 +158,12 @@ export function createD3D9({ gl: g, onPresent = () => {}, census = null }) {
     checkDeviceFormat: formatSupport(floatRT),
     checkDepthStencilMatch: () => OK,
     checkDeviceMultiSampleType: (a, b, c, d, type) => (type === 0 ? OK : D3DERR_NOTAVAILABLE),
-    createDevice: (p) => createDevice(g, p, { floatRT, onPresent, census }),
+    createDevice: (p) => createDevice(g, p, { floatRT, onPresent, census, forget }),
   };
   return d3d;
 }
 
-function createDevice(g, params, { floatRT, onPresent, census }) {
+function createDevice(g, params, { floatRT, onPresent, census, forget }) {
   const objects = new Map();
   let nextHandle = 1;
   const add = (o) => { const h = nextHandle++; objects.set(h, o); return h; };
@@ -294,7 +296,37 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
   const slot = (s) => (s >= 0 && s < 16 ? s : s >= 257 && s <= 260 ? s - 241 : fail(`sampler ${s}`));
   const samp = Array.from({ length: 20 }, () => SAMP_DEFAULT.slice());
   const textures = new Array(20).fill(0);
-  const vsF = new Float32Array(256 * 4), psF = new Float32Array(224 * 4);
+  /*
+   * The float constants: a register keeps the number of the last change to it, and a program the last number it was
+   * given, so a draw sends the registers between the first and the last its program lacks, and nothing when it lacks
+   * none (tools/gate-d3d9-cost.mjs counts them).
+   */
+  const constFile = (n) => ({ bits: new Uint32Array(4 * n), changed: new Uint32Array(n), last: 0 });
+  const vsF = constFile(256), psF = constFile(224);
+  const setConstants = (file, start, v) => {
+    const n = Math.min(v.length, file.bits.length - 4 * start) >> 2, from = new Uint32Array(v.buffer, v.byteOffset, 4 * n), to = file.bits;
+    for (let r = 0, i = 0, o = 4 * start, now = file.last + 1; r < n; r++, i += 4, o += 4) {
+      if (to[o] === from[i] && to[o + 1] === from[i + 1] && to[o + 2] === from[i + 2] && to[o + 3] === from[i + 3]) continue;
+      to[o] = from[i]; to[o + 1] = from[i + 1]; to[o + 2] = from[i + 2]; to[o + 3] = from[i + 3];
+      file.changed[start + r] = file.last = now;
+    }
+    return OK;
+  };
+  /** What a program holds of a file: `size` registers of it, as its source declares the array `name`; null for none. */
+  const constantsOf = (prog, name, source, file) => {
+    const m = source.match(new RegExp(`^uniform vec4 ${name}\\[(\\d+)\\];`, 'm'));
+    return m && g.getUniformLocation(prog, name) ? { prog, name, file, size: +m[1], sent: -1, at: [], view: new Float32Array(file.bits.buffer) } : null;
+  };
+  const sendConstants = (c) => {
+    const { file, sent } = c, { changed } = file;
+    if (sent === file.last) return;
+    let lo = 0, hi = c.size - 1;
+    if (sent >= 0) { while (lo <= hi && changed[lo] <= sent) lo++; while (hi > lo && changed[hi] <= sent) hi--; }
+    c.sent = file.last;
+    if (lo > hi) return;
+    if (c.at[lo] === undefined) c.at[lo] = g.getUniformLocation(c.prog, `${c.name}[${lo}]`);
+    g.uniform4fv(c.at[lo], c.view, 4 * lo, 4 * (hi - lo + 1));
+  };
   const vsI = new Int32Array(16 * 4), psI = new Int32Array(16 * 4), vsB = new Int32Array(16), psB = new Int32Array(16);
   let rt = [backBuffer, 0, 0, 0], depthSurface = autoDepth;
   let viewport = { x: 0, y: 0, width: W, height: H, minZ: 0, maxZ: 1 }, scissor = [0, 0, W, H];
@@ -617,7 +649,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.linkProgram(prog);
     if (!g.getProgramParameter(prog, g.LINK_STATUS)) fail(`link: ${g.getProgramInfoLog(prog)}`);
     const u = (n) => g.getUniformLocation(prog, n);
-    p = { prog, attrs, flat, aref: at ? u('prism_aref') : null, clip: u('prism_clip'), tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: u('prism_ff_bump'), fl: u('prism_ff_lum'), c: u('prism_c'), vc: u('prism_vc'), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
+    p = { prog, attrs, flat, aref: at ? u('prism_aref') : null, clip: u('prism_clip'), tf: psObj.ffp ? u('prism_ff_tfactor') : null, fc: psObj.ffp ? u('prism_ff_const') : null, fb: u('prism_ff_bump'), fl: u('prism_ff_lum'), c: constantsOf(prog, 'prism_c', fsrc ?? psObj.glsl, psF), vc: constantsOf(prog, 'prism_vc', vsrc, vsF), i: u('prism_i'), vi: u('prism_vi'), b: u('prism_b'), vb: u('prism_vb'), posFix: u('prism_posFix'), vp: u('u_vp'), zr: u('u_zr'), fogP: u('prism_fog_p'), pts: u('prism_pts'), ptsc: u('prism_ptsc'), fogC: u('prism_fog_c'),
       ff: vsObj?.ffp ? { world: u('prism_ff_world'), worlds: u('prism_ff_worlds'), view: u('prism_ff_view'), proj: u('prism_ff_proj'), mat: u('prism_ff_mat'), ambient: u('prism_ff_ambient'), light: u('prism_ff_light'), tm: u('prism_ff_tm') } : null,
       s: [...psObj.samplers.map((sm) => [sm.index, u(`prism_s${sm.index}`)]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, u(`prism_vs${sm.index}`)]) : [])],
       dims: new Map([...psObj.samplers.map((sm) => [sm.index, sm.dim]), ...(vsObj ? vsObj.samplers.map((sm) => [16 + sm.index, sm.dim]) : [])]), bc: [...psA.map((x) => [x.slot, u(`prism_bcs${x.index}`)]), ...vsA.map((x) => [x.slot, u(`prism_bcvs${x.index}`)])].filter(([, l]) => l) };
@@ -1033,7 +1065,48 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     const buf = g.createBuffer(), target = kind === 'ib' ? g.ELEMENT_ARRAY_BUFFER : g.ARRAY_BUFFER;
     g.bindVertexArray(null);
     g.bindBuffer(target, buf); g.bufferData(target, length, g.DYNAMIC_DRAW);
-    return { kind, bytes: new Uint8Array(length), buf };
+    return { kind, bytes: new Uint8Array(length), buf, dirty: [], used: false, pieces: new Map(), spare: [] };
+  }
+  /*
+   * A buffer's bytes are written here, and to WebGL when a draw needs them. To write a part of a WebGL buffer that a
+   * draw still reads, the browser copies the whole of it first, and programs do just that: a ring of megabytes, a few
+   * hundred bytes written and drawn at a time (Debris: 57 times a frame, 34 of its 48 ms). So a small range that was
+   * written since the buffer was last sent, of a buffer drawn from, is drawn from a buffer of its own.
+   */
+  const PIECE = 1 << 16, PIECES = 64;
+  function wrote(b, lo, hi) {
+    b.dirty = b.dirty.filter(([l, h]) => { if (h < lo || l > hi) return true; lo = Math.min(lo, l); hi = Math.max(hi, h); return false; });
+    b.dirty.push([lo, hi]);
+    if (b.dirty.length > 32) b.dirty = [[Math.min(...b.dirty.map((d) => d[0])), Math.max(...b.dirty.map((d) => d[1]))]];
+  }
+  /** The WebGL buffer that holds bytes from..to of `b`, and where in it they are: { buf, at }. */
+  function holding(b, from, to) {
+    if (b.dirty.some(([l, h]) => l < to && h > from)) {
+      const key = from * 0x20000 + (to - from), kept = b.pieces.get(key);
+      if (kept) return { buf: kept.buf, at: 0 };
+      const target = b.kind === 'ib' ? g.ELEMENT_ARRAY_BUFFER : g.ARRAY_BUFFER;
+      if (b.used && to - from <= PIECE) {
+        if (b.pieces.size >= PIECES) { const [k, p] = b.pieces.entries().next().value; b.pieces.delete(k); b.spare.push(p.buf); }
+        const buf = b.spare.pop() ?? g.createBuffer();
+        g.bindBuffer(target, buf); g.bufferData(target, b.bytes.subarray(from, to), g.STREAM_DRAW);
+        b.pieces.set(key, { buf, from, to });
+        return { buf, at: 0 };
+      }
+      g.bindBuffer(target, b.buf);
+      for (const [l, h] of b.dirty) g.bufferSubData(target, l, b.bytes, l, h - l);
+      b.dirty = [];
+    }
+    b.used = true;
+    return { buf: b.buf, at: from };
+  }
+  /** One more than the greatest of a draw's `n` indices; past 4096 of them, not looked for. */
+  function indexEnd(idx, n) {
+    if (n > 4096) return Infinity;
+    const from = idx.bytes ?? idx.from, o = idx.offset ?? 0, dv = new DataView(from.buffer, from.byteOffset, from.byteLength);
+    let top = -1;
+    if (idx.fmt === 102) for (let i = 0; i < n; i++) top = Math.max(top, o + 4 * i + 4 <= dv.byteLength ? dv.getUint32(o + 4 * i, true) : 0);
+    else for (let i = 0; i < n; i++) top = Math.max(top, o + 2 * i + 2 <= dv.byteLength ? dv.getUint16(o + 2 * i, true) : 0);
+    return top + 1;
   }
   // `n` 16-bit indices at byte `o`, in place where they are aligned.
   const indices16 = (from, o, n) => ((from.byteOffset + o) % 2 ? new Uint16Array(from.slice(o, o + 2 * n).buffer) : new Uint16Array(from.buffer, from.byteOffset + o, n));
@@ -1076,9 +1149,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       ({ type, idx, n } = firstLast(type, primCount, !dv ? (i) => first + i : wide ? (i) => dv.getUint32(o + 4 * i, true) : (i) => dv.getUint16(o + 2 * i, true)));
     }
     g.useProgram(p.prog);
-    if (p.c) g.uniform4fv(p.c, psF);
+    if (p.c) sendConstants(p.c);
     if (p.clip) g.uniform4fv(p.clip, clipPlanes);
-    if (p.vc) g.uniform4fv(p.vc, vsF);
+    if (p.vc) sendConstants(p.vc);
     if (p.i) g.uniform4iv(p.i, psI);
     if (p.vi) g.uniform4iv(p.vi, vsI);
     if (p.b) g.uniform1iv(p.b, psB);
@@ -1105,8 +1178,17 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     g.bindVertexArray(vao);
     let base = 0;
     if (v.bytes) { g.bindBuffer(g.ARRAY_BUFFER, vbo); g.bufferData(g.ARRAY_BUFFER, v.bytes, g.STREAM_DRAW); }
-    else { g.bindBuffer(g.ARRAY_BUFFER, v.buf); base = v.base; }
-    for (let k = 0; k < maxAttrib; k++) g.disableVertexAttribArray(k);
+    else {
+      const size = v.vb.bytes.length, alone = v.vb.dirty.length && !L.E.some((e) => e.stream) && v.base >= 0;
+      let from = 0, to = size;
+      if (alone && idx) { from = v.base; to = Math.min(size, from + indexEnd(idx, n) * stride); }
+      else if (alone) { from = v.base + v.first * stride; to = Math.min(size, from + n * stride); }
+      const h = to > from ? holding(v.vb, from, to) : { buf: v.vb.buf, at: from };
+      base = h.at + v.base - from; v.buf = h.buf;
+      if (alone && !idx) { base = h.at; v.first = 0; }                  // counted from the range's own start
+      g.bindBuffer(g.ARRAY_BUFFER, v.buf);
+    }
+    for (let k = p.attrs.length; k < maxAttrib; k++) g.disableVertexAttribArray(k);
     maxAttrib = p.attrs.length;
     const instances = indexed && (freqs[0] & INDEXEDDATA) ? Math.max(1, freqs[0] & 0x3fffffff) : 0;
     const divisor = (stream) => (instances && (freqs[stream] & INSTANCEDATA) ? (freqs[stream] & 0x3fffffff) || 1 : 0);
@@ -1114,14 +1196,14 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const e = L.E.find((x) => x.usage === a.usage && x.index === a.index);
       // an input no element feeds: the fixed function's colours are white and black, a vertex shader's zero
       // (test_vshader_input); (0, 0, 0, 1) otherwise
-      if (!e) { g.vertexAttrib4f(a.loc, ...(a.usage === 'color' ? (a.index || (vsObj && !vsObj.ffp) ? [0, 0, 0, 0] : [1, 1, 1, 1]) : [0, 0, 0, 1])); continue; }
+      if (!e) { g.disableVertexAttribArray(a.loc); g.vertexAttrib4f(a.loc, ...(a.usage === 'color' ? (a.index || (vsObj && !vsObj.ffp) ? [0, 0, 0, 0] : [1, 1, 1, 1]) : [0, 0, 0, 1])); continue; }
       g.enableVertexAttribArray(a.loc);
       g.vertexAttribDivisor(a.loc, divisor(e.stream ?? 0));
       if (e.stream) {
         // another stream (a vertex declaration's Stream; Direct3D 11's input slots): its own buffer, offset and
         // stride, from the same first vertex
         const st = streams[e.stream], sb = get(st.vb, 'vb'), first = st.offset + (divisor(e.stream) ? 0 : (v.vbase ?? 0) * st.stride);
-        g.bindBuffer(g.ARRAY_BUFFER, sb.buf);
+        g.bindBuffer(g.ARRAY_BUFFER, holding(sb, 0, sb.bytes.length).buf);
         g.vertexAttribPointer(a.loc, e.size, g[e.glType ?? 'FLOAT'], e.norm ?? false, st.stride, first + e.off);
         g.bindBuffer(g.ARRAY_BUFFER, v.bytes ? vbo : v.buf);
         continue;
@@ -1135,7 +1217,12 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       }
     }
     if (idx) {
-      if (idx.bytes) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ibo); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx.bytes, g.STREAM_DRAW); } else g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, idx.buf);
+      if (idx.bytes) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ibo); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx.bytes, g.STREAM_DRAW); }
+      else {
+        const size = idx.fmt === 102 ? 4 : 2, from = idx.offset, to = Math.min(idx.ib.bytes.length, from + n * size);
+        const h = to > from ? holding(idx.ib, from, to) : { buf: idx.ib.buf, at: from };
+        g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, h.buf); idx.offset = h.at;
+      }
       if (instances) g.drawElementsInstanced(g[MODE[type]], n, idx.fmt === 102 ? g.UNSIGNED_INT : g.UNSIGNED_SHORT, idx.offset ?? 0, instances);
       else g.drawElements(g[MODE[type]], n, idx.fmt === 102 ? g.UNSIGNED_INT : g.UNSIGNED_SHORT, idx.offset ?? 0);
     } else g.drawArrays(g[MODE[type]], v.first ?? 0, n);
@@ -1183,7 +1270,7 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
         g.colorMask(false, false, false, true); g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
         g.colorMask(true, true, true, true);
       }
-      onPresent();
+      forget(); onPresent(); forget();                       // the host has the context itself meanwhile
       return OK;
     },
     // `raw`: ColorFill's, which D3DRS_SRGBWRITEENABLE does not touch
@@ -1291,8 +1378,8 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     setPixelShader: (h) => { if (h) get(h, 'pixel'); ps = h; return OK; },
     getVertexShader: () => vs,
     getPixelShader: () => ps,
-    setVertexShaderConstantF: (start, v) => { vsF.set(v.subarray(0, Math.min(v.length, vsF.length - 4 * start)), 4 * start); return OK; },
-    setPixelShaderConstantF: (start, v) => { psF.set(v.subarray(0, Math.min(v.length, psF.length - 4 * start)), 4 * start); return OK; },
+    setVertexShaderConstantF: (start, v) => setConstants(vsF, start, v),
+    setPixelShaderConstantF: (start, v) => setConstants(psF, start, v),
     setVertexShaderConstantI: (start, v) => { vsI.set(v.subarray(0, Math.min(v.length, vsI.length - 4 * start)), 4 * start); return OK; },
     setPixelShaderConstantI: (start, v) => { psI.set(v.subarray(0, Math.min(v.length, psI.length - 4 * start)), 4 * start); return OK; },
     setVertexShaderConstantB: (start, v) => { vsB.set(v.subarray(0, Math.min(v.length, vsB.length - start)), start); return OK; },
@@ -1313,9 +1400,9 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
       const b = objects.get(h);
       b.bytes.set(bytes, offset);
       b.restarts?.clear();
-      g.bindVertexArray(null);
-      const target = b.kind === 'ib' ? g.ELEMENT_ARRAY_BUFFER : g.ARRAY_BUFFER;
-      g.bindBuffer(target, b.buf); g.bufferSubData(target, offset, bytes);
+      const end = offset + bytes.length;
+      for (const [k, p] of b.pieces) if (p.from < end && p.to > offset) { b.pieces.delete(k); b.spare.push(p.buf); }
+      wrote(b, offset, end);
       return OK;
     },
     setStreamSource: (stream, h, offset, stride) => { streams[stream] = { vb: h, offset, stride }; return OK; },
@@ -1330,13 +1417,13 @@ function createDevice(g, params, { floatRT, onPresent, census }) {
     // from the buffers in GL
     drawPrimitive: (type, start, primCount) => {
       const s = streams[0], b = get(s.vb, 'vb');
-      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset, first: start, vbase: 0 });
+      draw(type, primCount, s.stride, { vb: b, base: s.offset, first: start, vbase: 0 });
       return OK;
     },
     drawIndexedPrimitive: (type, baseVertex, minIndex, numVertices, startIndex, primCount) => {
       const s = streams[0], b = get(s.vb, 'vb'), ib = get(indices, 'ib');
       const fmt = indexFormat || ib.format, size = fmt === 102 ? 4 : 2;
-      draw(type, primCount, s.stride, { buf: b.buf, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { buf: ib.buf, offset: startIndex * size, fmt, from: ib.bytes, ib });
+      draw(type, primCount, s.stride, { vb: b, base: s.offset + baseVertex * s.stride, vbase: baseVertex }, { offset: startIndex * size, fmt, from: ib.bytes, ib });
       return OK;
     },
 
