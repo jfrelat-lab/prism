@@ -33,6 +33,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { compileProgram, builtinHeaderResolver, snapshotProgram, loadSnapshot } from '../src/compile.js';
 import { makeX86 } from '../src/asm/msvc-rt.js';
+import { MMX_EMIT, MMX_SHIFT_EMIT } from '../src/asm/mmx-emit.js';
 import { compileRun } from './oracle.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -736,12 +737,10 @@ function replay() {
   }
   // Each mutation of the MMX runtime must be caught.
   const MUTATIONS = {
-    'pmulhw >> 15': (X) => { X.pmulhw = (d, s) => { for (let k = 0; k < 4; k++) X.i16[d * 4 + k] = Math.imul(X.i16[d * 4 + k], X.i16[s * 4 + k]) >> 15; }; },
     'minps gives the destination for a NaN': (X) => { const { f, u } = X.s; X.s.minps = (d, s) => { for (let k = 0; k < 4; k++) if (f[s * 4 + k] < f[d * 4 + k]) u[d * 4 + k] = u[s * 4 + k]; }; },
     'cvtss2si truncates': (X) => { const t = X.s.toInt; X.s.toInt = (s) => t(s, true); },
     'a new NaN is positive': (X) => { const { f } = X.s; X.s.mulps = (d, s) => { for (let k = 0; k < 4; k++) f[d * 4 + k] *= f[s * 4 + k]; }; },
-    'paddsw wraps': (X) => { const w = X.paddw; X.paddsw = w; },
-    'psrlw keeps a count past 15': (X) => { X.psrlw = (d, s, imm) => { const c = (s < 0 ? imm : X.u32[s * 2]) & 15; for (let k = 0; k < 4; k++) X.u16[d * 4 + k] >>>= c; }; },
+    'a count in a register keeps its low bits only': (X) => { const f = X.psrlw; X.psrlw = (d, s) => { const v = X.u32[s * 2]; X.u32[s * 2] = v & 15; f(d, s); if (d !== s) X.u32[s * 2] = v; }; },
   };
   // ...and of the x87's: part C or part D must turn red.
   const X87_MUTATIONS = {
@@ -753,6 +752,19 @@ function replay() {
   for (const [name, mutate] of Object.entries(MUTATIONS)) {
     const m = check(g, builds, mutate);
     report(m.pass < pass, `   mutation '${name}' is caught`, `${pass - m.pass} more cases red`);
+  }
+  // Those of what is emitted in place are in the emitter: the MMX cases are built again under each.
+  const some = { ...g, cases: g.cases.filter((c) => c.kind === 'int' || c.kind === undefined).slice(0, 750) }, base = check(some, builds);
+  for (const [name, table, op, wrong] of [
+    ['pmulhw gives the low halves', MMX_EMIT, 'pmulhw', (a, b, c, d) => MMX_EMIT.pmullw(a, b, c, d)],
+    ['paddsw wraps', MMX_EMIT, 'paddsw', MMX_EMIT.paddw],
+    ['psrlw keeps a count past 15', MMX_SHIFT_EMIT, 'psrlw', ((f) => (a, b, n) => f(a, b, n & 15))(MMX_SHIFT_EMIT.psrlw)],
+  ]) {
+    const right = table[op];
+    table[op] = wrong;
+    const m = check(some, buildAll(some));
+    table[op] = right;
+    report(m.pass < base.pass, `   mutation '${name}' is caught`, `${base.pass - m.pass} more cases red`);
   }
   replayX87(g);
   for (const [name, mutate] of Object.entries(X87_MUTATIONS)) {

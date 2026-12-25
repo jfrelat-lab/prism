@@ -42,6 +42,7 @@
 // executing it.
 import { ID, NUM, PUNCT } from '../cpp/token.js';
 import { MMX_BINARY, MMX_SHIFT, MM_SCRATCH } from './msvc-rt.js';
+import { MMX_EMIT, MMX_SHIFT_EMIT, pshufw } from './mmx-emit.js';
 import { SSE_PACKED, SSE_SCALAR, SSE_CMP } from './sse-rt.js';
 
 export class MsvcAsmError extends Error {}
@@ -59,7 +60,7 @@ const MASK = { 1: 0xff, 2: 0xffff, 4: 0xffffffff };
 /** The register file one invocation declares. */
 // ESP points into the free stack below this function's frame: the asm pushes there, and the C it is part
 // of calls nothing while it runs. EBP stays refused -- it would be Visual C++'s frame, not PRISM's.
-export const MSVC_REGISTER_DECLS = 'var $e={eax:0,ecx:0,edx:0,ebx:0,esi:0,edi:0,esp:((_fp&-16)-16)|0,ebp:0,cf:0,zf:0,sf:0,of:0,pf:0},$x=M.x86,$f=$x.f,$a=0,$t=0,$u=0,$v=0,$w=0;';
+export const MSVC_REGISTER_DECLS = 'var $e={eax:0,ecx:0,edx:0,ebx:0,esi:0,edi:0,esp:((_fp&-16)-16)|0,ebp:0,cf:0,zf:0,sf:0,of:0,pf:0},$x=M.x86,$q=$x.i32,$f=$x.f,$a=0,$t=0,$u=0,$v=0,$w=0,$l=0,$h=0;';
 
 const CC = {
   jz: '$e.zf', je: '$e.zf', jnz: '!$e.zf', jne: '!$e.zf',
@@ -558,6 +559,15 @@ function emit(ins, op, ops, env) {
     }
     return fail(`a ${o.kind} operand as an MMX source`);
   };
+  /** The same as two 32-bit halves, for what is emitted in place (mmx-emit.js). */
+  const mmHalves = (o) => {
+    if (o.kind === 'mm') return { pre: '', c: `$q[${2 * o.n}]`, d: `$q[${2 * o.n + 1}]` };
+    if (o.kind !== 'mem') return fail(`a ${o.kind} operand as an MMX source`);
+    const z = memSize(o, 8);
+    if (z !== 8) fail(`a ${z}-byte memory operand for an MMX source`);
+    return { pre: `$t=${addr(o)};$u=${env.load('$t', 4)};$v=${env.load('($t+4|0)', 4)};`, c: '$u', d: '$v' };
+  };
+  const mmSet = (n, [l, h]) => `$l=${l};$h=${h};$q[${2 * n}]=$l;$q[${2 * n + 1}]=$h;`;
   const need = (n) => { if (ops.length !== n) fail(`${op} with ${ops.length} operands`); };
   // Win32 code owns no port, no interrupt and no interrupt flag: only a Watcom #pragma aux routine
   // (src/parse/parser.js #auxFunction, which marks its block `machine`) reaches the machine.
@@ -571,14 +581,16 @@ function emit(ins, op, ops, env) {
 
   if (MMX_BINARY.has(op)) {
     need(2);
+    const n = mm(ops[0]);
+    if (MMX_EMIT[op]) { const { pre, c, d } = mmHalves(ops[1]); return pre + mmSet(n, MMX_EMIT[op](`$q[${2 * n}]`, `$q[${2 * n + 1}]`, c, d)); }
     const s = mmSrc(ops[1]);
-    return `${s.pre}$x.${op}(${mm(ops[0])},${s.n});`;
+    return `${s.pre}$x.${op}(${n},${s.n});`;
   }
   if (MMX_SHIFT.has(op)) {
     need(2);
-    if (ops[1].kind === 'imm') return `$x.${op}(${mm(ops[0])},-1,${ops[1].value & 0xff});`;
+    if (ops[1].kind === 'imm') { const n = mm(ops[0]); return mmSet(n, MMX_SHIFT_EMIT[op](`$q[${2 * n}]`, `$q[${2 * n + 1}]`, ops[1].value & 0xff)); }
     const s = mmSrc(ops[1]);
-    return `${s.pre}$x.${op}(${mm(ops[0])},${s.n},0);`;
+    return `${s.pre}$x.${op}(${mm(ops[0])},${s.n});`;
   }
 
   switch (op) {
@@ -593,11 +605,11 @@ function emit(ins, op, ops, env) {
     case 'movq': case 'movntq': {
       need(2);
       const [d, s] = ops;
-      if (d.kind === 'mm') { const src = mmSrc(s); return `${src.pre}$x.movq(${d.n},${src.n});`; }
+      if (d.kind === 'mm') { const src = mmHalves(s); return src.pre + mmSet(d.n, MMX_EMIT.movq(null, null, src.c, src.d)); }
       if (d.kind === 'mem') {
         if (memSize(d, 8) !== 8) fail('a movq store of other than eight bytes');
         const n = mm(s);
-        return `$t=${addr(d)};${env.store('$t', 4, `$x.lo(${n})`)};${env.store('($t+4|0)', 4, `$x.hi(${n})`)};`;
+        return `$t=${addr(d)};${env.store('$t', 4, `$q[${2 * n}]`)};${env.store('($t+4|0)', 4, `$q[${2 * n + 1}]`)};`;
       }
       return fail(`${op} to a ${d.kind} operand`);
     }
@@ -606,15 +618,15 @@ function emit(ins, op, ops, env) {
       const [d, s] = ops;
       if (d.kind === 'mm') {
         if (s.kind === 'reg' && s.size !== 4) fail('movd from a narrow register');
-        return `$x.movdIn(${d.n},${rd(s, 4)});`;
+        return `$q[${2 * d.n}]=${rd(s, 4)};$q[${2 * d.n + 1}]=0;`;
       }
-      return wr(d, `$x.lo(${mm(s)})`, 4);
+      return wr(d, `$q[${2 * mm(s)}]`, 4);
     }
     case 'pshufw': {
       need(3);
       if (ops[2].kind !== 'imm') fail('pshufw without an immediate order');
-      const s = mmSrc(ops[1]);
-      return `${s.pre}$x.pshufw(${mm(ops[0])},${s.n},${ops[2].value & 0xff});`;
+      const s = mmHalves(ops[1]);
+      return s.pre + mmSet(mm(ops[0]), pshufw(s.c, s.d, ops[2].value & 0xff));
     }
     case 'pinsrw': {
       need(3);
