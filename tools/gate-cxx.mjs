@@ -2877,7 +2877,10 @@ if (!FILTER) {
   // C4291's neighbour: an array new with placement arguments takes operator new when no operator new[] is declared.
   const NEWLINE = '#include <stdio.h>\n#include <stdlib.h>\nstatic int asked;\nvoid *operator new(size_t n, const char *, int) { asked = (int)n; return malloc(n); }\n'
     + '#define new new(__FILE__, __LINE__)\nint main() { int *p = new int[6]; p[5] = 1; printf("%d\\n", asked); delete[] p; return 0; }\n';
+  const NEWNEW = NEWLINE.replace('#include <stdlib.h>\n', '#include <stdlib.h>\n#include <new>\nvoid *operator new[](size_t n, int, int) { return malloc(n); }\n');
   option.push(
+    ['msvc: ...and when the operator new[] there are take other arguments', out(NEWNEW, 'unit.cpp', MSVC) === '24'],
+    ['...refused as g++ would', out(NEWNEW, 'unit.cpp').startsWith('refused')],
     ['msvc: new(file, line) T[n] through operator new', out(NEWLINE, 'unit.cpp', MSVC) === '24'],
     ['...refused as g++ would', out(NEWLINE, 'unit.cpp').startsWith('refused')],
     ['msvc: wchar_t is unsigned short (/Zc:wchar_t-)', out(WCHAR, 'unit.cpp', MSVC) === '2 2'],

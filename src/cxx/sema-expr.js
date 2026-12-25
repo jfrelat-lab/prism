@@ -1951,12 +1951,16 @@ export const exprMethods = {
   /*
    * `new (file, line) T[n]`: the memory comes from the program's operator new[](size_t, ...), called with
    * the whole size first (5.3.4/12), and delete[] is applied to the result, so the count goes in front as
-   * for a plain new[]. Visual C++ falls back on operator new when no operator new[] is declared -- the
+   * for a plain new[]. Visual C++ falls back on operator new when no operator new[] takes them (<new>'s do not) -- the
    * debug allocator of farbrausch's werkkzeug3 declares only that one; g++ refuses the program.
    */
   ownArrayNew(n, t, pt, cls, count, cx) {
     const named = (name) => ({ parts: [{ name }], global: false });
-    const declared = this.lookupName(named('operatornew[]'), cx.env);
+    let declared = this.lookupName(named('operatornew[]'), cx.env);
+    if (declared?.ent.k === 'funcs' && this.msvc) {
+      const args = [{ c: '0', t: T.UINT, lv: false }, ...n.place.map((a) => this.expr(a, cx))];
+      if (!this.resolve(declared.ent.list, args, null, cx, n, 'array new')) declared = null;
+    }
     if (!declared && !this.msvc) this.fail("no operator new[] takes these placement arguments", n);
     const built = cls && (this.defaultCtor(cls, n) || this.dtorOf(cls));
     const k = this.temp(cx, T.UINT);
