@@ -12,6 +12,21 @@ missing its data and one sitting on six real defects). This is the index of the 
 own sections. The rule that shapes the list: **no gate answers its own question.** Each column names
 something outside PRISM that could contradict it.
 
+**Red first, then green** (2026-12-25), for speed and compatibility as for the rest: the check is written
+before the fix and seen to fail on the source as it is; its red lines go in the commit message. A check
+of speed counts work -- bytes sent, calls made -- never milliseconds (`gate-d3d9-cost`). Isolate the
+case: a question about what is sent to WebGL is asked of a WebGL that records, in Node
+(`tools/gl-recorder.mjs`), in milliseconds; what a GPU makes of it is for the gates that draw. And
+before mending what a profile names, take it away and time the rest: `uniform4fv` was 70% of a frame of
+Debris and 6% of what there was to gain.
+
+**Which gates for this change?** `node tools/gates.mjs --for=diff` runs those the uncommitted changes
+concern; `--for=uniform4fv` those that make a WebGL call, `--for=src/env/d3d9.js` those that load a file,
+`--for=stateCached` those that run a function (`tools/gates-index.mjs` with the same words only lists
+them). It chooses by `tools/gates-index.json`, which `node tools/gates.mjs --index <names...>` records:
+do so for a new gate. In a browser the WebGL calls are known, of the code only the files. The index says
+where to look first, not that the rest is safe: the whole suite still runs at milestones.
+
 **Faster runs, the same verdicts** (2026-10-12). `node tools/gates.mjs --jobs=1 <names...>` runs gates
 one at a time and shows each one's progress -- `[3/9]`, how long it took last time, how much is left,
 and its own `ok` / `FAIL` lines as they come (`--progress` does the same at any `--jobs`). Two caches
@@ -40,6 +55,7 @@ does not build instead of bringing back an old answer.
 | `gate-msvcasm.mjs` | **Unicorn** in 32-bit mode as a Pentium III, on the same snippets assembled by nasm; the x87 ops Unicorn's QEMU 5 computes in double (fprem, transcendentals) against **gcc's GNU asm in the oracle container** | Visual C++ `__asm`: integer ALU with CF/ZF/SF/OF/PF (adc and sbb), shifts and rotates, bswap, MMX, x87 at 53 and 24 bits and every rounding mode, SSE's single-precision instructions (600 cases on zeros, infinities, denormals and NaNs), 4,194 cases + 152 x87 entries. Of two NaNs SSE gives the first operand (SDM); Unicorn's QEMU 5 applies the x87's rule there, 17 cases, which agree once PRISM is given it; in/out/int/cli/sti refused outside a Watcom `#pragma aux`; names, members, labels, the computed jump, CallCode's `call eax`, returns in EAX/EDX:EAX/ST(0), executed |
 | `gate-msvcseh.mjs` | **Visual C++ Toolkit 2003** (cl 13.10, under Wine), its program's own output recorded | `__try`/`__except`/`__finally`/`__leave`, `RaiseException`, `_exception_code`, `_abnormal_termination`, beside C++ `try`: 41 lines, 3 red controls. A filter runs after an inner `__finally` here, before it on Windows; a null read and an integer division by zero raise nothing |
 | `gate-glyph-outline.mjs` | **Wine's gdi32**, its answers recorded, the program built by Visual C++ Toolkit 2003 | `GetGlyphOutline` (`GGO_METRICS`, `GGO_NATIVE`) on a TrueType font: metrics and curves, points to 1/64 of a pixel, 414 lines, 4 red controls; the black box of a slanted glyph is not held; needs corpus/imgui-1.93.1's font |
+| `gate-gates-index.mjs` | two small gates recorded in processes of their own | the index gates are chosen by: calls, functions and files noted, a page's recorder in place, read back as written |
 | `gate-d3d9-cost.mjs` | a model of the buffers and constants in the gate, over random writes, states and draws; no GPU: tools/gl-recorder.mjs, a WebGL that records, in Node | what the Direct3D 9 device asks of WebGL, counted: buffers rewritten while in use, constants sent, calls for a draw in the last one's state; every draw gets what was last written; 8 mutations red |
 | `gate-jpeg.mjs` | **the IJG's cjpeg and djpeg 6b**, built by gcc in the oracle container, their files and answers recorded | src/env/jpeg.js: 110 images, every sampling, sequential and progressive, restarts, cut files, the pixels to the bit; 6 red controls |
 | `gate-olepic.mjs` | **Wine's oleaut32, ole32 and gdi32**, the program built by Visual C++ Toolkit 2003, its output recorded | OLE's streams and pictures, MIRAGE's (`$PRISM_MIRAGE`, else `../mirage`), given to a compiled program by src/env/win32-host.js: 18 lines, 4 red controls; a JPEG's pixels are gate-jpeg's |

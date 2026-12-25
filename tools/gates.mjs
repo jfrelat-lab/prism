@@ -8,24 +8,31 @@
 //
 //   node tools/gates.mjs [substring...]          run all, or those whose name contains one of them
 //   node tools/gates.mjs --jobs=6                six gates at a time (default: half the cores, at most 6)
+//   node tools/gates.mjs --for=uniform4fv        those that make a WebGL call, run a function, load a file, or that the
+//                                              uncommitted changes concern (--for=diff): tools/gates-index.mjs
+//   node tools/gates.mjs --index [substring...]  run them recorded, for --for to choose by
+//                                              (recording slows a gate: one that times itself may then fail, and counts all the same)
 //   node tools/gates.mjs --skip=lua              all but those whose name contains a --skip value
 // Game data is found by tools/game-data.mjs: ~/games/<name>, or the variable it names.
-import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { cpus } from 'node:os';
 import { SKIP_CODE } from './gate-skip.mjs';
+import { allGates, collect, gatesFor, readIndex, writeIndex } from './gates-index.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
 const filters = args.filter((a) => !a.startsWith('--'));
 const skips = args.filter((a) => a.startsWith('--skip=')).flatMap((a) => a.slice(7).split(',')).filter(Boolean);
-const gates = readdirSync(join(ROOT, 'tools'))
-  .filter((f) => /^gate-.*\.mjs$/.test(f) && f !== 'gate-skip.mjs' && f !== 'gate-preload.mjs')
+const wanted = args.filter((a) => a.startsWith('--for=')).flatMap((a) => a.slice(6).split(',')).filter(Boolean);
+const chosen = wanted.length ? gatesFor(wanted) : null, INDEX = args.includes('--index'), recorded = new Map();
+if (chosen) console.log(`for ${wanted.join(', ')}: ${chosen.gates.length} gates${chosen.missing.length ? `; ${chosen.missing.length} never recorded, not run` : ''}\n`);
+const gates = (chosen?.gates ?? allGates())
   .filter((f) => !filters.length || filters.some((s) => f.includes(s)))
-  .filter((f) => !skips.some((s) => f.includes(s)))
-  .sort();
+  .filter((f) => !skips.some((s) => f.includes(s)));
 if (skips.length) console.log(`not run, by request: every gate matching ${skips.join(', ')}\n`);
 
 /*
@@ -73,7 +80,9 @@ await new Promise((resolve) => {
         console.log(`> [${started}/${gates.length}] ${g}  (last ${times[g] ? mmss(times[g]) : '?'}, about ${mmss(leftSecs)} left)`);
         leftSecs -= times[g] ?? 60;
       }
-      const child = spawn('node', ['--import', pathToFileURL(join(ROOT, 'tools/gate-preload.mjs')).href, join(ROOT, 'tools', g)], { cwd: ROOT });
+      const trace = INDEX ? mkdtempSync(join(tmpdir(), 'gate-trace-')) : null, env = { ...process.env };
+      if (trace) Object.assign(env, { NODE_V8_COVERAGE: trace, PRISM_GATE_TRACE: trace, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(join(ROOT, 'tools/gate-trace.mjs')).href}` });
+      const child = spawn('node', ['--import', pathToFileURL(join(ROOT, 'tools/gate-preload.mjs')).href, join(ROOT, 'tools', g)], { cwd: ROOT, env });
       let pending = '';
       const show = (d) => {
         if (!PROGRESS) return;
@@ -91,7 +100,8 @@ await new Promise((resolve) => {
         const verdict = status === 0 ? 'PASS' : status === SKIP_CODE ? 'SKIP' : 'FAIL';
         const line = verdict === 'SKIP' ? (lines.find((l) => l.startsWith('SKIP:')) ?? '').slice(6) : lines.at(-1) ?? '';
         rows.push({ g, verdict, secs, line });
-        if (verdict !== 'SKIP') times[g] = Math.round(secs);
+        if (verdict !== 'SKIP' && !INDEX) times[g] = Math.round(secs);
+        if (trace) { if (verdict !== 'SKIP') recorded.set(g, collect(trace)); rmSync(trace, { recursive: true, force: true }); }
         console.log(`${verdict} ${g.padEnd(30)} ${secs.toFixed(0).padStart(4)}s  ${line.length > 96 ? `${line.slice(0, 95)}…` : line}`);
         // A failure shows its end: where nothing else keeps the output (a CI log), the last line alone
         // was Node's version under a stack trace.
@@ -105,6 +115,11 @@ await new Promise((resolve) => {
 rows.sort((x, y) => x.g.localeCompare(y.g));
 mkdirSync(dirname(TIMES), { recursive: true });
 writeFileSync(TIMES, JSON.stringify(times, null, 1) + '\n');
+if (INDEX) {
+  const index = readIndex(), all = new Set(allGates()); for (const g of index.keys()) if (!all.has(g)) index.delete(g);
+  for (const [g, e] of recorded) index.set(g, e);
+  writeIndex(index); console.log(`\nrecorded ${recorded.size} gates; the index has ${index.size} of ${all.size}`);
+}
 const busy = rows.reduce((t, r) => t + r.secs, 0);
 console.log(`\n${JOBS} at a time: ${((Date.now() - t0) / 1000).toFixed(0)} s for ${busy.toFixed(0)} s of gates`);
 const n = (v) => rows.filter((r) => r.verdict === v).length;
