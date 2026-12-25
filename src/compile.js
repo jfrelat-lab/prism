@@ -798,6 +798,11 @@ export const BUILTINS = new Map(Object.entries({
   __prism_cxx_throw_obj: { ret: V, params: [P, P, P] },
   __prism_cxx_rethrow: { ret: V, params: [] },
   __prism_cxx_rethrow_from: { ret: V, params: [P] },
+  // Visual C++'s __try (sema-stmt.js sehTry): __prism_try_setjmp whose catch also takes JavaScript's faults.
+  __prism_seh_setjmp: { ret: I, params: [P] },
+  __prism_seh_code: { ret: U, params: [P] },
+  __prism_seh_raise: { ret: V, params: [U] },
+  __prism_seh_continue: { ret: V, params: [] },
   __prism_va_start: { ret: P, params: [], vaStart: true },
   __prism_va_next: { ret: P, params: [P, U] },
   clock: { ret: T.ULONG, params: [] },

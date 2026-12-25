@@ -250,6 +250,7 @@ DWORD WINAPI WaitForMultipleObjects(DWORD n, HANDLE *h, BOOL all, DWORD ms)
     return WAIT_OBJECT_0;
 }
 HANDLE WINAPI GetCurrentThread(void) { return HANDLE_OF(HANDLE); }
+BOOL WINAPI GetProcessAffinityMask(HANDLE h, ULONG *process, ULONG *system) { (void)h; *process = *system = 1; return TRUE; }   /* one processor */
 
 /*
  * Mutexes, thread-local storage and the interlocked operations, at one thread's depth: Wine's test
@@ -293,8 +294,8 @@ LONG WINAPI InterlockedDecrement(LONG volatile *p) { return --*p; }
 LONG WINAPI InterlockedExchange(LONG volatile *p, LONG v) { LONG o = *p; *p = v; return o; }
 LONG WINAPI InterlockedCompareExchange(LONG volatile *p, LONG v, LONG cmp) { LONG o = *p; if (o == cmp) *p = v; return o; }
 /*
- * No exception reaches a filter here: a fault in PRISM is a JavaScript exception that ends the run.
- * The filter is kept so the previous one can be returned, as Windows does.
+ * No exception reaches a filter here: one no __try takes ends the run, a fault as the JavaScript exception
+ * it is. The filter is kept so the previous one can be returned, as Windows does.
  */
 static PTOP_LEVEL_EXCEPTION_FILTER prism_exc_filter;
 PTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(PTOP_LEVEL_EXCEPTION_FILTER f)
@@ -302,6 +303,12 @@ PTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(PTOP_LEVEL_EXCEPT
     PTOP_LEVEL_EXCEPTION_FILTER old = prism_exc_filter;
     prism_exc_filter = f;
     return old;
+}
+void __prism_seh_raise(unsigned int code);
+VOID WINAPI RaiseException(DWORD code, DWORD flags, DWORD n, const DWORD *args)
+{
+    (void)flags; (void)n; (void)args;                 /* for GetExceptionInformation, which is not there */
+    __prism_seh_raise(code);
 }
 /* There is no other process to start, so none to ask about. */
 DWORD WINAPI GetProcessId(HANDLE h) { return h == (HANDLE)-1 ? 1 : 0; }
@@ -1376,6 +1383,7 @@ unsigned int _controlfp(unsigned int newval, unsigned int mask)
     (void)newval;
     return mask;
 }
+unsigned int _control87(unsigned int newval, unsigned int mask) { return _controlfp(newval, mask); }
 
 char *_getcwd(char *buf, int size) { return getcwd(buf, size); }
 /* conproc.c's console thread ends with this; PRISM's threads end by returning. */

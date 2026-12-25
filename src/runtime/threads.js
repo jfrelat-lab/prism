@@ -790,7 +790,8 @@ const LOCAL = new Set([
   'powf', 'expf', 'logf', 'log10f', 'floorf', 'ceilf', 'fabsf', 'fmodf',
   'alloca', '__prism_setjmp', 'longjmp', '_longjmp', 'siglongjmp', '__prism_va_next', '__prism_bf_get64', '__prism_bf_set64',
   '__prism_overflow', '__prism_eh_push', '__prism_eh_pop', '__prism_eh_obj', '__prism_eh_is', '__prism_cxx_throw',
-  '__prism_cxx_throw_obj', '__prism_cxx_rethrow', '__prism_cxx_rethrow_from', '__builtin_expect',
+  '__prism_cxx_throw_obj', '__prism_cxx_rethrow', '__prism_cxx_rethrow_from', '__prism_seh_raise',
+  '__prism_seh_code', '__prism_seh_continue', '__prism_seh_fault', '__builtin_expect',
   // a libm call's errno (runtime.js mathErrno): a store into the program's memory
   '__mathErrno', '__setErrno',
 ]);

@@ -307,7 +307,15 @@ export const stmtMethods = {
           }
           return `if (__prism_eh_is(${buf}, "${T.mangle(ct)}")) {\n${indent(decl + this.block(h.body, inner))}\n}`;
         });
-        return `{\nint ${buf}[8];\n__prism_eh_push(${buf});\nif (__prism_try_setjmp(${buf}) == 0) {\n${indent(body)}\n__prism_eh_pop(${buf});\n} else ${handlers.join(' else ')} else __prism_cxx_rethrow_from(${buf});\n}`;
+        // Visual C++'s catch (...) takes Windows's exceptions too, a fault included (gate-msvcseh).
+        return `{\nint ${buf}[8];\n__prism_eh_push(${buf});\nif (__prism_${this.msvc ? 'seh' : 'try'}_setjmp(${buf}) == 0) {\n${indent(body)}\n__prism_eh_pop(${buf});\n} else ${handlers.join(' else ')} else __prism_cxx_rethrow_from(${buf});\n}`;
+      }
+      case 'seh': return this.sehTry(n, cx);
+      case 'leave': {
+        const at = cx.fn.sehBody?.at(-1);
+        if (!at) this.fail('__leave outside a __try', n);
+        at.left = true;
+        return `goto ${at.label};`;
       }
       // GNU inline assembly, handed to the C front end with its operands lowered.
       case 'asm': {
@@ -327,6 +335,36 @@ export const stmtMethods = {
       case 'rangefor': return this.rangeFor(n, cx);
       default: this.fail(`statement ${n.k}`, n);
     }
+  },
+
+  /**
+   * Visual C++'s __try, a handler on the same stack as a C++ try's: what reaches it is RaiseException, a C++
+   * throw (code E06D7363h) and the faults JavaScript reports (runtime.js sehFault). A null pointer read or an integer
+   * division by zero is NOT a fault in PRISM, so no handler sees one. A filter runs after the unwinding here, not
+   * before: with a __finally inside the __try, Windows runs the filter first.
+   */
+  sehTry(n, cx) {
+    const id = cx.fn.ntry = (cx.fn.ntry ?? 0) + 1, buf = `__prism_eh${id}`, r = `__prism_seh${id}`;
+    const leave = { label: `__prism_leave${id}`, left: false };
+    const refuse = () => this.fail('leaving a __try with a __finally by return, break or continue is not supported yet', n);
+    cx.fn.cleanups.push({ vars: [], kind: 'try', get pop() { return n.fin ? refuse() : [`__prism_eh_pop(${buf});`]; } });
+    (cx.fn.sehBody ??= []).push(leave);
+    let body;
+    try { body = this.block(n.body, cx); } finally { cx.fn.cleanups.pop(); cx.fn.sehBody.pop(); }
+    const run = `${indent(body)}\n${leave.left ? `${leave.label}: ;\n` : ''}__prism_eh_pop(${buf});`;
+    const within = (kind, f) => { (cx.fn.seh ??= []).push({ kind, buf, r }); try { return f(); } finally { cx.fn.seh.pop(); } };
+    const open = `{\nint ${buf}[8]; int ${r} = 1;\n__prism_eh_push(${buf});\nif (__prism_seh_setjmp(${buf}) == 0) {\n${run}`;
+    if (n.fin) return `${open}\n${r} = 0;\n}\n${within('finally', () => this.block(n.fin, cx))}\nif (${r}) __prism_cxx_rethrow_from(${buf});\n}`;
+    const { e, after } = within('except', () => this.full(n.filter, cx));
+    const handler = within('except', () => this.block(n.handler, cx));
+    return `${open}\n} else {\n${r} = ${e.c};\n${after.join('\n')}\nif (${r} == 0) __prism_cxx_rethrow_from(${buf});\nelse if (${r} < 0) __prism_seh_continue();\nelse ${handler}\n}\n}`;
+  },
+  /** GetExceptionCode() and AbnormalTermination(), of the innermost handler or __finally they stand in. */
+  sehIntrinsic(name, n, cx) {
+    if (/info/i.test(name)) this.fail('GetExceptionInformation is not supported yet', n);
+    const code = /code/i.test(name), at = (cx.fn?.seh ?? []).findLast((s) => s.kind === (code ? 'except' : 'finally'));
+    if (!at) this.fail(`${name} outside ${code ? 'an __except' : 'a __finally'}`, n);
+    return code ? { c: `__prism_seh_code(${at.buf})`, t: T.UINT } : { c: `(${at.r} != 0)`, t: T.INT };
   },
 
   /**

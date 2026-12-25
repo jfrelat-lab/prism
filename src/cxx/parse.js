@@ -100,10 +100,11 @@ class PScope {
  * Parse a preprocessed token stream. `cLinkage(tok)` says whether a token comes from a header PRISM
  * supplies -- C headers, whose declarations have C linkage as if wrapped in extern "C".
  */
-export function parseCxx(tokens, { cLinkage = () => false, gcc3 = false, altTokens = true, std11 = false } = {}) {
+export function parseCxx(tokens, { cLinkage = () => false, gcc3 = false, altTokens = true, std11 = false, msvc = false } = {}) {
   const p = new CxxParser(tokens, cLinkage, altTokens);
   p.gcc3 = gcc3;
   p.std11 = std11;
+  p.msvc = msvc;
   p.keywords = std11 ? KEYWORDS11 : KEYWORDS;
   return p.unit();
 }
@@ -1221,6 +1222,17 @@ class CxxParser {
           if (!handlers.length) this.fail('a try block with no handler');
           return { k: 'try', body, handlers, loc };
         }
+        // Visual C++'s structured exceptions: __try { } __except (filter) { }, or __try { } __finally { }.
+        case '__try': {
+          if (!this.msvc) break;
+          this.next();
+          const body = this.compound();
+          if (this.eatKw('__finally')) return { k: 'seh', body, fin: this.compound(), loc };
+          if (!this.eatKw('__except')) this.fail('a __try with neither __except nor __finally');
+          this.expectP('('); const filter = this.expression(); this.expectP(')');
+          return { k: 'seh', body, filter, handler: this.compound(), loc };
+        }
+        case '__leave': if (!this.msvc) break; this.next(); this.expectP(';'); return { k: 'leave', loc };
         // GNU inline assembly, `__asm__ volatile ("tmpl" : "=r"(x) : "r"(y) : "cc");` -- kept for the C
         // front end, which reads it: the template and constraints as written, the operands as C++
         // expressions to lower. FreeType's ftconfig.h has one in a static inline function.

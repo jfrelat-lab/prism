@@ -743,7 +743,7 @@ export class FunctionEmitter {
         d = { ...d, body: o.body }; this.decl = d;
         if (globalThis.process?.env?.PRISM_OUTLINE_DEBUG) console.error(`outline: ${d.name}: ${o.arms.length} arms, ${countNodes(o.body)} nodes left`);
       }
-      const why = callsName(d.body, '__prism_try_setjmp') ? 'a C++ try' : this.usesRegs ? 'the register file' : null;
+      const why = callsName(d.body, '__prism_try_setjmp') || callsName(d.body, '__prism_seh_setjmp') ? 'a C++ try' : this.usesRegs ? 'the register file' : null;
       if (why) this.outlineWhy = `regions: ${why}`;
       else {
         // what cannot be copied as one value: a structure parameter, a variable-length array
@@ -1979,13 +1979,13 @@ export class FunctionEmitter {
          * longjmp aimed at this frame and this try; anything else keeps unwinding.
          */
         const tj = s.cond.n === 'bin' && s.cond.op === '==' && s.cond.b.n === 'num' && Number(s.cond.b.value) === 0 &&
-          s.cond.a.n === 'call' && s.cond.a.fn?.n === 'ident' && s.cond.a.fn.name === '__prism_try_setjmp' ? s.cond.a.args[0] : null;
+          s.cond.a.n === 'call' && s.cond.a.fn?.n === 'ident' && /^__prism_(try|seh)_setjmp$/.test(s.cond.a.fn.name) ? s.cond.a.args[0] : null;
         if (tj) {
           const k = -(this.tryIds = (this.tryIds ?? 0) + 1);
           const env = this.#rvalForCall(tj, this.ty.ptr(this.ty.INT));
           this.out.push(`M.rt.__prism_setjmp(${env},_fp,${k});try{`);
           this.#stmt(s.then, escaped);
-          this.out.push(`}catch(_e){if(!_e||_e.__prismJmp!==_fp||_e.pc!==${k})throw _e;M.sp=_e.sp;`);
+          this.out.push(`}catch(_e){${s.cond.a.fn.name === '__prism_seh_setjmp' ? `_e=M.rt.__prism_seh_fault(_e,${env});` : ''}if(!_e||_e.__prismJmp!==_fp||_e.pc!==${k})throw _e;M.sp=_e.sp;`);
           if (s.els) this.#stmt(s.els, escaped);
           this.out.push('}');
           return;

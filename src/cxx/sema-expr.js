@@ -1396,6 +1396,10 @@ export const exprMethods = {
       if (!f) this.fail(`no conversion of ${obj.t.cls.name} to ${T.show(want)}`, n);
       return this.callMember(f, obj, [], cx, { node: n });
     }
+    // Visual C++'s intrinsics of the __try they stand in (sema-stmt.js 'seh').
+    if (this.msvc && !args.length && n.fn.k === 'id' && n.fn.name.parts.length === 1 && /^(_exception_code|GetExceptionCode|_abnormal_termination|AbnormalTermination|_exception_info|GetExceptionInformation)$/.test(this.lastName(n.fn.name))) {
+      return this.sehIntrinsic(this.lastName(n.fn.name), n, cx);
+    }
     // A function of the C library no header declared (rand, strstr): called as C calls it.
     if (n.fn.k === 'id' && n.fn.name.parts.length === 1 && !n.fn.name.global && this.builtins?.has(this.lastName(n.fn.name)) && !this.lookupName(n.fn.name, cx.env)) {
       const name = this.lastName(n.fn.name);

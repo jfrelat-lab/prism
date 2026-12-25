@@ -929,6 +929,11 @@ function makeLibc(M) {
     } else console.error(message.trimEnd());
     M.rt.abort();
   }
+  /** The Windows code of a fault JavaScript reports, or 0 for anything else. */
+  function sehFault(e) {
+    if (e instanceof RangeError) return /call stack/i.test(e.message) ? 0xc00000fd : /outside the bounds|out of bounds/i.test(e.message) ? 0xc0000005 : 0;
+    return /^call through a non-function pointer/.test(e?.message ?? '') ? 0xc0000005 : 0;
+  }
   function ehThrow(e) {
     const stack = M.ehStack ?? [];
     if (!stack.length) ehTerminate(`terminate called after throwing an instance of '${e.name}'\n`);
@@ -2114,7 +2119,26 @@ function makeLibc(M) {
       if (!M.ehCurrent) ehTerminate('terminate called without an active exception\n');
       ehThrow(M.ehCurrent);
     },
-    __prism_cxx_rethrow_from: (buf) => ehThrow(M.ehCaught.get(buf)),
+    __prism_cxx_rethrow_from: (buf) => {
+      const e = M.ehCaught.get(buf);
+      if (e.fault && !M.ehStack.length) throw e.fault;      // nobody took it: the JavaScript error, as without a __try
+      ehThrow(e);
+    },
+    /*
+     * Visual C++'s structured exceptions (src/cxx/sema-stmt.js sehTry): an exception with a code and no object. A
+     * fault JavaScript reports, passing through a __try's frame, becomes the exception Windows would raise there;
+     * the C++ tries pushed inside it are gone with their frames.
+     */
+    __prism_seh_raise: (code) => ehThrow({ key: '!seh', name: `a structured exception 0x${(code >>> 0).toString(16)}`, obj: 0, code: code >>> 0 }),
+    __prism_seh_code: (buf) => M.ehCaught?.get(buf)?.code ?? 0xe06d7363,
+    __prism_seh_continue: () => { throw new Error('EXCEPTION_CONTINUE_EXECUTION: PRISM cannot resume where an exception was raised'); },
+    __prism_seh_fault: (e, buf) => {
+      const code = sehFault(e), at = code ? M.ehStack.lastIndexOf(buf) : -1;
+      if (at < 0) return e;
+      M.ehStack.length = at;
+      (M.ehCaught ??= new Map()).set(buf, { key: '!seh', name: e.message, obj: 0, code, fault: e });
+      try { M.rt.longjmp(buf, 1); } catch (jump) { return jump; }
+    },
 
     // --- gcc builtins that are not library calls
     __builtin_expect: (v, _expected) => v,

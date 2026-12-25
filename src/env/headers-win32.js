@@ -1355,6 +1355,12 @@ BOOL WINAPI VirtualUnlock(LPVOID addr, SIZE_T size);
 #define CBN_KILLFOCUS       4
 #define CBN_EDITCHANGE      5
 #define CB_ADDSTRING        0x0143
+#define CB_OKAY             0
+#define CB_ERR              (-1)
+#define CB_ERRSPACE         (-2)
+#define BST_UNCHECKED       0
+#define BST_CHECKED         1
+#define BST_INDETERMINATE   2
 #define CB_DELETESTRING     0x0144
 #define CB_GETCURSEL        0x0147
 #define CB_GETLBTEXT        0x0148
@@ -2389,6 +2395,7 @@ DWORD WINAPI GetCurrentDirectory(DWORD, LPSTR);
 BOOL WINAPI SetCurrentDirectory(LPCSTR);
 HANDLE WINAPI GetCurrentProcess(void);
 HANDLE WINAPI GetCurrentThread(void);
+BOOL WINAPI GetProcessAffinityMask(HANDLE, ULONG *, ULONG *);
 BOOL WINAPI SetPriorityClass(HANDLE, DWORD);
 BOOL WINAPI SetThreadPriority(HANDLE, int);
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, DWORD, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
@@ -2557,6 +2564,7 @@ BOOL WINAPI FlushConsoleInputBuffer(HANDLE);
 COORD WINAPI GetLargestConsoleWindowSize(HANDLE);
 BOOL WINAPI SetConsoleTitle(LPCSTR);
 PTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(PTOP_LEVEL_EXCEPTION_FILTER);
+VOID WINAPI RaiseException(DWORD, DWORD, DWORD, const DWORD *);
 HWND WINAPI CreateDialog(HINSTANCE, LPCSTR, HWND, LPVOID);
 
 /*
@@ -2688,7 +2696,13 @@ int  _findclose(long handle);
 #define _MCW_EM        0x0008001F
 #define _EM_ZERODIVIDE 0x00000004
 #define _EM_INVALID    0x00000010
+#define _MCW_RC        0x00000300
+#define _RC_NEAR       0x00000000
+#define _RC_DOWN       0x00000100
+#define _RC_UP         0x00000200
+#define _RC_CHOP       0x00000300
 unsigned int _controlfp(unsigned int newval, unsigned int mask);
+unsigned int _control87(unsigned int newval, unsigned int mask);
 void _endthreadex(unsigned int code);
 unsigned long _beginthreadex(void *sec, unsigned stack, unsigned (*start)(void *),
                              void *arg, unsigned flags, unsigned *id);
