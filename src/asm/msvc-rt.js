@@ -125,7 +125,7 @@ const PARITY = new Uint8Array(256).map((_, b) => { let p = b; p ^= p >> 4; p ^= 
  * register or a read of an empty one gives the QNaN indefinite and sets C1 for an overflow.
  */
 function makeX87(f32, f64, w32, w16) {
-  const st = new Float64Array(8), empty = new Uint8Array(8).fill(1);
+  const st = new Float64Array(8), empty = new Uint8Array(8).fill(1), empties = new Uint32Array(empty.buffer);
   // The QNaN indefinite is NEGATIVE; a NaN JavaScript makes (0/0, Math.sqrt(-1)) is positive.
   const INDEF = (() => { f64[0] = 0; w32[1] = 0xfff80000; return f64[0]; })();
   const F = {
@@ -150,7 +150,7 @@ function makeX87(f32, f64, w32, w16) {
     free(i) { empty[(F.top + i) & 7] = 1; },
     init() { F.top = 0; empty.fill(1); F.cw = 0x037f; F.sw = 0; },
     clex() { F.sw &= 0x7f00; },
-    emms() { empty.fill(1); },
+    emms() { empties[0] = empties[1] = 0x01010101; },          // a fill() of 8 bytes costs a call, and loops of MMX end in this
     xch(i) { const a = F.get(0), b = F.get(i); F.set(0, b); F.set(i, a); },
 
     // The memory formats, from and to the bits the emitter moved through its own memory path.
