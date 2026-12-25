@@ -209,15 +209,21 @@ export function installSDL12(M, { onPresent = null, onPalette = null, keyboard =
     return out;
   };
 
-  /* Mouse events are made here, from the difference between two polls of the host's pointer. */
+  /*
+   * Mouse events are made here, from the difference between two polls of the host's pointer. A host that holds the
+   * mouse gives dx and dy as well, the motion since its last answer: SDL 1.2 then keeps x and y in the window and
+   * reports the motion whole, the edge reached or not.
+   */
   const pointer = { x: 0, y: 0, buttons: 0, dx: 0, dy: 0 };
   const queue = [];
   const gatherMouse = () => {
     if (!state.mouse) return;
     const p = state.mouse.poll();
-    if (p.x !== pointer.x || p.y !== pointer.y) {
-      queue.push({ type: SDL_MOUSEMOTION, x: p.x, y: p.y, xrel: p.x - pointer.x, yrel: p.y - pointer.y, held: p.buttons });
-      pointer.dx += p.x - pointer.x; pointer.dy += p.y - pointer.y;
+    // No motion and another position: the program moved the pointer itself (SDL_WarpMouse).
+    const [xrel, yrel] = p.dx || p.dy ? [p.dx | 0, p.dy | 0] : [p.x - pointer.x, p.y - pointer.y];
+    if (xrel || yrel) {
+      queue.push({ type: SDL_MOUSEMOTION, x: p.x, y: p.y, xrel, yrel, held: p.buttons });
+      pointer.dx += xrel; pointer.dy += yrel;
       pointer.x = p.x; pointer.y = p.y;
     }
     for (let button = 1; button <= 3; button++) {

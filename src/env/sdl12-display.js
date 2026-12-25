@@ -45,7 +45,7 @@ export function attachSDL12Display(prog, { views, keyboard, mouse, reader, pace,
       if (pointerMode) mouse.want(held ? 2 : 1);
       const at = held ? null : mouse.position();       // the page's own position, when it reports one
       if (at) { pointer.x = at.x; pointer.y = at.y; }
-      return { x: pointer.x, y: pointer.y, buttons: (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1) };
+      return { x: pointer.x, y: pointer.y, buttons: (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1), ...(held ? { dx, dy } : null) };
     },
     warp: (x, y) => { pointer.x = x; pointer.y = y; },
   };
