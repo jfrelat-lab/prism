@@ -159,6 +159,45 @@ static void tt_point(float x, float y)
     if (y < tt_miny) tt_miny = y;
     if (y > tt_maxy) tt_maxy = y;
 }
+/* GetGlyphOutline's GGO_NATIVE, while it runs: contours to write as Windows' records, and the bytes they take. */
+static unsigned char *tt_native;
+static DWORD tt_native_n, tt_native_cap;
+static int tt_native_on;
+static void tt_native_bytes(const void *p, int n)
+{
+    if (tt_native && tt_native_n + (DWORD)n <= tt_native_cap) memcpy(tt_native + tt_native_n, p, (size_t)n);
+    tt_native_n += (DWORD)n;
+}
+static void tt_native_point(float x, float y)
+{
+    int v[2];
+    v[0] = (int)floor(x * 65536.0 + 0.5); v[1] = (int)floor(y * 65536.0 + 0.5);
+    tt_native_bytes(v, 8);
+}
+/* A contour's records: runs of points on the curve are polylines; points off it, with the one on it that ends
+   them, are quadratic splines. A spline that closes the contour gets the start point again, a line does not. */
+static void tt_native_contour(const float *x, const float *y, const unsigned char *on, int n, int first, float sx, float sy)
+{
+    DWORD at = tt_native_n, head[2], end;
+    int i = first;
+    head[0] = 0; head[1] = TT_POLYGON_TYPE;
+    tt_native_bytes(head, 8);
+    tt_native_point(sx, sy);
+    while (i < n) {
+        int j = i, closes;
+        WORD rec[2];
+        rec[0] = on[i] ? TT_PRIM_LINE : TT_PRIM_QSPLINE;
+        while (j < n && on[j] == on[i]) j++;
+        closes = !on[i] && j == n;
+        if (!on[i] && j < n) j++;
+        rec[1] = (WORD)(j - i + closes);
+        tt_native_bytes(rec, 4);
+        for (; i < j; i++) tt_native_point(x[i], y[i]);
+        if (closes) tt_native_point(sx, sy);
+    }
+    end = tt_native_n - at;
+    if (tt_native && tt_native_n <= tt_native_cap) memcpy(tt_native + at, &end, 4);
+}
 static void tt_line(float x0, float y0, float x1, float y1)
 {
     if (y0 == y1) return;
@@ -196,6 +235,7 @@ static void tt_contour(const float *x, const float *y, const unsigned char *on, 
     if (on[0]) { sx = x[0]; sy = y[0]; first = 1; }
     else if (on[n - 1]) { sx = x[n - 1]; sy = y[n - 1]; first = 0; n--; }
     else { sx = (x[0] + x[n - 1]) / 2; sy = (y[0] + y[n - 1]) / 2; first = 0; }
+    if (tt_native_on) { tt_native_contour(x, y, on, n, first, sx, sy); return; }
     curx = sx; cury = sy;
     for (i = first; i < n; i++) {
         if (on[i]) {
@@ -402,6 +442,7 @@ static prism_gobj *gobj_of(HGDIOBJ h)
 /* A DIB section, from win32.c's CreateDIBSection: its pixels are the program's own memory; its compression and
    masks are the BITMAPINFO's, as win32.c kept them. */
 extern DWORD prism_dib_compression, prism_dib_masks[3];
+extern void *prism_dib_surface;
 void prism_gdi_dib(HBITMAP h, void *bits, int w, int ht, int pitch, int bpp, int topdown)
 {
     prism_gobj *o = gobj_new(GOBJ_BITMAP);
@@ -709,6 +750,10 @@ HFONT WINAPI CreateFont(int h, int w, int e, int o, int wt, DWORD it, DWORD un, 
     (void)e; (void)o; (void)un; (void)st; (void)cs; (void)op; (void)cp; (void)pf;
     return font_new(h, w, wt, (int)it, (int)q, face, 0);
 }
+/* The library's own name, for a program that declares it itself. */
+HFONT WINAPI CreateFontA(int h, int w, int e, int o, int wt, DWORD it, DWORD un, DWORD st,
+                         DWORD cs, DWORD op, DWORD cp, DWORD q, DWORD pf, LPCSTR face)
+{ return CreateFont(h, w, e, o, wt, it, un, st, cs, op, cp, q, pf, face); }
 HPEN WINAPI CreatePen(int style, int w, COLORREF c) { (void)style; (void)w; (void)c; return NEW_HANDLE(HPEN); }
 HBRUSH WINAPI CreateSolidBrush(COLORREF c) { return (HBRUSH)(ULONG_PTR)(PRISM_BRUSH_TAG | (c & 0x00FFFFFF)); }
 HBITMAP WINAPI CreateBitmap(int w, int h, UINT pl, UINT bits, const void *d)
@@ -829,6 +874,46 @@ static void char_abc(const prism_tm *m, unsigned c, ABC *abc)
     if (x1 - x0 < 1) x1 = x0 + 1;
     abc->abcA = x0; abc->abcB = (UINT)(x1 - x0); abc->abcC = adv - x1;
 }
+/* A glyph's measures, and with GGO_NATIVE its curves. Unhinted either way: PRISM runs no TrueType instructions.
+   The bitmap formats are not made. */
+static DWORD glyph_outline(HDC dc, unsigned c, UINT format, GLYPHMETRICS *gm, DWORD size, void *buf, const MAT2 *mat)
+{
+    prism_tm m;
+    unsigned g;
+    double t[6];
+    int adv;
+    UINT kind = format & 0x7f;
+    if (!mat || !dc_metrics(dc, &m) || (kind != GGO_METRICS && kind != GGO_NATIVE)) return GDI_ERROR;
+    g = format & GGO_GLYPH_INDEX ? c : tt_map(m.tt, c);
+    adv = format & GGO_UNHINTED ? (int)ceil(tt_advance_units(m.tt, g) * m.sx - 1e-6) : font_advance(&m, g);
+#define PRISM_FIX(f) ((f).value + (f).fract / 65536.0)
+    t[0] = PRISM_FIX(mat->eM11); t[1] = PRISM_FIX(mat->eM12) * m.sx / m.sy;
+    t[2] = PRISM_FIX(mat->eM21) * m.sy / m.sx; t[3] = PRISM_FIX(mat->eM22);
+    t[4] = t[5] = 0;
+    tt_nedges = 0; tt_npts = 0;
+    tt_native = kind == GGO_NATIVE && size ? (unsigned char *)buf : 0;
+    tt_native_cap = size; tt_native_n = 0; tt_native_on = 1;
+    tt_glyph_outline(m.tt, g, t, m.sx, m.sy, 0);
+    tt_native_on = 0;
+    if (gm) {
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        if (tt_npts) { x0 = (int)floor(tt_minx); x1 = (int)ceil(tt_maxx); y0 = (int)floor(tt_miny); y1 = (int)ceil(tt_maxy); }
+        /* no higher and no lower than the font's cell */
+        if (y1 > m.ascent) y1 = m.ascent;
+        if (y0 < -m.descent) y0 = -m.descent;
+        gm->gmBlackBoxX = (UINT)(x1 > x0 ? x1 - x0 : 1); gm->gmBlackBoxY = (UINT)(y1 > y0 ? y1 - y0 : 1);
+        gm->gmptGlyphOrigin.x = x0; gm->gmptGlyphOrigin.y = y1;
+        gm->gmCellIncX = (short)floor(adv * t[0] + 0.5); gm->gmCellIncY = (short)floor(adv * PRISM_FIX(mat->eM12) + 0.5);
+    }
+#undef PRISM_FIX
+    if (kind == GGO_METRICS) return tt_npts ? 1 : 0;
+    if (buf && size && tt_native_n > size) return GDI_ERROR;
+    return tt_native_n;
+}
+DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT c, UINT format, GLYPHMETRICS *gm, DWORD size, void *buf, const MAT2 *m)
+{ return glyph_outline(dc, format & GGO_GLYPH_INDEX ? c : ansi_char((unsigned char)c), format, gm, size, buf, m); }
+DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT c, UINT format, GLYPHMETRICS *gm, DWORD size, void *buf, const MAT2 *m)
+{ return glyph_outline(dc, c, format, gm, size, buf, m); }
 BOOL WINAPI GetCharABCWidths(HDC dc, UINT first, UINT last, LPABC out)
 {
     prism_tm m;
@@ -1301,7 +1386,9 @@ HWND WINAPI CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style,
 BOOL WINAPI DeleteObject(HGDIOBJ h)
 {
     prism_gobj *o = gobj_of(h);
-    if (o) { if (o->owned) free(o->bm.bits); memset(o, 0, sizeof *o); }
+    /* A DIB section made without a file mapping goes with its pixels, which the host may still have on screen. */
+    if (o && o->dib && prism_dib_surface == o->bm.bits) prism_dib_surface = 0;
+    if (o) { if (o->owned || o->dib) free(o->bm.bits); memset(o, 0, sizeof *o); }
     return 1;
 }
 /* The stock brushes are colours (WHITE_BRUSH 0 to BLACK_BRUSH 4); the other stock objects, handles. */

@@ -1957,6 +1957,9 @@ BOOL WINAPI DeleteDC(HDC dc);
 HFONT WINAPI CreateFont(int h, int w, int esc, int orient, int weight, DWORD italic,
                         DWORD underline, DWORD strike, DWORD charset, DWORD outprec,
                         DWORD clipprec, DWORD quality, DWORD pitch, LPCTSTR face);
+HFONT WINAPI CreateFontA(int h, int w, int esc, int orient, int weight, DWORD italic,
+                         DWORD underline, DWORD strike, DWORD charset, DWORD outprec,
+                         DWORD clipprec, DWORD quality, DWORD pitch, LPCSTR face);
 HPEN WINAPI CreatePen(int style, int width, COLORREF c);
 BOOL WINAPI LineTo(HDC dc, int x, int y);
 BOOL WINAPI MoveToEx(HDC dc, int x, int y, POINT *old);
@@ -2435,6 +2438,31 @@ HANDLE WINAPI LocalFree(HANDLE);
 #define DWLP_DLGPROC (DWLP_MSGRESULT + sizeof(LRESULT))
 #define FF_SWISS (2<<4)
 #define GDI_ERROR (0xFFFFFFFFL)
+/* GetGlyphOutline: a glyph's measures (GGO_METRICS) or its curves (GGO_NATIVE), 16.16 fixed point */
+typedef struct _FIXED { WORD fract; short value; } FIXED;
+typedef struct tagPOINTFX { FIXED x; FIXED y; } POINTFX, *LPPOINTFX;
+typedef struct tagTTPOLYCURVE { WORD wType; WORD cpfx; POINTFX apfx[1]; } TTPOLYCURVE, *LPTTPOLYCURVE;
+typedef struct tagTTPOLYGONHEADER { DWORD cb; DWORD dwType; POINTFX pfxStart; } TTPOLYGONHEADER, *LPTTPOLYGONHEADER;
+typedef struct _GLYPHMETRICS { UINT gmBlackBoxX; UINT gmBlackBoxY; POINT gmptGlyphOrigin; short gmCellIncX; short gmCellIncY; } GLYPHMETRICS, *LPGLYPHMETRICS;
+typedef struct _MAT2 { FIXED eM11; FIXED eM12; FIXED eM21; FIXED eM22; } MAT2, *LPMAT2;
+#define GGO_METRICS        0
+#define GGO_BITMAP         1
+#define GGO_NATIVE         2
+#define GGO_BEZIER         3
+#define GGO_GRAY2_BITMAP   4
+#define GGO_GRAY4_BITMAP   5
+#define GGO_GRAY8_BITMAP   6
+#define GGO_GLYPH_INDEX    0x0080
+#define GGO_UNHINTED       0x0100
+#define TT_POLYGON_TYPE    24
+#define FR_PRIVATE         0x10
+#define FR_NOT_ENUM        0x20
+#define TT_PRIM_LINE       1
+#define TT_PRIM_QSPLINE    2
+int WINAPI AddFontResourceExA(LPCSTR file, DWORD flags, void *reserved);
+DWORD WINAPI GetGlyphOutlineA(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size, void *buf, const MAT2 *m);
+DWORD WINAPI GetGlyphOutlineW(HDC dc, UINT ch, UINT format, GLYPHMETRICS *gm, DWORD size, void *buf, const MAT2 *m);
+#define GetGlyphOutline GetGlyphOutlineA
 #define HGDI_ERROR ((HANDLE)(LONG_PTR)0xFFFFFFFFL)
 #define HORZSIZE 4
 #define VERTSIZE 6

@@ -1143,6 +1143,7 @@ int WINAPI GetDeviceCaps(HDC dc, int index)
     (void)dc;
     switch (index) {
     case RASTERCAPS: return 0;
+    case LOGPIXELSX: case LOGPIXELSY: return 96;
     case BITSPIXEL:  return 8;
     case HORZRES:    return screen_w;
     case VERTRES:    return screen_h;
