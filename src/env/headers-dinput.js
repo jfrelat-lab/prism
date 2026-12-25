@@ -3,7 +3,7 @@
 //
 // .kkrieger builds with sUSE_DIRECTINPUT 0 and never reached past the version macro; Doom 3's win_input.cpp
 // reads its keyboard and its mouse through DirectInput 8 in buffered mode (GetDeviceData), with
-// c_dfDIKeyboard and c_dfDIMouse2. src/env/dinput.c is the device behind it. The interfaces come in both COM
+// c_dfDIKeyboard and c_dfDIMouse2. Declarations only: no device is behind them yet. The interfaces come in both COM
 // shapes (src/env/com.js); the ANSI ones, which DirectInput8Create hands out for IID_IDirectInput8A, are the
 // unsuffixed names, as the SDK maps them for a program without UNICODE.
 import { methods as M, comDeclarations } from './com.js';
