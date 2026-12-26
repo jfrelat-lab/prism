@@ -32,7 +32,6 @@ const OPEN = {
   test_vertex_shader_constant: [6, '8192 constants with software vertex processing'],
   test_pixel_format: [2, 'opengl32 in a Direct3D 9 program'],
   test_shader_validator: [27, "Wine's own validator is what d3d9.c reproduces"],
-  test_cursor_clipping: [3, "GetClipCursor's rectangle follows the display mode"],
   test_window_position: [4, 'a full-screen window has its frame'],
 };
 
