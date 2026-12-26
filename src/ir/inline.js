@@ -1,0 +1,140 @@
+// inline.js — a pass: a call of a small straight-line function becomes the function's own expressions.
+//
+// `out[i] += weight(i, j) * u[j]`, or C++'s v[i] and v.size(): V8 inlines the call by itself, but only after the text
+// is fixed, so the passes here see a call, which may have written anything. In place of it the arguments are set to
+// fresh variables, in order, the function's steps follow, and its result is the value.
+//
+// WHAT IS TAKEN: a function of the same unit called by name, with no loop, no jump, no 64-bit value, no record parameter,
+// no variable arguments, no assembler. Its frame, if it has one, becomes a part of the caller's. Its IR is made on demand
+// (index.js template), its own calls inlined first; a function met while its own copy is being made stays a call,
+// so a recursive one is copied once. LIMIT is on the size of the copy, GROWTH on what one caller may reach: V8 does not optimise a function
+// whose bytecode is above 60 KB, and a node is about five bytes of it.
+//
+// A function that was inlined can no longer be replaced from outside (program.F[name] = ...): the names are kept, and
+// doing so is an error (compile.js wireRebind). `compile.keep: [names]` says which must stay calls.
+
+import { tidy } from './tidy.js';
+
+const LIMIT = 120, GROWTH = 6000, FRAME = 256;
+const OPS = new Set(['const', 'gaddr', 'get', 'conv', 'neg', 'com', 'b2i', 'eqz', 'nez', 'not', 'ea', 'paren', 'fit', 'num.u32',
+  'fp', 'bin', 'shl', 'shr', 'cmp', 'ptrdiff', 'and', 'or', 'cond', 'off', 'index', 'load', 'seq', 'tee', 'call']);
+const CALLS = new Set(['direct', 'math', 'mathf', 'mathe', 'ptr', 'table', 'rt']);
+const FRAMED = new Set(['alloca', '__prism_setjmp', '__prism_fork']);
+const INT = new Set(['i8', 'u8', 'bool', 'i16', 'u16', 'i32', 'u32', 'p32', 'fn', 'agg']);
+const cls = (ty) => (INT.has(ty) ? 'i' : ty === 'f32' || ty === 'f64' ? 'f' : null);
+
+const NEVER = new Set(['str', 'stmtexpr', 'while', 'for', 'do', 'switch', 'if', 'goto', 'gotoexpr', 'label', 'func', 'asm', 'asmmsvc', 'asmborland']);
+/** Whether declaration `d` is worth lowering to find out. A string would be given its address out of turn. */
+export function candidate(d) {
+  if (d.n !== 'func' || d.weak || (d.weakDuplicate && !d.comdat?.weakDef) || d.type.variadic || d.body?.n !== 'block' || d.body.items.length > 6) return false;
+  let left = 90;
+  const look = (n) => {
+    if (n === null || typeof n !== 'object') return true;
+    if (Array.isArray(n)) return n.every(look);
+    if (n.n && (NEVER.has(n.n) || --left < 0 || (n.n === 'vardecl' && n.storage))) return false;
+    for (const k in n) if (k !== 'type' && k !== 'loc' && k !== 'sym' && !look(n[k])) return false;
+    return true;
+  };
+  return look(d.body);
+}
+
+export const size = (n) => {
+  if (n === null || typeof n !== 'object') return 0;
+  let k = n.op || n.s || n.k ? 1 : 0;
+  for (const x in n) k += size(n[x]);
+  return k;
+};
+
+/** The type a variable is read or set as. */
+function usedAs(n, v) {
+  if (n === null || typeof n !== 'object') return null;
+  if ((n.op === 'get' || n.op === 'tee') && n.v === v) return n.ty;
+  if (n.s === 'set' && n.v === v) return n.x.ty;
+  for (const k in n) { const ty = usedAs(n[k], v); if (ty) return ty; }
+  return null;
+}
+
+/** What a call of `f` is replaced with: { params: [{ v, ty }], vars, steps, x }, or null if it has to stay a call. */
+export function template(f, types) {
+  if (f.params[0] === '_sret') types = ['agg', ...types];
+  if (f.regs || f.region || f.shared || f.frame.size > FRAME || f.frame.limit !== undefined || f.halved?.length || f.params.length !== types.length) return null;
+  if (types.some((ty) => !cls(ty)) || (f.ret !== 'void' && !cls(f.ret))) return null;
+  const steps = [...f.spills], own = new Map(f.params.map((v, i) => [v, types[i]]));
+  for (const x of f.vars) { if (!x.ty || !cls(x.ty) || x.init !== undefined || x.vla) return null; own.set(x.v, x.ty); }
+  let x = null, left = false;
+  const flat = (list) => list.every((s) => {
+    if (left) return false;
+    switch (s.k) {
+      case 'do': steps.push(...s.s); return true;
+      case 'let': {
+        // A local declared without a value starts from an int's 0, whatever its type.
+        const ty = s.x?.op === 'const' ? usedAs(f.body, s.v) ?? s.x.ty : s.x?.ty;
+        if (own.has(s.v) || !cls(ty)) return false;
+        own.set(s.v, ty);
+        steps.push({ s: 'set', v: s.v, x: cls(ty) === cls(s.x.ty) ? s.x : { ...s.x, ty } });
+        return true;
+      }
+      case 'block': return !s.mark && flat(s.items);
+      case 'ret': x = s.sret ? { op: 'get', ty: 'agg', v: '_sret' } : s.x ?? null; left = true; return !s.fork;
+      default: return false;
+    }
+  });
+  if (!flat(f.body) || (f.ret !== 'void' && !x)) return null;
+  // A conversion names the record or array it takes an address from.
+  const plain = (n) => {
+    if (n === null || typeof n !== 'object') return true;
+    if (Array.isArray(n)) return n.every(plain);
+    if (n.k && !n.op) return false;
+    if (n.op && (!OPS.has(n.op) || (!cls(n.ty) && n.ty !== 'i1' && n.ty !== 'void'))) return false;
+    if (n.op === 'conv' && !cls(n.from) && n.from !== 'i1') return false;
+    if (n.op === 'call' && (!CALLS.has(n.k) || FRAMED.has(n.f))) return false;
+    if (typeof n.s === 'string' && !['set', 'drop', 'store', 'if', 'copy', 'zero'].includes(n.s)) return false;
+    if (n.s === 'store' && !cls(n.ty)) return false;
+    return Object.values(n).every(plain);
+  };
+  if (!plain(steps) || !plain(x)) return null;
+  const made = { params: types.map((ty, i) => ({ v: f.params[i], ty })), own: [...own], steps, x, frame: f.frame, slots: f.slots };
+  return size(steps) + size(x) > LIMIT ? null : made;
+}
+
+/** `templateOf(name)`: the function's template or null. `taken`: the set of names this pass put in place of a call. */
+export function inline(f, { templateOf, taken }) {
+  if (f.regs || f.shared || !templateOf) return 0;
+  let total = size(f.body), calls = 0;
+  const put = (n) => {
+    if (n.op !== 'call' || n.k !== 'direct' || total > GROWTH) return n;
+    const t = templateOf(n.f);
+    if (!t || n.a.length !== t.params.length || n.a.some((a, i) => cls(a.ty) !== cls(t.params[i].ty))) return n;
+    const name = new Map();
+    for (const [v, ty] of t.own) { const to = `_t${f.tmps++}`; name.set(v, to); f.vars.push({ v: to, ty }); }
+    // Two calls in one expression may be under way at once: each has its own room.
+    const { align } = t.frame, base = Math.ceil(f.frame.size / align) * align;
+    if (t.frame.size) {
+      f.frame = { ...f.frame, size: base + t.frame.size, align: Math.max(f.frame.align, align) };
+      for (const s of t.slots) f.slots.push({ off: base + s.off, size: s.size });
+    }
+    const mine = (x) => {
+      if (x === null || typeof x !== 'object') return x;
+      // One distance from the frame, not two: it names the object (scalars.js).
+      if (x.op === 'off' && x.base.op === 'fp') return { ...x, n: x.n + base };
+      if (x.op === 'fp') return base ? { op: 'off', ty: 'p32', base: x, n: base } : x;
+      if (Array.isArray(x)) return x.map(mine);
+      const o = {};
+      for (const k in x) o[k] = k === 'v' && typeof x.v === 'string' && x.op !== 'const' && name.has(x.v) ? name.get(x.v) : mine(x[k]);
+      return o;
+    };
+    const s = [...n.a.map((x, i) => ({ s: 'set', v: name.get(t.params[i].v), x })), ...mine(t.steps)];
+    total += size(t.steps) + size(t.x); calls++;
+    taken.add(n.f);
+    const v = t.x ? mine(t.x) : { op: 'const', ty: 'i32', v: 0 };
+    return s.length ? { op: 'seq', ty: v.ty, s, v } : v;
+  };
+  const walk = (n) => {
+    if (n === null || typeof n !== 'object') return n;
+    for (const k in n) n[k] = walk(n[k]);
+    return put(n);
+  };
+  walk(f.body);
+  if (calls) tidy(f);
+  return calls;
+}

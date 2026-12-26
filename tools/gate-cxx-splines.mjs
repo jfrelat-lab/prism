@@ -40,7 +40,8 @@ const want = g.stdout;
 // --- PRISM
 function prism(mutate = null) {
   const target = { name: 'splines-driver', dir: 'corpus/Enemy-Territory-master/src/splines', units: { list: LIB },
-    inline: { 'prism-driver.cpp': driver }, env: ['stdio'], compile: { memory: 16, collect: false } };
+    inline: { 'prism-driver.cpp': driver }, env: ['stdio'], // A control replaces a function after the compile: it has to have stayed one.
+    compile: { memory: 16, collect: false, ...(mutate ? { ir: { passes: [] } } : {}) } };
   const { program } = buildTarget(target, { root: ROOT });
   if (mutate) mutate(program);
   const r = program.run(['splines-driver']);

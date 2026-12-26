@@ -10,6 +10,7 @@ import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
 import { irPipeline } from './ir/index.js';
+import { candidate } from './ir/inline.js';
 import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, hardErrHandlers, loadExpr } from './backend/emit.js';
 import { promoteStatics } from './backend/promote.js';
 import { unwrapForks } from './backend/forkwrap.js';
@@ -1076,8 +1077,9 @@ const moduleEpilogue = (emitted) =>
  * module-scope binding a direct call resolves to. `out` is `[functions, set]`; a bundle built before
  * 2026-12-07 filled `F` itself and returned the rebinder alone, keyed by name.
  */
-function wireRebind(F, mod, emitted, out) {
+function wireRebind(F, mod, emitted, out, inlined = []) {
   let rebind = out;
+  const gone = new Set(inlined);
   if (Array.isArray(out)) {
     const [fns, set] = out;
     for (let i = 0; i < emitted.length; i++) F[emitted[i]] = fns[i];
@@ -1092,13 +1094,18 @@ function wireRebind(F, mod, emitted, out) {
   }
   for (const name of emitted) mod.bindFunc(name, F[name]);
   if (typeof rebind !== 'function') return;
+  const bind = rebind;
+  rebind = (name, fn) => {
+    if (gone.has(name)) throw new Error(`${name} was put in place of its calls (src/ir/inline.js), which would not reach what replaces it: name it in compile.keep`);
+    return bind(name, fn);
+  };
   mod.rebindEmitted = rebind;
   for (const name of emitted) {
     let cur = F[name];
     Object.defineProperty(F, name, {
       configurable: true, enumerable: true,
       get: () => cur,
-      set: (fn) => { cur = fn; rebind(name, fn); mod.bindFunc(name, fn); },
+      set: (fn) => { rebind(name, fn); cur = fn; mod.bindFunc(name, fn); },
     });
   }
 }
@@ -1308,7 +1315,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, negativeShift, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, asmKeeps = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null, ir = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, negativeShift, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, asmKeeps = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null, ir = null, keep = [] } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // 'signals', a process's build (tools/hle.mjs): safepoints for a program that installs a handler, so that
@@ -1527,7 +1534,11 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
         if (!isInternal && fn.defined && fn.weakDef && !weakHere) {
           fn.weakDef.weakDuplicate = true;
         // weakNames holds the names as written; in a module `link` is qualified (game$...), so the name is asked
-        } else if (!isInternal && fn.defined && weakNames.has(d.name)) { d.weakDuplicate = true; continue; }
+        } else if (!isInternal && fn.defined && weakNames.has(d.name)) {
+          d.weakDuplicate = true;
+          if (weakHere) d.comdat = fn;   // a copy of the definition that stands, as long as that one is weak
+          continue;
+        }
         else if (!isInternal && fn.defined) {
           duplicates.push({ name: d.name, unit: basename(p.file), module: p.module ?? MAIN });
         }
@@ -1732,7 +1743,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   if ([...envTable.values()].some((b) => b.fork)) unwrapForks(parsed.map((p) => p.unit.decls), (name) => !!envTable.get(name)?.fork);
   // The program's critical-error handlers: Blake Stone installs in JM_FREE.C the one ID_US_1.C defines.
   const critical = String(model).startsWith('dos16') ? hardErrHandlers(parsed.flatMap((p) => p.unit.decls)) : null;
-  const irp = irPipeline(ir, { paged, window });
+  const irp = irPipeline(ir, { paged, window, keep });
   for (const p of parsed) {
     const seen = visible.get(p.module ?? MAIN);
     const ctx = {
@@ -1795,6 +1806,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       const base = Object.getPrototypeOf(f) === Object.prototype ? f : Object.getPrototypeOf(f);
       ctx.funcs.set(d.name, Object.assign(Object.create(base), { type: d.type }));
     }
+    ctx.inlinable = new Map(irp ? p.unit.decls.filter(candidate).map((d) => [ctx.funcs.get(d.name)?.name ?? d.name, d]) : []);
     for (const d of p.unit.decls) {
       if (d.n === 'vardecl') {
         if (!d.init) continue;
@@ -1890,7 +1902,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
    */
   const memmap = paged ? installMemMap(M) : null;
   const rebind = paged ? factory(M, F, mod.dv, memmap.xr, memmap.xw) : factory(M, F, mod.dv);
-  wireRebind(F, mod, emitted, rebind);
+  wireRebind(F, mod, emitted, rebind, irp?.taken);
   // A builtin whose ADDRESS was taken needs its table slot filled with the runtime's own function,
   // so a call through the pointer lands where a direct call would.
   for (const name of builtinRefs) bindBuiltinAddr(mod, M, name);
@@ -1918,7 +1930,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   return { M, F, src, srcUnits, mod, irStats: irp?.stats ?? null, failures, duplicates, undefined: undefined_, undefinedVars,
            externPlaced, funcTypes, globalAddrs, run: makeRunner(M, F, mod, model, src),
            // What a static bundle needs beyond the above to be loaded again (snapshotProgram).
-           link: { emitted, builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: safepoints === 'lean' ? 'lean' : !!safepoints } };
+           link: { emitted, inlined: [...(irp?.taken ?? [])], builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: safepoints === 'lean' ? 'lean' : !!safepoints } };
 }
 
 /*
@@ -1982,7 +1994,7 @@ export function snapshotProgram(program) {
     // In table order: a function's address IS its index, and the emitted code has them as constants.
     funcs: [...mod.funcs].sort((a, b) => a[1].index - b[1].index).map(([name, f]) => [name, f.index, typeForRuntime(f.type)]),
     funcTable: mod.funcTable.length,
-    emitted: link.emitted, builtinRefs: link.builtinRefs,
+    emitted: link.emitted, builtinRefs: link.builtinRefs, ...(link.inlined.length ? { inlined: link.inlined } : {}),
     // the runtime services the code names, for fastRuntime: a bundle is loaded with no source to read them from
     rtNames: rtNamesOf(src),
     safepointNames: mod.safepoints,
@@ -2020,7 +2032,7 @@ export function loadSnapshot({ meta, image, src = null, factory = null }, { shar
   // As compileProgram does: the emitted code of a paged build takes the map's two translations.
   const memmap = meta.paged ? installMemMap(M) : null;
   const rebind = meta.paged ? make(M, F, mod.dv, memmap.xr, memmap.xw) : make(M, F, mod.dv);
-  wireRebind(F, mod, meta.emitted, rebind);
+  wireRebind(F, mod, meta.emitted, rebind, meta.inlined);
   for (const name of meta.builtinRefs) bindBuiltinAddr(mod, M, name);
   installStdio(M);
   installPIT(installPorts(M), M);
@@ -2068,7 +2080,7 @@ export function attachThread(init, prepare) {
   prepare(M);
   const F = Object.create(null);
   const rebind = (init.factory ?? new Function(src)())(M, F, mod.dv);
-  wireRebind(F, mod, meta.emitted, rebind);
+  wireRebind(F, mod, meta.emitted, rebind, meta.inlined);
   for (const name of meta.builtinRefs) bindBuiltinAddr(mod, M, name);
   const emitted = new Set(meta.emitted);
   for (const [name, , , bound] of meta.funcs) {

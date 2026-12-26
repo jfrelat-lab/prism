@@ -4,11 +4,13 @@
 // AST passes have run and the parameters are placed. A function the IR does not represent yet goes on
 // through emit.js: counted, by reason, never silently.
 
-import { Lower, NotInIr } from './lower.js';
+import { Lower, NotInIr, valTy } from './lower.js';
 import { JsPrinter } from './print-js.js';
 import { verify } from './verify.js';
 import { conversions } from './conversions.js';
 import { reuse } from './reuse.js';
+import { inline, template } from './inline.js';
+import { scalars } from './scalars.js';
 import { EmitError } from '../backend/emit.js';
 
 /**
@@ -18,9 +20,9 @@ import { EmitError } from '../backend/emit.js';
  * `print(printer)` may alter the printer (tools/gate-ir.mjs's red controls).
  * `passes`: the names of those to run, DEFAULT unless said (PRISM_IR_PASSES=conversions,... or empty for none).
  */
-export const PASSES = { conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true) };
-const DEFAULT = ['conversions', 'reuse'];
-export function irPipeline(ir, { paged = false, window = false } = {}) {
+export const PASSES = { inline, scalars, 'scalars-check': (f, o) => scalars(f, o, true), conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true) };
+const DEFAULT = ['inline', 'scalars', 'conversions', 'reuse'];
+export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}) {
   const env = globalThis.process?.env?.PRISM_IR;
   ir = ir ?? (env === 'shadow' ? env : env !== '0');
   if (!ir) return null;
@@ -31,13 +33,35 @@ export function irPipeline(ir, { paged = false, window = false } = {}) {
   o.print?.(printer);
   const stats = { functions: 0, viaIr: 0, withAsm: 0, fallback: new Map(), refused: [], broken: [], msLower: 0, msPrint: 0 };
   if (shadow) shadowed.push(stats);
+  const taken = new Set(), templates = new Map();   // the declaration a call names -> its template, null while it is being made
+  /**
+   * The template of the function `name` of the unit `fe` is in. The function is lowered on its own, as if for output,
+   * and given up at the point where its text would be printed.
+   */
+  const templateFor = (fe) => (name) => {
+    const unit = fe.ctx.unitCtx ?? fe.ctx, d = unit.inlinable?.get(name);
+    if (!d || keep.includes(name)) return null;
+    if (templates.has(d)) return templates.get(d);
+    templates.set(d, null);
+    const enough = {};
+    try {
+      new fe.constructor(fe.mod, { ...d, name }, { ...unit, unitCtx: unit, ir: (own, svc, parts) => {
+        if (own.nested.size) throw enough;
+        const f = new Lower(own, svc, parts).function_();
+        inline(f, { templateOf: templateFor(own), taken });
+        templates.set(d, template(f, d.type.params.map((p) => valTy(p.type))));
+        throw enough;
+      } }).emit();
+    } catch (e) { if (e !== enough && !(e instanceof NotInIr || e instanceof EmitError)) throw e; }
+    return templates.get(d);
+  };
   const run = (fe, svc, parts) => {
     stats.functions++;
     const undo = saveState(fe);
     try {
       const t0 = performance.now();
       const f = new Lower(fe, svc, parts).function_();
-      for (const pass of passes) pass(f, { paged, window, volatileRecord: fe.ctx.volatileRecord });
+      for (const pass of passes) pass(f, { paged, window, volatileRecord: fe.ctx.volatileRecord, templateOf: fe.parent ? null : templateFor(fe), taken });
       const t1 = performance.now();
       let node = f;
       if (o.check) { verify(f); node = JSON.parse(JSON.stringify(f)); }
@@ -70,7 +94,7 @@ export function irPipeline(ir, { paged = false, window = false } = {}) {
       return null;
     }
   };
-  return { run, stats };
+  return { run, stats, taken };
 }
 
 // What a gate run under PRISM_IR=shadow held against the IR, said once at the end: a gate that compiled nothing says 0.

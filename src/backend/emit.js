@@ -589,6 +589,7 @@ export class FunctionEmitter {
   slot(size, align) {
     const off = Math.ceil(this.frameSize / align) * align;
     this.frameSize = off + size;
+    (this.slots ??= []).push({ off, size });   // the frame's objects, for src/ir/scalars.js
     /*
      * A slot's alignment is only as good as the FRAME's. Offsets inside the frame are aligned here,
      * but `_fp` is wherever the stack pointer happened to be -- so `__attribute__((aligned))`, which

@@ -3,37 +3,79 @@
 //   node tools/gate-ir-passes.mjs
 //
 // THE CLAIMS, for each pass (src/ir/index.js PASSES)
-//   1. tests/ir/<pass>.c prints what gcc -m32 -msse2 -mfpmath=sse prints, with the pass and without it.
+//   1. tests/ir/<case>.c (loops.c is a second one for `reuse`) prints what gcc -m32 -msse2 -mfpmath=sse prints, with the pass and without it.
 //   2. What the pass took for granted holds as the program runs: under `<pass>-check` it asserts instead.
-//   3. It does its work: the emitted filter (step) holds the number of operations written below, not the number
+//   3. It does its work: one emitted function holds the number of operations written below, not the number
 //      it holds without the pass. Work is counted, not timed.
 // RED CONTROLS: a claim of the pass made too wide, one at a time, in a child process (mutate.mjs). Each is seen by an
 // assertion or by the output.
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mutating, redWith } from './mutate.mjs';
+import { mutating, redAll } from './mutate.mjs';
 
 const SELF = fileURLToPath(import.meta.url), ROOT = dirname(dirname(SELF));
 const red = await mutating();
 const { compileProgram, builtinHeaderResolver } = await import('../src/compile.js');
 const { reference } = await import('./ref-cache.mjs');
 
-const FILTER = { conversions: { what: /Math\.fround\(/g, without: 48, with: 17 }, reuse: { what: /D\.getFloat32\(/g, without: 8, with: 2 } };
+const CASES = {
+  conversions: { passes: ['conversions'], fn: 'step', what: /Math\.fround\(/g, without: 48, with: 17 },
+  reuse: { passes: ['reuse'], fn: 'step', what: /D\.getFloat32\(/g, without: 8, with: 2 },
+  // a sum in memory, read and written at every turn: read no more
+  loops: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'rows', what: /D\.getFloat64\(/g, without: 2, with: 1 },
+  // where the address is read in the loop: once, for the turn that finds another one
+  remembered: { passes: ['inline', 'conversions', 'reuse'], file: 'reuse', source: 'loops', fn: 'sum_into', what: /===\(*_h\d/g, without: 0, with: 1 },
+  inline: { passes: ['inline'], fn: 'outer', what: /inline\$\w+\(/g, without: 3, with: 1 },   // its own name is one
+  // z = z*z + c on records passed and returned by value: nothing left in memory
+  scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
+  volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
+};
 const RED = {
   reuse: {
     'a store elsewhere taken to miss': ['x.at.b !== at.b || (', 'x.at.b === at.b && ('],
     'a store over a part taken to miss': ['at.n < x.at.n + x.size', 'at.n === x.at.n'],
     'a store beside, one byte short': ['x.at.n < at.n + size', 'x.at.n < at.n + size - 1'],
-    'facts kept over a call': ["if (n.k !== 'math' && n.k !== 'mathf') forget();", ''],
+    'facts kept over a call': ["if (n.k !== 'math' && n.k !== 'mathf') called();", ''],
     'facts kept when a base moves': ['if (x.at.vars.includes(v)) facts.delete(k);', ';'],
     'an address kept when its base moves': ['if (k === v || x.vars.includes(v)) alias.delete(k);', ';'],
-    'facts kept into a loop': ["case 'for':\n        forget();", "case 'for':"],
     'facts of one way kept where two meet': ['if (b.facts.get(k) !== x) a.facts.delete(k);', ';'],
     'facts kept at a label': ["case 'labelled': if (s.loop) forget();", "case 'labelled':"],
     'facts kept at a case': ["fresh(s.items); return;\n      case 'labelled'", "for (const x of s.items) if (x.k !== 'case') stmt(x); return;\n      case 'labelled'"],
     'facts kept over a block copy': ['      default: forget();\n    }\n  };\n  const fresh', '      default:\n    }\n  };\n  const fresh'],
     'a 64-bit store that is not seen': ['if (is64(n.ty)) { if (acts(n)) forget(); return n; }', 'if (is64(n.ty)) return n;'],
+  },
+  loops: {
+    'an entry fact kept whatever the loop does': ['if (!x) live[i].dead = lost = true;', 'if (!x) facts.set(h.k, h.head);'],
+    'a value that moves taken for one that stays': ['live[i].moves = lost = true;', ';'],
+    'a carried value not passed on': ['if (last.length) s.body.push', 'if (false) s.body.push'],
+    'a carried value not passed on by a continue': ["if (n.length) list.splice(i++, 0, { k: 'do', s: n });", ''],
+    'a carried value not set before the loop': ["before.push({ s: 'set', v: mine", "[].push({ s: 'set', v: mine"],
+    'a step that stores taken for quiet': ['!(s.step && touches(s.step))', 'true'],
+  },
+  remembered: {
+    'a second place that writes': ['writers(s) === 1', 'true'],
+    'an address kept from the loop before': ["x: { op: 'const', ty: 'i32', v: '-1' }", "x: get(last, 'p32')"],
+    'another address taken for the last': ["o: '==', of: 'i32', a: { op: 'tee'", "o: '>=', of: 'i32', a: { op: 'tee'"],
+  },
+  inline: {
+    'arguments given to the wrong parameters': ['v: name.get(t.params[i].v), x })', 'v: name.get(t.params.at(-1 - i).v), x })'],
+    'a frame shared with the caller': ['Math.ceil(f.frame.size / align) * align', '0'],
+    'steps left out': ['...mine(t.steps)];', '];'],
+    'one copy of its variables for all': ['const to = `_t${f.tmps++}`', 'const to = v'],
+  },
+  scalars: {
+    'an address passed on not seen': ['if (k !== null) { escapes(k); beside(n); return; }', 'if (k !== null) { beside(n); return; }'],
+    'an address put in a variable set twice not seen': ["else if (n.op === 'tee' && !defs.get(n.v)) see(n.x);", ''],
+    'one object read as two types': ['if (was.size !== size || isF(was.ty) !== isF(ty)) spoil(o);', 'if (false) spoil(o);'],
+    'parts that overlap': ['if (j < k + size && k < j + p.size) { spoil(o); return; }', ';'],
+    'a store not cut to its width': ["x: conv(p.ty, s.ty, x) }];\n    }", "x }];\n    }"],
+    'a copy with holes': ['part(o, k, size, `i${size * 8}`);', ''],
+    'an unsigned part read as it was stored': ["const s = effects(n.addr), v = p.ty === n.ty ?", "const s = effects(n.addr), v = true ?"],
+    'a bit-field store not seen': ["if (j !== null) escapes(j); return; }", 'return; }'],
+  },
+  volatile: {
+    'a volatile object': ['else if (vol || !SIZE[ty]) spoil(o);', 'else if (!SIZE[ty]) spoil(o);'],
   },
   conversions: {
     'an unsigned int made from a float taken for an int': ['UNSIGNED.has(ty) ? UINT32 : INT32', 'INT32'],
@@ -48,32 +90,35 @@ const RED = {
 
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
-const wrong = [];
-for (const name of Object.keys(FILTER)) {
-  const file = `${name}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
+const wrong = [], controls = [];
+for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, ...counts }] of Object.entries(CASES)) {
+  const checked = used.map((p) => (p === 'inline' ? p : `${p}-check`));
+  const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });
   const differs = (passes) => {
     let got;
-    try { got = build(passes).run([name]).stdout.trim().split('\n'); } catch (e) { return [`threw:${e.message.replace(/\s+/g, '_').slice(0, 90)}`]; }
+    try { got = build(passes).run([from]).stdout.trim().split('\n'); } catch (e) { return [`threw:${e.message.replace(/\s+/g, '_').slice(0, 90)}`]; }
     return want.flatMap((l, i) => (l === got[i] ? [] : [l.split(' ')[0]]));
   };
-  if (red) { wrong.push(...differs([name]), ...differs([`${name}-check`])); continue; }
-  for (const passes of [[], [name], [`${name}-check`]]) {
+  const step = (passes) => build(passes).src.split(/^(?=function )/m).find((t) => t.slice(0, t.indexOf('(')).endsWith(`$${fn}`)).match(what)?.length ?? 0;
+  if (red) {
+    wrong.push(...differs(used), ...differs(checked));
+    // What reads a volatile object prints the same with fewer reads: only their number tells.
+    if (name === 'volatile' && !wrong.length && step(used) !== counts.with) wrong.push('fewer_accesses');
+    continue;
+  }
+  for (const passes of [[], used, ...(checked.join() === used.join() ? [] : [checked])]) {
     const d = differs(passes);
-    check(want.length > 5 && !d.length, `${passes[0] ?? 'no pass'}: ${want.length} lines as gcc's${d.length ? `, but for ${d.join(' ')}` : ''}`);
+    check(want.length > 5 && !d.length, `${name}: ${passes.join(' + ') || 'no pass'}: ${want.length} lines as gcc's${d.length ? `, but for ${d.join(' ')}` : ''}`);
   }
-  const { what, ...counts } = FILTER[name];
-  const step = (passes) => /\nfunction \S*\$step\([^]*?\n\}/.exec(build(passes).src)[0].match(what).length;
   for (const [when, n] of Object.entries(counts)) {
-    const got = step(when === 'with' ? [name] : []);
-    check(got === n, `the filter ${when} ${name}: ${got} of ${what.source} (${n} expected)`);
+    const got = step(when === 'with' ? used : used.slice(0, name === 'loops' ? 1 : 0));
+    check(got === n, `${fn}() ${when} ${name}: ${got} of ${what.source} (${n} expected)`);
   }
-  for (const [title, change] of Object.entries(RED[name])) {
-    const { seen, why } = redWith(SELF, `/src/ir/${name}.js`, ...change);
-    check(!!seen?.[0], `red with ${title}: ${why}`);
-  }
+  for (const [title, change] of Object.entries(RED[name] ?? {})) controls.push({ title, file: `/src/ir/${pass}.js`, change });
 }
 if (red) { console.log(`wrong: ${wrong.join(' ')}`); process.exit(0); }
+for (const { title, seen, why } of await redAll(SELF, controls)) check(!!seen?.[0], `red with ${title}: ${why.slice(0, 200)}`);
 console.log(`gate-ir-passes: ${bad ? `${bad} FAILED` : 'ok'}`);
 process.exit(bad ? 1 : 0);

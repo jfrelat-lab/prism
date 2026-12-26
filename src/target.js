@@ -476,6 +476,7 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
      */
     // ...and whether functions are emitted by way of the IR (src/ir/): the same text, off by default.
     ...(c.ir !== undefined ? { ir: c.ir } : {}),
+    ...(c.keep ? { keep: c.keep } : {}),
     paged: c.paged ?? envNames(target.env).includes('vgaplanar'),
     // ...and a DEVICE WINDOW for the EGA (env `ega`): every integer access tests for A000h (emit.js).
     window: c.window ?? envNames(target.env).includes('ega'),

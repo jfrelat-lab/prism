@@ -57,7 +57,7 @@ const CASES = {
 /** Each function's frame size, and the value of each call, under one compile.js. */
 async function measure(compilePath) {
   const { compileProgram } = await import(pathToFileURL(compilePath).href);
-  const p = compileProgram([{ file: 'escape.c', source: SRC }], { memory: 4 << 20 });
+  const p = compileProgram([{ file: 'escape.c', source: SRC }], { memory: 4 << 20, ir: { passes: [] } });   // the emitter's own frames: src/ir/scalars.js empties them
   // Fixtures in memory: three ints and two struct P (16 bytes each).
   const arr = p.M.mod.alloc(12, 4), ps = p.M.mod.alloc(32, 4), dv = p.M.mod.dv;
   [10, 20, 30].forEach((v, i) => dv.setInt32(arr + 4 * i, v, true));

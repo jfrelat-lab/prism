@@ -160,12 +160,22 @@ roundings included.
 
 | Pass | What it does | What it takes for granted |
 |---|---|---|
+| `inline` | puts a small function (no loop, no branch statement, no string) in place of its direct calls, across units; its frame becomes part of the caller's | that nobody replaces the function from outside: `program.F[name] = …` on one that was inlined **throws**, and `compile.keep: ['name']` leaves it a function |
+| `scalars` | a local object whose address is only used to read and write it becomes one variable for each part | that an address made from one object is not used to reach another; a part read as two kinds, a volatile one, one at an index not known here stays in memory |
 | `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry | the range of every JavaScript number the printer can write for a node |
 | `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun |
 
-Each has a twin, `conversions-check` and `reuse-check`, that changes nothing and **asserts** instead: the conversion is
+They run in that order, each feeding the next: a C++ operator inlined leaves a temporary, the temporary becomes variables.
+
+`reuse` also works round an **innermost loop**. A fact that holds on entry and at the end of every turn holds at its head; where the
+value moves (`out[i] += x`), a variable carries it. Where the address is itself read in the loop (`v[i] += x` on a C++ vector: the
+store might change the vector's own pointer) nothing can be known at the head, so the loop keeps the address it last stored
+at with the value, and compares. No assumption about types is made, and none is needed: on spectralnorm, reading the vector's
+fields again costs nothing measurable, reading the sum back costs half the time.
+
+All but `inline` have a twin, `scalars-check`, `conversions-check` and `reuse-check`, that changes nothing and **asserts** instead: the conversion is
 made and compared, the memory is read and compared. Any program is then a test of the pass:
-`PRISM_IR_PASSES=conversions-check,reuse-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
+`PRISM_IR_PASSES=inline,scalars-check,conversions-check,reuse-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
 pictures are compared have run that way.
 
 Measured on Debris' synthesiser in Chrome, 10 s of music, the same bytes: 12.6 ms a block without a pass, 7.7 with
@@ -173,8 +183,8 @@ Measured on Debris' synthesiser in Chrome, 10 s of music, the same bytes: 12.6 m
 
 Not implemented, in order of expected value:
 
-1. `reuse` across a loop's head, and against a store through another pointer when one side is a frame slot whose address
-   is not taken.
+1. `reuse` round a loop that holds another, and against a store through another pointer when one side is a frame slot whose
+   address is not taken.
 2. **64-bit across calls**: a convention for the high half, so that a parameter or a result need not be a BigInt.
 3. **Common subexpressions**: an address worked out twice in one statement.
 4. **Assembler as nodes**: MSVC SSE/MMX and Borland code join the surrounding C instead of going through `$x`/`$r`.
@@ -191,7 +201,7 @@ Sizes are lines of source to write, not durations.
 | 3. IR on by default | the largest programs compared: Blender, PHP, Doom 3, MAME, ScummVM, SuperTuxKart | done | medium: memory on the largest programs |
 | 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | since stage 3 | low |
 | 5. Assembler as nodes | both translators build IR | 1,000–1,500 | high: the largest and least regular part |
-| 6. First passes | conversions, reuse: done; the rest of §10 | 150–250 each so far | identity ends here: judged by execution, one pass at a time, each with its option |
+| 6. First passes | inline, scalars, conversions, reuse: done; the rest of §10 | 150–250 each so far | identity ends here: judged by execution, one pass at a time, each with its option |
 
 Every pass has its own switch: with all of them off the text is `emit.js`'s, so a defect is bisected by switching passes off,
 and by nothing else. A function that falls back to `emit.js` is unoptimised, and is counted. Stage 5 does not block 6, because opaque instructions are barriers.

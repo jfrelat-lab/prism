@@ -116,6 +116,7 @@ export class Lower {
     return {
       name: d.name, params: this.params, ...(regs ? { regs } : {}), ret: T.isRecord(d.type.ret) ? 'agg' : valTy(d.type.ret),
       frame: { size: fe.frameSize, align: fe.frameAlign, ...(this.ty.INT.size === 2 ? { limit: this.mod.stackLimit } : {}) },
+      slots: fe.slots ?? [], ...(fe.parent || fe.nested.size ? { shared: 1 } : {}),
       spills, region, vars: this.vars, body: this.items,
       // Whether a 64-bit value is two halves between calls (backend/pair64.js), which the printer makes of it;
       // the parameters it takes apart; and how many temporaries there are, for it to number its own after them.

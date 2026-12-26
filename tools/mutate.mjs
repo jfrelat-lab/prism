@@ -2,7 +2,7 @@
 //
 // Nothing is written beside the sources, so gates that run at the same time never see the change. The gate calls
 // mutating() before it imports src/, prints its verdict early when that is true, and starts itself with redWith().
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 
 /** Whether this process is a control: its change is then in place for every module imported from here on. */
 export async function mutating() {
@@ -21,7 +21,22 @@ export const without = (file) => (file.endsWith('emit.js') ? { env: { ...process
 
 /** The names on the control's `wrong:` line, or null with why it did not run. */
 export function redWith(gate, file, from, to) {
-  const r = spawnSync(process.execPath, [gate, '--mutate', JSON.stringify([file, from, to])], { encoding: 'utf8', ...without(file) });
+  const r = spawnSync(process.execPath, [gate, '--mutate', JSON.stringify([file, from, to])], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', ...without(file) });
+  if (r.error?.code === 'ETIMEDOUT') return { seen: ['endless'], why: 'the program never ended' };
   const seen = /^wrong: (.*)$/m.exec(r.stdout)?.[1];
   return { seen: seen?.split(' ') ?? null, why: seen ?? `did not run: ${r.stderr.slice(0, 200)}` };
+}
+
+/** Several controls, `jobs` at a time: [{ title, file, change: [from, to] }] -> the same with { seen, why }, in order. */
+export async function redAll(gate, controls, jobs = 4) {
+  const out = [], next = controls.entries();
+  const one = ({ file, change }) => new Promise((done) => {
+    execFile(process.execPath, [gate, '--mutate', JSON.stringify([file, ...change])], { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, ...without(file) }, (e, stdout, stderr) => {
+      if (e?.killed) return done({ seen: ['endless'], why: 'the program never ended' });
+      const seen = /^wrong: (.*)$/m.exec(stdout)?.[1];
+      done({ seen: seen?.split(' ') ?? null, why: seen ?? `did not run: ${stderr.slice(0, 200)}` });
+    });
+  });
+  await Promise.all(Array.from({ length: jobs }, async () => { for (const [i, c] of next) out[i] = { ...c, ...await one(c) }; }));
+  return out;
 }
