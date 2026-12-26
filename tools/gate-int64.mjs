@@ -5,29 +5,21 @@
 // that computes in 64 bits emits no BigInt at all. One that passes or returns a 64-bit value still does, at the call.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { mutating, redWith } from './mutate.mjs';
 import { reference } from './ref-cache.mjs';
 
-if (process.argv[2] === '--mutate') {
-  // The module's text changed as it is loaded: nothing is written beside the sources.
-  const { register } = await import('node:module');
-  const [file, from, to] = JSON.parse(process.argv[3]);
-  register(`data:text/javascript,${encodeURIComponent(`export async function load(u, c, n) { const r = await n(u, c); if (!u.endsWith(${JSON.stringify(file)})) return r;
-    const s = String(r.source); if (s.split(${JSON.stringify(from)}).length !== 2) throw new Error('the text to change is not there once'); return { ...r, source: s.replace(${JSON.stringify(from)}, () => ${JSON.stringify(to)}) }; }`)}`);
-}
-
+const control = await mutating();
 const { compileProgram, snapshotProgram, builtinHeaderResolver } = await import('../src/compile.js');
 const source = readFileSync(fileURLToPath(new URL('../tests/int64/ops.c', import.meta.url)), 'utf8');
 // -fwrapv: the signed edge values overflow, and PRISM wraps.
 const want = String(reference({ 'ops.c': Buffer.from(source) }, 'gcc -w -O0 -fwrapv -msse2 -mfpmath=sse -o ops ops.c && ./ops').stdout).trim().split('\n');
 
 let bad = 0;
-if (process.argv[2] === '--mutate') { console.log = () => {}; }
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what}`); };
 const program = compileProgram([{ file: 'ops.c', source }], { resolve: builtinHeaderResolver({}), memory: 16 * 1024 * 1024 });
 const text = program.run().stdout;
 const got = text.trim().split('\n'), wrong = want.filter((l, k) => got[k] !== l);
-if (process.argv[2] === '--mutate') { process.stdout.write(`wrong: ${wrong.map((l) => l.split(' ')[0]).join(' ')}\n`); process.exit(0); }
+if (control) { process.stdout.write(`wrong: ${wrong.map((l) => l.split(' ')[0]).join(' ')}\n`); process.exit(0); }
 check(want.length === 29 && !wrong.length && got.length === want.length, `${want.length} lines are gcc's${wrong.length ? `; not ${wrong.map((l) => l.split(' ')[0]).join(', ')}` : ''}`);
 
 // The functions of the emitted module, by their C names.
@@ -48,9 +40,8 @@ for (const [what, file, from, to, at] of [
   ['a quotient of doubles past 2^53', '/runtime/runtime.js', 'Math.abs(a) < 9007199254740992 && Math.abs(b) < 9007199254740992 && b !== 0', 'b !== 0', 'div_u'],
   ['_Bool from the low half alone', '/backend/emit.js', '`(${p ? P64.truth(p)', '`(${p ? P64.read(p, `(${p.lo}!==0)`)', 'compare'],
 ]) {
-  const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--mutate', JSON.stringify([file, from, to])], { encoding: 'utf8' });
-  const seen = /^wrong: (.*)$/m.exec(r.stdout)?.[1];
-  check(seen?.split(' ').includes(at), `red with ${what}: ${seen ?? `did not run: ${r.stderr.slice(0, 200)}`}`);
+  const r = redWith(fileURLToPath(import.meta.url), file, from, to);
+  check(r.seen?.includes(at), `red with ${what}: ${r.why}`);
 }
 console.log(bad ? `gate-int64: ${bad} BAD` : 'gate-int64: ok');
 process.exit(bad ? 1 : 0);

@@ -404,6 +404,8 @@ function coerce(ty, js, from, to) {
     const v = T.isFloat(from) ? js : (T.isUnsigned(from) ? `(${js}>>>0)` : `(${js}|0)`);
     return to.name === 'float' ? `Math.fround(${v})` : `+(${v})`;
   }
+  // C99 6.3.1.2: a _Bool is a comparison with zero, not a truncation; 0.5 is true, and so is a NaN.
+  if (T.isFloat(from) && to.name === '_Bool') return `((${js})!==0?1:0)`;
   if (T.isFloat(from)) {
     // C truncates toward zero. `|0` does exactly that for the in-range case, which is all C defines.
     // /QIfist: fistp, then the low dword, narrowed to the target as any int is.
@@ -3011,17 +3013,15 @@ export class FunctionEmitter {
         return { js: coerce(this.ty, v.js, this.ty.decay(v.type), e.type), type: e.type };
       }
       case 'cond': {
+        if (!e.then) return this.#elvis(e);
         const c = this.#truth(e.cond);
-        const a = e.then ? this.#rval(e.then) : null;
+        const a = this.#rval(e.then);
         const b = this.#rval(e.els);
-        const type = a ? unifyCond(this.ty, a.type, b.type) : b.type;
+        const type = unifyCond(this.ty, a.type, b.type);
         if (is64(type) && P64.pairsOn()) {
           const B = P64.pairOf(coerceTo(this.ty, b, type));
-          if (a) return { js: P64.spell(P64.choose(c, P64.pairOf(coerceTo(this.ty, a, type)), B), type.signed), type };
-          const A = P64.pairOf(coerceTo(this.ty, this.#rval(e.cond), type)), held = { ...A, seq: [] };
-          return { js: P64.spell(P64.after(A.seq.join(',') || '0', P64.choose(P64.truth(held), held, B)), type.signed), type };
+          return { js: P64.spell(P64.choose(c, P64.pairOf(coerceTo(this.ty, a, type)), B), type.signed), type };
         }
-        if (!a) { const t = this.newTmp(); return { js: `((${t}=${this.#rval(e.cond).js}),${t}!==0?${t}:${b.js})`, type, needsTmp: t }; }
         return { js: `(${c}?${coerceTo(this.ty, a, type)}:${coerceTo(this.ty, b, type)})`, type };
       }
       case 'comma': {
@@ -3446,12 +3446,36 @@ export class FunctionEmitter {
     return { js: table[op], type: c };
   }
 
+  /** GNU's `a ?: b`: a, evaluated once, where it is not zero, and otherwise b, in the type both take. */
+  #elvis(e) {
+    const a = this.#rval(e.cond), from = this.ty.decay(a.type);
+    if (T.isComplex(from)) unsup('a complex `a ?: b`');
+    const t = this.newTmp(); this.#declareTmp(t);
+    const b = this.#rval(e.els), type = unifyCond(this.ty, a.type, b.type);
+    const c = `${t}!==0${is64(from) ? 'n' : ''}`, A = coerce(this.ty, t, from, type), B = coerceTo(this.ty, b, type);
+    if (is64(type) && P64.pairsOn()) {
+      return { js: P64.spell(P64.after(`${t}=${a.js}`, P64.choose(c, P64.pairOf(A), P64.pairOf(B))), type.signed), type };
+    }
+    return { js: `(${t}=${a.js},${c}?${A}:${B})`, type };
+  }
+
+  /**
+   * A bit-field's address, for an expression that uses it more than once (the store, and the value read
+   * back): `first` computes it, unless it is a constant or a place in the frame. `next()->b = 7` calls once.
+   */
+  #heldField(l) {
+    if (/^[\d\s+|()]*(_fp)?[\d\s+|()]*$/.test(l.addr)) return { first: '', l };
+    const t = this.newTmp(); this.#declareTmp(t);
+    return { first: `${t}=${l.addr},`, l: { ...l, addr: t } };
+  }
+
   #incdec(e) {
-    const l = this.#lval(e.expr);
+    let l = this.#lval(e.expr);
     if (l.bitfield) {
       // Read, adjust in the promoted type, store truncated, and yield the value that was STORED —
       // the same rule as a bitfield assignment, so `++m` on a `signed int m:11` wraps.
-      const f = l.bitfield;
+      const f = l.bitfield, held = this.#heldField(l);
+      l = held.l;
       const at = this.newTmp(); this.#declareTmp(at);
       const v = this.newTmp(); this.#declareTmp(v);
       const { unitOff, poke } = bitfieldPoke(f, at, v);
@@ -3462,7 +3486,7 @@ export class FunctionEmitter {
         e.op === '++' ? '+' : '-').js, bitfieldPromoted(this.ty, f), f.type);
       const readBack = this.#loadBitfield({ addr: l.addr, bitfield: f });
       return {
-        js: `(${at}=(${l.addr}+${unitOff}|0),${old}=${cur},${v}=${nv},${poke},` +
+        js: `(${held.first}${at}=(${l.addr}+${unitOff}|0),${old}=${cur},${v}=${nv},${poke},` +
           `${e.n === 'preinc' ? readBack : old})`,
         type: bitfieldPromoted(this.ty, f),
       };
@@ -4147,8 +4171,8 @@ export class FunctionEmitter {
     return `(${at}=(${l.addr}+${byteOff}|0),${body})`;
   }
 
-  #assignBitfield(l, e) {
-    const f = l.bitfield;
+  #assignBitfield(place, e) {
+    const { first, l } = this.#heldField(place), f = l.bitfield;
     const v = this.newTmp(); this.#declareTmp(v);
     const at = this.newTmp(); this.#declareTmp(at);
     /*
@@ -4156,21 +4180,30 @@ export class FunctionEmitter {
      * is where a bitfield differs from anything else: `unsigned f:3` promotes to `int`, so
      * `f -= 1` on a zero field is -1 in int and then truncates to 7, not to some 3-bit borrow.
      * bitfieldPromoted already knows that rule, so the arithmetic simply happens there.
+     *
+     * The order is #assign's: a right side with effects runs before the field is read, and before a
+     * plain assignment's address is taken, unless assignOrder or compoundOrder says otherwise.
      */
-    const rhs = e.op === '='
+    const plain = e.op === '=', order = plain ? this.ctx.assignOrder : this.ctx.compoundOrder;
+    let r = plain ? null : this.#rval(e.rhs), early = '';
+    if (!plain && sideEffects(e.rhs)) {
+      const t = this.newTmp(); this.#declareTmp(t);
+      early = `${t}=${r.js},`; r = { js: t, type: r.type };
+    }
+    const rhs = plain
       ? this.#rvalCoerced(e.rhs, f.type)
-      : coerce(this.ty, 
-          this.#binaryWithValue(
-            { js: this.#loadBitfield(l), type: bitfieldPromoted(this.ty, f) },
-            this.#rval(e.rhs), e.op.slice(0, -1),
-          ).js,
+      : coerce(this.ty,
+          this.#binaryWithValue({ js: this.#loadBitfield(l), type: bitfieldPromoted(this.ty, f) }, r, e.op.slice(0, -1)).js,
           bitfieldPromoted(this.ty, f), f.type);
     const { unitOff, poke } = bitfieldPoke(f, at, v);
     // The result is the field READ BACK, not `v`: assigning 1081 to a `signed int m:11` yields -967,
     // and `(l.m = j) == j` must therefore be false (gcc's 921016-1.c).
     const readBack = this.#loadBitfield({ addr: l.addr, bitfield: f });
+    const place1 = `${first}${at}=(${l.addr}+${unitOff}|0),`;
+    const steps = plain ? (order === 'lhs' ? `${place1}${v}=${rhs}` : `${v}=${rhs},${place1.slice(0, -1)}`)
+      : `${order === 'rhs' ? early + place1 : place1 + early}${v}=${rhs}`;
     return {
-      js: `(${at}=(${l.addr}+${unitOff}|0),${v}=${rhs},${poke},${readBack})`,
+      js: `(${steps},${poke},${readBack})`,
       type: bitfieldPromoted(this.ty, f),
     };
   }
@@ -4190,6 +4223,7 @@ const coerceTo = (ty, v, t) => coerce(ty, v.js, ty.decay(v.type), t);
 
 /** Write one bitfield straight into the image, for a file-scope initialiser. */
 function writeStaticBitfield(mod, base, f, value) {
+  if (f.type.name === '_Bool') value = value ? 1 : 0;
   const shift = f.bitOffset & 31;
   if (shift + f.width <= 32) {
     const mask = (((2 ** f.width - 1) >>> 0) << shift) >>> 0;
@@ -4976,6 +5010,7 @@ function descendDesignators(field, rest) {
 function writeConst(mod, addr, type, v) {
   const a = accessor(type);
   if (!a) unsup(`a static ${T.typeName(type)}`);
+  if (type.name === '_Bool') v = v ? 1 : 0;
   // The Big* setters demand a BigInt and the others demand a Number; neither converts.
   const val = a.set.startsWith('setBig') ? BigInt(v) : (typeof v === 'bigint' ? Number(v) : v);
   if (a.endian) mod.dv[a.set](addr, val, true); else mod.dv[a.set](addr, val);
