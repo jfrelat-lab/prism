@@ -786,6 +786,11 @@ export function installStdio(M, {
      */
     ungetc: (c, fp) => {
       if ((c | 0) === -1) return -1;
+      if ((fp | 0) === STDIN) {
+        stdinBack.push(c & 0xff);
+        stdinEof = false;   // pushed back
+        return c & 0xff;
+      }
       const h = fileOf(fp);
       if (!h || h.pos <= 0) return -1;
       h.pos--;
@@ -898,7 +903,7 @@ export function installStdio(M, {
       let p = sPtr | 0;
       return scanFormat(M, () => { const c = u8()[p]; if (!c) return -1; p++; return c; }, () => { p--; }, fmtPtr, args ?? []);
     },
-    scanf: (fmtPtr, args) => scanFormat(M, readChar, () => {}, fmtPtr, args ?? []),
+    scanf: (fmtPtr, args) => api.fscanf(STDIN, fmtPtr, args),
     // scanFormat indexes its pointers: they are read off the va_list as far as an index asks
     vsscanf: (sPtr, fmtPtr, ap) => {
       const va = vaReader(M, ap), got = [];
@@ -930,9 +935,10 @@ export function installStdio(M, {
   // Standard input has no handle -- its bytes come from the host's readChar -- so its end-of-file
   // indicator lives here: feof(stdin) after the host ran out is how a program tells EOF from error.
   let stdinEof = false;
+  const stdinBack = [];                          // what ungetc gave back: the host cannot be handed a byte
   function readByte(fp) {
     const f = fp | 0;
-    if (f === STDIN) { const c = readChar(); if (c < 0) stdinEof = true; return c; }
+    if (f === STDIN) { const c = stdinBack.length ? stdinBack.pop() : readChar(); if (c < 0) stdinEof = true; return c; }
     const h = fileOf(fp);
     if (!h) return -1;
     if (!h.read) { h.err = true; return -1; }      // a write-only stream is not readable

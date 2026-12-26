@@ -131,7 +131,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const run = (variant) => new Promise((resolve) => {
-  const p = spawn(CHROME, ['--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--virtual-time-budget=20000', '--dump-dom', `http://127.0.0.1:${server.address().port}/${variant}/`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const p = spawn(CHROME, ['--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--virtual-time-budget=20000', '--dump-dom', `http://127.0.0.1:${server.address().port}/${variant}/`], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000, killSignal: 'SIGKILL' });
   let s = ''; p.stdout.on('data', (d) => { s += d; });
   p.on('close', () => { try { resolve(JSON.parse(/<pre id="o">([\s\S]*?)<\/pre>/.exec(s)[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))); } catch { resolve([{ error: s.slice(0, 300) || 'no output from Chrome' }]); } });
 });
