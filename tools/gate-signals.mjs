@@ -59,7 +59,7 @@ let bad = 0;
 const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `  ${detail}` : ''}`); };
 const SIG = 'src/env/signals.js';
 const MUTANTS = {
-  'no safepoint at a computed goto': ['src/backend/emit.js', '`{${this.#safepoint()}_pc=(${v.js})|0;', '`{_pc=(${v.js})|0;'],
+  'no safepoint at a computed goto': ['src/ir/lower.js', "{ k: 'goto', x, sp: this.safepoint() }", "{ k: 'goto', x, sp: null }"],
   'no safepoints': [SIG, 'M.sp_ = () => { M.spBudget = EDGES; if (due() !== 0) deliver(); };', 'M.sp_ = () => { M.spBudget = EDGES; };'],
   'an interrupted call not made again': [SIG, 'if (r !== RESTARTSYS) return r;', 'return r === RESTARTSYS ? -4 : r;'],
   'no mask around a handler': [SIG, 'blocked = during; setMask(during);', ''],

@@ -58,7 +58,7 @@ const { buildBlender } = names.includes('blender.json') ? await import('./blende
 function targetProgram(spec) {
   const [file, variant] = spec.split(':');
   // targets/blender.json cannot express its build: tools/blender.mjs is the builder.
-  if (file === 'blender.json') return { name: spec, compile: (C, ir) => made(buildBlender({ compile: C.compileProgram, options: ir ? { ir } : {} }).prog) };
+  if (file === 'blender.json') return { name: spec, compile: (C, ir) => made(buildBlender({ compile: C.compileProgram, options: { ir: ir ?? false } }).prog) };
   const target = NEW.loadTarget(join(ROOT, 'targets', file), variant ?? null);
   const t = !variant && target.default ? NEW.loadTarget(join(ROOT, 'targets', file), target.default) : target;
   if (!existsSync(join(ROOT, t.dir))) return { name: spec, absent: t.dir };
@@ -68,7 +68,7 @@ function targetProgram(spec) {
       let out = null;
       // The image is copied before the environments write into it.
       const done = new Error('compiled');
-      try { C.buildTarget(t, { root: ROOT, compile: ir ? { ir } : {}, onProgram: (p) => { out = made(p); throw done; } }); } catch (e) { if (e !== done) throw e; }
+      try { C.buildTarget(t, { root: ROOT, compile: { ir: ir ?? false }, onProgram: (p) => { out = made(p); throw done; } }); } catch (e) { if (e !== done) throw e; }
       return out;
     },
   };
@@ -86,7 +86,7 @@ function fileProgram(path, options = {}) {
         }
         return std(name, angled, from);
       };
-      return made(C.compileProgram([{ file: path, source }], { resolve, collect: true, memory: 16 << 20, ...options, ...(ir ? { ir } : {}) }));
+      return made(C.compileProgram([{ file: path, source }], { resolve, collect: true, memory: 16 << 20, ...options, ir: ir ?? false }));
     },
   };
 }
@@ -205,7 +205,7 @@ const MUTATIONS = {
   'a safepoint numbered off by one': swap('sp', /sp_\((\d+)/, (_, n) => `sp_(${+n + 1}`),
 };
 const CONTROL = `static unsigned char b[4]; int g(int); int f(int n, unsigned char *p) { int i, s = 0; for (i = 0; i < n; i++) { if (p[i]) s += p[i] + b[i & 3]; b[i & 3] = (unsigned char)s; *(int *)p = s + g(i); } return s; }`;
-const control = { name: 'control', compile: (C, ir) => made(C.compileProgram([{ file: 'control.c', source: CONTROL }], { memory: 16 << 20, safepoints: true, ...(ir ? { ir } : {}) })) };
+const control = { name: 'control', compile: (C, ir) => made(C.compileProgram([{ file: 'control.c', source: CONTROL }], { memory: 16 << 20, safepoints: true, ir: ir ?? false })) };
 if (!names.length && !opt('files')) {
   console.log('');
   const verdict = (ok, text) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) bad++; };

@@ -125,9 +125,9 @@ cpp/       preprocessor — translation phases 1-4, exact
 lex/       pp-tokens -> C tokens
 parse/     C89 + C99 + GNU -> AST
 sema/      types, scopes, layout per ABI model (abi.js), constant folding
-ir/        EMPTY — planned: CFG, SSA-lite, explicit load/store against linear memory
 opt/       EMPTY — planned: escape analysis, mem2reg, GVN, alignment inference, inlining, LICM
-backend/   emit.js (the literal emitter) + flatten.js. No optimiser yet (P13.2).
+backend/   emit.js (parameters, frame, and the literal emitter kept as a reference) + flatten.js.
+ir/        a function's body: typed AST -> IR -> JavaScript (docs/IR.md). No pass yet.
 asm/       the program's OWN assembly, translated from its SOURCE, never emulated:
            borland.js (Borland inline `asm` interleaved with C), tasm.js + tasm16.js + tasm-link.js
            (whole TASM modules), pragma-aux.js (Watcom routine bodies), nasm.js + x86.js, omf.js

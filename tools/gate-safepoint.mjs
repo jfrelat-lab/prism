@@ -18,15 +18,16 @@
 //   (c) Cost: best-of-3 run time with lean safepoints over the time without, on fannkuch-redux 10
 //       (corpus/bench, SKIP without it) and on an embedded integer kernel.
 //
-// Red controls: four mutated copies of emit.js (with a compile.js that imports each) must each turn
+// Red controls: four changes to emit.js or lower.js as they load (mutate.mjs) must each turn
 // one part red: lean instruments nothing (a: hangs), no entry charge (a: the long loop runs), no width
 // check (b: `unsigned char` exempted), lean treated as every-edge (c: fannkuch back to ~1.5x).
 //
 //   node tools/gate-safepoint.mjs [--no-controls]
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { changing } from './mutate.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = fileURLToPath(import.meta.url);
@@ -83,9 +84,9 @@ const KERNEL = 'int a[256], b[256], c[256];\nint main(void) { int r, i, j; unsig
 // ---------------------------------------------------------------- child: one case, one compiler
 
 if (process.argv[2] === '--child') {
-  const [, , , compilePath, part, name, modeArg] = process.argv;
+  const [, , , part, name, modeArg] = process.argv;
   const mode = modeArg === 'lean' ? 'lean' : modeArg === 'true';
-  const { compile, compileProgram } = await import(pathToFileURL(compilePath).href);
+  const { compile, compileProgram } = await import('../src/compile.js');
   const out = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
   if (part === 'live') {
     const c = LIVE[name];
@@ -124,20 +125,20 @@ if (process.argv[2] === '--child') {
 
 // ---------------------------------------------------------------- parent
 
-const child = (compilePath, part, name, mode, timeout = 15000) => {
-  const r = spawnSync(process.execPath, ['--stack-size=7000', SELF, '--child', compilePath, part, name, mode], { encoding: 'utf8', timeout });
+const child = (hook, part, name, mode, timeout = 15000) => {
+  const r = spawnSync(process.execPath, ['--stack-size=7000', ...(hook ? ['--import', hook] : []), SELF, '--child', part, name, mode], { encoding: 'utf8', timeout });
   if (r.error?.code === 'ETIMEDOUT' || r.signal) return { timeout: true };
   try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || r.stdout).split('\n').slice(0, 3).join(' | ') }; }
 };
 
-/** Runs the three parts against one compile.js; returns the number of failed checks per part. */
-function suite(compilePath, { quiet = false, parts = ['live', 'shape', 'speed'] } = {}) {
+/** Runs the three parts, on the compiler as it is or changed by `hook`; returns the number of failed checks per part. */
+function suite(hook, { quiet = false, parts = ['live', 'shape', 'speed'] } = {}) {
   const fails = { live: 0, shape: 0, speed: 0 };
   const say = (ok, part, what) => { if (!ok) fails[part]++; if (!quiet) console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); };
   if (parts.includes('live')) {
     for (const mode of ['lean', 'true']) {
       for (const name of Object.keys(LIVE)) {
-        const r = child(compilePath, 'live', name, mode, name === 'long counted loop' ? 20000 : 10000);
+        const r = child(hook, 'live', name, mode, name === 'long counted loop' ? 20000 : 10000);
         const long = name === 'long counted loop';
         const ok = !r.timeout && !r.error && r.ended && (!long || (r.stopped && r.ms < STOP_MS));
         say(ok, 'live', `(a) ${mode.padEnd(4)} ${name}: ${r.timeout ? 'never yielded (timeout)' : r.error ?? `${long ? `stopped after ${r.ms?.toFixed(0)} ms` : 'ended'}, ${r.calls} handler calls`}`);
@@ -146,11 +147,11 @@ function suite(compilePath, { quiet = false, parts = ['live', 'shape', 'speed'] 
   }
   if (parts.includes('shape')) {
     for (const [name, exempt] of SHAPES) {
-      const r = child(compilePath, 'shape', name, 'lean');
+      const r = child(hook, 'shape', name, 'lean');
       const got = r.error ? null : r.edges === 0 && r.charges === 1;
       say(got === exempt, 'shape', `(b) ${name}: ${r.error ?? (got ? 'exempt (entry charge)' : `${r.edges} per-iteration check(s)`)}${got === exempt ? '' : ` -- expected ${exempt ? 'exempt' : 'checked'}`}`);
       if (!exempt || r.error) continue;
-      const t = child(compilePath, 'shape', name, 'true');
+      const t = child(hook, 'shape', name, 'true');
       say(t.edges >= 1 && t.charges === 0, 'shape', `    and with safepoints=true it keeps its check (${t.edges})`);
     }
   }
@@ -159,7 +160,7 @@ function suite(compilePath, { quiet = false, parts = ['live', 'shape', 'speed'] 
       if (name === 'fannkuch' && !existsSync(FANNKUCH)) { if (!quiet) console.log(`SKIP (c) fannkuch: no ${FANNKUCH}`); continue; }
       const best = (mode) => {
         let b = null;
-        for (let k = 0; k < 3; k++) { const r = child(compilePath, 'speed', name, mode, 60000); if (r.error || r.timeout) return r; if (!b || r.ms < b.ms) b = r; }
+        for (let k = 0; k < 3; k++) { const r = child(hook, 'speed', name, mode, 60000); if (r.error || r.timeout) return r; if (!b || r.ms < b.ms) b = r; }
         return b;
       };
       const off = best('off'), lean = best('lean');
@@ -172,40 +173,23 @@ function suite(compilePath, { quiet = false, parts = ['live', 'shape', 'speed'] 
   return fails;
 }
 
-const real = join(ROOT, 'src', 'compile.js');
-const fails = suite(real);
+const fails = suite(null);
 let bad = fails.live + fails.shape + fails.speed;
 
 if (!process.argv.includes('--no-controls')) {
-  console.log('\nred controls (mutated emit.js):');
-  const emitPath = join(ROOT, 'src', 'backend', 'emit.js');
-  const emitSrc = readFileSync(emitPath, 'utf8'), compileSrc = readFileSync(real, 'utf8');
-  const MUTANTS = [
-    { name: 'lean instruments nothing', part: 'live',
-      from: "    if (!this.ctx.safepoints) return '';\n", to: "    if (!this.ctx.safepoints || this.ctx.safepoints === 'lean') return '';\n" },
-    { name: 'no entry charge', part: 'live',
-      from: '  #precharge(counted) {\n', to: "  #precharge(counted) {\n    if (counted) return '';\n" },
-    { name: 'no width check', part: 'shape',
-      from: '  if (it.size < intSize || bt.size > it.size) return null;\n', to: '' },
-    { name: 'lean treated as every edge', part: 'speed',
-      from: '  const st = s.step;\n  if (!s.cond || !st) return null;\n', to: '  return null;\n' },
-  ];
-  const mEmit = join(ROOT, 'src', 'backend', '.gate-safepoint-mutant-emit.js');
-  const mCompile = join(ROOT, 'src', '.gate-safepoint-mutant-compile.js');
-  try {
-    for (const m of MUTANTS) {
-      const e = emitSrc.replace(m.from, m.to);
-      const c = compileSrc.replace("from './backend/emit.js'", "from './backend/.gate-safepoint-mutant-emit.js'");
-      if (e === emitSrc || c === compileSrc) { console.log(`FAIL control "${m.name}": could not place the mutation (the source changed?)`); bad++; continue; }
-      writeFileSync(mEmit, e);
-      writeFileSync(mCompile, c);
-      if (m.part === 'speed' && !existsSync(FANNKUCH)) { console.log(`SKIP control "${m.name}": no fannkuch`); continue; }
-      const f = suite(mCompile, { quiet: true, parts: [m.part] });
-      const red = f[m.part] > 0;
-      console.log(`${red ? 'ok  ' : 'FAIL'} control "${m.name}" turns part (${m.part === 'live' ? 'a' : m.part === 'shape' ? 'b' : 'c'}) red (${f[m.part]} failure(s))`);
-      if (!red) bad++;
-    }
-  } finally { rmSync(mEmit, { force: true }); rmSync(mCompile, { force: true }); }
+  console.log('\nred controls:');
+  const EMIT = '/src/backend/emit.js', LOWER = '/src/ir/lower.js';
+  for (const [name, part, ...change] of [
+    ['lean instruments nothing', 'live', LOWER, 'safepoint() { return this.ctx.safepoints ?', "safepoint() { return this.ctx.safepoints && this.ctx.safepoints !== 'lean' ?"],
+    ['no entry charge', 'live', LOWER, '  precharge(c) {\n', '  precharge(c) {\n    if (c) return;\n'],
+    ['no width check', 'shape', EMIT, '  if (it.size < intSize || bt.size > it.size) return null;\n', ''],
+    ['lean treated as every edge', 'speed', EMIT, '  const st = s.step;\n  if (!s.cond || !st) return null;\n', '  return null;\n'],
+  ]) {
+    if (part === 'speed' && !existsSync(FANNKUCH)) { console.log(`SKIP control "${name}": no fannkuch`); continue; }
+    const f = suite(changing(...change), { quiet: true, parts: [part] }), red = f[part] > 0;
+    console.log(`${red ? 'ok  ' : 'FAIL'} control "${name}" turns part (${{ live: 'a', shape: 'b', speed: 'c' }[part]}) red (${f[part]} failure(s))`);
+    if (!red) bad++;
+  }
 }
 
 console.log(bad ? `\n${bad} check(s) failed` : '\nlean safepoints: every waiting loop yields, proved-finite loops pay once, and each control turns red');

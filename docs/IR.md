@@ -1,8 +1,8 @@
 # PRISM IR: design
 
 A typed, structured, serialisable intermediate representation between the C/C++ AST and JavaScript.
-Stage one, which this tree implements, prints **exactly** the JavaScript `src/backend/emit.js` prints.
-It is off by default (`compile.ir`, or `PRISM_IR=1`).
+Every function is compiled through it. With no pass it prints **exactly** the JavaScript `src/backend/emit.js` prints,
+which `compile.ir: false` (or `PRISM_IR=0`) goes back to: that path is kept as the reference, see §11.
 
 | File | Role |
 |---|---|
@@ -126,6 +126,8 @@ the IR, and compares the module text, the memory image, the safepoint table and 
 * Red controls: one token altered in each of six printer methods, one byte of the image, and one for the shadow
   mode. Each must be seen.
 * `--census` lists the node kinds no compared function held.
+* A gate whose red control changes `emit.js` runs that control with `PRISM_IR=0`, or changes `lower.js` or
+  `print-js.js` instead (`tools/mutate.mjs`): a change to code that no longer writes anything is seen by nobody.
 * `PRISM_IR=shadow` makes any other gate a test: `emit.js` writes the output, and the IR's text for
   each function is held against it. A gate that swallows its child processes' stderr hides the count,
   though a difference still makes the compile fail.
@@ -166,10 +168,10 @@ Sizes are lines of source to write, not durations.
 
 | Stage | Content | Size | Risk |
 |---|---|---|---|
-| 1. Merge, off | this prototype; `gate-ir` in the suite; shadow mode on the compiler's gates | done, plus review | low. Two paths to keep equal: every change to `emit.js` must be made twice, and the gate says so |
+| 1. Merge, off | `gate-ir` in the suite; shadow mode on the compiler's gates | done | low. Two paths to keep equal: every change to `emit.js` must be made twice, and the gate says so |
 | 2. Last fallbacks | GNU asm templates, `_Complex` | done | low |
-| 3. IR on by default | the largest programs compared; compile-time budget | small | medium: memory on the largest programs |
-| 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | none | low |
+| 3. IR on by default | the largest programs compared: Blender, PHP, Doom 3, MAME, ScummVM, SuperTuxKart | done | medium: memory on the largest programs |
+| 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | since stage 3 | low |
 | 5. Assembler as nodes | both translators build IR | 1,000–1,500 | high: the largest and least regular part |
 | 6. First passes | conversions first | 300–800 each | identity ends here: judged by execution, one pass at a time, each with its option |
 

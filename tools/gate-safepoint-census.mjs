@@ -15,15 +15,16 @@
 // reading the list it prints.
 //
 // Red controls: (1) the comparison itself -- one checked loop of the measured census moved to
-// exempt must be reported, as a checked→exempt move; (2) the compiler -- two mutated emit.js
+// exempt must be reported, as a checked→exempt move; (2) the compiler -- two changes to emit.js or lower.js as they load
 // (lean instruments nothing; lean exempts nothing), loaded in a child process through a module
 // hook, must each change the census of the smallest target.
 //
 //   node --stack-size=7000 tools/gate-safepoint-census.mjs [--only=a,b] [--write] [--no-controls]
-import { readFileSync, writeFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { changing } from './mutate.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -103,7 +104,7 @@ if (process.argv[2] === '--child') {
 }
 
 const runChild = (name, hook = null) => {
-  const r = spawnSync(process.execPath, ['--stack-size=7000', ...(hook ? ['--import', pathToFileURL(hook).href] : []), SELF, '--child', name],
+  const r = spawnSync(process.execPath, ['--stack-size=7000', ...(hook ? ['--import', hook] : []), SELF, '--child', name],
     { encoding: 'utf8', maxBuffer: 1 << 28 });
   try { return JSON.parse(r.stdout); } catch { return { error: (r.stderr || r.stdout || `exit ${r.status}`).split('\n').slice(0, 3).join(' | ') }; }
 };
@@ -152,41 +153,21 @@ if (!flag('no-controls') && Object.keys(measured).length) {
     console.log(`${ok ? 'ok  ' : 'FAIL'} control "one checked loop of ${t} made exempt" is reported as a checked→exempt move`);
     if (!ok) bad++;
   }
-  // (2) The compiler: mutated emit.js, loaded through a resolve hook, must change the smallest census.
+  // (2) The compiler: a module changed as it loads, must change the smallest census.
   const small = Object.entries(measured).sort((a, b) => (a[1].checked + a[1].exempt) - (b[1].checked + b[1].exempt))
     .find(([, v]) => v.checked > 0 && v.exempt > 0);
   if (!small) { console.log('FAIL no measured target has both checked and exempt loops to mutate'); bad++; }
   else {
     const [sname, sref] = small;
-    const emitPath = join(ROOT, 'src', 'backend', 'emit.js');
-    const emitSrc = readFileSync(emitPath, 'utf8');
-    const mEmit = join(ROOT, 'src', 'backend', '.gate-census-mutant-emit.js');
-    const hook = join(ROOT, 'src', '.gate-census-hook.mjs');
     const MUTANTS = [
-      { name: 'lean instruments nothing', from: "    if (!this.ctx.safepoints) return '';\n", to: "    if (!this.ctx.safepoints || this.ctx.safepoints === 'lean') return '';\n" },
-      { name: 'lean exempts nothing', from: '  const st = s.step;\n  if (!s.cond || !st) return null;\n', to: '  return null;\n' },
+      ['lean instruments nothing', '/src/ir/lower.js', 'safepoint() { return this.ctx.safepoints ?', "safepoint() { return this.ctx.safepoints && this.ctx.safepoints !== 'lean' ?"],
+      ['lean exempts nothing', '/src/backend/emit.js', '  const st = s.step;\n  if (!s.cond || !st) return null;\n', '  return null;\n'],
     ];
-    writeFileSync(hook, [
-      "import { register } from 'node:module';",
-      `register(${JSON.stringify(pathToFileURL(join(ROOT, 'src', '.gate-census-loader.mjs')).href)});`,
-    ].join('\n'));
-    writeFileSync(join(ROOT, 'src', '.gate-census-loader.mjs'), [
-      `const REAL = ${JSON.stringify(pathToFileURL(emitPath).href)}, MUT = ${JSON.stringify(pathToFileURL(mEmit).href)};`,
-      'export async function resolve(spec, ctx, next) { const r = await next(spec, ctx); return r.url === REAL ? { ...r, url: MUT } : r; }',
-    ].join('\n'));
-    try {
-      for (const m of MUTANTS) {
-        const e = emitSrc.replace(m.from, m.to);
-        if (e === emitSrc) { console.log(`FAIL control "${m.name}": could not place the mutation (the source changed?)`); bad++; continue; }
-        writeFileSync(mEmit, e);
-        const got = runChild(sname, hook);
-        const d = got.error ? null : diff(sref, got);
-        const red = !!got.error || d.moves.length + d.others.length > 0;
-        console.log(`${red ? 'ok  ' : 'FAIL'} control "${m.name}" changes ${sname}'s census (${got.error ?? `${got.checked} checked, ${got.exempt} exempt`})`);
-        if (!red) bad++;
-      }
-    } finally {
-      for (const f of [mEmit, hook, join(ROOT, 'src', '.gate-census-loader.mjs')]) rmSync(f, { force: true });
+    for (const [name, ...change] of MUTANTS) {
+      const got = runChild(sname, changing(...change)), d = got.error ? null : diff(sref, got);
+      const red = !!d && d.moves.length + d.others.length > 0;
+      console.log(`${red ? 'ok  ' : 'FAIL'} control "${name}" changes ${sname}'s census (${got.error ?? `${got.checked} checked, ${got.exempt} exempt`})`);
+      if (!red) bad++;
     }
   }
 }

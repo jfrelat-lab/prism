@@ -1,4 +1,4 @@
-// index.js — the IR as a stage of the compiler, off unless `compile.ir` (or PRISM_IR=1) asks for it.
+// index.js — the IR as a stage of the compiler, on unless `compile.ir` is false (or PRISM_IR=0).
 //
 // AST -> lower.js -> IR -> print-js.js, one function at a time, called by FunctionEmitter.emit() once the
 // AST passes have run and the parameters are placed. A function the IR does not represent yet goes on
@@ -17,7 +17,7 @@ import { EmitError } from '../backend/emit.js';
  */
 export function irPipeline(ir, { paged = false, window = false } = {}) {
   const env = globalThis.process?.env?.PRISM_IR;
-  ir = ir ?? (env === 'shadow' ? env : env === '1');
+  ir = ir ?? (env === 'shadow' ? env : env !== '0');
   if (!ir) return null;
   const o = ir === true ? {} : ir === 'shadow' ? { check: true, shadow: true } : ir, { shadow = false } = o;
   const printer = new JsPrinter({ paged, window });
