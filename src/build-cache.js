@@ -90,7 +90,10 @@ function prune(dir) {
   for (const f of readdirSync(dir)) {
     const m = /^([0-9a-f]{64})\.(json|bin|js)$/.exec(f);
     if (!m) continue;
-    const st = statSync(join(dir, f)), e = entries.get(m[1]) ?? { size: 0, used: 0 };
+    // Another build's prune may have removed it since the listing.
+    const st = statSync(join(dir, f), { throwIfNoEntry: false });
+    if (!st) continue;
+    const e = entries.get(m[1]) ?? { size: 0, used: 0 };
     e.size += st.size;
     if (m[2] === 'json') e.used = st.mtimeMs;
     entries.set(m[1], e);
