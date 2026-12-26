@@ -988,7 +988,7 @@ export class FunctionEmitter {
       noteBuiltinRef: (n, f) => this.#noteBuiltinRef(n, f), builtinAddr: (n) => this.#builtinAddr(n),
       stringAddr: (e) => this.#stringAddr(e), elidable: (t, it) => this.#elidable(t, it), expected: (e) => this.#expected(e),
       reversedShift: (op, n) => this.#reversedShift(op, n), namedArgLayout: (ft) => this.#namedArgLayout(ft),
-      asmIns: (ins) => this.#asmIns(ins), registerPrelude: (out) => this.#registerPrelude(out), registerReturn: () => this.#registerReturn(),
+      asmIns: (ins) => this.#asmIns(ins), gnuAsm: (st) => this.#gnuAsmLines(st), registerPrelude: (out) => this.#registerPrelude(out), registerReturn: () => this.#registerReturn(),
     };
   }
 
@@ -1910,7 +1910,8 @@ export class FunctionEmitter {
    * `{ "-phopow", &S_sfx[9], 32 }` fills `char name[8]` from the string and moves on.
    */
   #elidable(type, it) {
-    if (type.k !== 'array' && !T.isRecord(type)) return false;
+    // A complex object is a record here and a scalar to C: one item initialises it.
+    if ((type.k !== 'array' && !T.isRecord(type)) || T.isComplex(type)) return false;
     if (it.designators) return false;
     /*
      * REFUSE a struct that contains a flattened anonymous union.
@@ -2206,8 +2207,8 @@ export class FunctionEmitter {
         // then overwrite the array whose address was just passed to it. Found by c-testsuite 00077,
         // never by a hand-written case, because it needs an aggregate local AND a call in a return.
         if (T.isRecord(ret)) {
-          const src = this.#lval(s.expr);
-          this.out.push(`${copyDone('_sret', src.addr, ret.size)};`);
+          const src = T.isComplex(ret) ? this.#cxConvert(this.#rval(s.expr), ret).js : this.#lval(s.expr).addr;
+          this.out.push(`${copyDone('_sret', src, ret.size)};`);
           this.out.push(FRAME_RESTORE);
           this.out.push('return _sret;');
           return;
@@ -2307,13 +2308,23 @@ export class FunctionEmitter {
           }
           return;
         }
-        if (this.#gccAsmEqual(text, outputs, inputs)) return;
-        if (this.#gccAsmMoves(text, [...outputs, ...inputs])) return;
-        if (this.#gccAsmX87Control(text, outputs, inputs)) return;
-        return unsup('inline assembly');
+        return this.#gccAsm(text, outputs, inputs);
       }
     }
     unsup(`statement '${s.n}'`);
+  }
+
+  #gccAsm(text, outputs, inputs) {
+    if (this.#gccAsmEqual(text, outputs, inputs)) return;
+    if (this.#gccAsmMoves(text, [...outputs, ...inputs])) return;
+    if (this.#gccAsmX87Control(text, outputs, inputs)) return;
+    unsup('inline assembly');
+  }
+  /** The lines of a GNU asm with a template, for the IR, which holds them as text; their temporaries' declarations first. */
+  #gnuAsmLines(s) {
+    const text = s.template.map((t) => t.replace(/^L?"|"$/g, '')).join('').trim(), outer = this.out;
+    this.out = [];
+    try { this.#gccAsm(text, (s.outputs ?? []).filter((o) => o.expr), (s.inputs ?? []).filter((o) => o.expr)); return this.out; } finally { this.out = outer; }
   }
 
   /**
@@ -2556,11 +2567,7 @@ export class FunctionEmitter {
     if (e.n === 'cast' && T.isInteger(e.type) && isCondition(e.expr)) return this.#truth(e.expr);
     const v = this.#rval(e);
     if (isCondition(e) && v.js.startsWith('(') && v.js.endsWith('?1:0)')) return `(${v.js.slice(1, -5)})`;
-    // A complex value is true when EITHER half is non-zero.
-    if (T.isComplex(this.ty.decay(v.type ?? this.ty.INT))) {
-      const p = this.#cxParts(v, v.type.complexOf);
-      return `(${p.pin},((${p.re})!==0||(${p.im})!==0))`;
-    }
+    if (T.isComplex(this.ty.decay(v.type ?? this.ty.INT))) return this.#cxTruth(v);
     if (P64.isPair(v.js) && is64(this.ty.decay(v.type))) return P64.truth(P64.pairOf(v.js));
     // A BigInt is never `!== 0` in the Number sense — the comparison has to use 0n.
     return is64(this.ty.decay(v.type ?? this.ty.INT)) ? `((${v.js})!==0n)` : `((${v.js})!==0)`;
@@ -3102,16 +3109,16 @@ export class FunctionEmitter {
       }
       // `2.0i`: the constant IS the imaginary half.
       case 'imaginary':
-        return this.#cxMake(e.type, T.isFloat(e.type.complexOf) ? '0' : '0', String(e.value));
+        return this.#cxMake(e.type, this.#cxNum(0, e.type.complexOf), this.#cxNum(e.value, e.type.complexOf));
       case 'cxpart': {
         const v = this.#rval(e.expr);
         if (!T.isComplex(v.type)) {
           // On a real operand: __real__ is the value, __imag__ is a zero of the same type.
-          return e.part === 0 ? v : { js: `(${v.js},0)`, type: this.ty.decay(v.type) };
+          return e.part === 0 ? v : { js: P64.inTurn(P64.doing(v.js), this.#cxNum(0, this.ty.decay(v.type))), type: this.ty.decay(v.type) };
         }
         const of = v.type.complexOf;
         const t = this.newTmp(); this.#declareTmp(t);
-        return { js: `(${t}=${v.js},${loadExpr(e.part ? `(${t}+${of.size}|0)` : t, of)})`, type: of };
+        return { js: this.#cxAfter(`${t}=${v.js}`, loadExpr(e.part ? `(${t}+${of.size}|0)` : t, of), of), type: of };
       }
       case 'asmcc': return { js: `(${e.js}?1:0)`, type: this.ty.INT };
       case 'asmval': return { js: `(${e.js}|0)`, type: this.ty.INT };
@@ -3178,11 +3185,11 @@ export class FunctionEmitter {
       // `-z` negates both halves; `~z` is the CONJUGATE, which is what gcc makes it mean on a
       // complex value rather than a bitwise complement.
       const of = v.type.complexOf;
+      if (e.op === '!') return { js: `(!${this.#cxTruth(v)}?1:0)`, type: this.ty.INT };
       const p = this.#cxParts(v, of);
       if (e.op === '+') return { js: `(${p.pin},${this.#cxMake(v.type, p.re, p.im).js})`, type: v.type };
-      if (e.op === '-') return { js: `(${p.pin},${this.#cxMake(v.type, `-(${p.re})`, `-(${p.im})`).js})`, type: v.type };
-      if (e.op === '~') return { js: `(${p.pin},${this.#cxMake(v.type, p.re, `-(${p.im})`).js})`, type: v.type };
-      if (e.op === '!') return { js: `(${p.pin},((${p.re})===0&&(${p.im})===0)?1:0)`, type: this.ty.INT };
+      if (e.op === '-') return { js: `(${p.pin},${this.#cxMake(v.type, this.#cxNegate(p.re, of), this.#cxNegate(p.im, of)).js})`, type: v.type };
+      if (e.op === '~') return { js: `(${p.pin},${this.#cxMake(v.type, p.re, this.#cxNegate(p.im, of)).js})`, type: v.type };
       unsup(`unary '${e.op}' on a complex value`);
     }
     const t = this.ty.promote(this.ty.decay(v.type));
@@ -3543,6 +3550,7 @@ export class FunctionEmitter {
 
   #incdec(e) {
     let l = this.#lval(e.expr);
+    if (T.isComplex(l.type)) unsup(`'${e.op}' on a complex value`);
     if (l.bitfield) {
       // Read, adjust in the promoted type, store truncated, and yield the value that was STORED —
       // the same rule as a bitfield assignment, so `++m` on a `signed int m:11` wraps.
@@ -3716,11 +3724,11 @@ export class FunctionEmitter {
         const of = v.type.complexOf;
         if (rt.cx === 'conj') {
           const p = this.#cxParts(v, of);
-          return { js: `(${p.pin},${this.#cxMake(v.type, p.re, `-(${p.im})`).js})`, type: v.type };
+          return { js: `(${p.pin},${this.#cxMake(v.type, p.re, this.#cxNegate(p.im, of)).js})`, type: v.type };
         }
         const t = this.newTmp(); this.#declareTmp(t);
         return {
-          js: `(${t}=${v.js},${loadExpr(rt.cx === 'imag' ? `(${t}+${of.size}|0)` : t, of)})`,
+          js: this.#cxAfter(`${t}=${v.js}`, loadExpr(rt.cx === 'imag' ? `(${t}+${of.size}|0)` : t, of), of),
           type: of,
         };
       }
@@ -4033,9 +4041,9 @@ export class FunctionEmitter {
   #structArg(node, type) {
     if (type.size == null) unsup('passing an incomplete struct by value');
     const off = this.slot(type.size, type.align);
-    // A REAL argument for a complex parameter converts first: `foo(2)` where foo takes a
-    // `_Complex unsigned` has no object to copy from until one is made.
-    const src = T.isComplex(type) && !T.isComplex(this.ty.decay(node.type ?? this.ty.INT))
+    // An argument for a complex parameter converts first: `foo(2)` where foo takes a `_Complex unsigned` has no
+    // object to copy from until one is made.
+    const src = T.isComplex(type)
       ? { addr: this.#cxConvert(this.#rval(node), type).js }
       : this.#lval(node);
     const t = this.newTmp(); this.#declareTmp(t);
@@ -4052,6 +4060,7 @@ export class FunctionEmitter {
       if (T.isInteger(from) && T.rank(from) < 3) return coerce(this.ty, v.js, from, this.ty.INT);
       return v.js;
     }
+    if (T.isComplex(from)) return this.#cxConvert(v, this.ty.decay(want)).js;
     return coerce(this.ty, v.js, from, this.ty.decay(want));
   }
 
@@ -4073,12 +4082,17 @@ export class FunctionEmitter {
     };
   }
 
+  /** A value read after `first`: a 64-bit one's halves are read then too. */
+  #cxAfter(first, js, type) {
+    return P64.isPair(js) ? P64.spell(P64.after(first, P64.pairOf(js)), type.signed) : `(${first},${js})`;
+  }
+
+  /** A number of a half's type, spelled as a constant of that type. */
+  #cxNum(v, of) { return of.name === 'float' ? `Math.fround(${v})` : String(v); }
+
   /**
-   * The two halves of a value, as JS expressions that may be used more than once.
-   *
-   * Pinning matters: complex multiplication mentions each half twice, and re-emitting the operand
-   * would run its side effects twice. A complex operand is pinned by its address, a real one by its
-   * value.
+   * The two halves of a value converted to `of`, as expressions that may be used more than once. `pin` has to run
+   * first: it holds a complex operand's address, or a real one's value, so that its side effects run once.
    */
   #cxParts(v, of) {
     const t = this.newTmp();
@@ -4086,10 +4100,10 @@ export class FunctionEmitter {
     if (T.isComplex(v.type)) {
       const src = v.type.complexOf;
       const re = coerce(this.ty, loadExpr(t, src), src, of);
-      const im = coerce(this.ty, loadExpr(`(${t}+${src.size}|0)`, src, src), src, of);
+      const im = coerce(this.ty, loadExpr(`(${t}+${src.size}|0)`, src), src, of);
       return { pin: `${t}=${v.js}`, re, im };
     }
-    return { pin: `${t}=${coerce(this.ty, v.js, this.ty.decay(v.type), of)}`, re: t, im: T.isFloat(of) ? '0' : '0' };
+    return { pin: `${t}=${coerce(this.ty, v.js, this.ty.decay(v.type), of)}`, re: t, im: this.#cxNum(0, of) };
   }
 
   /** The arithmetic type the two halves are computed in. */
@@ -4101,51 +4115,61 @@ export class FunctionEmitter {
     return of;
   }
 
-  /** `Math.fround` after every step for a float base -- a float complex is computed in float. */
-  #cxRound(js, of) { return of.name === 'float' ? `Math.fround(${js})` : js; }
-
+  /*
+   * The arithmetic is the scalar operators' on the halves (#binaryWithValue), so a float complex is rounded and an
+   * integer one wraps as those do; src/ir/lower.js says the same.
+   */
   #cxBinary(a, b, op) {
     const of = this.#cxCommon(this.ty.decay(a.type), this.ty.decay(b.type));
     const cx = T.complex(of);
+    if (!'+-*/'.includes(op)) unsup(`'${op}' on a complex value`);
+    if (op === '/') return this.#cxDivide(a, b, cx);
     const A = this.#cxParts(a, of), B = this.#cxParts(b, of);
-    const pins = `${A.pin},${B.pin}`;
-    const R = (js) => this.#cxRound(js, of);
-    const trunc = (js) => (T.isFloat(of) ? js : `((${js})|0)`);
-    let re, im;
-    if (op === '+' || op === '-') {
-      re = trunc(R(`(${A.re})${op}(${B.re})`));
-      im = trunc(R(`(${A.im})${op}(${B.im})`));
-    } else if (op === '*') {
-      re = trunc(R(`${R(`(${A.re})*(${B.re})`)}-${R(`(${A.im})*(${B.im})`)}`));
-      im = trunc(R(`${R(`(${A.re})*(${B.im})`)}+${R(`(${A.im})*(${B.re})`)}`));
-    } else if (op === '/') {
-      /*
-       * Smith's method, which is what libgcc's __divdc3 does: dividing by the LARGER of the two
-       * denominator halves keeps the intermediate products in range. The naive formula overflows to
-       * infinity for perfectly ordinary values, and gcc's own result is the reference here.
-       */
-      const t = this.newTmp(); this.#declareTmp(t);
-      const d = this.newTmp(); this.#declareTmp(d);
-      const big = `Math.abs(${B.re})>=Math.abs(${B.im})`;
-      re = `(${big}?((${t}=(${B.im})/(${B.re})),(${d}=(${B.re})+(${B.im})*${t}),` +
-           `${R(`((${A.re})+(${A.im})*${t})/${d}`)})` +
-           `:((${t}=(${B.re})/(${B.im})),(${d}=(${B.re})*${t}+(${B.im})),` +
-           `${R(`((${A.re})*${t}+(${A.im}))/${d}`)}))`;
-      // The second half reuses the SAME t and d, so it must be computed after the first: the caller
-      // emits real then imaginary, in that order, inside one comma expression.
-      im = `(${big}?${R(`((${A.im})-(${A.re})*${t})/${d}`)}:${R(`((${A.im})*${t}-(${A.re}))/${d}`)})`;
-      if (!T.isFloat(of)) { re = `((${re})|0)`; im = `((${im})|0)`; }
-    } else unsup(`'${op}' on a complex value`);
-    const made = this.#cxMake(cx, re, im);
-    return { js: `(${pins},${made.js})`, type: cx };
+    const on = (o, x, y) => this.#binaryWithValue({ js: x, type: of }, { js: y, type: of }, o).js;
+    const re = op === '*' ? on('-', on('*', A.re, B.re), on('*', A.im, B.im)) : on(op, A.re, B.re);
+    const im = op === '*' ? on('+', on('*', A.re, B.im), on('*', A.im, B.re)) : on(op, A.im, B.im);
+    return { js: `(${A.pin},${B.pin},${this.#cxMake(cx, re, im).js})`, type: cx };
+  }
+
+  /*
+   * Smith's method, as libgcc's __divdc3: dividing by the LARGER of the two denominator halves keeps the
+   * intermediate products in range, where the naive formula overflows for ordinary values. A float's is computed in
+   * double, as libgcc does; an integer's in its own type, ratio included, as gcc expands it: (7-3i)/(1+2i) is -1-3i.
+   */
+  #cxDivide(a, b, cx) {
+    const of = cx.complexOf, dbl = T.isFloat(of) ? this.ty.DOUBLE : of;
+    const A = this.#cxParts(a, dbl), B = this.#cxParts(b, dbl);
+    const on = (o, x, y) => this.#binaryWithValue({ js: x, type: dbl }, { js: y, type: dbl }, o).js;
+    const t = this.newTmp(); this.#declareTmp(t);
+    const d = this.newTmp(); this.#declareTmp(d);
+    const big = T.isUnsigned(of) ? `(((${B.re})>>>0)>=((${B.im})>>>0))` : `((Math.abs(${B.re}))>=(Math.abs(${B.im})))`;
+    const to = (x) => coerce(this.ty, x, dbl, of);
+    const re = `(${big}?(${t}=${on('/', B.im, B.re)},${d}=${on('+', B.re, on('*', B.im, t))},${to(on('/', on('+', A.re, on('*', A.im, t)), d))})`
+      + `:(${t}=${on('/', B.re, B.im)},${d}=${on('+', on('*', B.re, t), B.im)},${to(on('/', on('+', on('*', A.re, t), A.im), d))}))`;
+    // The second half reads the t and d the first left.
+    const im = `(${big}?${to(on('/', on('-', A.im, on('*', A.re, t)), d))}:${to(on('/', on('-', on('*', A.im, t), A.re), d))})`;
+    return { js: `(${A.pin},${B.pin},${this.#cxMake(cx, re, im).js})`, type: cx };
+  }
+
+  #cxNegate(js, of) {
+    if (T.isFloat(of)) return `(-(${js}))`;
+    const n = this.#binaryWithValue({ js: '0', type: this.ty.INT }, { js, type: of }, '-');
+    return coerce(this.ty, n.js, n.type, of);
   }
 
   /** `==` and `!=`: both halves, and nothing else compares. */
   #cxCompare(a, b, op) {
     const of = this.#cxCommon(this.ty.decay(a.type), this.ty.decay(b.type));
     const A = this.#cxParts(a, of), B = this.#cxParts(b, of);
-    const eq = `((${A.re})===(${B.re})&&(${A.im})===(${B.im}))`;
-    return { js: `(${A.pin},${B.pin},${op === '==' ? eq : `!${eq}`}?1:0)`, type: this.ty.INT };
+    const same = (x, y) => (T.isUnsigned(of) ? `(((${x})>>>0)===((${y})>>>0))` : `((${x})===(${y}))`);
+    const eq = `(${same(`(${A.pin},${B.pin},${A.re})`, B.re)}&&${same(A.im, B.im)})`;
+    return { js: `(${op === '==' ? eq : `!(${eq})`}?1:0)`, type: this.ty.INT };
+  }
+
+  /** True when EITHER half is non-zero. */
+  #cxTruth(v) {
+    const p = this.#cxParts(v, v.type.complexOf);
+    return `(((((${p.pin},${p.re}))!==0)||((${p.im})!==0)))`;
   }
 
   /** A conversion INTO a complex type, and out of one. */
@@ -4153,18 +4177,16 @@ export class FunctionEmitter {
     if (T.isComplex(want)) {
       const of = want.complexOf;
       if (T.isComplex(v.type)) {
-        const src = v.type.complexOf;
-        if (src.name === of.name) return v;
+        if (v.type.complexOf.name === of.name) return v;
         const p = this.#cxParts(v, of);
         return { js: `(${p.pin},${this.#cxMake(want, p.re, p.im).js})`, type: want };
       }
-      // A real becomes a complex with a zero imaginary part.
-      return this.#cxMake(want, coerce(this.ty, v.js, this.ty.decay(v.type), of), T.isFloat(of) ? '0' : '0');
+      return this.#cxMake(want, coerce(this.ty, v.js, this.ty.decay(v.type), of), this.#cxNum(0, of));
     }
     // Out of a complex: the REAL part, which is what a cast to a real type takes.
     const of = v.type.complexOf;
     const t = this.newTmp(); this.#declareTmp(t);
-    return { js: `(${t}=${v.js},${coerce(this.ty, loadExpr(t, of), of, want)})`, type: want };
+    return { js: this.#cxAfter(`${t}=${v.js}`, coerce(this.ty, loadExpr(t, of), of, want), want), type: want };
   }
 
   #rvalCoerced(node, want) {

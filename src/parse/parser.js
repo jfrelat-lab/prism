@@ -735,7 +735,9 @@ export class Parser {
     }
 
     if (!type) {
-      type = this.#buildArithmetic({ base: base ?? (isComplex ? 'double' : base), signed, unsigned, longs, shorts },
+      // `_Complex` alone is a complex double; `_Complex short` names its type.
+      const alone = isComplex && !signed && !unsigned && !longs && !shorts;
+      type = this.#buildArithmetic({ base: base ?? (alone ? 'double' : base), signed, unsigned, longs, shorts },
         sawTypeSpec, allowNone);
     }
     if (modeAttr) type = applyMode(type ?? this.ty.INT, modeAttr, this.peek());

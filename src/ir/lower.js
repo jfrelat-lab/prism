@@ -78,7 +78,6 @@ export class Lower {
 
   function_() {
     const fe = this.fe, d = this.decl;
-    if (T.isComplex(d.type.ret)) notYet('a complex type');
     const spills = [];
     for (const p of this.pre) spills.push(this.store(off(FP, p.off), p.type, this.conv(this.spillValue(p), p.type, p.type)));
     for (const p of this.preCopy) spills.push(copy(off(FP, p.off), get(p.from, 'agg'), p.size));
@@ -287,6 +286,11 @@ export class Lower {
         if (kept) return kept;
         return { addr: off(recAddr, f.offset), type: f.type, far: recFar && { op: 'faroff', ty: 'far', base: recFar, n: f.offset } };
       }
+      case 'cxpart': {
+        const l = this.lval(e.expr);
+        if (!T.isComplex(l.type)) refuse(`__real__/__imag__ of a ${T.typeName(l.type)}`);
+        return { addr: e.part ? off(l.addr, l.type.complexOf.size) : l.addr, type: l.type.complexOf };
+      }
       case 'str': return { addr: this.str(e), type: e.type ?? T.array(this.ty.CHAR, null) };
       case 'call': {
         const c = this.rval(e);
@@ -331,7 +335,7 @@ export class Lower {
         return { ...inner, type: to };
       }
     }
-    if (T.isComplex(e.type ?? this.ty.INT)) notYet('a complex type');
+    if (T.isComplex(e.type ?? this.ty.INT)) { const v = this.rval(e); return { addr: v.x, type: v.type }; }
     return refuse(`'${e.n}' is not an lvalue`);
   }
 
@@ -367,13 +371,13 @@ export class Lower {
       case 'cast': {
         const v = this.rval(e.expr);
         if (e.type.k === 'void') return { x: { op: 'seq', ty: 'void', s: [drop(v.x)], v: K('i32', 0) }, type: T.VOID };
-        this.noComplex(e.type, v.type);
+        if (T.isComplex(e.type) || T.isComplex(v.type)) return this.cxConvert(v, e.type);
         return { x: this.conv(v.x, this.ty.decay(v.type), e.type), type: e.type };
       }
       case 'cond': {
         // GNU `a ?: b`: a is evaluated once, into a temporary the test and the value both read.
         const once = e.then ? null : this.rval(e.cond);
-        if (once) this.noComplex(once.type);
+        if (once && T.isComplex(this.ty.decay(once.type))) refuse('a complex `a ?: b`');
         const t = once && this.tmp(once.x.ty), held = once && { x: get(t, once.x.ty), type: once.type };
         const c = once ? un('nez', 'i1', held.x) : this.truth(e.cond);
         const a = held ?? this.rval(e.then), b = this.rval(e.els);
@@ -393,7 +397,12 @@ export class Lower {
         if (k === undefined) refuse(`the address of label '${e.name}'`);
         return { x: K('p32', k), type: this.ty.ptr(T.VOID) };
       }
-      case 'imaginary': case 'cxpart': return notYet('a complex type');
+      case 'imaginary': { const of = e.type.complexOf; return this.cxMake(e.type, K(valTy(of), 0), K(valTy(of), e.value)); }
+      case 'cxpart': {
+        const v = this.rval(e.expr);
+        if (T.isComplex(v.type)) return this.cxHalf(v, e.part);
+        return e.part === 0 ? v : { x: seq([drop(v.x)], K(valTy(this.ty.decay(v.type)), 0)), type: this.ty.decay(v.type) };
+      }
       case 'sizeoftype':
         if (e.target.vlaSize) return { x: un('u32', 'u32', get(e.target.vlaSize, 'i32')), type: this.ty.UINT };
         if (e.size) return this.rval(e.size);
@@ -425,10 +434,91 @@ export class Lower {
 
   rvalCoerced(node, want) {
     const v = this.rval(node);
-    this.noComplex(want, v.type);
+    if (T.isComplex(want) || T.isComplex(v.type)) return this.cxConvert(v, want).x;
     return this.conv(v.x, this.ty.decay(v.type), want);
   }
-  noComplex(...ts) { if (ts.some((t) => T.isComplex(t))) notYet('a complex type'); }
+
+  // ------------------------------------------------------------- complex: a record of two halves, by address, as emit.js has it
+
+  cxMake(cx, re, im) {
+    const at = off(FP, this.fe.slot(cx.size, cx.align)), of = cx.complexOf;
+    return { x: seq([this.store(at, of, re), this.store(off(at, of.size), of, im)], at), type: cx };
+  }
+  /** One half of a complex value, read once. */
+  cxHalf(v, part) {
+    const of = v.type.complexOf, t = this.tmp('p32'), at = get(t, 'p32');
+    return { x: seq([set(t, v.x)], this.load(part ? off(at, of.size) : at, of)), type: of };
+  }
+  cxParts(v, of) {
+    if (T.isComplex(v.type)) {
+      const t = this.tmp('p32'), at = get(t, 'p32'), src = v.type.complexOf;
+      return { pin: set(t, v.x), re: this.conv(this.load(at, src), src, of), im: this.conv(this.load(off(at, src.size), src), src, of) };
+    }
+    const t = this.tmp(valTy(of));
+    return { pin: set(t, this.conv(v.x, this.ty.decay(v.type), of)), re: get(t, valTy(of)), im: K(valTy(of), 0) };
+  }
+  cxCommon(a, b) {
+    const half = (t) => this.ty.promote(T.isComplex(t) ? t.complexOf : t), of = this.ty.usualArith(half(this.ty.decay(a.type)), half(this.ty.decay(b.type)));
+    if (is64(of)) refuse('a complex type as wide as long long');
+    return of;
+  }
+  cxBinary(a, b, op) {
+    const of = this.cxCommon(a, b), cx = T.complex(of);
+    if (!'+-*/'.includes(op)) refuse(`'${op}' on a complex value`);
+    if (op === '/') return this.cxDivide(a, b, cx);
+    const A = this.cxParts(a, of), B = this.cxParts(b, of);
+    const on = (o, x, y) => this.arith({ x, type: of }, { x: y, type: of }, o, true).x;
+    const re = op === '*' ? on('-', on('*', A.re, B.re), on('*', A.im, B.im)) : on(op, A.re, B.re);
+    const im = op === '*' ? on('+', on('*', A.re, B.im), on('*', A.im, B.re)) : on(op, A.im, B.im);
+    return { x: seq([A.pin, B.pin], this.cxMake(cx, re, im).x), type: cx };
+  }
+  /** Smith's method, in double: see emit.js. */
+  cxDivide(a, b, cx) {
+    const of = cx.complexOf, dbl = T.isFloat(of) ? this.ty.DOUBLE : of, ty = valTy(dbl);
+    const A = this.cxParts(a, dbl), B = this.cxParts(b, dbl);
+    const on = (o, x, y) => this.arith({ x, type: dbl }, { x: y, type: dbl }, o, true).x;
+    const tv = this.tmp(ty), dv = this.tmp(ty), t = get(tv, ty), d = get(dv, ty);
+    const abs = (x) => (T.isUnsigned(of) ? x : { op: 'call', ty, k: 'math', f: 'abs', a: [x] });
+    const big = { op: 'cmp', ty: 'i1', o: '>=', of: ty, a: abs(B.re), b: abs(B.im) }, to = (x) => this.conv(x, dbl, of);
+    const pick = (x, y) => ({ op: 'cond', ty: valTy(of), c: big, a: x, b: y });
+    const re = pick(
+      seq([set(tv, on('/', B.im, B.re)), set(dv, on('+', B.re, on('*', B.im, t)))], to(on('/', on('+', A.re, on('*', A.im, t)), d))),
+      seq([set(tv, on('/', B.re, B.im)), set(dv, on('+', on('*', B.re, t), B.im))], to(on('/', on('+', on('*', A.re, t), A.im), d))));
+    const im = pick(to(on('/', on('-', A.im, on('*', A.re, t)), d)), to(on('/', on('-', on('*', A.im, t), A.re), d)));
+    return { x: seq([A.pin, B.pin], this.cxMake(cx, re, im).x), type: cx };
+  }
+  cxNegate(x, of) {
+    if (T.isFloat(of)) return un('neg', valTy(of), x);
+    const n = this.arith({ x: K('i32', 0), type: this.ty.INT }, { x, type: of }, '-', true);
+    return this.conv(n.x, n.type, of);
+  }
+  cxCompare(a, b, op) {
+    const of = this.cxCommon(a, b), A = this.cxParts(a, of), B = this.cxParts(b, of);
+    const same = (x, y) => ({ op: 'cmp', ty: 'i1', o: '==', of: valTy(of), a: x, b: y });
+    const eq = { op: 'and', ty: 'i1', a: same(seq([A.pin, B.pin], A.re), B.re), b: same(A.im, B.im) };
+    return this.b2i(op === '==' ? eq : un('not', 'i1', eq));
+  }
+  cxTruth(v) {
+    const p = this.cxParts(v, v.type.complexOf);
+    return { op: 'or', ty: 'i1', a: un('nez', 'i1', seq([p.pin], p.re)), b: un('nez', 'i1', p.im) };
+  }
+  cxConvert(v, want) {
+    if (!T.isComplex(want)) {
+      const h = this.cxHalf(v, 0);
+      return { x: { ...h.x, ty: valTy(want), v: this.conv(h.x.v, h.type, want) }, type: want };
+    }
+    const of = want.complexOf;
+    if (!T.isComplex(v.type)) return this.cxMake(want, this.conv(v.x, this.ty.decay(v.type), of), K(valTy(of), 0));
+    if (v.type.complexOf.name === of.name) return v;
+    const p = this.cxParts(v, of);
+    return { x: seq([p.pin], this.cxMake(want, p.re, p.im).x), type: want };
+  }
+  cxUnary(v, op) {
+    if (op === '!') return this.b2i(un('not', 'i1', this.cxTruth(v)));
+    const of = v.type.complexOf, p = this.cxParts(v, of), no = (x) => this.cxNegate(x, of);
+    if (!'+-~'.includes(op)) refuse(`unary '${op}' on a complex value`);
+    return { x: seq([p.pin], this.cxMake(v.type, op === '-' ? no(p.re) : p.re, op === '+' ? p.im : no(p.im)).x), type: v.type };
+  }
 
   /** An i1: whether an expression is non-zero. */
   truth(e) {
@@ -438,7 +528,7 @@ export class Lower {
     if (e.n === 'cast' && T.isInteger(e.type) && isCondition(e.expr)) return this.truth(e.expr);
     const v = this.rval(e);
     if (isCondition(e) && v.x.op === 'b2i') return v.x.x;
-    this.noComplex(this.ty.decay(v.type ?? this.ty.INT));
+    if (T.isComplex(this.ty.decay(v.type ?? this.ty.INT))) return this.cxTruth(v);
     return un('nez', 'i1', v.x);
   }
   b2i(x) { return { x: un('b2i', 'i32', x), type: this.ty.INT }; }
@@ -458,7 +548,7 @@ export class Lower {
       return { x: this.load(l.addr, l.type), type: l.type };
     }
     const v = this.rval(e.expr);
-    this.noComplex(this.ty.decay(v.type));
+    if (T.isComplex(this.ty.decay(v.type))) return this.cxUnary(v, e.op);
     const t = this.ty.promote(this.ty.decay(v.type)), ty = valTy(t);
     const V = this.conv(v.x, this.ty.decay(v.type), t);
     // A 32-bit operand goes in unconverted: a narrow integer is held sign- or zero-extended already.
@@ -479,7 +569,7 @@ export class Lower {
     if (op === '&&' || op === '||') { const a = this.truth(e.a), b = this.truth(e.b); return this.b2i({ op: op === '&&' ? 'and' : 'or', ty: 'i1', a, b }); }
     let a = this.rval(e.a), b = this.rval(e.b);
     let at = this.ty.decay(a.type), bt = this.ty.decay(b.type);
-    this.noComplex(at, bt);
+    if (T.isComplex(at) || T.isComplex(bt)) return op === '==' || op === '!=' ? this.cxCompare(a, b, op) : this.cxBinary(a, b, op);
     if (isSeg(at) && isSeg(bt) && op === '-') refuse('arithmetic on a _seg pointer');
     if (isSeg(at) && T.isInteger(bt) && (op === '+' || op === '-')) {
       const far = this.ty.ptr(at.to, 'far');
@@ -518,7 +608,7 @@ export class Lower {
    */
   arith(a, b, op, raw) {
     const at = this.ty.decay(a.type), bt = this.ty.decay(b.type);
-    this.noComplex(at, bt);
+    if (T.isComplex(at) || T.isComplex(bt)) return op === '==' || op === '!=' ? this.cxCompare(a, b, op) : this.cxBinary(a, b, op);
     if (raw && isSeg(at) && (op === '+' || op === '-')) refuse('arithmetic on a _seg pointer');
     if (at.k === 'ptr' && T.isInteger(bt) && (op === '+' || op === '-')) return { x: this.ptrAdd(a.x, at, b, stride(at.to), op === '-'), type: at };
     if (op === '<<' || op === '>>') {
@@ -543,10 +633,9 @@ export class Lower {
     const t = l.type, order = this.ctx[e.op === '=' ? 'assignOrder' : 'compoundOrder'];
     if (order !== undefined && order !== 'rhs' && order !== 'lhs') refuse('assignOrder');
     const leftFirst = order === undefined ? e.op !== '=' || null : order === 'lhs';
-    this.noComplex(t);
     if (e.op === '=') {
       if (T.isRecord(t) || t.k === 'array') {
-        const src = this.lval(e.rhs).addr;
+        const src = T.isComplex(t) ? this.cxConvert(this.rval(e.rhs), t).x : this.lval(e.rhs).addr;
         if (order === undefined) return { x: { op: 'copyv', ty: 'agg', dst: l.addr, src, n: t.size }, done: copy(l.addr, src, t.size), type: t };
         const at = this.tmp('p32'), st = this.tmp('p32');
         const s = [set(at, l.addr), set(st, src)];
@@ -563,8 +652,12 @@ export class Lower {
     }
     // The right side is evaluated before the lvalue is READ, in every order: emit.js says which programs need it.
     const op = e.op.slice(0, -1), rv = this.rval(e.rhs), rty = rv.x.ty, ty = valTy(t);
-    this.noComplex(rv.type);
     const rt = this.tmp(rty), rhs = { x: get(rt, rty), type: rv.type };
+    if (T.isComplex(t)) {
+      const at = this.tmp('p32'), A = get(at, 'p32'), s = [set(at, l.addr), set(rt, rv.x)];
+      const back = this.cxConvert(this.cxBinary({ x: A, type: t }, rhs, op), t);
+      return { x: seq([...(leftFirst ? s : s.reverse()), copyCall(A, back.x, t.size)], A), type: t };
+    }
     if (l.v) {
       const c = this.arith({ x: get(l.v, ty), type: t }, rhs, op, true);
       return { x: seq([set(rt, rv.x)], { op: 'tee', ty, v: l.v, x: this.conv(c.x, c.type, t), bare: 1 }), type: t };
@@ -588,7 +681,7 @@ export class Lower {
       const back = this.bfload(l);
       return { x: seq([...first, set(at, off(l.addr, unit)), set(old, cur), set(v, nv), this.bfstore(f, at, v)], pre ? back : get(old, valTy(pt))), type: pt };
     }
-    this.noComplex(t);
+    if (T.isComplex(t)) refuse(`'${e.op}' on a complex value`);
     const ty = valTy(t);
     if (l.v) {
       const nv = this.conv(plusOne(get(l.v, ty), t), t, t);
@@ -655,7 +748,12 @@ export class Lower {
         if (!fe.variadic) refuse('va_start outside a variadic function');
         return { x: get('_va', 'p32'), type: this.ty.ptr(this.ty.CHAR) };
       }
-      if (rt?.cx) notYet('a complex type');
+      if (rt?.cx) {
+        if (e.args.length !== 1) refuse(`${name} takes one argument`);
+        const v = this.rval(e.args[0]);
+        if (!T.isComplex(this.ty.decay(v.type))) refuse(`${name} of a ${T.typeName(v.type)}`);
+        return rt.cx === 'conj' ? this.cxUnary(v, '~') : this.cxHalf(v, rt.cx === 'imag');
+      }
       if (rt?.classify) {
         const t = this.ty.decay(e.args[0].type ?? this.ty.INT);
         const code = { ptr: 5, struct: 12, union: 13, void: 0 }[t.k] ?? (t.k === 'scalar' && /float|double/.test(t.name ?? '') ? 8 : 1);
@@ -794,20 +892,19 @@ export class Lower {
 
   structArg(node, type) {
     if (type.size == null) refuse('passing an incomplete struct by value');
-    this.noComplex(type);
-    const o = this.fe.slot(type.size, type.align), src = this.lval(node), t = this.tmp('p32');
+    const o = this.fe.slot(type.size, type.align), src = { addr: T.isComplex(type) ? this.cxConvert(this.rval(node), type).x : this.lval(node).addr }, t = this.tmp('p32');
     return seq([set(t, off(FP, o)), copy(get(t, 'p32'), src.addr, type.size)], get(t, 'p32'));
   }
 
   rvalForCall(node, want, passed = null) {
     const v = this.rval(node), from = this.ty.decay(v.type);
     passed?.push({ type: T.isInteger(from) && T.rank(from) < 3 ? this.ty.INT : from });
-    this.noComplex(from);
     if (!want) {
       if (T.isFloat(from) && from.name === 'float') return this.conv(v.x, from, this.ty.DOUBLE);
       if (T.isInteger(from) && T.rank(from) < 3) return this.conv(v.x, from, this.ty.INT);
       return v.x;
     }
+    if (T.isComplex(from)) return this.cxConvert(v, this.ty.decay(want)).x;
     return this.conv(v.x, from, this.ty.decay(want));
   }
 
@@ -886,7 +983,6 @@ export class Lower {
       return;
     }
     checkWide(d.type);
-    this.noComplex(d.type);
     if (d.type.k === 'array' && hasVla(d.type)) return this.vlaDecl(d);
     if (d.type.k === 'array' || T.isRecord(d.type) || fe.escaped.has(d.name)) {
       if (d.type.size == null) refuse('a local of incomplete type');
@@ -928,7 +1024,6 @@ export class Lower {
   }
 
   initDynamic(addr, type, init, zeroed = false) {
-    this.noComplex(type);
     if (init.n !== 'init') {
       this.do(zero(addr, type.size));
       this.initList(addr, type, init);
@@ -946,7 +1041,7 @@ export class Lower {
       this.do(copyCall(addr, src, len));
       return;
     }
-    this.do(copy(addr, this.lval(init.expr).addr, type.size));
+    this.do(copy(addr, T.isComplex(type) ? this.cxConvert(this.rval(init.expr), type).x : this.lval(init.expr).addr, type.size));
   }
 
   initScalar(addr, type, expr) { this.do(this.store(addr, type, this.rvalCoerced(expr, type))); }
@@ -1165,10 +1260,11 @@ export class Lower {
     notYet(`statement '${s.n}'`);
   }
 
-  /** GNU asm: the empty template only, which moves its tied inputs and is otherwise a barrier. */
+  /** GNU asm. An empty template moves its tied inputs and is otherwise a barrier; another is text, like Borland's. */
   gnuAsm(s) {
     const bare = (c) => String(c ?? '').replace(/^L?"|"$/g, '');
-    if ((s.template ?? []).map(bare).join('').trim() !== '') return notYet('GNU inline assembly');
+    const text = (s.template ?? []).map(bare).join('').trim();
+    if (text !== '') { for (const js of this.svc.gnuAsm(s)) { this.push({ k: 'asm', isa: 'gnu', src: text, js }); this.opaque.push(js); } return; }
     const dests = (s.outputs ?? []).filter((o) => o.expr).map((o) => {
       const l = this.lval(o.expr);
       if (l.v) return l;
@@ -1225,7 +1321,7 @@ export class Lower {
       return;
     }
     if (T.isRecord(ret)) {
-      this.do(copy(get('_sret', 'agg'), this.lval(s.expr).addr, ret.size));
+      this.do(copy(get('_sret', 'agg'), T.isComplex(ret) ? this.cxConvert(this.rval(s.expr), ret).x : this.lval(s.expr).addr, ret.size));
       this.push({ k: 'ret', sret: 1 });
       return;
     }

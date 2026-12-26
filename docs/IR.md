@@ -107,8 +107,10 @@ as reading and writing all memory, all registers and every frame slot. `gate-ir`
 hold one apart from the others. To remove it, `src/asm/borland.js` and `src/asm/msvc.js` must build nodes
 instead of strings, with registers as typed variables.
 
-**Not in the IR yet**, and emitted by `emit.js` instead, by name in the statistics: GNU `asm` with a
-non-empty template and `_Complex` types.
+GNU `asm` with a template is held the same way, as the lines `emit.js` writes for the few templates PRISM reads.
+
+**Nothing is left to `emit.js`** in the programs compared: a `_Complex` value is a record of two halves, by address,
+and its arithmetic the scalar operators' on them. A construct the lowering does not know still falls back, and is counted.
 
 **64-bit values.** The IR holds `i64` nodes and says nothing of halves; `pairs` on the function says whether the printer
 splits them. A temporary of type `i64` is then no variable but the names of its halves, so a `set` costs nothing: a step
@@ -165,7 +167,7 @@ Sizes are lines of source to write, not durations.
 | Stage | Content | Size | Risk |
 |---|---|---|---|
 | 1. Merge, off | this prototype; `gate-ir` in the suite; shadow mode on the compiler's gates | done, plus review | low. Two paths to keep equal: every change to `emit.js` must be made twice, and the gate says so |
-| 2. Last fallbacks | GNU asm templates, `_Complex` | 300–500 | low |
+| 2. Last fallbacks | GNU asm templates, `_Complex` | done | low |
 | 3. IR on by default | the largest programs compared; compile-time budget | small | medium: memory on the largest programs |
 | 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | none | low |
 | 5. Assembler as nodes | both translators build IR | 1,000–1,500 | high: the largest and least regular part |
