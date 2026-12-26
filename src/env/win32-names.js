@@ -38,7 +38,7 @@ export const WIN32_NAMES = new Set(`
   GetCursorPos GetDC GetDCEx GetDCOrgEx GetDIBColorTable GetDIBits GetDesktopWindow GetDeviceCaps GetDeviceGammaRamp
   GetDialogBaseUnits GetDlgCtrlID GetDlgItem GetDlgItemInt GetDlgItemText GetDlgItemTextA GetDlgItemTextW
   GetDoubleClickTime GetFileTitle GetFileTitleA GetFocus GetFontUnicodeRanges GetForegroundWindow GetGlyphOutline
-  GetGlyphOutlineA GetGlyphOutlineW GetHGlobalFromStream GetICMProfileW GetKeyNameText GetKeyNameTextA GetKeyState
+  GetGlyphOutlineA GetGlyphOutlineW GetHGlobalFromStream GetICMProfileW GetKeyNameText GetKeyNameTextA GetKeyNameTextW GetKeyState
   GetKeyboardLayout GetKeyboardLayoutList GetKeyboardLayoutName GetKeyboardLayoutNameA GetKeyboardState
   GetKeyboardType GetLastActivePopup GetLayout GetMapMode GetMenu GetMenuCheckMarkDimensions GetMenuItemCount
   GetMenuItemID GetMenuItemInfo GetMenuItemInfoA GetMenuItemRect GetMenuState GetMenuString GetMenuStringA
