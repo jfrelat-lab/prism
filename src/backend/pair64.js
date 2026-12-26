@@ -48,8 +48,14 @@ export function pairOf(js) {
   return { seq: [`${b}=${js}`, `${lo}=Number(BigInt.asIntN(32,${b}))`, `${hi}=Number(BigInt.asIntN(32,${b}>>32n))`], lo, hi };
 }
 
-/** The statement form of an expression whose value nobody reads: a pair's assignments alone. */
-export const effects = (js) => { const p = isPair(js) ? pairOf(js) : null; return p ? p.seq.join(',') || '0' : js; };
+/** What an expression whose value nobody reads leaves to do: a pair's assignments alone, '' when it has none. */
+export const doing = (js) => { const p = isPair(js) ? pairOf(js) : null; return p ? p.seq.join(',') : js; };
+/** The same as a statement, which cannot be empty. */
+export const effects = (js) => doing(js) || '0';
+/** Expressions one after the other, those with nothing to do ('') left out. */
+export const inTurn = (...js) => `(${js.filter(Boolean).join(',')})`;
+/** A pair as names and constants, for a second reading: its assignments have been made. */
+export const made = (p) => ({ ...p, seq: [] });
 
 /** An expression in the halves' names, each side effect once: the pair's assignments, then the expression. */
 export const read = (p, js) => joined(p.seq, js);
@@ -141,7 +147,7 @@ export function choose(cond, a, b) {
 }
 
 /** `first`, evaluated before a pair. */
-export const after = (first, p) => (first === '0' ? p : { ...p, seq: [first, ...p.seq] });
+export const after = (first, p) => (first ? { ...p, seq: [first, ...p.seq] } : p);
 
 /** A variable kept as two, `js` and `js$h`: its BigInt spelling, which every read of it is. */
 export function variable(js, signed) {

@@ -9,6 +9,7 @@ import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
+import { irPipeline } from './ir/index.js';
 import { FunctionEmitter, EmitError , jsIdent, flexibleExtra, setPaged, setWindow, MATH_HEAD, collectAddressTaken, hardErrHandlers, loadExpr } from './backend/emit.js';
 import { promoteStatics } from './backend/promote.js';
 import { unwrapForks } from './backend/forkwrap.js';
@@ -1119,7 +1120,7 @@ function unitTokens(pp, source, file, cxx) {
   return new Preprocessor({}).run(c, file);
 }
 
-export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx } = {}) {
+export function compile(source, { file = 'main.c', defines = {}, resolve = null, memory, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, extraBuiltins = null, cxx, ir = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   const pp = new Preprocessor({
@@ -1177,7 +1178,8 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   }
 
   // Pass 2: emit. Static initialisers are written straight into the image where they are constant.
-  const ctx = { globals, funcs, builtins: withEnvBuiltins(extraBuiltins), safepoints, directCalls, model, signedChar, floatToInt, x87Precision };
+  const irp = irPipeline(ir, {});
+  const ctx = { ir: irp?.run ?? null, globals, funcs, builtins: withEnvBuiltins(extraBuiltins), safepoints, directCalls, model, signedChar, floatToInt, x87Precision };
   // backend/promote.js; the image is written by the loop below, before the module runs and reads it
   ctx.promoted = shared ? new Map() : promoteStatics(unit.decls, globals, collectAddressTaken);
   const pieces = ctx.promoted.size ? [`var ${[...ctx.promoted].map(([addr, v]) => `${v.js}=${loadExpr(String(addr), v.type)}`).join(',')};`] : [];
@@ -1216,7 +1218,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   installStdio(M);
   installPIT(installPorts(M), M);
 
-  return { M, F, src, mod, run: makeRunner(M, F, mod, model, src) };
+  return { M, F, src, mod, irStats: irp?.stats ?? null, run: makeRunner(M, F, mod, model, src) };
 }
 
 
@@ -1306,7 +1308,7 @@ export function compileProgram(units, opts = {}) {
   finally { setPaged(false); setWindow(false); }
 }
 
-function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, negativeShift, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, asmKeeps = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null } = {}) {
+function compileProgramInner(units, { defines = {}, resolve = null, memory, includes = {}, collect = false, shared = false, safepoints = false, directCalls = true, pack = null, c89 = false, std, hasAttribute = null, model = 'i386', signedChar, argOrder, assignOrder, compoundOrder, negativeShift, enums, longDouble, floatToInt, x87Precision, ppSizeof = null, asmEntry = null, asmKeeps = null, codeWriters = null, lenientPaste = false, paged = false, window = false, exports: moduleExports = {}, extraBuiltins = null, externData = [], cxx, stack = null, prune, fileLabel = null, ir = null } = {}) {
   checkCxxOption(cxx);
   checkFloatToInt(floatToInt);
   // 'signals', a process's build (tools/hle.mjs): safepoints for a program that installs a handler, so that
@@ -1730,9 +1732,11 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   if ([...envTable.values()].some((b) => b.fork)) unwrapForks(parsed.map((p) => p.unit.decls), (name) => !!envTable.get(name)?.fork);
   // The program's critical-error handlers: Blake Stone installs in JM_FREE.C the one ID_US_1.C defines.
   const critical = String(model).startsWith('dos16') ? hardErrHandlers(parsed.flatMap((p) => p.unit.decls)) : null;
+  const irp = irPipeline(ir, { paged, window });
   for (const p of parsed) {
     const seen = visible.get(p.module ?? MAIN);
     const ctx = {
+      ir: irp?.run ?? null,
       safepoints,
       directCalls,
       model,              // this ctx carried neither, so every target's emitter typed for i386
@@ -1910,7 +1914,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
   const funcTypes = new Map([...[...implicitTypes].filter(([, t]) => t), ...[...perModule.get(MAIN).funcs].map(([n, f]) => [n, f.type])]);
   // Where each of the main module's globals lives: what an assembly file's `extern` names resolve to.
   const globalAddrs = Object.fromEntries([...perModule.get(MAIN).globals].map(([n, g]) => [n, g.addr]));
-  return { M, F, src, srcUnits, mod, failures, duplicates, undefined: undefined_, undefinedVars,
+  return { M, F, src, srcUnits, mod, irStats: irp?.stats ?? null, failures, duplicates, undefined: undefined_, undefinedVars,
            externPlaced, funcTypes, globalAddrs, run: makeRunner(M, F, mod, model, src),
            // What a static bundle needs beyond the above to be loaded again (snapshotProgram).
            link: { emitted, builtinRefs: [...builtinRefs], model, shared, paged: !!paged, window: !!window, safepoints: safepoints === 'lean' ? 'lean' : !!safepoints } };

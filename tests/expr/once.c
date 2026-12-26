@@ -37,12 +37,15 @@ static void elvis_types(void) { signed char c = -3; unsigned u = 5; float f = 0.
 static void elvis_ptr(void) { const char *n = 0, *s = "set"; struct B *p = 0; printf("elvis_ptr %s %s %d\n", n ?: "none", s ?: "none", (int)((p ?: &bs[2]) - bs)); }
 static void elvis_nested(void) { int a = 0, b = 0, c = 3; int r = a ?: b ?: c, t = (a ?: b) ? 1 : 2; if (a ?: c) r += 10; while (c ?: 0) c--; printf("elvis_nested %d %d %d\n", r, t, c); }
 
+static void asm_tie(void) { long long a = 1LL << 40, b = -2, c; int i = 3, j = 4; __asm__("" : "=r"(i), "=r"(j) : "0"(j), "1"(i)); __asm__("" : "=A"(c) : "0"(a)); printf("asm_tie %d %d %lld\n", i, j, c); }
+static void swap_64(void) { long long a = 1LL << 40, b = -2; int n = 0; a ^= b; b ^= a; a ^= b; n = (int)a; b = a++; b += a--; printf("swap_64 %lld %lld %d\n", a, b, n); }
+
 static int sw(long long v) { switch (v) { case -1: return 1; case 0: return 2; case 1LL << 33: return 3; case 5: return 4; default: return 5; } }
 static int usw(unsigned long long v) { switch (v) { case 0xffffffffu: return 1; case ~0ULL: return 2; case 0x100000000ULL: return 3; default: return 4; } }
 static void switch_64(void) { printf("switch_64 %d%d%d%d%d%d %d%d%d%d\n", sw(-1), sw(0), sw(1LL << 33), sw(5), sw((1LL << 32) + 5), sw(0xffffffffLL), usw(0xffffffffu), usw(~0ULL), usw(1ULL << 32), usw(0)); }
 
 int main(void) {
-  void (*all[])(void) = { bf_store, bf_store_call, bf_compound, bf_incdec, bf_packed, bf_wide, bf_moved, bf_compound_call, bf_statement, bool_float, bool_ops, elvis_int, elvis_types, elvis_ptr, elvis_nested, switch_64 };
+  void (*all[])(void) = { bf_store, bf_store_call, bf_compound, bf_incdec, bf_packed, bf_wide, bf_moved, bf_compound_call, bf_statement, bool_float, bool_ops, elvis_int, elvis_types, elvis_ptr, elvis_nested, asm_tie, swap_64, switch_64 };
   unsigned k; for (k = 0; k < sizeof all / sizeof *all; k++) { clear(); all[k](); }
   return 0;
 }

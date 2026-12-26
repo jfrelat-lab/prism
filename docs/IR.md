@@ -1,0 +1,181 @@
+# PRISM IR: design
+
+A typed, structured, serialisable intermediate representation between the C/C++ AST and JavaScript.
+Stage one, which this tree implements, prints **exactly** the JavaScript `src/backend/emit.js` prints.
+It is off by default (`compile.ir`, or `PRISM_IR=1`).
+
+| File | Role |
+|---|---|
+| `src/ir/lower.js` | typed AST → IR. Every decision about meaning. |
+| `src/ir/print-js.js` | IR → JavaScript. Spelling only. |
+| `src/ir/verify.js` | the typing rules, checked on a lowered function |
+| `src/ir/index.js` | the stage: per-function fallback, statistics, shadow mode |
+| `tools/gate-ir.mjs` | the byte comparison, its coverage counts and its red controls |
+
+## 1. Where it sits
+
+```
+C / C++ → parse, sema → AST passes (structure, outline, promote, flatten, asm lowering)
+        → placement of parameters and frame → lower.js → IR → print-js.js → function text
+```
+
+The AST passes stay where they are and run first; both paths share them. Lowering starts once
+`FunctionEmitter.emit()` has placed the parameters, and shares the emitter's state (names, frame slots,
+interned strings, safepoint table) through a small service object. That sharing is temporary, see §9.
+
+One IR function is one JavaScript function. It is plain data: `JSON.parse(JSON.stringify(f))` prints the
+same text, and `check: true` always prints from such a copy, so nothing can hide in a closure or an AST
+reference.
+
+## 2. Types
+
+| Class | Types | Held in JavaScript as |
+|---|---|---|
+| int | `i8 u8 bool i16 u16 i32 u32`, pointers `p32 p16`, `fn`, `seg`, `far`, `huge`, `agg` | a number |
+| 64 | `i64 u64` | two int32 halves between calls, a BigInt at a call (`src/backend/pair64.js`); the printer's business, below |
+| float | `f32 f64` | a number |
+| condition | `i1` | a JavaScript boolean |
+| none, host | `void`, `text` | — |
+
+* `agg` is a record's or an array's value: its address.
+* Signedness is in the type, because C's operators take it from there.
+* `i1` is separate from `i32`. A comparison yields `i1`; C's `int` result is an explicit `b2i`, and a test
+  is an explicit `nez`. Conditions therefore need no `?1:0` / `!==0` round trip to be removed later.
+* The representation class is what the verifier checks. It is what lets `i64` change from a BigInt to two
+  halves without searching the printer for places that assumed one or the other.
+
+## 3. Nodes
+
+**Values** (`op`) return something; **steps** (`s`) only have an effect; **statements** (`k`) hold control
+flow. A sequence `{seq, s: [steps], v: value}` runs its steps in order, then gives its value.
+
+* Leaves: `const get gaddr fp up text`. `gaddr` keeps the symbol's name beside its address, for a linker.
+* Memory: `load(ty, addr)`, `store(ty, addr, x)`, `copy`, `zero`, `bfload`, `bfstore`. No C lvalue
+  survives lowering. An access has a width, a signedness and an address, and volatile, paged and windowed
+  memory are the printer's matter.
+* Addresses: `off(base, n)`, `index(base, i, scale)`, `farindex`, `faroff`, `ea`, and the conversions between
+  pointer kinds (`seg.lin`, `far.lin`, `lin.far`, ...). A stride is a number in the node, not text.
+* Arithmetic: `bin` (`+ - * / % & | ^`), `shl shr neg com cmp ptrdiff`, and `conv(from → ty)`.
+* Conditions: `cmp eqz nez not and or`. Selection: `cond`.
+* Calls: `direct`, `table`, `ptr`, `ptrva`, `rt` (the runtime), `math*`, `int` (a software interrupt).
+* Statements: `do let if while dowhile for switch case default break continue labelled jump block ret vla
+  try dispatch goto precharge outcall leave asm`.
+
+## 4. Conversions
+
+Every C conversion is a `conv` node, including the integer promotions and those that do nothing. None is
+implied by an operator. This is the most verbose part of the IR and the most useful: "remove the redundant
+`|0`" becomes "delete a `conv` whose operand already has the range", a local rule.
+
+## 5. Order of evaluation
+
+Operands are evaluated left to right, as JavaScript does. Where C, or the compiler being reproduced, needs
+another order (`assignOrder`, `compoundOrder`, `argOrder: rtl`), lowering says it with temporaries and a
+`seq`. A pass therefore never needs those options.
+
+A **temporary** (`_tN`) is declared by its scope in `vars`, with its type, and set by `set` or `tee`. Locals
+whose address is never taken are JavaScript variables read by `get`; others live in the frame, at
+`off(fp, n)`. The IR is not in SSA form. A variable set once is the common case, and passes that want
+single assignment can compute it per function.
+
+## 6. Control flow
+
+Structured, not a graph. JavaScript is structured and V8 optimises structured loops; building a CFG
+would mean recovering the structure `structure.js` has already produced. Gotos arrive here
+as labelled blocks and loops. Where that is impossible the function is one `dispatch`: numbered segments
+in a `for(;;) switch(_pc)`, with `goto` as a statement. A pass that needs a graph can derive one; the
+exits of each statement are explicit.
+
+## 7. The difficult constructs
+
+| Construct | In the IR |
+|---|---|
+| Frame | `frame: {size, align, limit}` and `spills`. The prologue and every epilogue are printed from them. |
+| 64-bit | typed operators. The printer alone makes halves or a BigInt of them, with the module `emit.js` uses. |
+| Bitfields | `bfload`/`bfstore` with `{bit, w, sg, w64}` |
+| Varargs | the packing is ordinary stores in a `seq`; the packed block's address is the last argument |
+| setjmp, fork | `pre` of a `dispatch` segment: the resume points are segment numbers |
+| C++ exceptions, SEH | the `try` statement, with its body, handler and environment. Unwinding is already lowered to C by `src/cxx`. |
+| Safepoints | an id on the loop or jump that carries it (`sp`), or a `precharge` before a counted loop |
+| Outlined regions | `region` (cells in and out) in the callee, `outcall` in the caller |
+| 8086 memory models | pointer types `p16 seg far huge` and their conversions |
+| Borland and MSVC `__asm` | **opaque**, below |
+
+**Assembler is opaque.** An instruction is `{k: 'asm', isa, src, js}`: its source line and the JavaScript the
+existing translator made of it. The C around it is real IR; the instruction is not. A pass must treat it
+as reading and writing all memory, all registers and every frame slot. `gate-ir` counts the functions that
+hold one apart from the others. To remove it, `src/asm/borland.js` and `src/asm/msvc.js` must build nodes
+instead of strings, with registers as typed variables.
+
+**Not in the IR yet**, and emitted by `emit.js` instead, by name in the statistics: GNU `asm` with a
+non-empty template and `_Complex` types.
+
+**64-bit values.** The IR holds `i64` nodes and says nothing of halves; `pairs` on the function says whether the printer
+splits them. A temporary of type `i64` is then no variable but the names of its halves, so a `set` costs nothing: a step
+that must outlive an assignment to the variable it came from says `keep`.
+
+## 8. How identity is proved
+
+`node tools/gate-ir.mjs [target.json ...] [--base=<commit>]` compiles with a reference compiler and through
+the IR, and compares the module text, the memory image, the safepoint table and the reports.
+
+* A function that fell back is equal by construction and proves nothing: it is counted apart, by reason. A
+  defect in the IR is reported as such, never taken for a fallback. A run that compared nothing fails.
+* Red controls: one token altered in each of six printer methods, one byte of the image, and one for the shadow
+  mode. Each must be seen.
+* `--census` lists the node kinds no compared function held.
+* `PRISM_IR=shadow` makes any other gate a test: `emit.js` writes the output, and the IR's text for
+  each function is held against it. A gate that swallows its child processes' stderr hides the count,
+  though a difference still makes the compile fail.
+
+What it cannot see: whether the JavaScript is **right**. Identity preserves `emit.js`'s defects as faithfully
+as its good output. Nor can it see a node that prints correctly and means something else, which matters as
+soon as a pass reads nodes. The verifier covers part of that; the first pass has to come with execution tests.
+
+## 9. What byte-identity costs
+
+Each of these exists only to reproduce the present text. Most are marked `iso:` in the source.
+
+| Compromise | Removed by |
+|---|---|
+| Conversions that do nothing are kept | the first pass |
+| `conv.e` (an enum's spelling), `un paren`, `bin.raw`, `store.chr`, `copy.call`, `tee.bare` | printing one canonical form |
+| A float converted to a type below 32 bits is not narrowed | fixing the conversion, with its own test |
+| Lowering visits operands in `emit.js`'s order, since that numbers frame slots (temporaries are numbered from the finished text, by both: `numberTemps`) | placing slots after lowering |
+| Frame slots are placed during lowering; a pass cannot remove one | symbolic slots, placed last |
+| `gaddr` holds a number | keeping only the symbol, when a linker exists |
+| The printer tests its own text for `_fp`; `poolTemps` and the 8086 register prelude scan lines | computing them from nodes |
+| State shared with `FunctionEmitter` | moving placement into lowering when `emit.js`'s body is deleted |
+
+## 10. What it allows later
+
+None of this is implemented. Order of expected value, not of ease:
+
+1. **Redundant conversions** (`|0`, `Math.fround`, `?1:0`/`!==0`): local rules on `conv`, `nez`, `b2i`.
+2. **64-bit across calls**: a convention for the high half, so that a parameter or a result need not be a BigInt.
+3. **Common subexpressions and load/store forwarding**: addresses are values, and accesses have a width. Alias rules
+   start with "two different frame slots", "frame slot whose address is not taken against anything".
+4. **Assembler as nodes**: MSVC SSE/MMX and Borland code join the surrounding C instead of going through `$x`/`$r`.
+5. Another printer (WebAssembly) from the same nodes.
+
+## 11. Stages
+
+Sizes are lines of source to write, not durations.
+
+| Stage | Content | Size | Risk |
+|---|---|---|---|
+| 1. Merge, off | this prototype; `gate-ir` in the suite; shadow mode on the compiler's gates | done, plus review | low. Two paths to keep equal: every change to `emit.js` must be made twice, and the gate says so |
+| 2. Last fallbacks | GNU asm templates, `_Complex` | 300–500 | low |
+| 3. IR on by default | the largest programs compared; compile-time budget | small | medium: memory on the largest programs |
+| 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | none | low |
+| 5. Assembler as nodes | both translators build IR | 1,000–1,500 | high: the largest and least regular part |
+| 6. First passes | conversions first | 300–800 each | identity ends here: judged by execution, one pass at a time, each with its option |
+
+Every pass has its own switch: with all of them off the text is `emit.js`'s, so a defect is bisected by switching passes off,
+and by nothing else. A function that falls back to `emit.js` is unoptimised, and is counted. Stage 5 does not block 6, because opaque instructions are barriers.
+
+## 12. Defects found while transcribing
+
+A bit-field's address evaluated twice, a float truncated into a `_Bool`, `a ?: b` naming an undeclared temporary: fixed in both paths
+(`tools/gate-expr.mjs`). Still there: `structure.js` numbers its labels for the life of the process, so the text of a module
+depends on what was compiled before it in the same process.

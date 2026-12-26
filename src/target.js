@@ -474,6 +474,8 @@ export function buildTarget(target, { root, envExtra = {}, compile: overrides = 
      * tweaked modes leave Chain-4 set, so its window is linear and it would pay for nothing. A
      * target that asks for neither emits, byte for byte, what it emitted before any of this.
      */
+    // ...and whether functions are emitted by way of the IR (src/ir/): the same text, off by default.
+    ...(c.ir ? { ir: c.ir } : {}),
     paged: c.paged ?? envNames(target.env).includes('vgaplanar'),
     // ...and a DEVICE WINDOW for the EGA (env `ega`): every integer access tests for A000h (emit.js).
     window: c.window ?? envNames(target.env).includes('ega'),

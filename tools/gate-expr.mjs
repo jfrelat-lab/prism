@@ -23,7 +23,7 @@ const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BA
 for (const [how, env] of [['64-bit values as halves', ''], ['as BigInt', '1']]) {
   if (env) process.env.PRISM_NO_PAIR64 = env;
   const w = wrong();
-  check(want.length === 16 && !w.length, `${want.length} lines are gcc's, ${how}${w.length ? `; not ${w.join(', ')}` : ''}`);
+  check(want.length === 18 && !w.length, `${want.length} lines are gcc's, ${how}${w.length ? `; not ${w.join(', ')}` : ''}`);
 }
 delete process.env.PRISM_NO_PAIR64;
 const EMIT = '/backend/emit.js';
@@ -32,7 +32,8 @@ for (const [what, from, to, at] of [
   ['a bit-field read before the right side runs', 'if (!plain && sideEffects(e.rhs))', 'if (false)', 'bf_compound_call'],
   ['a float truncated into a _Bool', "if (T.isFloat(from) && to.name === '_Bool')", 'if (false)', 'bool_float'],
   ["a file-scope _Bool stored as it is written", "if (type.name === '_Bool') v = v ? 1 : 0;", '', 'bool_ops'],
-  ['a ?: b always b', "const c = `${t}!==0${is64(from) ? 'n' : ''}`", "const c = '0'", 'elvis_types'],
+  ['an asm input read after the outputs are assigned', 'this.#hold(v.js, v.type, true)', '{ first: \'\', js: v.js }', 'asm_tie'],
+  ['a ?: b always b', 'const c = P64.isPair(held) ? P64', "const c = true ? '(0)' : P64.isPair(held) ? P64", 'elvis_types'],
 ]) {
   const r = redWith(fileURLToPath(import.meta.url), EMIT, from, to);
   check(r.seen?.includes(at), `red with ${what}: ${r.why}`);
