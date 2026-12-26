@@ -30,6 +30,8 @@ const CASES = {
   objects: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'turn', what: /D\.getInt32\(/g, without: 6, with: 3 },
   // k = 1 or 0, asked at once, and again for the result
   joins: { passes: ['inline', 'reuse'], file: 'reuse', source: 'objects', fn: 'choose', what: /D\.getInt32\(/g, without: 5, with: 0 },
+  // c[i*n + j] += a[i*n + m] * b[m*n + j]: the sum is not read back
+  subscripts: { passes: ['reuse'], file: 'reuse', source: 'objects', fn: 'product', what: /D\.getInt32\(/g, without: 1, with: 0 },
   inline: { passes: ['inline'], fn: 'outer', what: /inline\$\w+\(/g, without: 3, with: 1 },   // its own name is one
   // z = z*z + c on records passed and returned by value: nothing left in memory
   scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
@@ -60,6 +62,15 @@ const RED = {
   objects: {
     'an address of no known object taken for another': ['!!a && !!b && (a.fp', '(!a || !b || a.fp'],
     'one object taken for two': ['a.to <= b.from || b.to <= a.from', 'true'],
+  },
+  subscripts: {
+    'a subscript kept when what it is made of changes': ['vars: p.flatMap((x) => x.vars)', 'vars: []'],
+    'a distance counted the wrong way': ["n.o === '+' ? a.n + c.n : a.n - c.n", 'a.n + c.n'],
+    'a shift taken for the other one': ['made(`${n.op} ${n.ty}`, n.a, n.b)', 'made(n.op, n.a, n.b)'],
+    'two operations taken for one': ['return made(n.o, n.a, n.b);', "return made('', n.a, n.b);"],
+    'a narrowed number taken for the whole one': ["made(`${n.ty}<${n.from}`, n.x)", 'place(n.x)'],
+    'a subscript described however long that is': ['b.length > 200', 'false'],
+    'an unknown place in an object taken for its start': ['b: `?${ids++}`', "b: '?'"],
   },
   joins: {
     'the value of the first way only': ['for (const [end, y] of x.ways) end.push', 'for (const [end, y] of x.ways.slice(0, 1)) end.push'],

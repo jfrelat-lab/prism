@@ -167,7 +167,8 @@ roundings included.
 
 They run in that order, each feeding the next: a C++ operator inlined leaves a temporary, the temporary becomes variables.
 
-Objects are told apart only when a unit of the program defines them (a declaration's size is a guess), never in real mode, where
+A subscript is followed through integer arithmetic: `c[i*n + j]` is the same place twice if `i`, `n` and `j` are the same, and a constant's
+distance from `c[i*n + j + 1]`; one that cannot be followed (`t[x / 3]`) is somewhere in `t`. Objects are told apart only when a unit of the program defines them (a declaration's size is a guess), never in real mode, where
 programs write one past an array and rely on what the linker put there. Where the two ways of an `if` meet with different values known for one
 address, one variable set at the end of each way holds it, if it is asked for.
 

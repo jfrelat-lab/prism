@@ -28,6 +28,32 @@ static int swaps(int n) { int i; j = 1; k = 2; for (i = 0; i < n; i++) { if (i %
 static unsigned narrow(int a) { static unsigned char c; if (a) c = 300; else c = a - 1; return c; }
 static int stops(int n) { int i; k = 0; for (i = 0; i < n; i++) { if (i == 3) k = 9; else if (i == 5) break; else k += 2; if (k == 13) continue; near[k & 3] = i; } return k * 10 + near[1]; }
 
+/* a subscript worked out twice: the same place if nothing it is made of has changed, and how far apart two of them are */
+static void product(int n, int *c, const short *a, const short *b) {
+  int i, j, m;
+  for (i = 0; i < n; i++) for (j = 0; j < n; j++) { c[i * n + j] = 0; for (m = 0; m < n; m++) c[i * n + j] += a[i * n + m] * b[m * n + j]; }
+}
+static int same_cell(int *c, int i, int n) { c[i * n + 1] = 5; c[i * n + 2] = 6; c[n * i + 1] = 7; return c[i * n + 1] * 10 + c[i * n + 2]; }
+static int row_moves(int *c, int i, int n) { c[i * n] = 5; i++; return c[i * n]; }
+static int before(int *c, int i) { c[i - 1] = 3; c[i] = 4; c[i + 1] = 5; return c[i - 1] * 100 + c[i] * 10 + c[i + 1]; }
+static int masked(int *c, int i) { c[i & 3] = 3; c[i & 1] = 4; return c[i & 3]; }
+static int two_ways(int *c, int i) { c[i & 3] = 9; return c[i ^ 3]; }
+static int cut(int i) { near[i - 256] = 6; near[1] = 4; i -= 256; near[i] = 3; i += 256; return near[(unsigned char)i]; }
+static int low(int *c, int i) { c[i] = 8; return c[(unsigned char)i]; }
+static int shifted(int *c, int i) { c[(i >> 30) & 7] = 1; c[((unsigned)i >> 30) & 7] = 2; return c[(i >> 30) & 7]; }
+static int as_byte(int *c, int i) { c[(unsigned char)i] = 1; c[(signed char)i + 2] = 2; c[i & 7] = 3; return c[(unsigned char)i] * 10 + c[(signed char)i + 2]; }
+static int by_byte(unsigned char *t, unsigned char x) { near[x & 3] = 1; t[0]++; x += 1; near[x & 3] += 5; return near[(x - 1) & 3] * 10 + near[x & 3]; }
+static int somewhere(int i) { k = 2; near[i % 3] = 9; return k * 10 + near[1]; }
+static int elsewhere(int i) { near[0] = 1; near[i % 3] = 9; return near[i % 2]; }
+
+static int rounds(int *c, int i) {
+  int x = i, y = i + 1;
+#define ROUND x = x * y + (x ^ y); y = (x & y) + x * 3;
+#define ROUNDS ROUND ROUND ROUND ROUND ROUND ROUND ROUND ROUND
+  ROUNDS ROUNDS ROUNDS ROUNDS
+  c[x & 7] = 4; return c[x & 7] + y;
+}
+
 int late[4];
 int main(void) {
   int i, v[6] = {3, 9, 2, 12, 1, 1};
@@ -51,5 +77,16 @@ int main(void) {
   printf("peak %d\n", peak(v, 6)); printf("swaps %d\n", swaps(7));
   printf("narrow %u %u\n", narrow(0), narrow(1));
   printf("stops %d\n", stops(9));
+  { short a[9], b[9]; int c[9], n[9];
+    for (i = 0; i < 9; i++) { a[i] = i * 3 - 7; b[i] = 11 - i * 2; n[i] = i; }
+    product(3, c, a, b); printf("product %d %d %d %d\n", c[0], c[1], c[5], c[8]);
+    product(2, (int *)a, a, b); printf("product_over %d %d %d\n", a[0], a[1], a[7]);
+    printf("same_cell %d\n", same_cell(n, 1, 3)); printf("row_moves %d\n", row_moves(n, 1, 3));
+    printf("before %d\n", before(n, 4));
+    printf("masked %d %d\n", masked(n, 2), masked(n, 5));
+    memset(n, 0, sizeof n); printf("shifted %d %d\n", shifted(n, 5), shifted(n, 1 << 31));
+    printf("as_byte %d\n", as_byte(n, 257)); { unsigned char t[2] = {4, 0}; printf("by_byte %d\n", by_byte(t, 2)); }
+    printf("somewhere %d %d\n", somewhere(4), elsewhere(4)); }
+  { static int big[300]; big[1] = 5; printf("low %d\n", low(big, 257)); big[1] = 6; big[2] = 7; printf("two_ways %d\n", two_ways(big, 2)); printf("cut %d\n", cut(257)); printf("rounds %d\n", rounds(big, 5)); }
   far_[0] = 1; return 0;
 }

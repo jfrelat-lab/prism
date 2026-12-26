@@ -31,6 +31,8 @@ import { knowing, fits } from './conversions.js';
 
 const SIZE = { i8: 1, u8: 1, bool: 1, i16: 2, u16: 2, p16: 2, seg: 2, i32: 4, u32: 4, p32: 4, fn: 4, far: 4, huge: 4, f32: 4, f64: 8 };
 const WORD = new Set(['i32', 'u32', 'p32', 'fn']);
+const INT = new Set([...WORD, 'i8', 'u8', 'bool', 'i16', 'u16']);
+const ARITH = new Set(['+', '-', '*', '&', '|', '^']);
 /** Types read with one accessor share a fact. */
 const READ = { bool: 'u8', p16: 'u16', seg: 'u16', u32: 'i32', p32: 'i32', fn: 'i32', far: 'i32', huge: 'i32' };
 const key = (at, ty) => `${at.b}|${at.n}|${READ[ty] ?? ty}`;
@@ -134,22 +136,38 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
   /** Two objects with no byte in common. */
   const apart = (a, b) => !!a && !!b && (a.fp !== b.fp || a.to <= b.from || b.to <= a.from);
   /** An address, as a base and a distance: { b, n, vars, o }, vars being what the base's text depends on, o the object it was made from. */
+  const made = (o, ...of) => {                  // a number worked out from others: the same text, the same number
+    const p = of.map(place);
+    if (!p.every(Boolean)) return null;
+    const b = `(${o} ${p.map((x) => `${x.b}+${x.n}`).join(' ')})`;
+    // A hash's rounds name their last two results in each new one: the text would double at every step.
+    return b.length > 200 ? null : { b, n: 0, vars: p.flatMap((x) => x.vars) };
+  };
   const place = (n) => {
     switch (n.op) {
       case 'gaddr': return { b: '', n: n.a, vars: [], o: global(n.a) };
       case 'fp': return { b: '_fp', n: 0, vars: [], o: slot(0) };
       case 'const': return WORD.has(n.ty) ? { b: '', n: Number(n.v) | 0, vars: [] } : null;
-      case 'get': return !WORD.has(n.ty) ? null : valueOf.get(n.v) ?? alias.get(n.v) ?? { b: n.v, n: 0, vars: [n.v] };
-      case 'load': return WORD.has(n.ty) ? valueOf.get(n) ?? null : null;
+      case 'get': return !INT.has(n.ty) ? null : valueOf.get(n.v) ?? alias.get(n.v) ?? { b: n.v, n: 0, vars: [n.v] };
+      case 'load': return INT.has(n.ty) ? valueOf.get(n) ?? null : null;
       case 'tee': case 'held': return WORD.has(n.ty) ? place({ op: 'get', ty: n.ty, v: n.v }) : null;
       case 'seq': return place(n.v);
       case 'paren': case 'same': return place(n.x);
-      case 'conv': return WORD.has(n.ty) && WORD.has(n.from) ? place(n.x) : null;
+      case 'conv': return WORD.has(n.ty) && WORD.has(n.from) ? place(n.x) : INT.has(n.ty) && INT.has(n.from) ? made(`${n.ty}<${n.from}`, n.x) : null;
+      case 'neg': case 'com': return WORD.has(n.ty) ? made(n.op, n.x) : null;
+      case 'shl': case 'shr': return WORD.has(n.ty) ? made(`${n.op} ${n.ty}`, n.a, n.b) : null;
+      case 'bin': {
+        if (!WORD.has(n.ty) || !ARITH.has(n.o)) return null;
+        const c = n.o === '+' || n.o === '-' ? place(n.b) : null;
+        if (c && c.b === '' && !c.o) { const a = place(n.a); return a && { ...a, n: (n.o === '+' ? a.n + c.n : a.n - c.n) | 0 }; }
+        return made(n.o, n.a, n.b);
+      }
       case 'ea': return n.pk === 'lin' || n.pk === 'raw' ? place(n.x) : null;
       case 'off': { const p = place(n.base); return p && { ...p, n: (p.n + n.n) | 0, ...(n.base.op === 'fp' ? { o: slot(n.n) } : {}) }; }
       case 'index': {
         const p = n.pk === 'lin' || n.pk === 'raw' ? place(n.base) : null, i = p && place(n.i), by = n.neg ? -n.scale : n.scale;
-        return i && { b: i.b === '' ? p.b : `${p.b}+${by}*(${i.b})`, n: (p.n + Math.imul(by, i.n)) | 0, vars: [...p.vars, ...i.vars], o: i.o ? undefined : p.o };
+        if (!i) return p?.o ? { b: `?${ids++}`, n: 0, vars: [], o: p.o } : null;   // somewhere in that object
+        return { b: i.b === '' ? p.b : `${p.b}+${by}*(${i.b})`, n: (p.n + Math.imul(by, i.n)) | 0, vars: [...p.vars, ...i.vars], o: i.o ? undefined : p.o };
       }
       default: return null;
     }
