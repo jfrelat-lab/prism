@@ -226,6 +226,18 @@ static void texgenEnvParams(void) {
     printf("teximage-lum-rgba"); for (k = 0; k < 16; k++) printf(" %d", out[k]); printf("\n");
     memset(out, 0xee, sizeof out); glGetTexImage(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, out);
     printf("teximage-lum-la"); for (k = 0; k < 8; k++) printf(" %d", out[k]); printf("\n");
+    {
+      /* 16-bit components: an ALPHA16 image (Unity 4's), a LUMINANCE8 one a row of 3 of which is padded to 8, part of it given again */
+      static const GLushort us[8] = { 0, 127, 128, 129, 0x80ff, 0xff00, 0xfe80, 0xffff }, part[1] = { 0x1280 };
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      glTexImage2D(GL_TEXTURE_2D, 0, 0x803e /* GL_ALPHA16 */, 8, 1, 0, GL_ALPHA, GL_UNSIGNED_SHORT, us);
+      memset(out, 0xee, sizeof out); glGetTexImage(GL_TEXTURE_2D, 0, GL_ALPHA, GL_UNSIGNED_BYTE, out);
+      printf("teximage-us-alpha16"); for (k = 0; k < 8; k++) printf(" %d", out[k]); printf("\n");
+      glTexImage2D(GL_TEXTURE_2D, 0, 0x8040 /* GL_LUMINANCE8 */, 3, 2, 0, GL_LUMINANCE, GL_UNSIGNED_SHORT, us);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 1, 1, GL_LUMINANCE, GL_UNSIGNED_SHORT, part);
+      memset(out, 0xee, sizeof out); glGetTexImage(GL_TEXTURE_2D, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, out);
+      printf("teximage-us-lum8"); for (k = 0; k < 6; k++) printf(" %d", out[k]); printf("\n");
+    }
     res[0] = 9; printf("resident %d %d\n", glAreTexturesResident(1, &t, res), res[0]);
     glPixelStorei(GL_PACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   }

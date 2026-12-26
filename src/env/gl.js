@@ -2200,27 +2200,29 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   /*
    * Client texels as RGBA bytes. GL_FLOAT ones are stored as every internal format here is, 8 bits a
    * component: clamped to [0, 1] and rounded to the nearest of 255 steps, as Mesa stores floats given
-   * to an 8-bit format -- converted first into tightly packed bytes, then read as those.
+   * to an 8-bit format -- converted first into tightly packed bytes, then read as those. GL_UNSIGNED_SHORT
+   * ones likewise, 65535 being 1.
    */
   function toRGBA(format, w, h, ptr, type = 0x1401) {
     const out = new Uint8Array(w * h * 4);
     const n = { [FMT.RGBA]: 4, [FMT.RGB]: 3, [FMT.LUMINANCE]: 1, [FMT.ALPHA]: 1, [FMT.LUMINANCE_ALPHA]: 2, [FMT.INTENSITY]: 1 }[format];
     if (!n) throw new Error(`gl: pixel format 0x${format.toString(16)} (colour index needs an extension PRISM does not advertise)`);
-    if (type !== 0x1401 && type !== 0x1406) throw new Error(`gl: texel type 0x${type.toString(16)} (GL_UNSIGNED_BYTE or GL_FLOAT)`);
+    const size = { 0x1401: 1, 0x1403: 2, 0x1406: 4 }[type];
+    if (!size) throw new Error(`gl: texel type 0x${type.toString(16)} (GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT or GL_FLOAT)`);
     // GL 1.1 3.6.3: a row is ROW_LENGTH pixels when that is set, else the image's width, rounded up to
     // the alignment; SKIP_ROWS rows and SKIP_PIXELS pixels are passed over before the first texel.
-    const l = s.unpackRowLength > 0 ? s.unpackRowLength : w, size = type === 0x1406 ? 4 : 1;
+    const l = s.unpackRowLength > 0 ? s.unpackRowLength : w;
     const row = Math.ceil(l * n * size / s.unpackAlign) * s.unpackAlign;
     ptr += s.unpackSkipRows * row + s.unpackSkipPixels * n * size;
     // The image's bytes in one piece, from its first texel to its last.
     if (w > 0 && h > 0) {
       const given = bytesAt(ptr, (h - 1) * row + w * n * size);
       let u8 = given, step = row;
-      if (type === 0x1406) {
+      if (size > 1) {
         const v = new DataView(given.buffer, given.byteOffset, given.byteLength);
         u8 = new Uint8Array(w * h * n); step = w * n;
         for (let j = 0, q = 0; j < h; j++) for (let i = 0; i < w * n; i++) {
-          const f = v.getFloat32(j * row + 4 * i, true);
+          const f = size === 2 ? v.getUint16(j * row + 2 * i, true) / 65535 : v.getFloat32(j * row + 4 * i, true);
           u8[q++] = Math.round((f > 1 ? 1 : f > 0 ? f : 0) * 255);
         }
       }
