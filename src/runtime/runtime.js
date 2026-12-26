@@ -366,6 +366,13 @@ export function makeMachine(mod = new Module()) {
     copy(dst, src, n) {
       if (n === 4) { M.dv.setInt32(dst, M.dv.getInt32(src, true), true); return dst; }
       if (n === 8) { const lo = M.dv.getInt32(src, true), hi = M.dv.getInt32(src + 4, true); M.dv.setInt32(dst, lo, true); M.dv.setInt32(dst + 4, hi, true); return dst; }
+      if (n <= 64 && (dst <= src || dst >= src + n)) {
+        const v = M.dv, m = M.u8;
+        let i = 0;
+        for (; i + 4 <= n; i += 4) v.setInt32(dst + i, v.getInt32(src + i, true), true);
+        for (; i < n; i++) m[dst + i] = m[src + i];
+        return dst;
+      }
       M.u8.copyWithin(dst, src, src + n);
       return dst;
     },
@@ -819,7 +826,33 @@ function makeLibc(M) {
     return q;
   };
 
-  const strlenAt = (p) => { let n = 0; while (u8()[p + n] !== 0) n++; return n; };
+  /*
+   * Strings go four bytes at a time while a word holds no end: `ends` is never wrong about there being none, and a word
+   * it stops at is read again by bytes. `words` is the last offset a word can be read at from both addresses.
+   */
+  const ends = (x) => ((x - 0x01010101) & ~x & 0x80808080) !== 0;
+  const words = (a, b) => u8().length - 4 - (a > b ? a : b);
+  const strlenAt = (p) => {
+    const b = u8(), v = M.mod.dv, last = words(p, p);
+    let n = 0;
+    while (n <= last && !ends(v.getInt32(p + n, true))) n += 4;
+    while (b[p + n] !== 0) n++;
+    return n;
+  };
+  /** How far two ranges are the same, by words: up to 3 bytes short of the first difference, or of `n`. */
+  const sameWords = (a, b, n) => {
+    const v = M.mod.dv, last = Math.min(words(a, b), n - 4);
+    let i = 0;
+    while (i <= last && v.getInt32(a + i, true) === v.getInt32(b + i, true)) i += 4;
+    return i;
+  };
+  /** The same for strings: it stops at their end too. */
+  const sameText = (a, b, n) => {
+    const v = M.mod.dv, last = Math.min(words(a, b), n - 4);
+    let i = 0;
+    for (; i <= last; i += 4) { const x = v.getInt32(a + i, true); if (x !== v.getInt32(b + i, true) || ends(x)) break; }
+    return i;
+  };
   // basename's and dirname's ".": rewritten at each answer, since the caller may write into it.
   let dotBuf = 0;
   const pathDot = () => { dotBuf ||= lib.malloc(2); u8()[dotBuf] = 46; u8()[dotBuf + 1] = 0; return dotBuf; };
@@ -1323,7 +1356,14 @@ function makeLibc(M) {
     // --- string
     strlen: (p) => strlenAt(p) | 0,
     strnlen: (p, max) => { max >>>= 0; let n = 0; while (n < max && M.u8[p + n]) n++; return n; },
-    strcpy: (d, s) => { let i = 0; for (; u8()[s + i]; i++) u8()[d + i] = u8()[s + i]; u8()[d + i] = 0; return d; },
+    strcpy: (d, s) => {
+      const b = u8(), v = M.mod.dv, last = d > s && d - s < 4 ? -1 : words(d, s);
+      let i = 0, c;
+      for (; i <= last; i += 4) { const x = v.getInt32(s + i, true); if (ends(x)) break; v.setInt32(d + i, x, true); }
+      while ((c = b[s + i]) !== 0) b[d + i++] = c;
+      b[d + i] = 0;
+      return d;
+    },
     strncpy: (d, s, n) => {
       let i = 0;
       for (; i < n && u8()[s + i]; i++) u8()[d + i] = u8()[s + i];
@@ -1332,15 +1372,18 @@ function makeLibc(M) {
     },
     strcat: (d, s) => { const e = d + strlenAt(d); lib.strcpy(e, s); return d; },
     strcmp: (a, b) => {
-      for (let i = 0; ; i++) {
-        const x = u8()[a + i], y = u8()[b + i];
+      const m = u8();
+      for (let i = sameText(a, b, Infinity); ; i++) {
+        const x = m[a + i], y = m[b + i];
         if (x !== y) return x < y ? -1 : 1;
         if (x === 0) return 0;
       }
     },
     strncmp: (a, b, n) => {
-      for (let i = 0; i < n; i++) {
-        const x = u8()[a + i], y = u8()[b + i];
+      n >>>= 0;   // a size_t: -1 is no limit
+      const m = u8();
+      for (let i = sameText(a, b, n); i < n; i++) {
+        const x = m[a + i], y = m[b + i];
         if (x !== y) return x < y ? -1 : 1;
         if (x === 0) return 0;
       }
@@ -1833,8 +1876,9 @@ function makeLibc(M) {
       return d;
     },
     memcmp: (a, b, n) => {
-      for (let i = 0; i < n; i++) {
-        const x = u8()[a + i], y = u8()[b + i];
+      const m = u8();
+      for (let i = sameWords(a, b, n); i < n; i++) {
+        const x = m[a + i], y = m[b + i];
         if (x !== y) return x < y ? -1 : 1;
       }
       return 0;
