@@ -1732,7 +1732,8 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
       // The BARE name, deliberately: two units declaring the same missing symbol must get
       // the same object, which is what a linker gives them. defineGlobal returns the
       // existing entry when the name is already taken, so the sharing is free.
-      const sym = mod.defineGlobal(d.name, d.type, undefined, { far: !!d.far });
+      const known = mod.symbols.has(d.name), sym = mod.defineGlobal(d.name, d.type, undefined, { far: !!d.far });
+      if (!known) sym.declared = true;                    // only declared: how large it is, whoever provides it knows
       p.globals.set(d.name, { addr: sym.addr, type: d.type });
       if (externNames.has(d.name)) continue;
       if (!undefinedData.has(d.name)) undefinedData.set(d.name, new Set());

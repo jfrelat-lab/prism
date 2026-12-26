@@ -163,9 +163,13 @@ roundings included.
 | `inline` | puts a small function (no loop, no branch statement, no string) in place of its direct calls, across units; its frame becomes part of the caller's | that nobody replaces the function from outside: `program.F[name] = …` on one that was inlined **throws**, and `compile.keep: ['name']` leaves it a function |
 | `scalars` | a local object whose address is only used to read and write it becomes one variable for each part | that an address made from one object is not used to reach another; a part read as two kinds, a volatile one, one at an index not known here stays in memory |
 | `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry | the range of every JavaScript number the printer can write for a node |
-| `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun |
+| `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Objects do: an address made from one global or local is not used to reach another |
 
 They run in that order, each feeding the next: a C++ operator inlined leaves a temporary, the temporary becomes variables.
+
+Objects are told apart only when a unit of the program defines them (a declaration's size is a guess), never in real mode, where
+programs write one past an array and rely on what the linker put there. Where the two ways of an `if` meet with different values known for one
+address, one variable set at the end of each way holds it, if it is asked for.
 
 `reuse` also works round an **innermost loop**. A fact that holds on entry and at the end of every turn holds at its head; where the
 value moves (`out[i] += x`), a variable carries it. Where the address is itself read in the loop (`v[i] += x` on a C++ vector: the
@@ -183,8 +187,8 @@ Measured on Debris' synthesiser in Chrome, 10 s of music, the same bytes: 12.6 m
 
 Not implemented, in order of expected value:
 
-1. `reuse` round a loop that holds another, and against a store through another pointer when one side is a frame slot whose
-   address is not taken.
+1. `reuse` round a loop that holds another, and against a store through an unknown pointer when one side is a frame slot whose
+   address is not taken; a store that every turn of a loop makes again, made once after it.
 2. **64-bit across calls**: a convention for the high half, so that a parameter or a result need not be a BigInt.
 3. **Common subexpressions**: an address worked out twice in one statement.
 4. **Assembler as nodes**: MSVC SSE/MMX and Borland code join the surrounding C instead of going through `$x`/`$r`.

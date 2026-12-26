@@ -181,6 +181,15 @@ export class Module {
     return sym;
   }
 
+  /** The object that starts at `addr`, when a unit of the program defines it: its size is then its own, not a declaration's guess. */
+  objectFrom(addr) {
+    if (this.starts?.symbols !== this.symbols.size) {
+      this.starts = { symbols: this.symbols.size, at: new Map() };
+      for (const s of this.symbols.values()) if (s.kind === 'var' && !s.declared && s.size > 0) this.starts.at.set(s.addr, s);
+    }
+    return this.starts.at.get(addr) ?? null;
+  }
+
   /**
    * A function gets an address before it has a body, because a function pointer may be taken
    * before the definition is seen and the integer value must not change afterwards.

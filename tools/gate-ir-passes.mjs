@@ -3,7 +3,7 @@
 //   node tools/gate-ir-passes.mjs
 //
 // THE CLAIMS, for each pass (src/ir/index.js PASSES)
-//   1. tests/ir/<case>.c (loops.c is a second one for `reuse`) prints what gcc -m32 -msse2 -mfpmath=sse prints, with the pass and without it.
+//   1. tests/ir/<case>.c (loops.c and objects.c are two more for `reuse`) prints what gcc -m32 -msse2 -mfpmath=sse prints, with the pass and without it.
 //   2. What the pass took for granted holds as the program runs: under `<pass>-check` it asserts instead.
 //   3. It does its work: one emitted function holds the number of operations written below, not the number
 //      it holds without the pass. Work is counted, not timed.
@@ -26,6 +26,10 @@ const CASES = {
   loops: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'rows', what: /D\.getFloat64\(/g, without: 2, with: 1 },
   // where the address is read in the loop: once, for the turn that finds another one
   remembered: { passes: ['inline', 'conversions', 'reuse'], file: 'reuse', source: 'loops', fn: 'sum_into', what: /===\(*_h\d/g, without: 0, with: 1 },
+  // e[j] = e[k]; e[k] = e[l]; e[l] = e[j]: the three subscripts are read once, whatever is stored in e
+  objects: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'turn', what: /D\.getInt32\(/g, without: 6, with: 3 },
+  // k = 1 or 0, asked at once, and again for the result
+  joins: { passes: ['inline', 'reuse'], file: 'reuse', source: 'objects', fn: 'choose', what: /D\.getInt32\(/g, without: 5, with: 0 },
   inline: { passes: ['inline'], fn: 'outer', what: /inline\$\w+\(/g, without: 3, with: 1 },   // its own name is one
   // z = z*z + c on records passed and returned by value: nothing left in memory
   scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
@@ -33,13 +37,13 @@ const CASES = {
 };
 const RED = {
   reuse: {
-    'a store elsewhere taken to miss': ['x.at.b !== at.b || (', 'x.at.b === at.b && ('],
+    'a store elsewhere taken to miss': ['!apart(x.at.o, at.o)', 'false'],
     'a store over a part taken to miss': ['at.n < x.at.n + x.size', 'at.n === x.at.n'],
     'a store beside, one byte short': ['x.at.n < at.n + size', 'x.at.n < at.n + size - 1'],
     'facts kept over a call': ["if (n.k !== 'math' && n.k !== 'mathf') called();", ''],
     'facts kept when a base moves': ['if (x.at.vars.includes(v)) facts.delete(k);', ';'],
     'an address kept when its base moves': ['if (k === v || x.vars.includes(v)) alias.delete(k);', ';'],
-    'facts of one way kept where two meet': ['if (b.facts.get(k) !== x) a.facts.delete(k);', ';'],
+    'facts of one way kept where two meet': ['      else a.facts.delete(k);\n', ''],
     'facts kept at a label': ["case 'labelled': if (s.loop) forget();", "case 'labelled':"],
     'facts kept at a case': ["fresh(s.items); return;\n      case 'labelled'", "for (const x of s.items) if (x.k !== 'case') stmt(x); return;\n      case 'labelled'"],
     'facts kept over a block copy': ['      default: forget();\n    }\n  };\n  const fresh', '      default:\n    }\n  };\n  const fresh'],
@@ -52,6 +56,15 @@ const RED = {
     'a carried value not passed on by a continue': ["if (n.length) list.splice(i++, 0, { k: 'do', s: n });", ''],
     'a carried value not set before the loop': ["before.push({ s: 'set', v: mine", "[].push({ s: 'set', v: mine"],
     'a step that stores taken for quiet': ['!(s.step && touches(s.step))', 'true'],
+  },
+  objects: {
+    'an address of no known object taken for another': ['!!a && !!b && (a.fp', '(!a || !b || a.fp'],
+    'one object taken for two': ['a.to <= b.from || b.to <= a.from', 'true'],
+  },
+  joins: {
+    'the value of the first way only': ['for (const [end, y] of x.ways) end.push', 'for (const [end, y] of x.ways.slice(0, 1)) end.push'],
+    'a way that has left taken to meet': ['if (a.gone || b.gone) { be(a.gone ? b : a); return; }', ''],
+    'a value known one way only taken for both': ['if (ends && y && y.ty === x.ty)', 'if (ends && y?.ty !== 0)'],
   },
   remembered: {
     'a second place that writes': ['writers(s) === 1', 'true'],
@@ -113,7 +126,7 @@ for (const [name, { passes: used, file: pass = name, source: from = name, fn, wh
     check(want.length > 5 && !d.length, `${name}: ${passes.join(' + ') || 'no pass'}: ${want.length} lines as gcc's${d.length ? `, but for ${d.join(' ')}` : ''}`);
   }
   for (const [when, n] of Object.entries(counts)) {
-    const got = step(when === 'with' ? used : used.slice(0, name === 'loops' ? 1 : 0));
+    const got = step(when === 'with' ? used : used.slice(0, ['loops', 'objects', 'joins'].includes(name) ? 1 : 0));
     check(got === n, `${fn}() ${when} ${name}: ${got} of ${what.source} (${n} expected)`);
   }
   for (const [title, change] of Object.entries(RED[name] ?? {})) controls.push({ title, file: `/src/ir/${pass}.js`, change });

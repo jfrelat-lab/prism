@@ -7,9 +7,14 @@
 // WHAT IS KNOWN is a set of facts, "the T at this address is the value #n", walked in the order the printed
 // JavaScript is evaluated. A fact is lost
 //   - to a store that may touch its bytes: any store whose address is not the same base at a distance that misses it.
-//     Types are not used to tell addresses apart: the programs PRISM compiles pun freely;
+//     Types are not used to tell addresses apart: the programs PRISM compiles pun freely. Objects are: an address made
+//     from one global or one local, however far it goes, is taken not to reach another (C has no other way to say it,
+//     and gcc takes it too). An address read from memory or given as an argument is no known object's. In real mode it is
+//     not taken: those programs write one past an array and rely on what the linker put there;
 //   - to a call, an assembler statement, a block copy, a bit-field written: all facts;
 //   - to a label, a case, a loop's head: all facts, whatever jumps there knows others.
+// WHERE TWO WAYS MEET with the same address and type known but not the same value, one variable set at the end of each way
+// holds it, if it is asked for.
 // AN INNERMOST LOOP keeps, at its head, the facts that hold both on entry and at the end of every turn. Where the value
 // is another at each turn (`a[i] += x` with i fixed: stored, then read by the next turn) one variable carries it, set before the
 // loop and at the end of each turn. The store stays, so nobody else can tell. Which facts those are is found by walking a
@@ -81,7 +86,7 @@ const acts = (n) => {
 };
 
 /** `check`: a read is made all the same, and held against the value that would have replaced it. */
-export function reuse(f, { paged = false, window = false, volatileRecord = false } = {}, check = false) {
+export function reuse(f, { paged = false, window = false, volatileRecord = false, objectFrom = null } = {}, check = false) {
   // A page may fault and a window's byte is a device's register: a read there is not only a value.
   if (f.regs || volatileRecord || paged || window) return 0;
   unshare(f.body, new Set());
@@ -106,10 +111,15 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
   const be = (s) => { facts = s.facts; alias = s.alias; gone = s.gone; };
   const stamp = (at) => at && { at, epoch, w: at.vars.map((v) => writes.get(v)) };
   const stands = (t) => t.at.vars.every((v, i) => writes.get(v) === t.w[i] && (v[0] === '_' || t.epoch === epoch));
-  /** After two ways that meet: what both know. */
-  const meet = (a, b) => {
+  /** After two ways that meet: what both know. `ends`: the statements of each way, where a step may be put after the last. */
+  const meet = (a, b, ends = null) => {
     if (a.gone || b.gone) { be(a.gone ? b : a); return; }
-    for (const [k, x] of a.facts) if (b.facts.get(k) !== x) a.facts.delete(k);
+    for (const [k, x] of a.facts) {
+      const y = b.facts.get(k);
+      if (y === x) continue;
+      if (ends && y && y.ty === x.ty) a.facts.set(k, { at: x.at, ty: x.ty, size: x.size, value: { b: `#${ids++}`, n: 0, vars: [] }, within: walk, ways: [[ends[0], x], [ends[1], y]] });
+      else a.facts.delete(k);
+    }
     for (const [k, x] of a.alias) if (b.alias.get(k) !== x) a.alias.delete(k);
     be(a);
   };
@@ -119,11 +129,15 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
     for (const [k, x] of alias) if (k === v || x.vars.includes(v)) alias.delete(k);
   };
 
-  /** An address, as a base and a distance: { b, n, vars }, vars being what the base's text depends on. */
+  const slot = (n) => { const s = objectFrom && f.slots?.find((s) => n >= s.off && n < s.off + s.size); return s ? { fp: true, from: s.off, to: s.off + s.size } : undefined; };
+  const global = (a) => { const s = objectFrom?.(a); return s ? { fp: false, from: a, to: a + s.size } : undefined; };
+  /** Two objects with no byte in common. */
+  const apart = (a, b) => !!a && !!b && (a.fp !== b.fp || a.to <= b.from || b.to <= a.from);
+  /** An address, as a base and a distance: { b, n, vars, o }, vars being what the base's text depends on, o the object it was made from. */
   const place = (n) => {
     switch (n.op) {
-      case 'gaddr': return { b: '', n: n.a, vars: [] };
-      case 'fp': return { b: '_fp', n: 0, vars: [] };
+      case 'gaddr': return { b: '', n: n.a, vars: [], o: global(n.a) };
+      case 'fp': return { b: '_fp', n: 0, vars: [], o: slot(0) };
       case 'const': return WORD.has(n.ty) ? { b: '', n: Number(n.v) | 0, vars: [] } : null;
       case 'get': return !WORD.has(n.ty) ? null : valueOf.get(n.v) ?? alias.get(n.v) ?? { b: n.v, n: 0, vars: [n.v] };
       case 'load': return WORD.has(n.ty) ? valueOf.get(n) ?? null : null;
@@ -132,10 +146,10 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
       case 'paren': case 'same': return place(n.x);
       case 'conv': return WORD.has(n.ty) && WORD.has(n.from) ? place(n.x) : null;
       case 'ea': return n.pk === 'lin' || n.pk === 'raw' ? place(n.x) : null;
-      case 'off': { const p = place(n.base); return p && { ...p, n: (p.n + n.n) | 0 }; }
+      case 'off': { const p = place(n.base); return p && { ...p, n: (p.n + n.n) | 0, ...(n.base.op === 'fp' ? { o: slot(n.n) } : {}) }; }
       case 'index': {
         const p = n.pk === 'lin' || n.pk === 'raw' ? place(n.base) : null, i = p && place(n.i), by = n.neg ? -n.scale : n.scale;
-        return i && { b: i.b === '' ? p.b : `${p.b}+${by}*(${i.b})`, n: (p.n + Math.imul(by, i.n)) | 0, vars: [...p.vars, ...i.vars] };
+        return i && { b: i.b === '' ? p.b : `${p.b}+${by}*(${i.b})`, n: (p.n + Math.imul(by, i.n)) | 0, vars: [...p.vars, ...i.vars], o: i.o ? undefined : p.o };
       }
       default: return null;
     }
@@ -147,7 +161,8 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
       x.v = `_h${f.holders = (f.holders ?? 0) + 1}`;
       f.vars.push({ v: x.v, ty: x.ty });
       valueOf.set(x.v, valueOf.get(x.node) ?? x.value);
-      if (x.store) x.store.x = { op: 'tee', ty: x.ty, v: x.v, x: x.store.x };
+      if (x.ways) for (const [end, y] of x.ways) end.push({ k: 'do', s: [{ s: 'set', v: x.v, x: { op: 'get', ty: x.ty, v: holder(y) } }] });
+      else if (x.store) x.store.x = { op: 'tee', ty: x.ty, v: x.v, x: x.store.x };
       else { const load = { ...x.node }; for (const k in x.node) delete x.node[k]; Object.assign(x.node, { op: 'tee', ty: x.ty, v: x.v, x: load }); }
     }
     return x.v;
@@ -159,7 +174,7 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
     facts.set(key(at, ty), { at, ty, size: SIZE[ty], value, within: walk, ...how });
   };
   const stored = (at, size) => {
-    for (const [k, x] of facts) if (!at || x.at.b !== at.b || (x.at.n < at.n + size && at.n < x.at.n + x.size)) facts.delete(k);
+    for (const [k, x] of facts) if (!at || (x.at.b !== at.b ? !apart(x.at.o, at.o) : x.at.n < at.n + size && at.n < x.at.n + x.size)) facts.delete(k);
   };
 
   /** An expression, in the order it is evaluated; what stands in its place. */
@@ -216,6 +231,7 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
     changed(v);
     if (at && !at.vars.includes(v)) alias.set(v, at);
   };
+  const undone = [];                            // ifs that had no second way before this pass
   const steps = (list) => { for (const s of list) step(s); };
   const step = (s) => {
     switch (s.s) {
@@ -357,8 +373,11 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
         stmts(s.then);
         const a = now();
         be(other);
-        if (s.els) stmts(s.els);
-        meet(a, now());
+        const none = !s.els;
+        stmts(s.els ??= []);
+        const b = now();
+        if (Array.isArray(s.then)) meet(a, b, [s.then, s.els]); else meet(a, b);
+        if (none) undone.push(s);
         return;
       }
       case 'block': if (s.mark) forget(); stmts(s.items); if (s.mark) forget(); return;
@@ -372,5 +391,6 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
     }
   };
   stmts(f.body);
+  for (const s of undone) if (!s.els.length) s.els = null;
   return reused;
 }

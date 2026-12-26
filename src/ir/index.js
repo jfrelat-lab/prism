@@ -61,7 +61,7 @@ export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}
     try {
       const t0 = performance.now();
       const f = new Lower(fe, svc, parts).function_();
-      for (const pass of passes) pass(f, { paged, window, volatileRecord: fe.ctx.volatileRecord, templateOf: fe.parent ? null : templateFor(fe), taken });
+      for (const pass of passes) pass(f, { paged, window, volatileRecord: fe.ctx.volatileRecord, objectFrom: (fe.ctx.model ?? 'i386').startsWith('dos16') ? null : (a) => fe.mod.objectFrom(a), templateOf: fe.parent ? null : templateFor(fe), taken });
       const t1 = performance.now();
       let node = f;
       if (o.check) { verify(f); node = JSON.parse(JSON.stringify(f)); }
