@@ -2,7 +2,7 @@
 // tools/gate-win32-host.mjs compares the list with MIRAGE's and names what differs.
 export const WIN32_NAMES = new Set(`
   AbortDoc AbortPath ActivateKeyboardLayout AddFontMemResourceEx AddFontResourceEx AddFontResourceExA
-  AddFontResourceExW AdjustWindowRect AdjustWindowRectEx AnimatePalette AppendMenu AppendMenuA Arc AttachThreadInput
+  AddFontResourceExW AdjustWindowRect AdjustWindowRectEx AllowSetForegroundWindow AnimatePalette AppendMenu AppendMenuA Arc AttachThreadInput
   BeginDeferWindowPos BeginPaint BeginPath BitBlt BringWindowToTop CallNextHookEx CallWindowProc CallWindowProcA
   CallWindowProcW ChangeDisplaySettings ChangeDisplaySettingsA ChangeDisplaySettingsEx ChangeDisplaySettingsExA
   ChangeDisplaySettingsExW ChangeDisplaySettingsW CharLower CharLowerA CharLowerBuff CharLowerBuffA CharNext CharNextA
@@ -21,7 +21,7 @@ export const WIN32_NAMES = new Set(`
   DefWindowProcW DeferWindowPos DeleteDC DeleteMenu DeleteObject DescribePixelFormat DestroyAcceleratorTable
   DestroyCaret DestroyCursor DestroyIcon DestroyMenu DestroyWindow DialogBoxIndirectParam DialogBoxIndirectParamA
   DialogBoxIndirectParamW DialogBoxParam DialogBoxParamA DialogBoxParamW DispatchMessage DispatchMessageA
-  DispatchMessageW DrawEdge DrawFocusRect DrawFrameControl DrawIconEx DrawMenuBar DrawText DrawTextA DrawTextEx
+  DispatchMessageW DragDetect DrawEdge DrawFocusRect DrawFrameControl DrawIconEx DrawMenuBar DrawText DrawTextA DrawTextEx
   DrawTextExA DrawTextExW DrawTextW Ellipse EmptyClipboard EnableMenuItem EnableScrollBar EnableWindow
   EndDeferWindowPos EndDialog EndDoc EndPage EndPaint EndPath EnumChildWindows EnumClipboardFormats EnumDisplayDevices
   EnumDisplayDevicesA EnumDisplayDevicesW EnumDisplayMonitors EnumDisplaySettings EnumDisplaySettingsA
@@ -39,7 +39,7 @@ export const WIN32_NAMES = new Set(`
   GetDialogBaseUnits GetDlgCtrlID GetDlgItem GetDlgItemInt GetDlgItemText GetDlgItemTextA GetDlgItemTextW
   GetDoubleClickTime GetFileTitle GetFileTitleA GetFocus GetFontUnicodeRanges GetForegroundWindow GetGlyphOutline
   GetGlyphOutlineA GetGlyphOutlineW GetHGlobalFromStream GetICMProfileW GetKeyNameText GetKeyNameTextA GetKeyNameTextW GetKeyState
-  GetKeyboardLayout GetKeyboardLayoutList GetKeyboardLayoutName GetKeyboardLayoutNameA GetKeyboardState
+  GetKeyboardLayout GetKeyboardLayoutList GetKeyboardLayoutName GetKeyboardLayoutNameA GetKeyboardLayoutNameW GetKeyboardState
   GetKeyboardType GetLastActivePopup GetLayout GetMapMode GetMenu GetMenuCheckMarkDimensions GetMenuItemCount
   GetMenuItemID GetMenuItemInfo GetMenuItemInfoA GetMenuItemRect GetMenuState GetMenuString GetMenuStringA
   GetMenuStringW GetMessage GetMessageA GetMessageExtraInfo GetMessagePos GetMessageTime GetMessageW GetMonitorInfo
