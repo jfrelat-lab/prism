@@ -168,6 +168,8 @@ export class JsPrinter {
       case 'faroff': return `M.farAdd(${this.x(n.base)},${n.n})`;
       case 'load': return this.load(n.ty, this.x(n.addr));
       case 'conv': return convJs(this.x(n.x), n.from, n.ty, n.e);
+      case 'same': return `(($c)=>{if(!Object.is($c,${convJs('$c', n.from, n.ty, n.e)}))throw new Error('IR: a '+${JSON.stringify(n.x.op)}+' taken for a ${n.ty} is '+$c);return $c;})(${this.x(n.x)})`;
+      case 'held': return `(($c)=>{if(!Object.is($c,${n.v}))throw new Error('IR: ${n.v} is '+${n.v}+', the memory holds '+$c);return $c;})(${this.x(n.x)})`;
       case 'fit': {
         const js = this.x(n.x), sh = 32 - n.size * 8;
         if (n.size === 4) return n.sg ? `((${js})|0)` : `((${js})>>>0)`;

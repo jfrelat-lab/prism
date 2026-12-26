@@ -746,6 +746,7 @@ export class Parser {
       type = T.complex(type);
     }
     if (alignAttr) type = T.withAlign(type, alignAttr);
+    if (cv.volatile && T.isRecord(type)) this.volatileRecord = true;
     this.recordCv = T.isRecord(type) && (cv.const || cv.volatile) ? { type, cv } : null;
     return { storage, type: T.qualify(type, Object.keys(cv).length ? cv : null), inline: inlineFn, sawTypeSpec };
   }
@@ -2286,5 +2287,6 @@ function hasVla(t) {
 export function parse(tokens, opts = {}) {
   const p = new Parser(tokens, opts);
   const unit = p.parseTranslationUnit();
+  unit.volatileRecord = !!p.volatileRecord;
   return { unit, scope: p.scope };
 }

@@ -130,7 +130,7 @@ const SPELLED = new Set([...PRINTER.matchAll(/^ {2}'?([a-z][\w.]*)'?: \(x\) =>|,
   .concat([...PRINTER.slice(PRINTER.indexOf('class JsPrinter')).matchAll(/case '([a-z]\w*)'/g)].map((m) => m[1])));
 const asked = new Set();
 const census = (printer) => { for (const m of ['x', 'step', 'stmt', 'cond']) { const was = printer[m]; printer[m] = function (n, ...a) { asked.add(n.op ?? (m === 'step' ? n.s : n.k)); if (n.op === 'call') asked.add(n.k); return was.call(this, n, ...a); }; } };
-const CHECK = { check: true, ...(flag('census') ? { print: census } : {}) };
+const CHECK = { check: true, passes: (opt('passes') ?? '').split(',').filter(Boolean), ...(flag('census') ? { print: census } : {}) };
 function compare(p, { quiet = false, ir = CHECK } = {}) {
   if (p.absent) { console.log(`skip ${p.name}: ${p.absent} is absent`); return null; }
   const a = attempt(() => p.compile(REF, null)), b = attempt(() => p.compile(NEW, ir));
@@ -211,7 +211,7 @@ if (!names.length && !opt('files')) {
   const verdict = (ok, text) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) bad++; };
   verdict(compare(control, { quiet: true }).diff.length === 0, 'the control program is identical when nothing is altered');
   for (const [what, print] of Object.entries(MUTATIONS)) {
-    const d = compare(control, { quiet: true, ir: { print } }).diff;
+    const d = compare(control, { quiet: true, ir: { print, passes: [] } }).diff;
     verdict(d.some((x) => x.startsWith('f,')), `red: ${what} is seen${d.length ? `, in ${d[0].split('\n')[0]}` : ''}`);
   }
   // PRISM_IR=shadow, by which any other gate holds the IR against emit.js on what it compiles.

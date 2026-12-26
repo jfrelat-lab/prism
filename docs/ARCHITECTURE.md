@@ -127,7 +127,7 @@ parse/     C89 + C99 + GNU -> AST
 sema/      types, scopes, layout per ABI model (abi.js), constant folding
 opt/       EMPTY — planned: escape analysis, mem2reg, GVN, alignment inference, inlining, LICM
 backend/   emit.js (parameters, frame, and the literal emitter kept as a reference) + flatten.js.
-ir/        a function's body: typed AST -> IR -> JavaScript (docs/IR.md). No pass yet.
+ir/        a function's body: typed AST -> IR -> JavaScript (docs/IR.md), with the optimisation passes.
 asm/       the program's OWN assembly, translated from its SOURCE, never emulated:
            borland.js (Borland inline `asm` interleaved with C), tasm.js + tasm16.js + tasm-link.js
            (whole TASM modules), pragma-aux.js (Watcom routine bodies), nasm.js + x86.js, omf.js

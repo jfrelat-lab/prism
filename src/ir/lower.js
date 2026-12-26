@@ -150,11 +150,12 @@ export class Lower {
   /** ...and declared in the scope being built. */
   tmp(ty) { const v = this.newTmp(); this.vars.push({ v, ty }); return v; }
 
-  load(addr, t) { return { op: 'load', ty: this.memTy(t, 'loading'), addr }; }
+  load(addr, t) { return { op: 'load', ty: this.memTy(t, 'loading'), addr, ...(t.cv?.volatile ? { vol: 1 } : {}) }; }
   store(addr, t, x) {
     const s = { s: 'store', ty: this.memTy(t, 'storing'), addr, x };
     // plain char writes with setInt8 whatever its signedness (emit.js accessor)
     if (t.k === 'scalar' && t.name === 'char' && !t.signed) s.chr = 1;
+    if (t.cv?.volatile) s.vol = 1;
     return s;
   }
   memTy(t, what) {

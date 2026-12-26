@@ -57,7 +57,7 @@ const stable = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' &
 
 export const cacheEnabled = () => process.env.PRISM_BUILD_CACHE !== '0';
 
-const EMIT_ENV = ['PRISM_OUTLINE', 'PRISM_NO_CGOTO', 'PRISM_POOL_MIN', 'PRISM_NO_POOL_TEMPS', 'PRISM_IR'];
+const EMIT_ENV = ['PRISM_OUTLINE', 'PRISM_NO_CGOTO', 'PRISM_POOL_MIN', 'PRISM_NO_POOL_TEMPS', 'PRISM_IR', 'PRISM_IR_PASSES'];
 /** The key of a build: PRISM, the target, its units, the compile options. */
 export function buildKey(target, units, options) {
   const h = createHash('sha256');

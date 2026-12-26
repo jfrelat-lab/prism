@@ -7,6 +7,8 @@
 import { Lower, NotInIr } from './lower.js';
 import { JsPrinter } from './print-js.js';
 import { verify } from './verify.js';
+import { conversions } from './conversions.js';
+import { reuse } from './reuse.js';
 import { EmitError } from '../backend/emit.js';
 
 /**
@@ -14,12 +16,17 @@ import { EmitError } from '../backend/emit.js';
  * function by function, a difference being an error -- or { check, onFunction, print }. `check` verifies each function's types and prints it from a
  * JSON copy, which proves the IR holds everything the text needs. `onFunction(ir, text)` sees each one;
  * `print(printer)` may alter the printer (tools/gate-ir.mjs's red controls).
+ * `passes`: the names of those to run, DEFAULT unless said (PRISM_IR_PASSES=conversions,... or empty for none).
  */
+export const PASSES = { conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true) };
+const DEFAULT = ['conversions', 'reuse'];
 export function irPipeline(ir, { paged = false, window = false } = {}) {
   const env = globalThis.process?.env?.PRISM_IR;
   ir = ir ?? (env === 'shadow' ? env : env !== '0');
   if (!ir) return null;
   const o = ir === true ? {} : ir === 'shadow' ? { check: true, shadow: true } : ir, { shadow = false } = o;
+  const listed = globalThis.process?.env?.PRISM_IR_PASSES;
+  const passes = shadow ? [] : (o.passes ?? listed?.split(',').filter(Boolean) ?? DEFAULT).map((p) => PASSES[p] ?? (() => { throw new Error(`compile.ir: no pass '${p}'`); })());
   const printer = new JsPrinter({ paged, window });
   o.print?.(printer);
   const stats = { functions: 0, viaIr: 0, withAsm: 0, fallback: new Map(), refused: [], broken: [], msLower: 0, msPrint: 0 };
@@ -30,6 +37,7 @@ export function irPipeline(ir, { paged = false, window = false } = {}) {
     try {
       const t0 = performance.now();
       const f = new Lower(fe, svc, parts).function_();
+      for (const pass of passes) pass(f, { paged, window, volatileRecord: fe.ctx.volatileRecord });
       const t1 = performance.now();
       let node = f;
       if (o.check) { verify(f); node = JSON.parse(JSON.stringify(f)); }

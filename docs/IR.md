@@ -1,7 +1,7 @@
 # PRISM IR: design
 
 A typed, structured, serialisable intermediate representation between the C/C++ AST and JavaScript.
-Every function is compiled through it. With no pass it prints **exactly** the JavaScript `src/backend/emit.js` prints,
+Every function is compiled through it, and two passes then change it (§10). With no pass it prints **exactly** the JavaScript `src/backend/emit.js` prints,
 which `compile.ir: false` (or `PRISM_IR=0`) goes back to: that path is kept as the reference, see §11.
 
 | File | Role |
@@ -10,6 +10,8 @@ which `compile.ir: false` (or `PRISM_IR=0`) goes back to: that path is kept as t
 | `src/ir/print-js.js` | IR → JavaScript. Spelling only. |
 | `src/ir/verify.js` | the typing rules, checked on a lowered function |
 | `src/ir/index.js` | the stage: per-function fallback, statistics, shadow mode |
+| `src/ir/conversions.js`, `src/ir/reuse.js` | the passes |
+| `tools/gate-ir-passes.mjs` | the passes held to gcc, to what they assert as the program runs, and to the work they save |
 | `tools/gate-ir.mjs` | the byte comparison, its coverage counts and its red controls |
 
 ## 1. Where it sits
@@ -142,7 +144,6 @@ Each of these exists only to reproduce the present text. Most are marked `iso:` 
 
 | Compromise | Removed by |
 |---|---|
-| Conversions that do nothing are kept | the first pass |
 | `conv.e` (an enum's spelling), `un paren`, `bin.raw`, `store.chr`, `copy.call`, `tee.bare` | printing one canonical form |
 | A float converted to a type below 32 bits is not narrowed | fixing the conversion, with its own test |
 | Lowering visits operands in `emit.js`'s order, since that numbers frame slots (temporaries are numbered from the finished text, by both: `numberTemps`) | placing slots after lowering |
@@ -151,14 +152,31 @@ Each of these exists only to reproduce the present text. Most are marked `iso:` 
 | The printer tests its own text for `_fp`; `poolTemps` and the 8086 register prelude scan lines | computing them from nodes |
 | State shared with `FunctionEmitter` | moving placement into lowering when `emit.js`'s body is deleted |
 
-## 10. What it allows later
+## 10. Passes
 
-None of this is implemented. Order of expected value, not of ease:
+`compile.ir: { passes: [...] }`, or `PRISM_IR_PASSES=a,b` (empty for none), chooses them; `DEFAULT` in `index.js` is what runs
+otherwise. A pass is a function of the plain data, in its own file, and may not change what a program computes, its
+roundings included.
 
-1. **Redundant conversions** (`|0`, `Math.fround`, `?1:0`/`!==0`): local rules on `conv`, `nez`, `b2i`.
+| Pass | What it does | What it takes for granted |
+|---|---|---|
+| `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry | the range of every JavaScript number the printer can write for a node |
+| `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun |
+
+Each has a twin, `conversions-check` and `reuse-check`, that changes nothing and **asserts** instead: the conversion is
+made and compared, the memory is read and compared. Any program is then a test of the pass:
+`PRISM_IR_PASSES=conversions-check,reuse-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
+pictures are compared have run that way.
+
+Measured on Debris' synthesiser in Chrome, 10 s of music, the same bytes: 12.6 ms a block without a pass, 7.7 with
+`conversions`, 6.7 with both; 6.8, 6.4 and 6.0 under `--no-turbolev`. The JavaScript of Doom 3 and Quake II is 11 % shorter.
+
+Not implemented, in order of expected value:
+
+1. `reuse` across a loop's head, and against a store through another pointer when one side is a frame slot whose address
+   is not taken.
 2. **64-bit across calls**: a convention for the high half, so that a parameter or a result need not be a BigInt.
-3. **Common subexpressions and load/store forwarding**: addresses are values, and accesses have a width. Alias rules
-   start with "two different frame slots", "frame slot whose address is not taken against anything".
+3. **Common subexpressions**: an address worked out twice in one statement.
 4. **Assembler as nodes**: MSVC SSE/MMX and Borland code join the surrounding C instead of going through `$x`/`$r`.
 5. Another printer (WebAssembly) from the same nodes.
 
@@ -173,7 +191,7 @@ Sizes are lines of source to write, not durations.
 | 3. IR on by default | the largest programs compared: Blender, PHP, Doom 3, MAME, ScummVM, SuperTuxKart | done | medium: memory on the largest programs |
 | 4. Freeze the string path | `emit.js`'s expression and statement half takes bug fixes and no optimisation: it is the reference the IR is held to with every pass off | since stage 3 | low |
 | 5. Assembler as nodes | both translators build IR | 1,000–1,500 | high: the largest and least regular part |
-| 6. First passes | conversions first | 300–800 each | identity ends here: judged by execution, one pass at a time, each with its option |
+| 6. First passes | conversions, reuse: done; the rest of §10 | 150–250 each so far | identity ends here: judged by execution, one pass at a time, each with its option |
 
 Every pass has its own switch: with all of them off the text is `emit.js`'s, so a defect is bisected by switching passes off,
 and by nothing else. A function that falls back to `emit.js` is unoptimised, and is counted. Stage 5 does not block 6, because opaque instructions are barriers.

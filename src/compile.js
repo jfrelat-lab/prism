@@ -1179,7 +1179,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
 
   // Pass 2: emit. Static initialisers are written straight into the image where they are constant.
   const irp = irPipeline(ir, {});
-  const ctx = { ir: irp?.run ?? null, globals, funcs, builtins: withEnvBuiltins(extraBuiltins), safepoints, directCalls, model, signedChar, floatToInt, x87Precision };
+  const ctx = { ir: irp?.run ?? null, volatileRecord: unit.volatileRecord, globals, funcs, builtins: withEnvBuiltins(extraBuiltins), safepoints, directCalls, model, signedChar, floatToInt, x87Precision };
   // backend/promote.js; the image is written by the loop below, before the module runs and reads it
   ctx.promoted = shared ? new Map() : promoteStatics(unit.decls, globals, collectAddressTaken);
   const pieces = ctx.promoted.size ? [`var ${[...ctx.promoted].map(([addr, v]) => `${v.js}=${loadExpr(String(addr), v.type)}`).join(',')};`] : [];
@@ -1737,6 +1737,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     const seen = visible.get(p.module ?? MAIN);
     const ctx = {
       ir: irp?.run ?? null,
+      volatileRecord: p.unit.volatileRecord,
       safepoints,
       directCalls,
       model,              // this ctx carried neither, so every target's emitter typed for i386
