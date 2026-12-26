@@ -205,12 +205,12 @@ export function blenderUnits() {
 }
 
 /** The linked program (compileProgram's), with what the link left undefined. */
-export function buildBlender({ safepoints = false } = {}) {
+export function buildBlender({ safepoints = false, compile = compileProgram, options = {} } = {}) {
   const { units, resolve, missing, counts } = blenderUnits();
   const t0 = Date.now();
-  const prog = compileProgram(units, {
+  const prog = compile(units, {
     resolve, collect: true, memory: 512 << 20, shared: true, safepoints,
-    cxx: { std: 'c++98', compiler: 'gcc3' }, extraBuiltins: envBuiltins(ENV),
+    cxx: { std: 'c++98', compiler: 'gcc3' }, extraBuiltins: envBuiltins(ENV), ...options,
   });
   if (missing.size) throw new Error(`missing headers: ${[...missing].join(', ')}`);
   return { prog, seconds: (Date.now() - t0) / 1000, units: units.length, counts };

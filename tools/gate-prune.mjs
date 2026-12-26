@@ -10,7 +10,7 @@
 //      and the ldiv of stdlib.h are not. Unpruned, all of them are.
 // RED CONTROLS, each a mutated prune.js loaded through a resolve hook: file-scope initialisers not
 // taken as roots, the bodies of reached internal functions not walked, a block-scope static's
-// initialiser skipped by the walk, nothing pruned at all. Each must fail the build (emit.js refuses a
+// initialiser skipped by the walk, a variable-length array's size not walked, nothing pruned at all. Each must fail the build (emit.js refuses a
 // reference to a pruned name) or change what claim 2 sees.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
 const TEST = join(ROOT, 'tests', 'link', 'prune.c');
-const KEEP = ['counter', 'div', 'keep_inner', 'keep_late', 'keep_local', 'keep_outer', 'keep_ptr', 'keep_table'];
+const KEEP = ['counter', 'div', 'keep_extent', 'keep_inner', 'keep_late', 'keep_local', 'keep_outer', 'keep_ptr', 'keep_table'];
 const DROP = ['drop_late', 'drop_leaf', 'drop_ping', 'drop_pong', 'ldiv'];
 
 if (process.argv[2] === '--child') {
@@ -59,6 +59,7 @@ const MUTATIONS = {
   'file-scope initialisers not taken as roots': ['      collectRefs(d.init, roots);\n', '\n'],
   'the bodies of reached internal functions not walked': ['      collectRefs(d.body, refs);\n', '\n'],
   "a block-scope static's initialiser skipped by the walk": ["const SKIP = new Set(['type', 'sym', 'loc', 'scope']);", "const SKIP = new Set(['type', 'sym', 'loc', 'scope', 'init']);"],
+  "a variable-length array's size not walked": ['    if (t.vla) collectRefs(t.vla, out, seen);\n', '\n'],
   'nothing pruned at all': ['  if (!pruned.size) return { decls, pruned };', '  return { decls, pruned: new Set() };'],
 };
 const mutant = join(ROOT, 'src', 'link', '.gate-prune-mutant.js');

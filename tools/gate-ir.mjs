@@ -53,9 +53,12 @@ const made = (p) => ({ src: p.src, image: p.mod.u8, brk: p.mod.brk, points: p.mo
   reports: JSON.stringify([p.failures ?? [], p.undefined ?? [], p.undefinedVars ?? []]) });
 const attempt = (fn) => { try { return fn(); } catch (e) { return { error: String(e.message ?? e) }; } };
 
+const { buildBlender } = names.includes('blender.json') ? await import('./blender.mjs') : {};
 /** A program: { name, compile(compiler, ir) }. */
 function targetProgram(spec) {
   const [file, variant] = spec.split(':');
+  // targets/blender.json cannot express its build: tools/blender.mjs is the builder.
+  if (file === 'blender.json') return { name: spec, compile: (C, ir) => made(buildBlender({ compile: C.compileProgram, options: ir ? { ir } : {} }).prog) };
   const target = NEW.loadTarget(join(ROOT, 'targets', file), variant ?? null);
   const t = !variant && target.default ? NEW.loadTarget(join(ROOT, 'targets', file), target.default) : target;
   if (!existsSync(join(ROOT, t.dir))) return { name: spec, absent: t.dir };

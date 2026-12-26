@@ -394,7 +394,10 @@ export class Lower {
         return { x: K('p32', k), type: this.ty.ptr(T.VOID) };
       }
       case 'imaginary': case 'cxpart': return notYet('a complex type');
-      case 'sizeoftype': return { x: K('u32', e.target.size), type: this.ty.UINT };
+      case 'sizeoftype':
+        if (e.target.vlaSize) return { x: un('u32', 'u32', get(e.target.vlaSize, 'i32')), type: this.ty.UINT };
+        if (e.size) return this.rval(e.size);
+        return { x: K('u32', e.target.size), type: this.ty.UINT };
       case 'sizeofexpr': {
         const t = e.expr.type;
         if (t?.vlaSize) return { x: un('u32', 'u32', get(t.vlaSize, 'i32')), type: this.ty.UINT };

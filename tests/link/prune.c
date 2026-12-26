@@ -19,6 +19,8 @@ int keep_late(void) { return 40; }
 static int keep_ptr(int x) { return x + 100; }
 static int keep_local(int x) { return x * 7; }
 
+static int keep_extent(int x) { return x + 6; }
+
 static int counter(void) {
   static int (*p)(int) = keep_local;       /* a block-scope static's initialiser */
   return p(3);
@@ -26,7 +28,8 @@ static int counter(void) {
 
 int main(void) {
   int (*f)(int) = keep_ptr;
+  char row[2 * keep_extent(1)];             /* the size of a variable-length array */
   div_t q = div(17, 5);                      /* stdlib.h's div is used, ldiv is not */
-  printf("%d %d %d %d %d %d.%d\n", table[0](5), keep_outer(10), keep_late(), f(1), counter(), q.quot, q.rem);
+  printf("%d %d %d %d %d %d.%d %d\n", table[0](5), keep_outer(10), keep_late(), f(1), counter(), q.quot, q.rem, (int)sizeof row);
   return 0;
 }

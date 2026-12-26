@@ -1558,7 +1558,18 @@ export class Parser {
             const lit = { n: 'compound', type, init: this.#initializer(type) };
             return { n: 'sizeofexpr', expr: lit, type: this.ty.UINT };
           }
-          return { n: 'sizeoftype', target: type, type: this.ty.UINT };
+          // `sizeof(char[n])`: no declaration has computed this type's size, so the node carries it.
+          let size = null;
+          if (type.k === 'array' && type.size == null && hasVla(type)) {
+            let elem = type;
+            while (elem.k === 'array') elem = elem.of;
+            size = { n: 'num', value: BigInt(elem.size), type: this.ty.UINT };
+            for (let x = type; x.k === 'array'; x = x.of) {
+              const count = x.vla ?? { n: 'num', value: BigInt(x.n), type: this.ty.UINT };
+              size = { n: 'bin', op: '*', a: { n: 'cast', type: this.ty.UINT, expr: count }, b: size, type: this.ty.UINT };
+            }
+          }
+          return { n: 'sizeoftype', target: type, ...(size ? { size } : {}), type: this.ty.UINT };
         }
         return { n: 'sizeofexpr', expr: this.unary(), type: this.ty.UINT };
       }

@@ -21,6 +21,15 @@
 // Keys that lead away from the expression tree: into types (cyclic for a self-referential struct)
 // and the symbol table. An identifier node's own name is read before they are skipped.
 const SKIP = new Set(['type', 'sym', 'loc', 'scope']);
+// An array type of variable length holds its size as an expression: `char names[LEN * count(list)]`
+// calls count. A tag's members cannot, and are where a type's cycles are.
+function typeRefs(t, out, seen) {
+  for (; t && typeof t === 'object' && !seen.has(t); t = t.to ?? t.of ?? t.ret) {
+    seen.add(t);
+    if (t.vla) collectRefs(t.vla, out, seen);
+    if (Array.isArray(t.params)) for (const p of t.params) typeRefs(p?.type ?? p, out, seen);
+  }
+}
 const WORD = /[A-Za-z_$][\w$]*/g;
 
 function collectRefs(node, out, seen = new Set()) {
@@ -31,6 +40,7 @@ function collectRefs(node, out, seen = new Set()) {
   if (node.n === 'asm' || node.n === 'asmmsvc' || node.n === 'asmborland') {
     for (const s of JSON.stringify([node.template, node.lines, node.text, node.inputs, node.outputs], (_k, v) => (typeof v === 'bigint' ? Number(v) : v)).match(WORD) ?? []) out.add(s);
   }
+  if (node.type) typeRefs(node.type, out, seen);
   for (const k in node) if (!SKIP.has(k)) collectRefs(node[k], out, seen);
 }
 

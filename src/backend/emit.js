@@ -3115,7 +3115,10 @@ export class FunctionEmitter {
       }
       case 'asmcc': return { js: `(${e.js}?1:0)`, type: this.ty.INT };
       case 'asmval': return { js: `(${e.js}|0)`, type: this.ty.INT };
-      case 'sizeoftype': return { js: String(e.target.size), type: this.ty.UINT };
+      case 'sizeoftype':
+        if (e.target.vlaSize) return { js: `(${e.target.vlaSize}>>>0)`, type: this.ty.UINT };
+        if (e.size) return this.#rval(e.size);
+        return { js: String(e.target.size), type: this.ty.UINT };
       case 'sizeofexpr': {
         const t = e.expr.type;
         // A variable-length array, or a row of one: the size its declaration computed (C99 6.5.3.4)
