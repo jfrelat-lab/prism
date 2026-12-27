@@ -114,7 +114,7 @@ export class Lower {
     const regs = fe.usesRegs || fe.usesMsvcRegs
       ? { isa: fe.usesRegs ? '8086' : '386', decls: this.svc.registerPrelude(this.opaque), ret: this.svc.registerReturn() } : null;
     return {
-      name: d.name, params: this.params, ...(regs ? { regs } : {}), ret: T.isRecord(d.type.ret) ? 'agg' : valTy(d.type.ret),
+      name: d.name, params: this.params, ptys: this.paramTypes(), ...(regs ? { regs } : {}), ret: T.isRecord(d.type.ret) ? 'agg' : valTy(d.type.ret),
       frame: { size: fe.frameSize, align: fe.frameAlign, ...(this.ty.INT.size === 2 ? { limit: this.mod.stackLimit } : {}) },
       slots: fe.slots ?? [], ...(fe.parent || fe.nested.size ? { shared: 1 } : {}),
       spills, region, vars: this.vars, body: this.items,
@@ -122,6 +122,11 @@ export class Lower {
       // the parameters it takes apart; and how many temporaries there are, for it to number its own after them.
       ...(P64.pairsOn() ? { pairs: 1, halved: fe.halved ?? [] } : {}), tmps: fe.tmp,
     };
+  }
+  /** The type of each of `params`: the declared ones after the frame and the result's address, before the variable arguments. */
+  paramTypes() {
+    const own = this.decl.type.params.map((p) => valTy(p.type)), first = this.params.findIndex((p) => p !== '_up' && p !== '_sret');
+    return this.params.map((p, i) => (p === '_up' || p === '_va' ? 'p32' : p === '_sret' ? 'agg' : own[i - first]));
   }
   /** A local that is a JavaScript variable, as emit.js knows it: a 64-bit one is known by its two halves. */
   variable(js, type) { return { kind: 'var', js: is64(type) && P64.pairsOn() ? P64.variable(js, type.signed) : js, type }; }
@@ -737,7 +742,9 @@ export class Lower {
       const nest = fe.nested.get(name) ?? fe.parent?.nested.get(name);
       if (nest) {
         const frame = fe.nested.has(name) ? FP : UP;
-        return mk('direct', nest.jsName, [frame, ...this.callArgs(e, nest.decl.type)], nest.decl.type.ret);
+        const c = mk('direct', nest.jsName, [frame, ...this.callArgs(e, nest.decl.type)], nest.decl.type.ret);
+        c.x.nest = 1;
+        return c;
       }
       const f = ctx.funcs.get(name);
       if (ctx.pruned?.has(name)) throw new Error(`internal: '${name}' was pruned as unreferenced but is referenced`);

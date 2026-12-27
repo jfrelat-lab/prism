@@ -7,6 +7,7 @@
 import { interruptJs } from '../asm/borland.js';
 import { jsIdent, bitfieldPoke, poolTemps, numberTemps } from '../backend/emit.js';
 import * as P64 from '../backend/pair64.js';
+import { byAddress, entry, high, outside, split } from './halves.js';
 
 const LOAD = {
   i8: 'getInt8', u8: 'getUint8', bool: 'getUint8', i16: 'getInt16', u16: 'getUint16', p16: 'getUint16', seg: 'getUint16',
@@ -75,7 +76,7 @@ const UN = {
 };
 
 export class JsPrinter {
-  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; }
+  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; this.entries = { defined: new Map(), used: new Map(), found: new Set() }; }
 
   // ------------------------------------------------------------- memory
 
@@ -228,6 +229,7 @@ export class JsPrinter {
   }
 
   call(n) {
+    if (n.halves) return this.callHalves(n);
     const a = n.a.map((x) => this.x(x)).join(',');
     switch (n.k) {
       case 'direct': return `${jsIdent(n.f)}(${a})`;
@@ -242,6 +244,19 @@ export class JsPrinter {
       case 'ptr': return n.shape ? `M.fpa(${this.x(n.f)},${n.shape})(${a})` : `M.fp(${this.x(n.f)})(${a})`;
     }
     throw new Error(`IR: no call '${n.k}'`);
+  }
+
+  /** A direct call whose 64-bit values are halves (halves.js): each argument's are worked out where the argument is. */
+  callHalves(n) {
+    const ptr = n.k === 'ptr', js = ptr ? `${byAddress(n.halves)}(M.fp(${this.x(n.f)}))` : entry(n.f, n.halves), args = n.a.flatMap((a) => {
+      const v = this.x(a);
+      if (!is64(a.ty)) return [v];
+      const p = P64.pairOf(v);
+      return [P64.read(p, p.lo), p.hi];
+    });
+    if (ptr) this.entries.found.add(n.halves); else this.entries.used.set(js, { name: n.f, sig: n.halves });
+    const call = `${js}(${args.join(',')})`;
+    return is64(n.ty) ? P64.spell(P64.returned(call, '$h64'), n.ty === 'i64') : call;
   }
 
   bfload(n) {
@@ -354,6 +369,13 @@ export class JsPrinter {
       case 'default': out.push('default:'); return;
       case 'break': case 'continue': out.push(`${s.k}${s.label ? ` ${s.label}` : ''};`); return;
       case 'ret':
+        if (this.wideRet && s.x) {
+          const p = P64.pairOf(this.x(s.x));
+          if (p.seq.length) out.push(`${p.seq.join(',')};`);
+          if (s.fork) out.push(FORK_LEFT);
+          out.push(FRAME_RESTORE, `$h64=${p.hi};return ${p.lo};`);
+          return;
+        }
         if (s.x) out.push(`${s.t}=${this.x(s.x)};`);
         if (s.fork) out.push(FORK_LEFT);
         out.push(FRAME_RESTORE, s.sret ? 'return _sret;' : s.x ? `return ${s.t};` : 'return;');
@@ -403,13 +425,17 @@ export class JsPrinter {
     // A safepoint may run an interrupt handler, which sees the registers.
     this.spRegs = f.regs?.isa === '8086' ? ',$r' : '';
     this.held = new Map();
+    this.wideRet = !!f.halves && is64(f.ret);
     let n = f.tmps;
     const was = P64.openPairs(f.pairs ? () => { const v = `_t${n++}`; this.own.push({ v }); return v; } : null);
     try { return this.text(f, pool); } finally { P64.closePairs(was); }
   }
   text(f, pool) {
+    if (f.halves) f.params.forEach((p, i) => { if (is64(f.ptys[i])) this.held.set(p, P64.spell({ seq: [], lo: p, hi: high(p) }, f.ptys[i] === 'i64')); });
     let out = this.scope(f.vars, (out) => {
-      for (const { v, from } of f.halved ?? []) out.push(`var ${v}=Number(BigInt.asIntN(32,${from})),${v}$h=Number(BigInt.asIntN(32,${from}>>32n));`);
+      // Storing a pair takes temporaries, which are the body's.
+      if (f.halves) for (const s of f.spills) out.push(`${this.step(s)};`);
+      for (const { v, from } of f.halved ?? []) out.push(f.halves ? `var ${v}=${from},${v}$h=${high(from)};` : `var ${v}=Number(BigInt.asIntN(32,${from})),${v}$h=Number(BigInt.asIntN(32,${from}>>32n));`);
       if (f.region) {
         for (const x of f.region.in) out.push(`var ${x.v}=${x.cell};`);
         out.push('var _xr=0;_xo:{');
@@ -423,12 +449,14 @@ export class JsPrinter {
     if (size) body.push('M.sp=_fp;');
     if (size && limit !== undefined) body.push(`if(_fp<${limit})M.stackOverflow(_fp);`);
     if (f.regs) body.push(...f.regs.decls);
-    for (const s of f.spills) body.push(`  ${this.step(s)};`);
+    if (!f.halves) for (const s of f.spills) body.push(`  ${this.step(s)};`);
     for (const l of out) body.push(`  ${l}`);
-    body.push(`  ${FRAME_RESTORE}`, `  return ${f.regs?.ret ?? (f.ret === 'void' ? '' : is64(f.ret) ? '0n' : '0')};`);
+    body.push(`  ${FRAME_RESTORE}`, this.wideRet ? '  $h64=0;return 0;' : `  return ${f.regs?.ret ?? (f.ret === 'void' ? '' : is64(f.ret) ? '0n' : '0')};`);
     const restore = !size && !this.alloca ? '' : aligned ? 'M.sp=_sp;' : `M.sp=_fp+${size}|0;`;
     const rest = body.join('\n').split(FRAME_RESTORE).join(restore);
     const head = aligned ? `var _sp=M.sp|0,_fp=(_sp-${size})&${~(align - 1)}|0;` : `var _fp=M.sp-${size}|0;`;
-    return `function ${jsIdent(f.name)}(${f.params.join(',')}){\n${!size && !/\b_[fs]p\b/.test(rest) ? rest : `${head}\n${rest}`}\n}`;
+    const js = f.halves ? entry(f.name, f.halves) : jsIdent(f.name), params = f.halves ? split(f.params, f.halves) : f.params;
+    if (f.halves) this.entries.defined.set(js, { name: f.name, sig: f.halves });
+    return `function ${js}(${params.join(',')}){\n${!size && !/\b_[fs]p\b/.test(rest) ? rest : `${head}\n${rest}`}\n}${f.halves ? `\n${outside(f.name, f.params, f.halves)}` : ''}`;
   }
 }

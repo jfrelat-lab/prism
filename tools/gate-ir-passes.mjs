@@ -19,6 +19,29 @@ const red = await mutating();
 const { compileProgram, builtinHeaderResolver } = await import('../src/compile.js');
 const { reference } = await import('./ref-cache.mjs');
 
+/*
+ * What calls a function in 64 bits without being its own program's direct call: a unit that declares it otherwise, and
+ * what replaces it from outside, which has to see the calls and to reach the body it replaced. Returns what went wrong.
+ */
+function crossings(passes) {
+  const files = {
+    'use.c': '#include <stdio.h>\nextern long long twice(long long, int);\nunsigned long long half();\nstatic long long sum(long long a, long long b) { int i; for (i = 0; i < 2; i++) a += b; return a; }\n'
+      + 'int main(void) { printf("%lld %llx\\n", twice(-5000000000LL, 3), half(0xf000000000000001ULL, 1)); printf("%lld\\n", sum(1LL << 40, -3)); return 0; }\n',
+    'def.c': 'unsigned long long twice(unsigned long long a, int n) { while (n--) a *= 2; return a; }\nunsigned long long half(unsigned long long a, int n) { while (n--) a /= 2; return a; }\n',
+  };
+  const want = String(reference(files, 'gcc -w -O0 -o t use.c def.c && ./t').stdout);
+  const make = () => compileProgram(Object.entries(files).map(([file, source]) => ({ file, source })), { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });
+  const wrong = [];
+  try {
+    if (make().run(['t']).stdout !== want) wrong.push('declared_otherwise');
+    const p = make(); let calls = 0;
+    for (const name of ['half', 'use$sum']) { const was = p.F[name]; p.F[name] = (...a) => { calls++; return was(...a); }; }
+    if (p.run(['t']).stdout !== want) wrong.push('replaced');
+    if (calls !== 2) wrong.push(`replaced_seen_${calls}_times`);
+  } catch (e) { wrong.push(`crossings_threw:${e.message.replace(/\s+/g, '_').slice(0, 60)}`); }
+  return wrong;
+}
+
 const CASES = {
   conversions: { passes: ['conversions'], fn: 'step', what: /Math\.fround\(/g, without: 48, with: 17 },
   reuse: { passes: ['reuse'], fn: 'step', what: /D\.getFloat32\(/g, without: 8, with: 2 },
@@ -41,6 +64,8 @@ const CASES = {
   inline: { passes: ['inline'], fn: 'outer', what: /inline\$\w+\(/g, without: 3, with: 1 },   // its own name is one
   // z = z*z + c on records passed and returned by value: nothing left in memory
   scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
+  // two 64-bit parameters, one 64-bit result, four calls of the same kind
+  halves: { passes: ['halves'], fn: 'nest', what: /BigInt/g, without: 37, with: 0, also: crossings },
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
 };
 const RED = {
@@ -128,6 +153,15 @@ const RED = {
   volatile: {
     'a volatile object': ['else if (vol || !SIZE[ty]) spoil(o);', 'else if (!SIZE[ty]) spoil(o);'],
   },
+  halves: {
+    'a parameter\'s halves the wrong way round': ["(sig[i] === '_' ? [p] : [p, high(p)])", "(sig[i] === '_' ? [p] : [high(p), p])"],
+    'a result put together without its high half': ["big(call, '$h64', ret)", "big(call, '0', ret)"],
+    'an entry nobody defined left out': ['filter(([js]) => !defined.has(js))', 'filter(() => false)'],
+    'an entry of the caller\'s signature given the wrong halves': ["big(p, high(p), sig[i])", 'big(high(p), p, sig[i])'],
+    'a function replaced for some of its callers': ["own.get(name) ?? ''", "''"],
+    'a function found by address called with BigInts taken for halves': ['f.$${sig}??$as64', 'f??$as64'],
+    'the body reached through the entry that was replaced': ['const call = `${body}(${params.flatMap', 'const call = `${entry(name, sig)}(${params.flatMap'],
+  },
   conversions: {
     'an unsigned int made from a float taken for an int': ['UNSIGNED.has(ty) ? UINT32 : INT32', 'INT32'],
     'a logical shift taken for an int': ["n.ty === 'u32' ? UINT32 : null", "n.ty === 'u32' ? INT32 : null"],
@@ -142,8 +176,8 @@ const RED = {
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
-for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, ...counts }] of Object.entries(CASES)) {
-  const checked = used.map((p) => (p === 'inline' || p === 'unroll' ? p : `${p}-check`));
+for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, ...counts }] of Object.entries(CASES)) {
+  const checked = used.map((p) => (['inline', 'unroll', 'halves'].includes(p) ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });
@@ -152,9 +186,9 @@ for (const [name, { passes: used, file: pass = name, source: from = name, fn, wh
     try { got = build(passes).run([from]).stdout.trim().split('\n'); } catch (e) { return [`threw:${e.message.replace(/\s+/g, '_').slice(0, 90)}`]; }
     return want.flatMap((l, i) => (l === got[i] ? [] : [l.split(' ')[0]]));
   };
-  const step = (passes) => build(passes).src.split(/^(?=function )/m).find((t) => t.slice(0, t.indexOf('(')).endsWith(`$${fn}`)).match(what)?.length ?? 0;
+  const step = (passes) => build(passes).src.split(/^(?=function )/m).find((t) => t.slice(0, t.indexOf('(')).replace(/\$\$[su_]+$/, '').endsWith(`$${fn}`)).match(what)?.length ?? 0;
   if (red) {
-    wrong.push(...differs(used), ...differs(checked));
+    wrong.push(...differs(used), ...differs(checked), ...(also?.(used) ?? []));
     // What reads a volatile object prints the same with fewer reads: only their number tells.
     if (name === 'volatile' && !wrong.length && step(used) !== counts.with) wrong.push('fewer_accesses');
     continue;
@@ -163,6 +197,7 @@ for (const [name, { passes: used, file: pass = name, source: from = name, fn, wh
     const d = differs(passes);
     check(want.length > 5 && !d.length, `${name}: ${passes.join(' + ') || 'no pass'}: ${want.length} lines as gcc's${d.length ? `, but for ${d.join(' ')}` : ''}`);
   }
+  if (also) for (const passes of [[], used]) { const w = also(passes); check(!w.length, `${name}: ${passes.join(' + ') || 'no pass'}: called from elsewhere and replaced${w.length ? `: ${w.join(' ')}` : ''}`); }
   for (const [when, n] of Object.entries(counts)) {
     const got = step(when === 'with' ? used : used.slice(0, ['loops', 'objects', 'joins'].includes(name) ? 1 : 0));
     check(got === n, `${fn}() ${when} ${name}: ${got} of ${what.source} (${n} expected)`);

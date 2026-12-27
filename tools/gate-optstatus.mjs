@@ -88,7 +88,9 @@ export default function (program) {
     for (const [name, f] of Object.entries(program.F)) {
       if (typeof f !== 'function') continue;
       const n = f.name || name;
-      if (WANT.includes(n)) out[n] = { status: status(f), kb: Function.prototype.toString.call(f).length / 1024 };
+      // A function that takes 64-bit values has its body in its second entry (src/ir/halves.js), a property named by its signature.
+      const body = f[Object.keys(f).find((k) => /^[$][su_]+$/.test(k))] ?? f;
+      if (WANT.includes(n)) out[n] = { js: body.name || n, status: status(body), kb: Function.prototype.toString.call(body).length / 1024 };
     }
     writeFileSync(${JSON.stringify(dump)}, JSON.stringify(out));
   });
@@ -99,9 +101,9 @@ export default function (program) {
   let status = null;
   try { status = JSON.parse(readFileSync(dump, 'utf8')); } catch { /* reported by the caller */ }
   const out = (r.stdout ?? '') + (r.stderr ?? '');
-  if (w.traced && status) for (const [fn, s] of Object.entries(status)) {
+  if (w.traced && status) for (const s of Object.values(status)) {
     s.status &= ~TURBOFAN;
-    if (out.split('\n').some((l) => l.startsWith('[completed optimizing') && l.includes(`<JSFunction ${fn} (`) && /TURBOFAN\)\]/.test(l))) s.status |= TURBOFAN;
+    if (out.split('\n').some((l) => l.startsWith('[completed optimizing') && l.includes(`<JSFunction ${s.js} (`) && /TURBOFAN\)\]/.test(l))) s.status |= TURBOFAN;
   }
   return { status, out };
 }

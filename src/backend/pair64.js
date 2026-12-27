@@ -1,8 +1,8 @@
 /*
  * 64-BIT INTEGERS AS TWO 32-BIT HALVES.
  *
- * A 64-bit value is a BigInt wherever it crosses a call (parameters, results, the runtime's functions). Between two
- * calls it is a pair: { seq, lo, hi } -- the assignments that compute it, in order, then its halves, each an int32
+ * A 64-bit value is a BigInt where it crosses a call (the runtime's functions, and the program's own unless
+ * src/ir/halves.js hands it over in halves). Between two calls it is a pair: { seq, lo, hi } -- the assignments that compute it, in order, then its halves, each an int32
  * that is a variable or a constant, so it can be read any number of times. V8's older optimiser turns BigInt.asUintN
  * arithmetic into machine words at 2 to 8 times the cost of the pair; Turbolev does not, at 5 to 100 times.
  *
@@ -145,6 +145,9 @@ export function choose(cond, a, b) {
   const lo = cur.tmp(), hi = cur.tmp(), side = (p) => `(${[...p.seq, `${lo}=${p.lo}`, `${hi}=${p.hi}`].join(',')})`;
   return { seq: [`(${cond}?${side(a)}:${side(b)})`], lo, hi };
 }
+
+/** What a call returned: its value the low half, the high one in `from` until something else is called. */
+export function returned(call, from) { const lo = cur.tmp(), hi = cur.tmp(); return { seq: [`${lo}=${call}`, `${hi}=${from}`], lo, hi }; }
 
 /** `first`, evaluated before a pair. */
 export const after = (first, p) => (first ? { ...p, seq: [first, ...p.seq] } : p);

@@ -34,7 +34,7 @@ reference.
 | Class | Types | Held in JavaScript as |
 |---|---|---|
 | int | `i8 u8 bool i16 u16 i32 u32`, pointers `p32 p16`, `fn`, `seg`, `far`, `huge`, `agg` | a number |
-| 64 | `i64 u64` | two int32 halves between calls, a BigInt at a call (`src/backend/pair64.js`); the printer's business, below |
+| 64 | `i64 u64` | two int32 halves (`src/backend/pair64.js`), a BigInt for the runtime's functions; the printer's business, below |
 | float | `f32 f64` | a number |
 | condition | `i1` | a JavaScript boolean |
 | none, host | `void`, `text` | — |
@@ -167,6 +167,7 @@ roundings included.
 | `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Objects do: an address made from one global or local is not used to reach another |
 | `sse` | the SSE instructions of a Visual C++ `__asm` block work on variables, one for each lane, instead of on the register file; moves and shuffles cost nothing | that no function called from the block reads or writes the registers unseen: a `call` ends the run |
 | `registers` | the general registers, the flags, the MMX registers and the x87 stack of a Visual C++ `__asm` block are variables, instead of fields of objects; a flag nothing reads is not worked out | that the MMX registers are read by no one else while a function that calls nothing runs; a function that calls anything leaves them in the machine |
+| `halves` | a 64-bit parameter or result crosses a direct call, or one through a pointer, as two int32, not as a BigInt | nothing: whoever calls or is called otherwise goes through an adapter |
 
 They run in that order, each feeding the next: a C++ operator inlined leaves a temporary, the temporary becomes variables.
 
@@ -200,7 +201,14 @@ finds a register in use, as the processor does. In Debris: a 16.16 product goes 
 which made it of two BigInts), a quotient from 39 to 5, a float to an integer from 27 to 7, the blur's loop from 80 to 46. The
 demo loads in 41 s instead of 66 in Chrome.
 
-All but `unroll` and `inline` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
+`halves` gives a function with a 64-bit parameter or result a second entry, named by its signature: `f$$su_s(a, a$h, b, b$h, c)`
+returns the low half and leaves the high one in `$h64`. The body is there; `f` makes the BigInts for whoever holds some. A caller writes the
+signature it sees, so nothing has to be known of the other unit: a name nobody defined becomes an adapter at the end of the module, and a
+function found by address carries its entry as a property. A crossing goes from 77 to 10 ns. QuickJS, whose every value is 64 bits, runs ten
+small benchmarks 3.1 times faster (1.8 to 5.9), Lua seven of them 1.2 times (1.0 to 1.7). Calls with variable arguments keep
+BigInts for those, in memory; a function with assembler, or nested in another, is called through the adapter.
+
+All but `unroll`, `inline` and `halves` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
 made and compared, the memory is read and compared. Any program is then a test of the pass:
 `PRISM_IR_PASSES=unroll,inline,scalars-check,conversions-check,reuse-check,sse-check,registers-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
 pictures are compared have run that way.
@@ -212,10 +220,9 @@ Not implemented, in order of expected value:
 
 1. `reuse` round a loop that holds another, and against a store through an unknown pointer when one side is a frame slot whose
    address is not taken; a store that every turn of a loop makes again, made once after it.
-2. **64-bit across calls**: a convention for the high half, so that a parameter or a result need not be a BigInt.
-3. **Common subexpressions**: an address worked out twice in one statement.
-4. **Assembler as nodes**: MSVC MMX, x87 and integer code, and Borland's, join the surrounding C instead of going through `$x`/`$r`.
-5. Another printer (WebAssembly) from the same nodes.
+2. **Common subexpressions**: an address worked out twice in one statement.
+3. **Assembler as nodes**: MSVC MMX, x87 and integer code, and Borland's, join the surrounding C instead of going through `$x`/`$r`.
+4. Another printer (WebAssembly) from the same nodes.
 
 ## 11. Stages
 

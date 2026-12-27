@@ -2,7 +2,7 @@
 //
 // V8's Turbolev, which Chrome is turning on, does not turn BigInt arithmetic into machine words: a 64-bit product
 // that took 7 ns took 85, and Debris' synthesiser twice its time. So the count is the check, not a clock: a function
-// that computes in 64 bits emits no BigInt at all. One that passes or returns a 64-bit value still does, at the call.
+// that computes in 64 bits emits no BigInt at all, nor does one that is handed 64-bit values by a direct call (src/ir/halves.js).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { mutating, redWith } from './mutate.mjs';
@@ -28,8 +28,10 @@ const COMPUTE = [...source.matchAll(/OP\((\w+)\)/g)].map((m) => m[1]).filter((n)
 const missing = COMPUTE.filter((n) => !bodies.has(n)), uses = COMPUTE.map((n) => [n, (bodies.get(n)?.match(/BigInt|\b\d+n\b/g) ?? []).length]).filter(([, n]) => n);
 check(!missing.length && COMPUTE.length === 32, `${COMPUTE.length} functions that compute in 64 bits found${missing.length ? `; missing ${missing.join(', ')}` : ''}`);
 check(!uses.length, `no BigInt in them${uses.length ? `: ${uses.map(([n, k]) => `${n} ${k}`).join(', ')}` : ''}`);
-// The count can see one: a value that crosses a call is a BigInt.
-check(/BigInt/.test(bodies.get('through_calls') ?? ''), 'a 64-bit parameter and result are still one, at the call');
+// The count can see one: what the runtime is handed is a BigInt.
+check(/BigInt/.test(bodies.get('main') ?? ''), 'a 64-bit value given to printf is still one');
+const entry = snapshotProgram(program).src.split(/^(?=function )/m).find((t) => t.startsWith('function ops$through_calls$$')) ?? '';
+check(entry && !/BigInt|64\w?\(/.test(entry), 'a 64-bit parameter and result cross a direct call as halves');
 // Red controls: one rule of the arithmetic changed at a time.
 for (const [what, file, from, to, at] of [
   ['a sum without its carry', '/backend/pair64.js', '${a.hi}+${b.hi}+${below(lo, b.lo)}|0', '${a.hi}+${b.hi}|0', 'add_u'],

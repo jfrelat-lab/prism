@@ -1067,9 +1067,9 @@ function bindBuiltinAddr(mod, M, name) {
  * and no `let` is needed. A switch rather than an array of setters: the latter would allocate one
  * closure per function at start-up, a cost every program pays to serve the few that instrument.
  */
-const moduleEpilogue = (emitted) =>
-  `return[[${emitted.map(jsIdent).join(',')}],function(i,fn){switch(i){\n` +
-  emitted.map((n, i) => `case ${i}:${jsIdent(n)}=fn;return;`).join('\n') +
+const moduleEpilogue = (emitted, halves) =>
+  `${halves?.text ?? ''}return[[${emitted.map(jsIdent).join(',')}],function(i,fn){switch(i){\n` +
+  emitted.map((n, i) => `case ${i}:${jsIdent(n)}=fn;${halves?.replaced(n) ?? ''}return;`).join('\n') +
   '\n}}];\n';
 
 /**
@@ -1207,7 +1207,7 @@ export function compile(source, { file = 'main.c', defines = {}, resolve = null,
   const src = `"use strict";\nreturn function(M,F,D){\n${registerClass(pieces)}${MATH_HEAD}${pieces.join('\n')}\n` +
     // `emitted` holds the C names; the module writes the JavaScript identifiers, which differ
     // whenever the C name is a JS reserved word (`in`, `new`, `class`…).
-    `${moduleEpilogue(emitted)}};`;
+    `${moduleEpilogue(emitted, irp?.link())}};`;
 
   let factory;
   try {
@@ -1866,7 +1866,7 @@ function compileProgramInner(units, { defines = {}, resolve = null, memory, incl
     'const _w32=(a,v)=>{if(_iw(a)){for(let k=0;k<4;k++)M.win.w8(a+k,(v>>>(8*k))&255);}else D.setInt32(a,v,1);};',
   ].join('\n') + '\n' : '';
   const head = `"use strict";\nreturn function(M,F,D${paged ? ',xr,xw' : ''}){\n` + WIN + registerClass(pieces) + MATH_HEAD;
-  const src = head + pieces.join('\n') + '\n' + moduleEpilogue(emitted) + '};';
+  const src = head + pieces.join('\n') + '\n' + moduleEpilogue(emitted, irp?.link()) + '};';
   /*
    * Which stretch of `src` each unit's functions occupy: [file, start, end] runs, in order. Units are
    * emitted one after another, so a unit is one run (its #pragma aux routines, emitted last, are a
