@@ -229,7 +229,7 @@ const RED = {
     'an unsigned char taken for a signed one': ['u8: int(0, 255)', 'u8: int(-128, 127)'],
     'a choice taken for its first half': ['join(kind(n.a), kind(n.b))', 'kind(n.a)'],
     'a variable taken for the first value it is given': ['k = first ? e : join(k, e); first = false; if (!k) break;', 'k = e; break;'],
-    'a mask taken for its operand': ['return int(0, c.hi);', 'return int(0, c.hi >> 1);'],
+    'a mask taken for its operand': ['return int(0, b.hi);', 'return int(0, b.hi >> 1);'],
     'a float parameter not rounded on entry': ['f.spills = [...entry, ...f.spills];', ''],
   },
 };

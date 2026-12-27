@@ -58,7 +58,7 @@ export const fits = (k, ty) => !!k && (ty === 'f64' || (ty === 'f32' ? single(k)
 
 /** What a function's values are known to be: { kind(node), round(v, x), opaque, given(v) whether the body sets v }. */
 export function knowing(f) {
-  const defs = new Map(), known = new Map(), busy = new Set();
+  const defs = new Map(), known = new Map(), busy = new Set(), unsure = new Set();
   const define = (v, x) => { if (!defs.has(v)) defs.set(v, []); defs.get(v).push(x); };
   // Every way a variable is written. A name missing here (a parameter, a register, an array's address) is unknown.
   const collect = (n) => {
@@ -82,7 +82,7 @@ export function knowing(f) {
     // Only the function's own: a static variable kept in the module is written by others.
     if (opaque || !(/^_[tv]/.test(v) || rounded.has(v))) return null;
     if (known.has(v)) return known.get(v);
-    if (busy.has(v) || !defs.has(v)) return null;
+    if (busy.has(v) || unsure.has(v) || !defs.has(v)) return null;
     busy.add(v);
     // A declared variable is 0 until it is set.
     let k = int(0, 0);
@@ -90,7 +90,9 @@ export function knowing(f) {
     for (const x of defs.get(v)) { const e = x && kind(x); k = first ? e : join(k, e); first = false; if (!k) break; }
     busy.delete(v);
     // Found while another variable was being worked out, the answer may be short of what is true, never beyond it.
-    if (!busy.size || k) known.set(v, k);
+    // It stands until that variable is known: working it out at every mention takes for ever where many depend on each other.
+    if (!busy.size) unsure.clear();
+    if (!busy.size || k) known.set(v, k); else unsure.add(v);
     return k;
   };
   const kind = (n) => {
@@ -123,8 +125,11 @@ export function knowing(f) {
         if (n.pc) return 'num';
         if (isF(n.ty)) return n.ty === 'f32' ? 'f32' : 'num';
         if (n.ty !== 'i32' && n.ty !== 'u32') return null;
-        if (n.o === '&') for (const m of [n.a, n.b]) { const c = kind(m); if (c && typeof c === 'object' && c.lo >= 0 && c.hi <= 0x7fffffff) return int(0, c.hi); }
-        return combined(n.o, kind(n.a), kind(n.b), n.ty === 'i32');
+        const a = kind(n.a);
+        if (n.o === '&' && within(a, int(0, INT32.hi))) return int(0, a.hi);
+        const b = kind(n.b);                    // each operand once: a hash nests them by the hundred
+        if (n.o === '&' && within(b, int(0, INT32.hi))) return int(0, b.hi);
+        return combined(n.o, a, b, n.ty === 'i32');
       }
       case 'cond': return join(kind(n.a), kind(n.b));
       case 'seq': return kind(n.v);
