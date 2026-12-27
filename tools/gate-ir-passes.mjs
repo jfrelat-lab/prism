@@ -44,6 +44,8 @@ function crossings(passes) {
 
 const CASES = {
   conversions: { passes: ['conversions'], fn: 'step', what: /Math\.fround\(/g, without: 48, with: 17 },
+  // a CRC a bit at a time: what a short is cut to is known, but for the counter and what the caller gives
+  bits: { passes: ['conversions'], file: 'conversions', fn: 'step', what: /&\(?(?:255|65535)\)/g, without: 13, with: 4 },
   reuse: { passes: ['reuse'], fn: 'step', what: /D\.getFloat32\(/g, without: 8, with: 2 },
   // a sum in memory, read and written at every turn: read no more
   loops: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'rows', what: /D\.getFloat64\(/g, without: 2, with: 1 },
@@ -75,6 +77,19 @@ const CASES = {
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
 };
 const RED = {
+  bits: {
+    'an `or` taken for its larger side': ['int(0, bits(Math.max(a.hi, b.hi)))', 'int(0, Math.max(a.hi, b.hi))'],
+    'signs left out of an `or`': ['return plain ?', 'return true ?'],
+    'a sum taken for its larger side': ['whole(a.lo + b.lo, a.hi + b.hi)', 'whole(Math.min(a.lo, b.lo), Math.max(a.hi, b.hi))'],
+    'a difference taken end by end': ['whole(a.lo - b.hi, a.hi - b.lo)', 'whole(a.lo - b.lo, a.hi - b.hi)'],
+    'a sum that wraps taken for one that does not': ['(lo >= INT32.lo && hi <= INT32.hi ? int(lo, hi) : INT32), plain', 'int(Math.max(lo, INT32.lo) / 65536 | 0, Math.min(hi, INT32.hi) / 65536 | 0), plain'],
+    'a remainder taken for a positive one': ['a.lo < 0 ? 1 - b.hi : 0', '0'],
+    'an unsigned remainder taken for a signed one': ['signed ? INT32 : int(0, INT32.hi)', 'INT32'],
+    'a remainder by what may be 0 or less': ['b.lo > 0 && within', 'within'],
+    'a shift to the left taken for its operand': ['a.hi * 2 ** b.lo) : null', 'a.hi) : null'],
+    'a shift to the right one too far': ['Math.floor(a.hi / 2 ** b.lo)', 'Math.floor(a.hi / 2 ** (b.lo + 1))'],
+    'a parameter not cut on entry': ['f.spills = [...entry, ...f.spills];', ''],
+  },
   reuse: {
     'a store elsewhere taken to miss': ['!apart(x.at.o, at.o)', 'false'],
     'a store over a part taken to miss': ['at.n < x.at.n + x.size', 'at.n === x.at.n'],
@@ -210,7 +225,7 @@ const RED = {
   },
   conversions: {
     'an unsigned int made from a float taken for an int': ['UNSIGNED.has(ty) ? UINT32 : INT32', 'INT32'],
-    'a logical shift taken for an int': ["n.ty === 'u32' ? UINT32 : null", "n.ty === 'u32' ? INT32 : null"],
+    'a logical shift taken for an int': ["?? (n.ty === 'i32' ? INT32 : UINT32)", '?? INT32'],
     'an unsigned char taken for a signed one': ['u8: int(0, 255)', 'u8: int(-128, 127)'],
     'a choice taken for its first half': ['join(kind(n.a), kind(n.b))', 'kind(n.a)'],
     'a variable taken for the first value it is given': ['k = first ? e : join(k, e); first = false; if (!k) break;', 'k = e; break;'],
