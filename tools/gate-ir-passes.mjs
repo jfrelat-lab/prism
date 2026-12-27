@@ -68,6 +68,8 @@ const CASES = {
   halves: { passes: ['halves'], fn: 'nest', what: /BigInt/g, without: 37, with: 0, also: crossings },
   // a record assigned, memcpy, memset, strcpy of a literal, a float read as its bits: no call is left
   blocks: { passes: ['blocks'], fn: 'step', what: /M\.copy|M\.zero|M\.rt\.\w+/g, without: 5, with: 0 },
+  // a digit, a letter, a capital: one comparison each instead of two
+  ranges: { passes: ['ranges'], fn: 'step', what: /[<>]=?\(/g, without: 6, with: 3 },
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
 };
 const RED = {
@@ -163,6 +165,18 @@ const RED = {
     'a clearing by a value that is not zero': ['number(x.a[1]) === 0', 'number(x.a[1]) >= 0'],
     'the destination taken for the source': ['dst: n.a[0], src: n.a[1]', 'dst: n.a[1], src: n.a[0]'],
   },
+  ranges: {
+    'two variables taken for one': ['p.key !== q.key', 'false'],
+    'a value changed in between': ['!read(q.x)', 'false'],
+    'an end left out taken for one kept': ['lo: strict ? v + 1 : v', 'lo: v'],
+    'an end kept taken for one left out': ['hi: strict ? v - 1 : v', 'hi: v - 1'],
+    'what `or` leaves out taken with its ends': ['hi: strict ? v : v - 1', 'hi: v'],
+    'the other end of what `or` leaves out': ['lo: strict ? v : v + 1', 'lo: v'],
+    'an empty range taken for the numbers around it': [' || lo > hi', ''],
+    'an unsigned end taken for a signed one': ['Number(c.v) >>> 0', 'Number(c.v) | 0'],
+    'a constant on the left read as one on the right': ['[b, a, FLIP[o]]', '[b, a, o]'],
+    'the condition before the two forgotten': ['far ? { ...n, a: n.a.a, b: m } : m', 'm'],
+  },
   halves: {
     'a parameter\'s halves the wrong way round': ["(sig[i] === '_' ? [p] : [p, high(p)])", "(sig[i] === '_' ? [p] : [high(p), p])"],
     'a result put together without its high half': ["big(call, '$h64', ret)", "big(call, '0', ret)"],
@@ -187,7 +201,7 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
 for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, ...counts }] of Object.entries(CASES)) {
-  const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'halves'].includes(p) ? p : `${p}-check`));
+  const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'ranges', 'halves'].includes(p) ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });
