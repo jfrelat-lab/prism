@@ -50,8 +50,9 @@ export const PROGRAMS = [
   { id: 'dhrystone', what: 'Dhrystone 2.1: records, strings, calls', arg: '', stdin: '5000000\n', c: 'dhry_1.c', dir: 'dhrystone', units: ['dhry_1.c', 'dhry_2.c'],
     defines: { TIME: '1' }, em: { TIMES: '1', HZ: '100' }, std: 'gnu89', keep: /^(Int_|Bool_|Ch_|Arr_|  (Discr|Enum|Int|Str)_|Str_)/, anyStatus: true },
   { id: 'whetstone', what: 'Whetstone: floating point, scalars and calls', arg: '100000', c: 'whetstone.c', dir: 'whetstone', units: ['whetstone.c'],
-    // Its results are printed on every pass with -DPRINTOUT, which then is what is timed: nothing of this build is checked.
-    // (The printing builds of all four agreed on every line, 2026-12-26.)
+    // Without PRINTOUT nothing reads the results and clang deletes five of the eight loops. With it, ten lines a run: they are
+    // compared, and clang still computes modules 4, 6 and 8 ahead of time, since their inputs are constants.
+    defines: { PRINTOUT: '1' },
     keep: /^ *\d+ +\d+ +\d+ /, anyStatus: true },
   { id: 'coremark', what: 'CoreMark 1.01: lists, a matrix, a state machine', arg: '0x0 0x0 0x66 40000 7 1 2000', c: 'core_main.c', dir: 'coremark/coremark-1.01',
     units: ['core_list_join.c', 'core_main.c', 'core_matrix.c', 'core_state.c', 'core_util.c', 'linux/core_portme.c'], include: ['', 'linux'], native: { linux: 'linux64' },
