@@ -76,7 +76,7 @@ const UN = {
 };
 
 export class JsPrinter {
-  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; this.entries = { defined: new Map(), used: new Map(), found: new Set() }; }
+  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; this.blocks = new Set(); this.entries = { defined: new Map(), used: new Map(), found: new Set() }; }
 
   // ------------------------------------------------------------- memory
 
@@ -202,7 +202,7 @@ export class JsPrinter {
       }
       // iso: a tee ending a sequence goes without its parentheses
       case 'tee': if (this.halved(n.v, n.ty)) return this.setVar(n.v, n.ty, this.x(n.x)); return n.bare ? `${n.v}=${this.x(n.x)}` : `(${n.v}=${this.x(n.x)})`;
-      case 'copyv': return `M.copy(${this.x(n.dst)},${this.x(n.src)},${n.n})`;
+      case 'copyv': return this.moved(this.x(n.dst), this.x(n.src), n.n);
       case 'bfload': return this.bfload(n);
       case 'stmtexpr': {
         const lines = this.scope(n.vars, (out) => { this.stmts(n.body, out); if (n.v) out.push(`return ${this.x(n.v)};`); });
@@ -273,6 +273,10 @@ export class JsPrinter {
     return `(${n.at}=(${addr}+${f.bit >> 3}|0),${f.sg ? `(${field}>=${2 ** (f.w - 1)}?${field}-${2 ** f.w}:${field})` : field})`;
   }
 
+  /** A copy, by a function of its size (blocks.js) where the pass ran. */
+  moved(d, src, n) { return this.f.blocks && n > 0 && n <= 64 ? this.block(`c${n}`, `${d},${src}`) : `M.copy(${d},${src},${n})`; }
+  block(name, args) { this.blocks.add(name); return `$${name}(${args})`; }
+
   // ------------------------------------------------------------- steps: effects without a value
 
   /** '' when there is nothing to do: a pair's temporary whose halves are there already. `keep`: see steps(). */
@@ -283,11 +287,11 @@ export class JsPrinter {
       case 'store': { const a = this.x(s.addr); return this.store(s.ty, a, this.x(s.x), s.chr); }
       case 'copy': {
         const d = this.x(s.dst), src = this.x(s.src), m = !s.call && !this.paged && !this.window && SMALL_MOVE[s.n];
-        return m ? `D.${m[1]}(${d},D.${m[0]}(${src}${m[2]})${m[2]})` : `M.copy(${d},${src},${s.n})`;
+        return m ? `D.${m[1]}(${d},D.${m[0]}(${src}${m[2]})${m[2]})` : this.moved(d, src, s.n);
       }
       case 'zero': {
         const d = this.x(s.dst), m = !this.paged && !this.window && SMALL_MOVE[s.n];
-        return m ? `D.${m[1]}(${d},0${m[2]})` : `M.zero(${d},${s.n})`;
+        return m ? `D.${m[1]}(${d},0${m[2]})` : this.f.blocks && s.n > 0 && s.n <= 64 ? this.block(`z${s.n}`, d) : `M.zero(${d},${s.n})`;
       }
       case 'if': return `${this.c(s.c)}?${this.step(s.a)}:${this.step(s.b)}`;
       case 'bfstore': {
@@ -421,6 +425,7 @@ export class JsPrinter {
   // ------------------------------------------------------------- the function
 
   function_(f, { pool = true } = {}) {
+    this.f = f;
     this.alloca = false;
     // A safepoint may run an interrupt handler, which sees the registers.
     this.spRegs = f.regs?.isa === '8086' ? ',$r' : '';

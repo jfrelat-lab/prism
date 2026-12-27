@@ -66,6 +66,8 @@ const CASES = {
   scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
   // two 64-bit parameters, one 64-bit result, four calls of the same kind
   halves: { passes: ['halves'], fn: 'nest', what: /BigInt/g, without: 37, with: 0, also: crossings },
+  // a record assigned, memcpy, memset, strcpy of a literal, a float read as its bits: no call is left
+  blocks: { passes: ['blocks'], fn: 'step', what: /M\.copy|M\.zero|M\.rt\.\w+/g, without: 5, with: 0 },
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
 };
 const RED = {
@@ -153,6 +155,14 @@ const RED = {
   volatile: {
     'a volatile object': ['else if (vol || !SIZE[ty]) spoil(o);', 'else if (!SIZE[ty]) spoil(o);'],
   },
+  blocks: {
+    'a word written before the next is read': ["`x${i}=D.getInt${w * 8}(${from(at)},1)`).join(',')};`", "`x${i}=D.getInt${w * 8}(${from(at)},1);D.setInt${w * 8}(${to(at)},x${i},1)`).join(',').replace(/;D/g, ',_$&').replace(/,_;D/g, ';D').replace(/\\),x/g, ');const x')};`"],
+    'the last bytes left out': ['for (let at = 0; at < n;)', 'for (let at = 0; at < (n & ~3 || n);)'],
+    'a literal without its end': ['end - at + 1 : 0', 'end - at || 1 : 0'],
+    'a literal cut at the most a block may be': ['return end - at < MOST ?', 'return end - at <= MOST ?'],
+    'a clearing by a value that is not zero': ['number(x.a[1]) === 0', 'number(x.a[1]) >= 0'],
+    'the destination taken for the source': ['dst: n.a[0], src: n.a[1]', 'dst: n.a[1], src: n.a[0]'],
+  },
   halves: {
     'a parameter\'s halves the wrong way round': ["(sig[i] === '_' ? [p] : [p, high(p)])", "(sig[i] === '_' ? [p] : [high(p), p])"],
     'a result put together without its high half': ["big(call, '$h64', ret)", "big(call, '0', ret)"],
@@ -177,7 +187,7 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
 for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, ...counts }] of Object.entries(CASES)) {
-  const checked = used.map((p) => (['inline', 'unroll', 'halves'].includes(p) ? p : `${p}-check`));
+  const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'halves'].includes(p) ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });

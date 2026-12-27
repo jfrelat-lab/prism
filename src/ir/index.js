@@ -15,6 +15,7 @@ import { scalars } from './scalars.js';
 import { sse } from './sse.js';
 import { registers } from './registers.js';
 import { halves, linkHalves } from './halves.js';
+import { blocks, linkBlocks } from './blocks.js';
 import { EmitError } from '../backend/emit.js';
 
 /**
@@ -24,8 +25,8 @@ import { EmitError } from '../backend/emit.js';
  * `print(printer)` may alter the printer (tools/gate-ir.mjs's red controls).
  * `passes`: the names of those to run, DEFAULT unless said (PRISM_IR_PASSES=conversions,... or empty for none).
  */
-export const PASSES = { unroll, inline, scalars, 'scalars-check': (f, o) => scalars(f, o, true), conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true), sse: (f, o) => sse(f, o), 'sse-check': (f, o) => sse(f, o, true), registers: (f, o) => registers(f, o), 'registers-check': (f, o) => registers(f, o, true), halves: (f, o) => halves(f, o) };
-const DEFAULT = ['unroll', 'inline', 'scalars', 'conversions', 'reuse', 'sse', 'registers', 'halves'];
+export const PASSES = { unroll, inline, blocks, scalars, 'scalars-check': (f, o) => scalars(f, o, true), conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true), sse: (f, o) => sse(f, o), 'sse-check': (f, o) => sse(f, o, true), registers: (f, o) => registers(f, o), 'registers-check': (f, o) => registers(f, o, true), halves: (f, o) => halves(f, o) };
+const DEFAULT = ['unroll', 'inline', 'blocks', 'scalars', 'conversions', 'reuse', 'sse', 'registers', 'halves'];
 export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}) {
   const env = globalThis.process?.env?.PRISM_IR;
   ir = ir ?? (env === 'shadow' ? env : env !== '0');
@@ -66,7 +67,7 @@ export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}
     try {
       const t0 = performance.now();
       const f = new Lower(fe, svc, parts).function_();
-      for (const pass of passes) pass(f, { paged, window, nested: !!fe.parent, volatileRecord: fe.ctx.volatileRecord, objectFrom: (fe.ctx.model ?? 'i386').startsWith('dos16') ? null : (a) => fe.mod.objectFrom(a), templateOf: fe.parent ? null : templateFor(fe), taken });
+      for (const pass of passes) pass(f, { paged, window, nested: !!fe.parent, dos16: (fe.ctx.model ?? 'i386').startsWith('dos16'), image: () => fe.mod.u8, volatileRecord: fe.ctx.volatileRecord, objectFrom: (fe.ctx.model ?? 'i386').startsWith('dos16') ? null : (a) => fe.mod.objectFrom(a), templateOf: fe.parent ? null : templateFor(fe), taken });
       const t1 = performance.now();
       let node = f;
       if (o.check) { verify(f); node = JSON.parse(JSON.stringify(f)); }
@@ -99,7 +100,7 @@ export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}
       return null;
     }
   };
-  return { run, stats, taken, link: () => linkHalves(printer.entries) };
+  return { run, stats, taken, link: () => { const l = linkHalves(printer.entries); return { ...l, text: linkBlocks(printer.blocks) + l.text }; } };
 }
 
 // What a gate run under PRISM_IR=shadow held against the IR, said once at the end: a gate that compiled nothing says 0.

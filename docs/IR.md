@@ -162,6 +162,7 @@ roundings included.
 |---|---|---|
 | `unroll` | a `for` that always runs the same few turns (8 at most) is written out, a copy of its body for each | nothing: what it cannot count, or copy, stays a loop |
 | `inline` | puts a small function (no loop, no branch statement, no string) in place of its direct calls, across units; its frame becomes part of the caller's | that nobody replaces the function from outside: `program.F[name] = …` on one that was inlined **throws**, and `compile.keep: ['name']` leaves it a function |
+| `blocks` | a record assigned, `memcpy`/`memmove` of a constant size, `memset` to zero of a constant size, `strcpy` of a literal: up to 64 bytes, loads and stores instead of a call | that a string literal is no longer than the one the program was compiled with. Off where an address may be a device's, and in real mode |
 | `scalars` | a local object whose address is only used to read and write it becomes one variable for each part | that an address made from one object is not used to reach another; a part read as two kinds, a volatile one, one at an index not known here stays in memory |
 | `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry | the range of every JavaScript number the printer can write for a node |
 | `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Objects do: an address made from one global or local is not used to reach another |
@@ -194,6 +195,11 @@ written with MMX intrinsics goes from 427 to 28 ns a pixel, which is what the sa
 .kkrieger makes its textures in 6 s instead of 30. Visual C++'s assembler in a function stops none of the three: what it names,
 by its distance in the frame, stays in memory.
 
+`blocks` writes `$c48(d, s)`, a function of one size that V8 puts in place of its call, which it cannot do with a loop whose count it
+does not know, nor with `copyWithin`. It reads its whole source first, so an overlap is a memmove's. It runs before `scalars`, for which
+`memcpy(&bits, &f, sizeof f)` is then a copy like any other. Dhrystone takes 295 ms instead of 404; Doom 3 keeps 1871 calls of 9572, in
+1.9 % less text, CPython 400 of 1360.
+
 `registers` works on the text the translator wrote for each instruction, by the rules at the head of the file. Flags go
 backwards through each run, the ones read by any run before it sets them, or by a jump, being live at the end of every run. On
 the x87 stack, what a run pushes has a variable until the run ends or an instruction looks at the stack itself; the push still
@@ -208,7 +214,7 @@ function found by address carries its entry as a property. A crossing goes from 
 small benchmarks 3.1 times faster (1.8 to 5.9), Lua seven of them 1.2 times (1.0 to 1.7). Calls with variable arguments keep
 BigInts for those, in memory; a function with assembler, or nested in another, is called through the adapter.
 
-All but `unroll`, `inline` and `halves` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
+All but `unroll`, `inline`, `blocks` and `halves` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
 made and compared, the memory is read and compared. Any program is then a test of the pass:
 `PRISM_IR_PASSES=unroll,inline,scalars-check,conversions-check,reuse-check,sse-check,registers-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
 pictures are compared have run that way.
