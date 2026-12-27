@@ -487,6 +487,39 @@ function emitSSE(op, ops, env, { addr, rd, wr, need }) {
   }
 }
 
+/** The same instruction as data, for the pass that keeps lanes in variables (src/ir/sse.js); emitSSE has checked it. */
+function describeSSE(op, [d, s, i], { addr, rd, wr }) {
+  const all = (r, ...l) => l.map((k) => [r, k]), im = () => i.value & 0xff;
+  const from = (n) => (s.kind === 'mem' ? { m: addr(s), n } : { s: s.n, n });
+  const lanes = (list, n) => ({ k: 'lanes', d: d.n, from: list, ...(s.kind === 'mem' ? { m: addr(s), n } : {}) });
+  // A lane that comes from memory is its place there, from 1; 0 is zero, and null the lane as it was.
+  const src = (k) => (s.kind === 'mem' ? k + 1 : [s.n, k]);
+  const store = (...l) => ({ k: 'store', m: addr(d), from: all(s.n, ...l) });
+  const gp = (x) => ({ ...x, wr: wr(d, '$w', 4), rd: rd(d, 4) });
+  switch (op) {
+    case 'movaps': case 'movups': case 'movntps': return d.kind === 'mem' ? store(0, 1, 2, 3) : lanes([0, 1, 2, 3].map(src), 4);
+    case 'movss': return d.kind === 'mem' ? store(0) : lanes(s.kind === 'mem' ? [1, 0, 0, 0] : [src(0), null, null, null], 1);
+    case 'movlps': return d.kind === 'mem' ? store(0, 1) : lanes([1, 2, null, null], 2);
+    case 'movhps': return d.kind === 'mem' ? store(2, 3) : lanes([null, null, 1, 2], 2);
+    case 'movlhps': return lanes([null, null, src(0), src(1)]);
+    case 'movhlps': return lanes([src(2), src(3), null, null]);
+    case 'shufps': return lanes([[d.n, im() & 3], [d.n, (im() >> 2) & 3], src((im() >> 4) & 3), src((im() >> 6) & 3)], 4);
+    case 'unpcklps': return lanes([[d.n, 0], src(0), [d.n, 1], src(1)], 4);
+    case 'unpckhps': return lanes([[d.n, 2], src(2), [d.n, 3], src(3)], 4);
+    case 'movmskps': return gp({ k: 'mask', s: s.n });
+    case 'cvtsi2ss': return { k: 'int', d: d.n, v: rd(s, 4) };
+    case 'cvttss2si': case 'cvtss2si': return gp({ k: 'toint', trunc: op === 'cvttss2si', ...from(1) });
+    case 'comiss': case 'ucomiss': return { k: 'com', d: d.n, ...from(1) };
+    default: {
+      const n = op.endsWith('ps') ? 4 : 1, name = op.slice(0, -2);
+      return { k: 'op', f: name === 'cmp' ? SSE_CMP[im()] : name.replace(/^cmp/, ''), d: d.n, ...from(n) };
+    }
+  }
+}
+
+/** An SSE instruction as src/ir/sse.js takes it; null for any other. Called once emitInstruction has taken it. */
+export const sseParts = (ins, env) => (isSSE(ins.op) ? emit(ins, ins.op, ins.ops, { ...env, parts: true }) : null);
+
 export function emitInstruction(ins, env) {
   const { op, ops = [] } = ins;
   const line = `/* ${ins.text.replace(/\*\//g, '* /')} */`;
@@ -575,7 +608,7 @@ function emit(ins, op, ops, env) {
   const mm = (o) => { if (o.kind !== 'mm') fail(`${op} wants an MMX register, not a ${o.kind} operand`); return o.n; };
 
   if (HINTS.has(op) || op === 'align') return '';
-  if (isSSE(op)) return emitSSE(op, ops, env, { addr, rd, wr, need });
+  if (isSSE(op)) return env.parts ? describeSSE(op, ops, { addr, rd, wr }) : emitSSE(op, ops, env, { addr, rd, wr, need });
   if (X87.has(op)) return emitX87(op, ops, env, { addr, memSize, rd, wr, need });
   if (op === 'lealabel') return `${wrReg(ops[0].reg, String(env.labelIndex(ins.label)))}`;
 

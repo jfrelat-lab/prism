@@ -43,6 +43,10 @@ export function makeSSE() {
       if (!trunc) { const x = Math.abs(v - r); if (x > 0.5 || (x === 0.5 && r % 2 !== 0)) r += v < 0 ? -1 : 1; }
       return r >= -2147483648 && r < 2147483648 ? r | 0 : -2147483648;
     },
+    /** What `src/ir/sse.js` asks: the bits of a NaN result, from the operands and, for one that is a NaN, its bits. */
+    nan: (a, an, b, bn) => (a !== a ? (b !== b ? X.twoNaNs(an >>> 0, bn >>> 0) : an) | 0x400000 : b !== b ? bn | 0x400000 : 0xffc00000 | 0),
+    int: (v, trunc) => { f[MM_SCRATCH * 4] = v; return X.toInt(MM_SCRATCH, trunc); },
+    must: (a, b) => { if ((a | 0) !== (b | 0)) throw new Error(`sse: ${(a >>> 0).toString(16)} on one side, ${(b >>> 0).toString(16)} on the other`); },
     /** COMISS: 0 greater, 1 less, 2 equal, 3 unordered. */
     com: (a, b) => { const x = f[a * 4], y = f[b * 4]; return x > y ? 0 : x < y ? 1 : x === y ? 2 : 3; },
   };

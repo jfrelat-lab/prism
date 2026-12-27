@@ -32,8 +32,8 @@ synchronous main loop that are not `emscripten_set_main_loop`. An earlier versio
 its whole case on that call, which was a fair description of 2015 and is not one of today.
 
 > ⚠️ **Everything in this comparison is from knowledge, not from measurement.** Emscripten has
-> been run here only by `tools/bench-compare.mjs` (since 2026-10-16: emcc 6.0.12 at -O2 on the six
-> Benchmarks Game programs, compile time, run time and size, for the comparison page); nothing below
+> been run here only by `tools/bench-compare.mjs` (since 2026-10-16: emcc 6.0.12 at -O2 on six
+> Benchmarks Game programs, Dhrystone, Whetstone and CoreMark, compile time, run time and size, for the comparison page); nothing below
 > -- Asyncify, its yield points, its cost -- has been built or measured with it. Every other number
 > in these docs has an oracle behind it; this section has none, and a claim about a toolchain feature
 > we have not run is exactly the kind of thing that should be labelled rather than asserted. Treat it

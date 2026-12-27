@@ -20,6 +20,9 @@
 //    The replay then MUTATES the MMX runtime -- pmulhw shifting by 15, paddsw wrapping, psrlw keeping
 //    a count past the lane width -- and requires each mutation to turn part A red.
 //
+//    SSE has two forms, a call on the register file and the IR's variables (src/ir/sse.js): the cases run
+//    through both and through `sse-check`, and the pass has red controls of its own (PASS_RED).
+//
 // B. THE C-FACING HALF, which no emulator can speak to: names resolved to a parameter, a local, a
 //    static and a global; `[esi]Type.field`; an enum constant; labels on their own line and before an
 //    instruction; the computed jump .kkrieger's Bitmap_Inner makes; `;` as a comment; the one-line
@@ -31,12 +34,16 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { compileProgram, builtinHeaderResolver, snapshotProgram, loadSnapshot } from '../src/compile.js';
-import { makeX86 } from '../src/asm/msvc-rt.js';
-import { MMX_EMIT, MMX_SHIFT_EMIT } from '../src/asm/mmx-emit.js';
+import { mutating, redAll } from './mutate.mjs';
 import { compileRun } from './oracle.mjs';
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+// A red control of src/ir/sse.js is this gate in a child process, asked for part A's SSE cases alone.
+const red = await mutating();
+const { compileProgram, builtinHeaderResolver, snapshotProgram, loadSnapshot } = await import('../src/compile.js');
+const { makeX86 } = await import('../src/asm/msvc-rt.js');
+const { MMX_EMIT, MMX_SHIFT_EMIT } = await import('../src/asm/mmx-emit.js');
+
+const SELF = fileURLToPath(import.meta.url), ROOT = dirname(dirname(SELF));
 const GOLDEN = join(ROOT, 'goldens', 'msvc-asm.json');
 const CAPTURE = process.argv.includes('--capture');
 const PY = process.argv.find((a) => a.startsWith('--python='))?.slice(9) ?? process.env.PRISM_PYTHON ?? 'python3';
@@ -633,13 +640,13 @@ function capture() {
 }
 
 /** Build every case once; `check(g, builds, mutate)` then runs them all, each on registers of its own. */
-function buildAll(g) {
+function buildAll(g, passes) {
   const globals = ['unsigned char g_mem[4096];', ...['cf', 'zf', 'sf', 'of', 'pf'].map((f) => `unsigned g_${f};`)].join('\n');
   const BATCH = 250, builds = [];
   for (let from = 0; from < g.cases.length; from += BATCH) {
     const part = g.cases.slice(from, from + BATCH);
     const src = `${globals}\n${part.map((c, j) => cFunction(from + j, c.lines, c.kind === 'fpu')).join('\n')}`;
-    builds.push(compileProgram([{ file: 'cases.c', source: src }], { resolve: builtinHeaderResolver({}), memory: 8 << 20, collect: true }));
+    builds.push(compileProgram([{ file: 'cases.c', source: src }], { resolve: builtinHeaderResolver({}), memory: 8 << 20, collect: true, ...(passes ? { ir: { passes } } : {}) }));
   }
   return builds;
 }
@@ -707,8 +714,39 @@ function check(g, builds, mutate = null) {
   return { pass, n: g.cases.length - skipped, skipped, firstBad, byKind };
 }
 
-function replay() {
-  if (!existsSync(GOLDEN)) { console.log('no goldens/msvc-asm.json: run with --capture first'); process.exit(1); }
+/** Unicorn's rule for two NaNs (replay()). */
+const qemuNaNs = (X) => { X.s.twoNaNs = (a, b) => { const q = (v) => (v >>> 22) & 1, m = (v) => v & 0x7fffff; return q(a) !== q(b) ? (q(a) ? a : b) : m(a) !== m(b) ? (m(a) > m(b) ? a : b) : (a >>> 0) < (b >>> 0) ? a : b; }; };
+
+/** A function called from the middle of a run reads the registers, and what it leaves in them is read after it. */
+const ACROSS = `
+float one[4] = { 1.5f, 2.5f, 3.5f, 4.5f }, got[4], back[4];
+static int callee(void) { __asm { movups got, xmm0
+  addps xmm0, xmm0
+  xor eax, eax } }
+void across(void) { int (*f)(void) = callee; __asm { movups xmm0, one
+  addps xmm0, xmm0
+  mov eax, f
+  call eax
+  addps xmm0, xmm0
+  movups back, xmm0 } }
+float twice(float *p) { float r; __asm { mov eax, p
+  movups xmm1, [eax]
+  movaps xmm2, xmm1
+  shufps xmm2, xmm2, 0ffh
+  mulps xmm1, xmm2
+  addps xmm1, xmm2
+  movss r, xmm1 }
+  return r; }`;
+function across(passes) {
+  const p = compileProgram([{ file: 'across.c', source: ACROSS }], { resolve: builtinHeaderResolver({}), ir: { passes } });
+  p.F.across();
+  const f = (n) => Array.from({ length: 4 }, (_, k) => p.mod.dv.getFloat32(p.mod.symbols.get(n).addr + 4 * k, true)).join();
+  const text = /\nfunction [\w$]*twice\([^]*?\n\}/.exec(p.src)[0];
+  return { right: f('got') === '3,5,7,9' && f('back') === '12,20,28,36', inFile: text.match(/\$x\.s\.\w+\(/g)?.length ?? 0 };
+}
+
+/** The snippets of the golden file, made again; how many are not those captured. */
+function load() {
   const g = JSON.parse(readFileSync(GOLDEN, 'utf8'));
   let drifted = 0;
   for (const c of g.cases) {
@@ -716,15 +754,40 @@ function replay() {
     if (linesHash(lines) !== c.hash) drifted++;
     c.lines = lines; c.skip = skip;
   }
+  return { g, drifted, sse: { ...g, cases: g.cases.filter((c) => c.kind === 'sse') } };
+}
+const IN_FILE = [], IN_VARIABLES = ['sse'], CHECKED = ['sse-check'];
+
+/** src/ir/sse.js with one thing wrong: each must turn a case of part A, or the call above, red. */
+const PASS_RED = {
+  'a register read in the middle of a run taken from the file': ['if (!lanes.has(k)) {', 'if (home.get(k) !== lanes.get(k) || !lanes.has(k)) {'],
+  'the registers not written back': ['[...lanes].filter(([k, v]) => home.get(k) !== v)', '[]'],
+  'a run that goes on over a call': ["x?.k === 'asm' && !x.calls", "x?.k === 'asm'"],
+  'a NaN that loses its bits in a store': ['else ${bits(N(v))};` :', 'else ${num(F(v))};` :'],
+  'a NaN taken for bits it does not have': ['===$f${id}?$xu[${F32}]|0:$n${id};', '===$f${id}?$xu[${F32}]|0:$xu[${F32}]|0;'],
+  'minps giving the destination for a NaN': ["nan: () => N(y) }", "nan: () => N(x) }"],
+  'minps giving the destination for two zeros': ["${f === 'min' ? '<' : '>'}${F(y)}", "${f === 'min' ? '<=' : '>='}${F(y)}"],
+  'a result kept in double': ['`Math.fround(${F(x)}${SIGN[f]}${F(y)})`', '`${F(x)}${SIGN[f]}${F(y)}`'],
+  'a square root kept in double': ['`Math.fround(Math.sqrt(${F(y)}))`', '`Math.sqrt(${F(y)})`'],
+  'an integer converted without rounding': ['`Math.fround(${p.v}|0)`', '`(${p.v}|0)`'],
+  'cmpnltps false for a NaN': ['nlt: (a, b) => `!(${a}<${b})`', 'nlt: (a, b) => `${a}>=${b}`'],
+  'andnps complementing the source': ['andn: (a, b) => `~${a}&${b}`', 'andn: (a, b) => `${a}&~${b}`'],
+  'comiss calling a NaN equal only': ['$e.cf=$e.pf|(', '$e.cf=('],
+  'sign bits out of place': ['>>>31<<${l}', '>>>31<<${3 - l}'],
+  'movss from memory keeping the other lanes': ['x === 0 ? say(value({ bits: () => \'0\' }))', 'x === 0 ? get(p.d, l)'],
+};
+
+function replay() {
+  if (!existsSync(GOLDEN)) { console.log('no goldens/msvc-asm.json: run with --capture first'); process.exit(1); }
+  const { g, drifted, sse } = load();
   if (drifted) { report(false, 'A. the snippets are the ones captured', `${drifted} differ: the generator changed, run --capture`); return; }
   const builds = buildAll(g);
-  const { pass, n, skipped, firstBad, byKind } = check(g, builds);
+  const { pass, n, skipped, firstBad, byKind } = check(g, builds), whole = pass;
   /*
    * Unicorn's QEMU 5 picks between two NaNs by the x87's rule for SSE too: a quiet one over a signalling one, else
    * the larger significand. The SDM gives SSE the first operand. The cases that part there, and no others, must
    * agree once PRISM is given that rule.
    */
-  const qemuNaNs = (X) => { X.s.twoNaNs = (a, b) => { const q = (v) => (v >>> 22) & 1, m = (v) => v & 0x7fffff; return q(a) !== q(b) ? (q(a) ? a : b) : m(a) !== m(b) ? (m(a) > m(b) ? a : b) : (a >>> 0) < (b >>> 0) ? a : b; }; };
   const asQemu = check({ ...g, cases: g.cases.map((c) => (c.kind === 'sse' ? c : { ...c, want: { error: 'not asked' } })) }, builds, qemuNaNs);
   const two = byKind.sse.n - byKind.sse.pass;
   report(asQemu.pass === asQemu.n && two > 0 && two < 40, `A. SSE with Unicorn's choice of two NaNs: ${asQemu.pass}/${asQemu.n}`, `${two} of them differ by that choice alone`);
@@ -735,6 +798,14 @@ function replay() {
     console.log(`       first disagreement, case ${firstBad.k}: ${firstBad.why.slice(0, 4).join('; ')}`);
     for (const l of firstBad.lines) console.log(`         ${l.label ? `${l.label}:` : l.m}`);
   }
+  // The three forms of an SSE instruction: a call on the register file, lanes in variables, and both held together.
+  const inFile = buildAll(sse, IN_FILE), base2 = check(sse, inFile, qemuNaNs);
+  report(base2.pass === base2.n, `A. SSE on the register file (no pass): ${base2.pass}/${base2.n}`);
+  const both = check(sse, buildAll(sse, CHECKED), qemuNaNs);
+  report(both.pass === both.n, `A. SSE in variables, each against the register file: ${both.pass}/${both.n}`, both.firstBad?.why[0] ?? '');
+  const calls = [IN_FILE, IN_VARIABLES, CHECKED].map(across);
+  report(calls.every((c) => c.right), 'A. xmm0 across a call to a function that reads and writes it');
+  report(calls[0].inFile > 0 && calls[1].inFile === 0, 'A. twice(): calls on the register file left by the pass', `${calls[1].inFile} of ${calls[0].inFile}`);
   // Each mutation of the MMX runtime must be caught.
   const MUTATIONS = {
     'minps gives the destination for a NaN': (X) => { const { f, u } = X.s; X.s.minps = (d, s) => { for (let k = 0; k < 4; k++) if (f[s * 4 + k] < f[d * 4 + k]) u[d * 4 + k] = u[s * 4 + k]; }; },
@@ -750,7 +821,8 @@ function replay() {
     'fcom reverses below and above': (X) => { const c = X.f.com; X.f.com = (a, b) => c(b, a); },
   };
   for (const [name, mutate] of Object.entries(MUTATIONS)) {
-    const m = check(g, builds, mutate);
+    // The SSE ones change the register file's instructions, which only the build without the pass calls.
+    const onFile = /X\.s\b/.test(mutate), m = onFile ? check(sse, inFile, (X) => { qemuNaNs(X); mutate(X); }) : check(g, builds, mutate), pass = onFile ? base2.pass : whole;
     report(m.pass < pass, `   mutation '${name}' is caught`, `${pass - m.pass} more cases red`);
   }
   // Those of what is emitted in place are in the emitter: the MMX cases are built again under each.
@@ -1060,9 +1132,17 @@ function probes() {
   }
 }
 
+if (red) {
+  const { sse } = load(), n = check(sse, buildAll(sse, IN_VARIABLES), qemuNaNs), wrong = n.pass < n.n ? [`${n.n - n.pass}_cases`] : [];
+  if (!across(IN_VARIABLES).right) wrong.push('the_call');
+  console.log(`wrong: ${wrong.join(' ')}`);
+  process.exit(0);
+}
 if (CAPTURE) capture();
 else {
+  const controls = redAll(SELF, Object.entries(PASS_RED).map(([title, change]) => ({ title, file: '/src/ir/sse.js', change })));
   replay();
+  for (const { title, seen, why } of await controls) report(!!seen?.[0], `   the pass with ${title}`, why.slice(0, 120));
   probes();
   console.log(bad ? `\n${bad} check(s) failed` : '\nall checks pass');
   process.exit(bad ? 1 : 0);

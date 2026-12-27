@@ -29,7 +29,7 @@ import * as P64 from './pair64.js';
 import { outlineSwitches, outlineRegions, countNodes } from './outline.js';
 import { lowerBorlandAsm, emitInstruction, registerDecls, BorlandAsmError, PSEUDO, PSEUDO_REFUSED,
   firstUndefinedRead, interruptJs } from '../asm/borland.js';
-import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, MSVC_REGISTER_DECLS, MsvcAsmError } from '../asm/msvc.js';
+import { lowerMsvcAsm, emitInstruction as emitMsvcInstruction, sseParts, MSVC_REGISTER_DECLS, MsvcAsmError } from '../asm/msvc.js';
 
 /*
  * The frame epilogue, emitted as a MARKER and resolved once the function's final frame size is known.
@@ -989,7 +989,7 @@ export class FunctionEmitter {
       noteBuiltinRef: (n, f) => this.#noteBuiltinRef(n, f), builtinAddr: (n) => this.#builtinAddr(n),
       stringAddr: (e) => this.#stringAddr(e), elidable: (t, it) => this.#elidable(t, it), expected: (e) => this.#expected(e),
       reversedShift: (op, n) => this.#reversedShift(op, n), namedArgLayout: (ft) => this.#namedArgLayout(ft),
-      asmIns: (ins) => this.#asmIns(ins), gnuAsm: (st) => this.#gnuAsmLines(st), registerPrelude: (out) => this.#registerPrelude(out), registerReturn: () => this.#registerReturn(),
+      asmIns: (ins) => this.#asmIns(ins), sseParts: (ins) => (ins.isa === 'msvc' ? sseParts(ins, this.#msvcEnv()) : null), gnuAsm: (st) => this.#gnuAsmLines(st), registerPrelude: (out) => this.#registerPrelude(out), registerReturn: () => this.#registerReturn(),
     };
   }
 

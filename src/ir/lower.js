@@ -1254,7 +1254,7 @@ export class Lower {
       }
       case 'asmins': {
         const js = this.svc.asmIns(s.ins);
-        if (js) { this.push({ k: 'asm', isa: s.ins.isa ?? 'borland', src: s.ins.text ?? s.ins.op, js }); this.opaque.push(js); }
+        if (js) { const sse = this.svc.sseParts(s.ins); this.push({ k: 'asm', isa: s.ins.isa ?? 'borland', src: s.ins.text ?? s.ins.op, js, ...(sse ? { sse } : {}), ...(s.ins.isa === 'msvc' && s.ins.op === 'call' ? { calls: true } : {}) }); this.opaque.push(js); }
         return;
       }
       case 'asm': return this.gnuAsm(s);
