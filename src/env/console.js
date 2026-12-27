@@ -15,6 +15,16 @@
 
 import { VRAM_TEXT, BDA, TEXT_COLS, TEXT_ROWS } from '../link/module.js';
 
+const RUN = 1 << 20;              // no run of stdout grows past this but for one write
+/** Bytes in a list of strings: the string of the characters of those codes when it is joined. */
+class Bytes {
+  constructor(n) { this.b = new Uint8Array(Math.max(n, 256)); this.n = 0; }
+  toString() {
+    let s = '';
+    for (let i = 0; i < this.n; i += 8192) s += String.fromCharCode.apply(null, this.b.subarray(i, Math.min(i + 8192, this.n)));
+    return s;
+  }
+}
 const DEFAULT_ATTR = 0x07;        // light grey on black, which is what DOS booted into
 
 /**
@@ -78,30 +88,53 @@ export function installConsole(M, { readChar = () => -1, echo = true } = {}) {
   clear();
 
   /*
-   * stdout keeps being collected as a string as well. The headless gates compare it against a native
-   * build byte for byte, and that oracle is worth more than the tidiness of having one sink.
+   * stdout is collected as well as shown: the headless gates compare it with a native build's byte for byte. It is a list of
+   * strings, and of runs of bytes that become one when the list is joined: a string for each line made a program that
+   * writes megabytes (the Benchmarks Game's fasta) spend a third of its time making and collecting them.
    */
-  M.write = (s) => {
-    M.stdout.push(s);
-    /*
-     * putc's own default case, with the cursor kept in locals: a program that writes megabytes
-     * (the Benchmarks Game's fasta) spent a quarter of its run reading and writing the BDA per
-     * character. The control characters putc treats specially still go through putc.
-     */
-    let col = getCol(), row = getRow();
-    for (let i = 0; i < s.length; i++) {
-      const code = s.charCodeAt(i);
-      if (code === 10) {
-        if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; }
-        col = 0;
-      } else if (code === 13 || code === 8 || code === 9 || code === 7) {
-        setPos(col, row); putc(code); col = getCol(); row = getRow();
-      } else {
-        if (col >= TEXT_COLS) { col = 0; if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; } }
-        cells[row * TEXT_COLS + col++] = code & 0xff | ATTR;
-      }
+  let run = null;
+  /** Room for `n` bytes in the run at the end of stdout, a new one if something else was put there since. */
+  const room = (n) => {
+    if (run === null || M.stdout.at(-1) !== run || (run.n + n > run.b.length && run.b.length >= RUN)) M.stdout.push(run = new Bytes(n));
+    else if (run.n + n > run.b.length) { const b = new Uint8Array(Math.max(2 * run.b.length, run.n + n)); b.set(run.b); run.b = b; }
+    return run;
+  };
+  /*
+   * putc's own default case, with the cursor kept in locals: reading and writing the BDA for each character took a quarter
+   * of fasta's run. The control characters putc treats specially still go through putc.
+   */
+  let col = 0, row = 0;
+  const show = (code) => {
+    if (code === 10) {
+      if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; }
+      col = 0;
+    } else if (code === 13 || code === 8 || code === 9 || code === 7) {
+      setPos(col, row); putc(code); col = getCol(); row = getRow();
+    } else {
+      if (col >= TEXT_COLS) { col = 0; if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; } }
+      cells[row * TEXT_COLS + col++] = code | ATTR;
     }
+  };
+  M.write = (s) => {
+    const n = s.length, r = room(n), b = r.b, at = r.n;
+    let wide = 0;
+    col = getCol(); row = getRow();
+    for (let i = 0; i < n; i++) { const c = s.charCodeAt(i); wide |= c; b[at + i] = c; show(c > 255 ? c & 0xff | 0x100 : c); }
     setPos(col, row);
+    // A character that is no byte is kept as it came.
+    if (wide > 255) M.stdout.push(s); else r.n = at + n;
+  };
+  /**
+   * The same for `n` bytes of memory, and a new line when `line`. Whoever puts another function in M.write's place, to see
+   * what is written, takes this one away with it: ask for it at each call.
+   */
+  M.write.bytes = (p, n, line) => {
+    const r = room(n + 1), b = r.b, at = r.n;
+    col = getCol(); row = getRow();
+    for (let i = 0; i < n; i++) { const c = u8[p + i]; b[at + i] = c; show(c); }
+    if (line) { b[at + n] = 10; show(10); }
+    setPos(col, row);
+    r.n = at + n + (line ? 1 : 0);
   };
 
   M.console = { clear, putc, cursor: () => ({ col: getCol(), row: getRow() }) };

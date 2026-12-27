@@ -732,6 +732,7 @@ export function installStdio(M, {
         // One byte, one character, as putBytes and cstr have it: decoding as UTF-8 turned a binary
         // write (a PBM bitmap through cout) into U+FFFDs and pairs folded into one character.
         if ((fp | 0) === STDOUT || (fp | 0) === STDERR) {
+          if (M.write.bytes) { M.write.bytes(src, n, false); return count | 0; }
           const bytes = u8();
           let s = '';
           for (let i = src; i < src + n; i += 4096) s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 4096, src + n)));
@@ -837,11 +838,11 @@ export function installStdio(M, {
      */
     printf: (fmtPtr, args) => putBytes(STDOUT, format(M, fmtPtr, args ?? [])),
     vprintf: (fmtPtr, ap) => putBytes(STDOUT, format(M, fmtPtr, vaReader(M, ap))),
-    puts: (sPtr) => { putBytes(STDOUT, M.mod.cstr(sPtr) + '\n'); return 1; },
+    puts: (sPtr) => { if (!memoryOut(STDOUT, sPtr, -1, true)) putBytes(STDOUT, M.mod.cstr(sPtr) + '\n'); return 1; },
     putchar: (c) => { writeByte(STDOUT, c & 0xff); return c & 0xff; },
 
     // One byte, one character, as cstr reads it: encoding it as UTF-8 doubled every byte above 0x7F.
-    fputs: (sPtr, fp) => putBytes(fp, M.mod.cstr(sPtr)),
+    fputs: (sPtr, fp) => { const n = memoryOut(fp, sPtr, -1, false); return n ? n - 1 : putBytes(fp, M.mod.cstr(sPtr)); },
 
     feof: (fp) => { if ((fp | 0) === STDIN) return stdinEof ? 1 : 0; const h = fileOf(fp); return h && h.eof ? 1 : 0; },
     ferror: (fp) => { const h = fileOf(fp); return h && h.err ? 1 : 0; },
@@ -961,6 +962,15 @@ export function installStdio(M, {
     const bytes = bytesOf(str);
     for (const b of bytes) writeByte(fp, b);
     return bytes.length;
+  }
+
+  /** The bytes at `p` to the console as they are, up to their end when `n` is -1: their number and one, 0 when they go elsewhere. */
+  function memoryOut(fp, p, n, line) {
+    const out = M.write.bytes;
+    if (!out || !toConsole(fp)) return 0;
+    if (n < 0) n = M.rt.strlen(p);
+    out(p, n, line);
+    return n + 1;
   }
 
   /** writeByte's first case, decided once for a run of bytes: this stream's bytes all go to M.write. */
