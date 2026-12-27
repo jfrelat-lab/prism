@@ -32,6 +32,12 @@ const CASES = {
   joins: { passes: ['inline', 'reuse'], file: 'reuse', source: 'objects', fn: 'choose', what: /D\.getInt32\(/g, without: 5, with: 0 },
   // c[i*n + j] += a[i*n + m] * b[m*n + j]: the sum is not read back
   subscripts: { passes: ['reuse'], file: 'reuse', source: 'objects', fn: 'product', what: /D\.getInt32\(/g, without: 1, with: 0 },
+  // four lanes added and handed back, twice: no loop, and the record in no memory
+  unroll: { passes: ['unroll', 'inline', 'scalars'], fn: 'lanes', what: /for\(|D\.[gs]et|M\.copy|M\.sp|k\$sum/g, without: 21, with: 0 },
+  // 16-bit lanes of 32-bit words, made, crossed, multiplied and added
+  lanes: { passes: ['unroll', 'inline', 'scalars'], file: 'scalars', source: 'lanes', fn: 'mix', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 15, with: 0 },
+  late: { passes: ['unroll', 'inline', 'scalars'], file: 'scalars', source: 'lanes', fn: 'late', what: /D\.[gs]et|M\.sp/g, without: 17, with: 0 },
+  unread: { passes: ['unroll', 'inline', 'scalars'], file: 'scalars', source: 'lanes', fn: 'unread', what: /D\.[gs]et|M\.sp/g, without: 11, with: 0 },
   inline: { passes: ['inline'], fn: 'outer', what: /inline\$\w+\(/g, without: 3, with: 1 },   // its own name is one
   // z = z*z + c on records passed and returned by value: nothing left in memory
   scalars: { passes: ['inline', 'scalars'], fn: 'escape', what: /D\.[gs]et|M\.copy|M\.sp/g, without: 10, with: 0 },
@@ -90,13 +96,34 @@ const RED = {
   },
   scalars: {
     'an address passed on not seen': ['if (k !== null) { escapes(k); beside(n); return; }', 'if (k !== null) { beside(n); return; }'],
-    'an address put in a variable set twice not seen': ["else if (n.op === 'tee' && !defs.get(n.v)) see(n.x);", ''],
-    'one object read as two types': ['if (was.size !== size || isF(was.ty) !== isF(ty)) spoil(o);', 'if (false) spoil(o);'],
-    'parts that overlap': ['if (j < k + size && k < j + p.size) { spoil(o); return; }', ';'],
+    'an address put in a variable set twice not seen': ["else if (n.op === 'tee' && !defs.get(n.v) && !unread(n.v)) see(n.x);", ''],
+    'one object read as two types': ['if (isF(was.ty) !== isF(ty)) spoil(o);', 'if (false) spoil(o);'],
+    'parts that overlap': ['if (over.length) {', 'if (false) {'],
     'a store not cut to its width': ["x: conv(p.ty, s.ty, x) }];\n    }", "x }];\n    }"],
     'a copy with holes': ['part(o, k, size, `i${size * 8}`);', ''],
     'an unsigned part read as it was stored': ["const s = effects(n.addr), v = p.ty === n.ty ?", "const s = effects(n.addr), v = true ?"],
     'a bit-field store not seen': ["if (j !== null) escapes(j); return; }", 'return; }'],
+  },
+  late: {
+    'a declaration taken for a use of the address': ["n.x?.op === 'const' && gone.has(n.v)) return;", "n.x?.op === 'const' && false) return;"],
+  },
+  lanes: {
+    'a float over an integer taken for one': ['over.some(([, p]) => isF(p.ty)) || isF(ty) || ', ''],
+    'a value over two words taken to be in one': [' || k + size > w + 4', ''],
+    'the upper half read for the lower': ["a: get(p.v, 'i32'), b: num(up) }", "a: get(p.v, 'i32'), b: num(16 - up) }"],
+    'a part read as the word it is in': ['if (p.size !== SIZE[n.ty]) {', 'if (false) {'],
+    'the rest of the word lost': ['b: num(~(mask << up))', 'b: num(0)'],
+    'a byte put in without being cut': ["o: '&', a: conv('i32', ty, x), b: num(mask) }", "o: '|', a: conv('i32', ty, x), b: num(0) }"],
+  },
+  unroll: {
+    'one turn too few': ['if (!on) return { at, end: v };', 'if (!on) return { at: at.slice(1), end: v };'],
+    'the counter not left at its end': ['v: k, x: num(', 'v: `${k}$end`, x: num('],
+    'a counter the body moves': ['if (n.v === k) ok = false;', ''],
+    'a way out taken for a step': ['if (n.k && !n.op && (!PLAIN.has(n.k) || n.mark)) { ok = false; return; }', "if (n.k === 'break' || n.k === 'continue' || n.k === 'ret') return;"],
+    'a start that is not a number': ["if (s?.k === 'let') return s.v === k ? value(s.x) : null;", "if (s?.k === 'let') return s.v === k ? value(s.x) ?? 0 : null;"],
+    'an unsigned counter compared as a signed one': ['HOLDS[n.o](wrap(n.of, a), wrap(n.of, b))', 'HOLDS[n.o](a | 0, b | 0)'],
+    'a value from the turn before taken for a new one': ["how === 'let' ||", "true || how === 'let' ||"],
+    'the subscript of the first turn for all': ['(v === k ? at : null)); if', '(v === k ? t.at[0] : null)); if'],
   },
   volatile: {
     'a volatile object': ['else if (vol || !SIZE[ty]) spoil(o);', 'else if (!SIZE[ty]) spoil(o);'],
@@ -116,7 +143,7 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
 for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, ...counts }] of Object.entries(CASES)) {
-  const checked = used.map((p) => (p === 'inline' ? p : `${p}-check`));
+  const checked = used.map((p) => (p === 'inline' || p === 'unroll' ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });

@@ -7,7 +7,8 @@
 // WHAT IS TAKEN: a function of the same unit called by name, with no loop, no jump, no 64-bit value, no record parameter,
 // no variable arguments, no assembler. Its frame, if it has one, becomes a part of the caller's. Its IR is made on demand
 // (index.js template), its own calls inlined first; a function met while its own copy is being made stays a call,
-// so a recursive one is copied once. LIMIT is on the size of the copy, GROWTH on what one caller may reach: V8 does not optimise a function
+// so a recursive one is copied once. LIMIT is on the size of the copy, with RECORD more for
+// each record passed or returned, which a call has to put in memory; GROWTH on what one caller may reach: V8 does not optimise a function
 // whose bytecode is above 60 KB, and a node is about five bytes of it.
 //
 // A function that was inlined can no longer be replaced from outside (program.F[name] = ...): the names are kept, and
@@ -15,7 +16,7 @@
 
 import { tidy } from './tidy.js';
 
-const LIMIT = 120, GROWTH = 6000, FRAME = 256;
+const LIMIT = 90, RECORD = 60, GROWTH = 6000, FRAME = 256;
 const OPS = new Set(['const', 'gaddr', 'get', 'conv', 'neg', 'com', 'b2i', 'eqz', 'nez', 'not', 'ea', 'paren', 'fit', 'num.u32',
   'fp', 'bin', 'shl', 'shr', 'cmp', 'ptrdiff', 'and', 'or', 'cond', 'off', 'index', 'load', 'seq', 'tee', 'call']);
 const CALLS = new Set(['direct', 'math', 'mathf', 'mathe', 'ptr', 'table', 'rt']);
@@ -23,11 +24,11 @@ const FRAMED = new Set(['alloca', '__prism_setjmp', '__prism_fork']);
 const INT = new Set(['i8', 'u8', 'bool', 'i16', 'u16', 'i32', 'u32', 'p32', 'fn', 'agg']);
 const cls = (ty) => (INT.has(ty) ? 'i' : ty === 'f32' || ty === 'f64' ? 'f' : null);
 
-const NEVER = new Set(['str', 'stmtexpr', 'while', 'for', 'do', 'switch', 'if', 'goto', 'gotoexpr', 'label', 'func', 'asm', 'asmmsvc', 'asmborland']);
+const NEVER = new Set(['str', 'stmtexpr', 'while', 'do', 'switch', 'if', 'goto', 'gotoexpr', 'label', 'func', 'asm', 'asmmsvc', 'asmborland']);
 /** Whether declaration `d` is worth lowering to find out. A string would be given its address out of turn. */
 export function candidate(d) {
-  if (d.n !== 'func' || d.weak || (d.weakDuplicate && !d.comdat?.weakDef) || d.type.variadic || d.body?.n !== 'block' || d.body.items.length > 6) return false;
-  let left = 90;
+  if (d.n !== 'func' || d.weak || (d.weakDuplicate && !d.comdat?.weakDef) || d.type.variadic || d.body?.n !== 'block' || d.body.items.length > 8) return false;
+  let left = 140;
   const look = (n) => {
     if (n === null || typeof n !== 'object') return true;
     if (Array.isArray(n)) return n.every(look);
@@ -38,9 +39,10 @@ export function candidate(d) {
   return look(d.body);
 }
 
+/** Nodes that will be some code: a conversion from a type to itself is none (conversions.js takes it away). */
 export const size = (n) => {
   if (n === null || typeof n !== 'object') return 0;
-  let k = n.op || n.s || n.k ? 1 : 0;
+  let k = (n.op || n.s || n.k) && !(n.op === 'conv' && n.ty === n.from) && n.op !== 'paren' && n.op !== 'ea' ? 1 : 0;
   for (const x in n) k += size(n[x]);
   return k;
 };
@@ -94,12 +96,13 @@ export function template(f, types) {
   };
   if (!plain(steps) || !plain(x)) return null;
   const made = { params: types.map((ty, i) => ({ v: f.params[i], ty })), own: [...own], steps, x, frame: f.frame, slots: f.slots };
-  return size(steps) + size(x) > LIMIT ? null : made;
+  return size(steps) + size(x) > LIMIT + RECORD * types.filter((ty) => ty === 'agg').length ? null : made;
 }
 
 /** `templateOf(name)`: the function's template or null. `taken`: the set of names this pass put in place of a call. */
 export function inline(f, { templateOf, taken }) {
-  if (f.regs || f.shared || !templateOf) return 0;
+  // Visual C++'s assembler names its operands by their distance in the frame, which a longer frame leaves alone.
+  if (f.regs?.isa === '8086' || f.shared || !templateOf) return 0;
   let total = size(f.body), calls = 0;
   const put = (n) => {
     if (n.op !== 'call' || n.k !== 'direct' || total > GROWTH) return n;

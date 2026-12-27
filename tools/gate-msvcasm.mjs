@@ -868,6 +868,32 @@ function apart(passes, count = 4000) {
   }
   return { wrong: [...new Set(wrong)], seen, text: /\nfunction [\w$]*shifted\([^]*?\n\}/.exec(p.src)[0] };
 }
+
+// Assembler beside C that the passes work on: what it names stays in memory, and the rest of the function does not.
+const BESIDE = `
+union Lanes { int i[2]; short s[4]; };
+static Lanes add(Lanes a, Lanes b) { Lanes r; for (int k = 0; k < 4; k++) r.s[k] = a.s[k] + b.s[k]; return r; }
+int free_of_it(int a, int b) { Lanes x, y; x.i[0] = a; x.i[1] = b; y = add(x, x); __asm { emms }
+  return y.i[0] * 7 + y.s[3]; }
+int named(int a, int b) { int t[3]; Lanes x; x.i[0] = a; x.i[1] = b; t[0] = a; t[1] = b; t[2] = 5; x = add(x, x);
+  __asm { mov eax, t[4]
+    add t[0], eax
+    lea ecx, x
+    mov dword ptr [ecx+4], 9
+    inc t[8] }
+  return t[0] * 100 + t[1] * 10 + t[2] + x.i[1] * 1000 + x.s[0]; }
+`;
+function beside(passes) {
+  const p = compileProgram([{ file: 'beside.cpp', source: BESIDE }], { resolve: builtinHeaderResolver(), cxx: { compiler: 'msvc' }, ...(passes ? { ir: { passes } } : {}) }), wrong = [];
+  const f = (n) => p.F[Object.keys(p.F).find((k) => k.includes(n))];
+  const low = (v) => v << 16 >> 16, sum = (a, b) => [low(2 * a), low(2 * (a >> 16) + 0), low(2 * b), low(2 * (b >> 16))];
+  for (const [a, b] of [[3, 4], [70000, -5], [-1, 0x7fffffff], [0x12345678, 40000]]) {
+    const s = sum(a, b), i0 = s[0] & 65535 | s[1] << 16;
+    if (f('free_of_it')(a, b) !== (Math.imul(i0, 7) + s[3] | 0)) wrong.push(`free_of_it(${a},${b})`);
+    if (f('named')(a, b) !== (Math.imul(a + b | 0, 100) + Math.imul(b, 10) + 6 + 9000 + s[0] | 0)) wrong.push(`named(${a},${b})`);
+  }
+  return { wrong, memory: /\nfunction [\w$]*free_of_it[^]*?\n\}/.exec(p.src)[0].match(/D\.[gs]et|M\.copy/g)?.length ?? 0 };
+}
 const REG_FILE = [], REG_VARIABLES = ['registers'], REG_CHECKED = ['registers-check'];
 /** The snippets that are not SSE, or `each` of each kind. */
 const plain = (g, each = Infinity) => { const n = {}; return { ...g, cases: g.cases.filter((c) => c.kind !== 'sse' && (n[c.kind ?? 'int'] = (n[c.kind ?? 'int'] ?? 0) + 1) <= each) }; };
@@ -941,6 +967,10 @@ function replay() {
   for (const [what, passes] of [["in the machine's objects (no pass)", REG_FILE], ['in variables, each against the machine', REG_CHECKED]]) {
     const some = plain(g), c = check(some, buildAll(some, passes));
     report(c.pass === c.n, `A. registers ${what}: ${c.pass}/${c.n}`, c.firstBad?.why[0] ?? '');
+  }
+  for (const passes of [[], ['unroll', 'inline', 'scalars'], ['unroll', 'inline', 'scalars-check'], null]) {
+    const { wrong, memory } = beside(passes);
+    report(!wrong.length && (memory === 0) === (passes?.at(-1) === 'scalars' || !passes), `A. C beside assembler, ${passes ? passes.join(' + ') || 'no pass' : 'as by default'}`, wrong.join(' ') || `${memory} accesses to memory`);
   }
   const alone = [REG_FILE, REG_VARIABLES, REG_CHECKED].map((p) => apart(p));
   for (const [k, c] of alone.entries()) report(!c.wrong.length, `A. across functions, a full stack, 64-bit products, form ${k + 1} of 3`, c.wrong.join(' ').slice(0, 150) || `${c.seen} products and quotients`);
@@ -1271,6 +1301,10 @@ function probes() {
   }
 }
 
+if (red && process.argv[3].includes('scalars.js')) {
+  console.log(`wrong: ${beside(['unroll', 'inline', 'scalars']).wrong.join(' ')}`);
+  process.exit(0);
+}
 if (red && process.argv[3].includes('registers.js')) {
   const g = load().g, some = plain(g, 300), n = check(some, buildAll(some, REG_VARIABLES)), { wrong } = apart(REG_VARIABLES, 50);
   console.log(`wrong: ${[...(n.pass < n.n ? [`${n.n - n.pass}_cases`] : []), ...wrong].join(' ')}`);
@@ -1285,7 +1319,8 @@ if (red) {
 if (CAPTURE) capture();
 else {
   const controls = redAll(SELF, Object.entries(PASS_RED).map(([title, change]) => ({ title, file: '/src/ir/sse.js', change }))
-    .concat(Object.entries(REG_RED).map(([title, change]) => ({ title, file: '/src/ir/registers.js', change }))));
+    .concat(Object.entries(REG_RED).map(([title, change]) => ({ title, file: '/src/ir/registers.js', change })))
+    .concat([{ title: 'an object the assembler names kept in variables', file: '/src/ir/scalars.js', change: ['else spoil(inside(d));', 'else ;'] }]));
   replay();
   for (const { title, seen, why } of await controls) report(!!seen?.[0], `   the pass with ${title}`, why.slice(0, 120));
   probes();
