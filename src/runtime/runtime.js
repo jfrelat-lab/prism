@@ -836,22 +836,33 @@ function makeLibc(M) {
     const b = u8(), v = M.mod.dv, last = words(p, p);
     let n = 0;
     while (n <= last && !ends(v.getInt32(p + n, true))) n += 4;
-    while (b[p + n] !== 0) n++;
+    while (b[p + n]) n++;
     return n;
   };
-  /** How far two ranges are the same, by words: up to 3 bytes short of the first difference, or of `n`. */
-  const sameWords = (a, b, n) => {
-    const v = M.mod.dv, last = Math.min(words(a, b), n - 4);
-    let i = 0;
-    while (i <= last && v.getInt32(a + i, true) === v.getInt32(b + i, true)) i += 4;
-    return i;
+  /** The shift that brings the lowest byte of `x` that is not 0 down. */
+  const lowest = (x) => (31 - Math.clz32(x & -x)) & 24;
+  /**
+   * Two words that differ, in the bits `d`, or hold an end, marked in `e` as `ends` finds it (its lowest mark is never wrong):
+   * the order of the first byte that differs, 0 when the end comes before it.
+   */
+  const order = (x, y, d, e) => {
+    if (d === 0) return 0;
+    const at = lowest(d);
+    return e !== 0 && lowest(e) < at ? 0 : ((x >>> at) & 255) < ((y >>> at) & 255) ? -1 : 1;
   };
-  /** The same for strings: it stops at their end too. */
-  const sameText = (a, b, n) => {
+  const compare = (a, b, n) => {
     const v = M.mod.dv, last = Math.min(words(a, b), n - 4);
     let i = 0;
-    for (; i <= last; i += 4) { const x = v.getInt32(a + i, true); if (x !== v.getInt32(b + i, true) || ends(x)) break; }
-    return i;
+    for (; i <= last; i += 4) {
+      const x = v.getInt32(a + i, true), y = v.getInt32(b + i, true), d = x ^ y, e = (x - 0x01010101) & ~x & 0x80808080;
+      if ((d | e) !== 0) return order(x, y, d, e);
+    }
+    for (const m = u8(); i < n; i++) {
+      const x = m[a + i], y = m[b + i];
+      if (x !== y) return x < y ? -1 : 1;
+      if (!x) return 0;
+    }
+    return 0;
   };
   // basename's and dirname's ".": rewritten at each answer, since the caller may write into it.
   let dotBuf = 0;
@@ -1360,7 +1371,7 @@ function makeLibc(M) {
       const b = u8(), v = M.mod.dv, last = d > s && d - s < 4 ? -1 : words(d, s);
       let i = 0, c;
       for (; i <= last; i += 4) { const x = v.getInt32(s + i, true); if (ends(x)) break; v.setInt32(d + i, x, true); }
-      while ((c = b[s + i]) !== 0) b[d + i++] = c;
+      while ((c = b[s + i])) b[d + i++] = c;
       b[d + i] = 0;
       return d;
     },
@@ -1371,30 +1382,13 @@ function makeLibc(M) {
       return d;
     },
     strcat: (d, s) => { const e = d + strlenAt(d); lib.strcpy(e, s); return d; },
-    strcmp: (a, b) => {
-      const m = u8();
-      for (let i = sameText(a, b, Infinity); ; i++) {
-        const x = m[a + i], y = m[b + i];
-        if (x !== y) return x < y ? -1 : 1;
-        if (x === 0) return 0;
-      }
-    },
-    strncmp: (a, b, n) => {
-      n >>>= 0;   // a size_t: -1 is no limit
-      const m = u8();
-      for (let i = sameText(a, b, n); i < n; i++) {
-        const x = m[a + i], y = m[b + i];
-        if (x !== y) return x < y ? -1 : 1;
-        if (x === 0) return 0;
-      }
-      return 0;
-    },
+    strcmp: (a, b) => compare(a, b, Infinity),
+    strncmp: (a, b, n) => compare(a, b, n >>> 0),   // a size_t: -1 is no limit
     strchr: (p, c) => {
       c &= 0xff;
-      for (let i = 0; ; i++) {
-        if (u8()[p + i] === c) return p + i;
-        if (u8()[p + i] === 0) return 0;
-      }
+      const m = u8(), v = M.mod.dv, last = words(p, p), all = Math.imul(c, 0x01010101);
+      for (; p <= last; p += 4) { const x = v.getInt32(p, true); if (ends(x) || ends(x ^ all)) break; }
+      for (; ; p++) { const x = m[p]; if (x === c) return p; if (!x) return 0; }   // past the end of memory there is none
     },
 
     /*
@@ -1876,11 +1870,10 @@ function makeLibc(M) {
       return d;
     },
     memcmp: (a, b, n) => {
-      const m = u8();
-      for (let i = sameWords(a, b, n); i < n; i++) {
-        const x = m[a + i], y = m[b + i];
-        if (x !== y) return x < y ? -1 : 1;
-      }
+      const m = u8(), v = M.mod.dv, last = Math.min(words(a, b), n - 4);
+      let i = 0;
+      for (; i <= last; i += 4) { const x = v.getInt32(a + i, true), y = v.getInt32(b + i, true); if (x !== y) return order(x, y, x ^ y, 0); }
+      for (; i < n; i++) { const x = m[a + i], y = m[b + i]; if (x !== y) return x < y ? -1 : 1; }
       return 0;
     },
 
@@ -2090,7 +2083,14 @@ function makeLibc(M) {
       }
       return 0;
     },
-    memchr: (p, c, n) => { c &= 0xff; for (let i = 0; i < n; i++) if (u8()[p + i] === c) return p + i; return 0; },
+    memchr: (p, c, n) => {
+      c &= 0xff;
+      const m = u8(), v = M.mod.dv, last = Math.min(words(p, p) - p, n - 4), all = Math.imul(c, 0x01010101);
+      let i = 0;
+      while (i <= last && !ends(v.getInt32(p + i, true) ^ all)) i += 4;
+      for (; i < n; i++) if (m[p + i] === c) return p + i;
+      return 0;
+    },
 
     /**
      * Walk a va_list. Each argument occupies a whole number of 4-byte slots, which is how i386
