@@ -72,6 +72,23 @@ export function makeX86() {
     ld: (lo, hi) => { i32[MM_SCRATCH * 2] = lo; i32[MM_SCRATCH * 2 + 1] = hi; },
     emms: () => {},
 
+    /*
+     * 32 bits by 32: the high half of a product, signed and unsigned, from the product where a double holds it and from
+     * halves of 16 bits where it does not; and what a division whose dividend is too large for a double's quotient to be
+     * right gives, [quotient, remainder].
+     */
+    mul(a, b) { const t = a * b; return t < 9007199254740992 && t > -9007199254740992 ? Math.floor(t / 4294967296) | 0 : (X.mulu(a, b) - (a < 0 ? b : 0) - (b < 0 ? a : 0)) | 0; },
+    mulu(a, b) {
+      const al = a & 65535, ah = a >>> 16, bl = b & 65535, bh = b >>> 16, m = ah * bl + ((al * bl) >>> 16), n = al * bh + (m & 65535);
+      return (ah * bh + (m >>> 16) + (n >>> 16)) | 0;
+    },
+    div(hi, lo, d) { return quotient((BigInt(hi | 0) << 32n) | BigInt(lo >>> 0), BigInt(d | 0), -2147483648n, 2147483647n, 'idiv'); },
+    divu(hi, lo, d) { return quotient((BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0), BigInt(d >>> 0), 0n, 4294967295n, 'div'); },
+
+    // What src/ir/registers.js asserts when it is asked to (`registers-check`).
+    must(a, b) { if (!Object.is(a, b)) throw new Error(`registers: ${a} in the variable, ${b} in the machine`); return a; },
+    flag(v) { if (v !== v) throw new Error('registers: a flag taken for unused is read'); return v; },
+
     /** A number clamped to a signed or unsigned byte or word, for mmx-emit.js. */
     sb: (v) => (v < -128 ? -128 : v > 127 ? 127 : v), ub: (v) => (v < 0 ? 0 : v > 255 ? 255 : v),
     sw: (v) => (v < -32768 ? -32768 : v > 32767 ? 32767 : v), uw: (v) => (v < 0 ? 0 : v > 65535 ? 65535 : v),
@@ -93,6 +110,14 @@ export function makeX86() {
   let sse = null;
   Object.defineProperty(X, 's', { get: () => (sse ??= makeSSE()) });
   return X;
+}
+
+/** #DE -- a zero divisor or a quotient that does not fit -- is the program's crash, raised by name. */
+function quotient(n, d, min, max, op) {
+  if (d === 0n) throw new Error(`MSVC inline assembly: ${op} by zero`);
+  const q = n / d;
+  if (q < min || q > max) throw new Error(`MSVC inline assembly: ${op} overflow`);
+  return [Number(BigInt.asIntN(32, q)), Number(BigInt.asIntN(32, n % d))];
 }
 
 /** The unbiased binary exponent of a finite nonzero double, as the x87 sees it. */
@@ -146,6 +171,8 @@ function makeX87(f32, f64, w32, w16) {
       if (!empty[F.top]) { F.sw |= 0x241; st[F.top] = INDEF; return; }
       st[F.top] = v; empty[F.top] = 0;
     },
+    /** A push onto a register in use, by a program whose x87 values are variables (src/ir/registers.js): it is free once this is. */
+    full(k) { F.sw |= 0x241; empty[k] = 1; return INDEF; },
     pop() { const v = F.get(0); empty[F.top] = 1; F.top = (F.top + 1) & 7; return v; },
     free(i) { empty[(F.top + i) & 7] = 1; },
     init() { F.top = 0; empty.fill(1); F.cw = 0x037f; F.sw = 0; },
@@ -208,6 +235,13 @@ function makeX87(f32, f64, w32, w16) {
     },
     /** fist of `bytes`: the integer, or the integer indefinite (the invalid exception, masked). */
     ist(v, bytes) {
+      // To the nearest, an even one of two, and in range, as nearly all are: 1.5 * 2^52 added leaves a sum no room for a
+      // fraction, so the addition itself rounds. No branch on the fraction, which goes either way (Math.round has one).
+      const lim = bytes === 2 ? 32767 : 2147483647;
+      if ((F.cw & 0xc00) === 0 && v > -lim && v < lim) return (v + 6755399441055744 - 6755399441055744) | 0;
+      return F.istRare(v, bytes);
+    },
+    istRare(v, bytes) {
       const r = F.rint(v), lim = bytes === 2 ? 32768 : 2147483648;
       if (Number.isNaN(r) || r < -lim || r >= lim) { F.sw |= 1; return bytes === 2 ? 0x8000 : 0x80000000; }
       return r;

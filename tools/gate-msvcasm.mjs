@@ -21,7 +21,9 @@
 //    a count past the lane width -- and requires each mutation to turn part A red.
 //
 //    SSE has two forms, a call on the register file and the IR's variables (src/ir/sse.js): the cases run
-//    through both and through `sse-check`, and the pass has red controls of its own (PASS_RED).
+//    through both and through `sse-check`, and the pass has red controls of its own (PASS_RED). So have the general
+//    registers, the flags, the MMX registers and the x87 stack: in the machine's objects, or in variables
+//    (src/ir/registers.js), with REG_RED. The products and quotients of 64 bits are held against BigInt.
 //
 // B. THE C-FACING HALF, which no emulator can speak to: names resolved to a parameter, a local, a
 //    static and a global; `[esi]Type.field`; an enum constant; labels on their own line and before an
@@ -758,6 +760,135 @@ function load() {
 }
 const IN_FILE = [], IN_VARIABLES = ['sse'], CHECKED = ['sse-check'];
 
+/** What no snippet does: the registers across functions, early returns and calls, a full x87 stack, a dividend past 2^52. */
+const WHOLE = `
+unsigned short sw; double nine[9]; unsigned lo, hi; unsigned long long mm[2];
+int full(void) { __asm { finit
+  fld1
+  fldz
+  fld1
+  fldz
+  fld1
+  fldz
+  fld1
+  fldz
+  fld1
+  fstp nine
+  fstsw sw
+  fstp nine[8]
+  fstp nine[16] }
+  return (sw & 0x3fff) * 4 + (nine[0] != nine[0]) * 2 + (nine[1] == 0 && nine[2] == 1); }
+static void fill(void) { __asm { finit
+  fld1
+  fld1
+  fld1
+  fld1
+  fld1
+  fld1
+  fld1
+  fldz } }
+int over(void) { fill(); __asm { fld1
+  fstp nine
+  fstsw sw
+  fstp nine[8]
+  finit }
+  return (sw & 0x3fff) * 4 + (nine[0] != nine[0]) * 2 + (nine[1] == 0); }
+static void bump(void) { __asm { movd mm1, lo
+  paddd mm0, mm1 } }
+int early(int n) { lo = 5; __asm { pcmpeqd mm0, mm0 }
+  if (n) { __asm { psrld mm0, 28 } return 1; }
+  __asm { psrld mm0, 24 } return 2; }
+int kept(int n) { early(n); __asm { movd hi, mm0 } return hi; }
+int called(void) { __asm { pxor mm0, mm0 } bump(); __asm { paddd mm0, mm0 } bump(); __asm { movd hi, mm0 } return hi; }
+int borrow(int a, int b) { int r; __asm { mov eax, a
+  sub eax, b
+  mov ecx, b
+  mov r, ecx }
+  if (a) { __asm { sbb eax, eax
+    mov r, eax } }
+  return r; }
+int turns(int n) { int r; __asm { xor eax, eax
+  mov ecx, n
+  clc
+  next: adc eax, eax
+  cmp eax, 100
+  dec ecx
+  jnz next
+  mov r, eax }
+  return r; }
+int round(int a) { int r; __asm { mov eax, a
+  mov r, 0
+  rol eax, 1
+  jno done
+  mov r, 1
+  done: }
+  return r; }
+void imul1(int a, int b) { __asm { mov eax, a
+  imul b
+  mov lo, eax
+  mov hi, edx } }
+void mul1(int a, int b) { __asm { mov eax, a
+  mul b
+  mov lo, eax
+  mov hi, edx } }
+void idiv1(int h, int l, int d) { __asm { mov eax, l
+  mov edx, h
+  idiv d
+  mov lo, eax
+  mov hi, edx } }
+void div1(int h, int l, int d) { __asm { mov eax, l
+  mov edx, h
+  div d
+  mov lo, eax
+  mov hi, edx } }
+int shifted(int a, int b) { __asm { mov eax, a
+  imul b
+  shr eax, 16
+  shl edx, 16
+  add eax, edx } }`;
+/** The names of what is wrong in WHOLE under these passes, and the program. */
+function apart(passes, count = 4000) {
+  const p = compileProgram([{ file: 'whole.c', source: WHOLE }], { resolve: builtinHeaderResolver({}), ir: { passes } }), wrong = [];
+  const is = (name, want, ...a) => { let got; try { got = p.F[name](...a); } catch (e) { got = e.message; } if (got !== want) wrong.push(`${name}(${a})=${String(got).replace(/ /g, '_')}`); };
+  is('full', 0x241 * 4 + 3); is('over', 0x241 * 4 + 3);
+  is('kept', 15, 1); is('kept', 255, 0); is('called', 15);
+  is('borrow', -1, 1, 2); is('borrow', 0, 2, 1); is('turns', 7, 4); is('round', 1, -0x80000000);
+  const g = (n) => p.mod.dv.getInt32(p.mod.symbols.get(n).addr, true), r = rng(77), S = (v) => BigInt(v | 0), U = (v) => BigInt(v >>> 0);
+  const low = (v) => Number(BigInt.asIntN(32, v)), fits = (q, lo, hi) => q >= lo && q <= hi;
+  let seen = 0;
+  const pair = (what, l, h) => { seen++; if (g('lo') !== l || g('hi') !== h) { if (!wrong.includes(what)) wrong.push(what); } };
+  for (let i = 0; i < count; i++) {
+    const a = r.val(-1) | 0, b = r.val(-1) | 0, h = (r.int(2) ? r.val(-1) : r.val(-1) >> r.int(31)) | 0;
+    p.F.imul1(a, b); const s = S(a) * S(b); pair('imul', low(s), low(s >> 32n));
+    p.F.mul1(a, b); const u = U(a) * U(b); pair('mul', low(u), low(u >> 32n));
+    for (const [op, n, d, min, max] of [['idiv', (S(h) << 32n) | U(a), S(b), -(2n ** 31n), 2n ** 31n - 1n], ['div', (U(h) << 32n) | U(a), U(b), 0n, 2n ** 32n - 1n]]) {
+      const ok = d !== 0n && fits(n / d, min, max);
+      try { p.F[`${op}1`](h, a, b); if (ok) pair(op, low(n / d), low(n % d)); else wrong.push(`${op}_goes_on`); } catch (e) { if (ok || !/by zero|overflow/.test(e.message)) wrong.push(`${op}_throws`); }
+    }
+  }
+  return { wrong: [...new Set(wrong)], seen, text: /\nfunction [\w$]*shifted\([^]*?\n\}/.exec(p.src)[0] };
+}
+const REG_FILE = [], REG_VARIABLES = ['registers'], REG_CHECKED = ['registers-check'];
+/** The snippets that are not SSE, or `each` of each kind. */
+const plain = (g, each = Infinity) => { const n = {}; return { ...g, cases: g.cases.filter((c) => c.kind !== 'sse' && (n[c.kind ?? 'int'] = (n[c.kind ?? 'int'] ?? 0) + 1) <= each) }; };
+const REG_RED = {
+  'a flag a jump reads taken for unused': ['conds.flatMap((c) => readsOf(c.js))', '[]'],
+  'a flag another block reads taken for unused': ['for (const x of liveFlags(r.js, [])) live.add(x);', ''],
+  'a flag set on a condition taken for set': ['if (!w.depth && !w[1] && !w[2]) for', 'for'],
+  'a flag read to make another taken for unused': ['for (const f of readsOf(`${w[2] ?? \'\'}${w[4]}`)) live.add(f);', ''],
+  'the x87 values left in their variables': ["held.splice(0).map((v) => `$f.push(${v});`).join('')", "(held.splice(0), '')"],
+  'the x87 values put back in the wrong order': ['held.splice(0).map((v)', 'held.splice(0).reverse().map((v)'],
+  'fxch forgotten': ['[held[a], held[b]] = [held[b], held[a]];', ''],
+  'a register under the variables read at the wrong depth': ['`$f.get(${check ? k : k - n})`', '`$f.get(${k})`'],
+  'a push that never finds the stack full': ['if(!$f.empty[${slot}])${s}=$f.full(${slot})', ''],
+  'a ninth value beside the eight': ['if (n === 8) out += put();', ''],
+  'the MMX registers not written back': ['if (written.size) {', 'if (false) {'],
+  'the MMX registers not written back at a return': ['for (const [list, ret] of returns)', 'for (const [list, ret] of [])'],
+  'the MMX registers kept across a call': ['if (!calls && known', 'if (known'],
+  'a call on the register file given old values': ["check ? '' : reads.map", "check || true ? '' : reads.map"],
+  'the result of a call on the register file not taken': ['return `${before}${out}${cells(+d)', 'return `${before}${out}${[]'],
+};
+
 /** src/ir/sse.js with one thing wrong: each must turn a case of part A, or the call above, red. */
 const PASS_RED = {
   'a register read in the middle of a run taken from the file': ['if (!lanes.has(k)) {', 'if (home.get(k) !== lanes.get(k) || !lanes.has(k)) {'],
@@ -806,6 +937,14 @@ function replay() {
   const calls = [IN_FILE, IN_VARIABLES, CHECKED].map(across);
   report(calls.every((c) => c.right), 'A. xmm0 across a call to a function that reads and writes it');
   report(calls[0].inFile > 0 && calls[1].inFile === 0, 'A. twice(): calls on the register file left by the pass', `${calls[1].inFile} of ${calls[0].inFile}`);
+  // The registers in the machine's objects, and in variables held against them; the default build has them in variables.
+  for (const [what, passes] of [["in the machine's objects (no pass)", REG_FILE], ['in variables, each against the machine', REG_CHECKED]]) {
+    const some = plain(g), c = check(some, buildAll(some, passes));
+    report(c.pass === c.n, `A. registers ${what}: ${c.pass}/${c.n}`, c.firstBad?.why[0] ?? '');
+  }
+  const alone = [REG_FILE, REG_VARIABLES, REG_CHECKED].map((p) => apart(p));
+  for (const [k, c] of alone.entries()) report(!c.wrong.length, `A. across functions, a full stack, 64-bit products, form ${k + 1} of 3`, c.wrong.join(' ').slice(0, 150) || `${c.seen} products and quotients`);
+  report(/\$e\b/.test(alone[0].text) && !/\$e\b|par\[|BigInt/.test(alone[1].text), 'A. a 16.16 product: no register object, no parity, no BigInt');
   // Each mutation of the MMX runtime must be caught.
   const MUTATIONS = {
     'minps gives the destination for a NaN': (X) => { const { f, u } = X.s; X.s.minps = (d, s) => { for (let k = 0; k < 4; k++) if (f[s * 4 + k] < f[d * 4 + k]) u[d * 4 + k] = u[s * 4 + k]; }; },
@@ -1132,6 +1271,11 @@ function probes() {
   }
 }
 
+if (red && process.argv[3].includes('registers.js')) {
+  const g = load().g, some = plain(g, 300), n = check(some, buildAll(some, REG_VARIABLES)), { wrong } = apart(REG_VARIABLES, 50);
+  console.log(`wrong: ${[...(n.pass < n.n ? [`${n.n - n.pass}_cases`] : []), ...wrong].join(' ')}`);
+  process.exit(0);
+}
 if (red) {
   const { sse } = load(), n = check(sse, buildAll(sse, IN_VARIABLES), qemuNaNs), wrong = n.pass < n.n ? [`${n.n - n.pass}_cases`] : [];
   if (!across(IN_VARIABLES).right) wrong.push('the_call');
@@ -1140,7 +1284,8 @@ if (red) {
 }
 if (CAPTURE) capture();
 else {
-  const controls = redAll(SELF, Object.entries(PASS_RED).map(([title, change]) => ({ title, file: '/src/ir/sse.js', change })));
+  const controls = redAll(SELF, Object.entries(PASS_RED).map(([title, change]) => ({ title, file: '/src/ir/sse.js', change }))
+    .concat(Object.entries(REG_RED).map(([title, change]) => ({ title, file: '/src/ir/registers.js', change }))));
   replay();
   for (const { title, seen, why } of await controls) report(!!seen?.[0], `   the pass with ${title}`, why.slice(0, 120));
   probes();

@@ -422,6 +422,13 @@ function wrReg(r, v) {
   return `$e.${full}=(($e.${full}&${keep | 0})|(((${v})&${MASK[size]})<<${shift}))|0;`;
 }
 
+/** A shift's effect `js`, by the count `c` it calls `$v`: nothing for a count of 0, and one known here is written in. */
+function byCount(c, js) {
+  if (!/^\d+$/.test(c)) return `$v=${c};if($v){${js}}`;
+  if (c === '0') return '';
+  return js.replace(/if\(\$v===1\)([^;]*;)/, (_, set) => (c === '1' ? set : '')).replace(/\$v>=32\?0:/, '').replace(/Math\.min\(\$v-1,31\)/, c - 1).replace(/\$v/g, c);
+}
+
 /** Flags at width w from the inputs and the unmasked result; `k` names the operation family. */
 function flagsJs(k, a, b, r, w) {
   const mask = MASK[w], sign = w === 4 ? 0x80000000 : w === 2 ? 0x8000 : 0x80;
@@ -742,14 +749,13 @@ function emit(ins, op, ops, env) {
       if (w !== 4) fail(`${op} of ${w} bytes`);
       const v = rd(ops[0], 4);
       if (op === 'mul') {
-        return `{const _p=BigInt(${v}>>>0)*BigInt($e.eax>>>0);$e.eax=Number(_p&0xffffffffn)|0;$e.edx=Number(_p>>32n)|0;$e.cf=$e.of=$e.edx!==0?1:0;}`;
+        return `$u=${v}|0;$v=$e.eax;$e.eax=Math.imul($u,$v);$e.edx=$x.mulu($u,$v);$e.cf=$e.of=$e.edx!==0?1:0;`;
       }
-      // #DE -- a zero divisor or a quotient that does not fit -- is the program's crash, raised by name.
+      // A dividend below 2^52 has its quotient in double: rounded, it cannot reach the next integer.
       const S = op === 'idiv';
-      return `{const _d=BigInt(${S ? `(${v})|0` : `(${v})>>>0`});const _n=(BigInt($e.edx${S ? '|0' : '>>>0'})<<32n)|BigInt($e.eax>>>0);`
-        + `if(_d===0n)throw new Error("MSVC inline assembly: ${op} by zero");const _q=_n/_d;`
-        + `if(${S ? '_q<-2147483648n||_q>2147483647n' : '_q>4294967295n'})throw new Error("MSVC inline assembly: ${op} overflow");`
-        + `$e.eax=Number(BigInt.asIntN(32,_q));$e.edx=Number(BigInt.asIntN(32,_n%_d));}`;
+      return `$v=${v}${S ? '|0' : ''};$t=$e.edx${S ? '' : '>>>0'};$u=$t*4294967296+($e.eax>>>0);$w=Math.trunc($u/$v);`
+        + `if(${S ? '$t>=-1048576&&$t<1048576&&$w>=-2147483648&&$w<=2147483647' : '$t<1048576&&$w<=4294967295'}){$e.eax=$w|0;$e.edx=($u-$w*$v)|0;}`
+        + `else{$w=$x.${S ? 'div' : 'divu'}($t,$e.eax,$v);$e.eax=$w[0];$e.edx=$w[1];}`;
     }
     case 'shld': case 'shrd': {
       need(3);
@@ -760,8 +766,8 @@ function emit(ins, op, ops, env) {
       const r = op === 'shld' ? '(($u<<$v)|($w>>>(32-$v)))>>>0' : '(($u>>>$v)|($w<<(32-$v)))>>>0';
       const cf = op === 'shld' ? '($u>>>(32-$v))&1' : '($u>>>($v-1))&1';
       // OF is defined for a count of one: whether the sign changed. Otherwise kept, as the shifts keep it.
-      return `$u=${rd(ops[0], 4)};$w=${rdReg(ops[1].reg)};$v=${c};if($v){$t=${r};$e.cf=${cf};$e.zf=$t===0?1:0;$e.sf=$t>>>31;$e.pf=$x.par[$t&255];`
-        + `if($v===1)$e.of=(($t^$u)>>>31);${wr(ops[0], '$t', 4)}}`;
+      return `$u=${rd(ops[0], 4)};$w=${rdReg(ops[1].reg)};` + byCount(c, `$t=${r};$e.cf=${cf};$e.zf=$t===0?1:0;$e.sf=$t>>>31;$e.pf=$x.par[$t&255];`
+        + `if($v===1)$e.of=(($t^$u)>>>31);${wr(ops[0], '$t', 4)}`);
     }
     case 'movsb': case 'movsw': case 'movsd': case 'stosb': case 'stosw': case 'stosd': {
       // Upward, DF being clear in Visual C++ code. With rep, ECX times; ECX counts down to zero.
@@ -877,7 +883,7 @@ function emit(ins, op, ops, env) {
       const cf = op === 'shl' || op === 'sal' ? `$e.cf=$v<=${bits}?(($u>>>(${bits}-$v))&1):0;` : `$e.cf=(${op === 'sar' ? `(($u<<${sx})>>${sx})` : '$u'}>>>Math.min($v-1,31))&1;`;
       const of = op === 'shr' ? `if($v===1)$e.of=($u&${sign})!==0?1:0;` : op === 'sar' ? 'if($v===1)$e.of=0;'
         : `if($v===1)$e.of=((($t&${sign})!==0?1:0)^$e.cf);`;
-      return `$u=${rd(ops[0], w)};$v=${c};if($v){$t=${r};${cf}$e.zf=($t&${mask})===0?1:0;$e.sf=($t&${sign})!==0?1:0;$e.pf=$x.par[$t&255];${of}${wr(ops[0], '$t', w)}}`;
+      return `$u=${rd(ops[0], w)};` + byCount(c, `$t=${r};${cf}$e.zf=($t&${mask})===0?1:0;$e.sf=($t&${sign})!==0?1:0;$e.pf=$x.par[$t&255];${of}${wr(ops[0], '$t', w)}`);
     }
     case 'imul': {
       if (ops.length === 2 || ops.length === 3) {
@@ -889,8 +895,7 @@ function emit(ins, op, ops, env) {
         return `$u=${a}|0;$v=${b}|0;$t=Math.imul($u,$v);$e.cf=$e.of=($u*$v!==$t)?1:0;${wrReg(d.reg, '$t')}`;
       }
       need(1);
-      return `{const _p=BigInt(${rd(ops[0], 4)}|0)*BigInt($e.eax|0);$e.eax=Number(BigInt.asIntN(32,_p));`
-        + `$e.edx=Number(BigInt.asIntN(32,_p>>32n));$e.cf=$e.of=(_p<-2147483648n||_p>2147483647n)?1:0;}`;
+      return `$u=${rd(ops[0], 4)}|0;$v=$e.eax;$e.eax=Math.imul($u,$v);$e.edx=$x.mul($u,$v);$e.cf=$e.of=$e.edx!==$e.eax>>31?1:0;`;
     }
   }
   return fail(`the instruction '${op}'`);
