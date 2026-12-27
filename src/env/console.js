@@ -39,13 +39,13 @@ export function installConsole(M, { readChar = () => -1, echo = true } = {}) {
     setPos(0, 0);
   }
 
+  // The cells as 16-bit words, character low, attribute high: one store a character. An image of 64 KB has no video
+  // memory: what is written there is lost.
+  const CELLS = TEXT_COLS * TEXT_ROWS, ATTR = DEFAULT_ATTR << 8;
+  const cells = u8.length >= VRAM_TEXT + 2 * CELLS ? new Uint16Array(u8.buffer, u8.byteOffset + VRAM_TEXT, CELLS) : new Uint16Array(CELLS);
   function scroll() {
-    const rowBytes = TEXT_COLS * 2;
-    u8.copyWithin(VRAM_TEXT, VRAM_TEXT + rowBytes, VRAM_TEXT + rowBytes * TEXT_ROWS);
-    for (let c = 0; c < TEXT_COLS; c++) {
-      u8[cell(TEXT_ROWS - 1, c)] = 32;
-      u8[cell(TEXT_ROWS - 1, c) + 1] = DEFAULT_ATTR;
-    }
+    cells.copyWithin(0, TEXT_COLS);
+    cells.fill(32 | ATTR, TEXT_COLS * (TEXT_ROWS - 1));
   }
 
   function newline() {
@@ -98,10 +98,7 @@ export function installConsole(M, { readChar = () => -1, echo = true } = {}) {
         setPos(col, row); putc(code); col = getCol(); row = getRow();
       } else {
         if (col >= TEXT_COLS) { col = 0; if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; } }
-        const at = VRAM_TEXT + (row * TEXT_COLS + col) * 2;
-        u8[at] = code & 0xff;
-        u8[at + 1] = DEFAULT_ATTR;
-        col++;
+        cells[row * TEXT_COLS + col++] = code & 0xff | ATTR;
       }
     }
     setPos(col, row);
