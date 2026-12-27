@@ -8,12 +8,12 @@
 // has just set. It runs after `reuse`, which makes a variable of a value read twice from memory.
 
 const WORD = new Set(['i32', 'u32', 'p32']);
-const bare = (n) => (n.op === 'ea' || n.op === 'paren' || (n.op === 'conv' && WORD.has(n.ty) && WORD.has(n.from)) ? bare(n.x) : n);
+export const bare = (n) => (n.op === 'ea' || n.op === 'paren' || (n.op === 'conv' && WORD.has(n.ty) && WORD.has(n.from)) ? bare(n.x) : n);
 const FLIP = { '<': '>', '>': '<', '<=': '>=', '>=': '<=' };
 
 /** A variable, narrowed or not, as a text: what the same read later returns. A `tee` returns what it sets. */
-const value = (n) => (n.op === 'conv' ? ((x) => x && `${n.ty}<${n.from} ${x}`)(value(n.x)) : n.op === 'get' || n.op === 'tee' ? n.v : null);
-const read = (n) => (n.op === 'conv' ? read(n.x) : n.op === 'get');
+export const value = (n) => (n.op === 'conv' ? ((x) => x && `${n.ty}<${n.from} ${x}`)(value(n.x)) : n.op === 'get' || n.op === 'tee' ? n.v : null);
+export const read = (n) => (n.op === 'conv' ? read(n.x) : n.op === 'get');
 
 /** A comparison of a value with a constant: { x, key, lo } when it bounds the range from under, `hi` from above. */
 const bound = (n, outside) => {
@@ -27,7 +27,7 @@ const bound = (n, outside) => {
   return outside ? { x: a, key, of: n.of, ...(from ? { hi: strict ? v : v - 1 } : { lo: strict ? v : v + 1 }) }
     : { x: a, key, of: n.of, ...(from ? { lo: strict ? v + 1 : v } : { hi: strict ? v - 1 : v }) };
 };
-const num = (v) => ({ op: 'const', ty: 'i32', v: String(v) });
+export const num = (v) => ({ op: 'const', ty: 'i32', v: String(v) });
 
 /** Both comparisons as one, or null. */
 function merged(a, b, outside) {

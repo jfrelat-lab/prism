@@ -4,6 +4,7 @@
 // found here is a bug: it belongs in lower.js. What IS here and should not outlive the byte-identical
 // stage is marked `iso:` -- a distinction that exists only to reproduce emit.js's text (docs/IR.md §9).
 
+import { tableFor } from './tables.js';
 import { interruptJs } from '../asm/borland.js';
 import { jsIdent, bitfieldPoke, poolTemps, numberTemps } from '../backend/emit.js';
 import * as P64 from '../backend/pair64.js';
@@ -76,7 +77,7 @@ const UN = {
 };
 
 export class JsPrinter {
-  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; this.blocks = new Set(); this.entries = { defined: new Map(), used: new Map(), found: new Set() }; }
+  constructor({ paged = false, window = false } = {}) { this.paged = paged; this.window = window; this.tables = new Map(); this.blocks = new Set(); this.entries = { defined: new Map(), used: new Map(), found: new Set() }; }
 
   // ------------------------------------------------------------- memory
 
@@ -202,6 +203,7 @@ export class JsPrinter {
       }
       // iso: a tee ending a sequence goes without its parentheses
       case 'tee': if (this.halved(n.v, n.ty)) return this.setVar(n.v, n.ty, this.x(n.x)); return n.bare ? `${n.v}=${this.x(n.x)}` : `(${n.v}=${this.x(n.x)})`;
+      case 'lookup': return `${tableFor(this.tables, n.vals)}[${this.x(n.x)}]`;
       case 'copyv': return this.moved(this.x(n.dst), this.x(n.src), n.n);
       case 'bfload': return this.bfload(n);
       case 'stmtexpr': {

@@ -167,6 +167,7 @@ roundings included.
 | `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry | the range of every JavaScript number the printer can write for a node |
 | `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Objects do: an address made from one global or local is not used to reach another |
 | `ranges` | `c >= '0' && c <= '9'`, `c < 'a' \|\| c > 'z'`, or the same with `&` and `\|`: one unsigned comparison of `c - '0'` | nothing: the ends are constants and the value is one variable |
+| `tables` | a `switch` whose every arm returns a constant, or gives one to the same variable, is a load from a table; three equalities or more of one value, joined by `\|\|` (or `!=` by `&&`), are a bit of a mask | nothing: a number in the range without a case and without an answer leaves the switch as it was |
 | `sse` | the SSE instructions of a Visual C++ `__asm` block work on variables, one for each lane, instead of on the register file; moves and shuffles cost nothing | that no function called from the block reads or writes the registers unseen: a `call` ends the run |
 | `registers` | the general registers, the flags, the MMX registers and the x87 stack of a Visual C++ `__asm` block are variables, instead of fields of objects; a flag nothing reads is not worked out | that the MMX registers are read by no one else while a function that calls nothing runs; a function that calls anything leaves them in the machine |
 | `halves` | a 64-bit parameter or result crosses a direct call, or one through a pointer, as two int32, not as a BigInt | nothing: whoever calls or is called otherwise goes through an adapter |
@@ -207,6 +208,11 @@ turned into a mask (slower by 7 %: V8's branches were well predicted), a product
 machine kept in variables. clang 24 also knows a bit-by-bit CRC and puts a table of 256 in its place, a tenth of Emscripten's
 time there; of 35 874 files in the corpus, CoreMark's is the only such loop that is not run once to fill a table.
 
+`tables` keeps its tables in typed arrays of the module, out of the program's reach. On a loop that does nothing else, a switch of 16
+constants goes from 8 to 1.2 ns when its values follow no pattern, and from 2.2 to 0.8 when they do; four equalities on ordinary text from 1.1 to
+0.8. It finds 126 places in Perl, 40 in CPython, 34 in QuickJS, 2 in Lua, and **no whole program measured has changed speed**: QuickJS's ten
+small benchmarks, CoreMark and Dhrystone are where they were.
+
 `registers` works on the text the translator wrote for each instruction, by the rules at the head of the file. Flags go
 backwards through each run, the ones read by any run before it sets them, or by a jump, being live at the end of every run. On
 the x87 stack, what a run pushes has a variable until the run ends or an instruction looks at the stack itself; the push still
@@ -221,7 +227,7 @@ function found by address carries its entry as a property. A crossing goes from 
 small benchmarks 3.1 times faster (1.8 to 5.9), Lua seven of them 1.2 times (1.0 to 1.7). Calls with variable arguments keep
 BigInts for those, in memory; a function with assembler, or nested in another, is called through the adapter.
 
-All but `unroll`, `inline`, `blocks`, `ranges` and `halves` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
+All but `unroll`, `inline`, `blocks`, `ranges`, `tables` and `halves` have a twin, `scalars-check`, `conversions-check`, `reuse-check`, `sse-check` and `registers-check`, that changes nothing and **asserts** instead: the conversion is
 made and compared, the memory is read and compared. Any program is then a test of the pass:
 `PRISM_IR_PASSES=unroll,inline,scalars-check,conversions-check,reuse-check,sse-check,registers-check node tools/gates.mjs quake2 lua`. gcc's torture suite and the programs whose
 pictures are compared have run that way.

@@ -70,6 +70,8 @@ const CASES = {
   blocks: { passes: ['blocks'], fn: 'step', what: /M\.copy|M\.zero|M\.rt\.\w+/g, without: 5, with: 0 },
   // a digit, a letter, a capital: one comparison each instead of two
   ranges: { passes: ['ranges'], fn: 'step', what: /[<>]=?\(/g, without: 6, with: 3 },
+  // a switch of four constants, four equalities, three together: no case is left, and one comparison for each
+  tables: { passes: ['tables'], fn: 'step', what: /case |[!=]==\(\(*(?:32|9|10|13|12[012])\b/g, without: 11, with: 0 },
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
 };
 const RED = {
@@ -177,6 +179,26 @@ const RED = {
     'a constant on the left read as one on the right': ['[b, a, FLIP[o]]', '[b, a, o]'],
     'the condition before the two forgotten': ['far ? { ...n, a: n.a.a, b: m } : m', 'm'],
   },
+  tables: {
+    'a table read one past its end': ['x: s.d }, lo) }, n - 1)', 'x: s.d }, lo) }, n)'],
+    'a hole taken for the number beside it': ["e && e !== 'none' ? e : other", "e && e !== 'none' ? e : first"],
+    'a hole with no answer looked up': ["other === 'none' ? holes :", "other === 'none' ? false :"],
+    'a case that does nothing given the default': ['keys.length > known.length && !next', 'false'],
+    'the return after the switch taken for a default that is there': ["if (other === 'none' && first.ret)", 'if (first.ret)'],
+    'an arm that runs into the next': ["if (next.k !== 'break' || next.label) return null;", 'if (next.k !== \'break\') i--;'],
+    'two variables taken for one': ['a.v !== first.v || ', ''],
+    'the sign of zero lost': ["Object.is(v, -0) ? '-0' : String(v)", 'String(v)'],
+    'a float not rounded': ["n.ty === 'f32' ? Math.fround(Number(n.v)) : Number(n.v)", 'Number(n.v)'],
+    'a narrowed constant kept whole': ['u8: (v) => v & 255', 'u8: (v) => v'],
+    'every table one of integers': ['String(v | 0) === v', 'true'],
+    'one table for all': ['if (!used.has(text))', 'if (!used.size)'],
+    'a mask of 34 bits': ['c - lo < 32', 'c - lo < 34'],
+    'numbers outside the mask taken for those in it': ["span, any ? '<=' : '>')", "0xffffffff, any ? '<=' : '>')"],
+    'the equalities no mask holds left out': ['for (const c of left) out.push', 'for (const c of []) out.push'],
+    'a variable changed in between': ['|| !read(e.x)', ''],
+    'another variable in the chain taken for the same': ['e.key !== run[0].key', 'false'],
+    'a value set twice': ['x = again(run[0].x);', ''],
+  },
   halves: {
     'a parameter\'s halves the wrong way round': ["(sig[i] === '_' ? [p] : [p, high(p)])", "(sig[i] === '_' ? [p] : [high(p), p])"],
     'a result put together without its high half': ["big(call, '$h64', ret)", "big(call, '0', ret)"],
@@ -201,7 +223,7 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
 for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, ...counts }] of Object.entries(CASES)) {
-  const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'ranges', 'halves'].includes(p) ? p : `${p}-check`));
+  const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'ranges', 'tables', 'halves'].includes(p) ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
   const build = (passes) => compileProgram([{ file, source }], { resolve: builtinHeaderResolver(), memory: 16 << 20, ir: { passes } });
