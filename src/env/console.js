@@ -131,7 +131,17 @@ export function installConsole(M, { readChar = () => -1, echo = true } = {}) {
   M.write.bytes = (p, n, line) => {
     const r = room(n + 1), b = r.b, at = r.n;
     col = getCol(); row = getRow();
-    for (let i = 0; i < n; i++) { const c = u8[p + i]; b[at + i] = c; show(c); }
+    b.set(u8.subarray(p, p + n), at);
+    // A run of characters that are not control ones goes into the row's cells in one loop.
+    for (let i = 0; i < n;) {
+      const c = u8[p + i];
+      if (c < 32 && (c === 10 || c === 13 || c === 8 || c === 9 || c === 7)) { show(c); i++; continue; }
+      if (col >= TEXT_COLS) { col = 0; if (++row >= TEXT_ROWS) { scroll(); row = TEXT_ROWS - 1; } }
+      const base = row * TEXT_COLS + col - i, end = Math.min(n, i + TEXT_COLS - col);
+      let j = i;
+      for (; j < end; j++) { const d = u8[p + j]; if (d < 32 && (d === 10 || d === 13 || d === 8 || d === 9 || d === 7)) break; cells[base + j] = d | ATTR; }
+      col += j - i; i = j;
+    }
     if (line) { b[at + n] = 10; show(10); }
     setPos(col, row);
     r.n = at + n + (line ? 1 : 0);

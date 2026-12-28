@@ -2,12 +2,13 @@
 //
 // The reference is the same program with M.write.bytes taken away, so that each piece is made a string first: the output, the
 // text cells and the cursor are the same. The program mixes puts, fputs, fwrite, printf and putchar, bytes above 0x7f, control
-// characters, lines longer than the screen, a write larger than a run, and the host putting text there itself.
+// characters, lines longer than the screen (one on the last screen), a write larger than a run, and the host putting text there itself.
 //
 // THE WORK IS COUNTED, not timed: how many pieces 20,000 lines leave on stdout.
 //
 // RED CONTROLS: the new line of puts left out, a run that never ends, a run gone on with after the host wrote, a control
-// character drawn, a run not kept when it grows, the cursor not put back.
+// character drawn, a run not kept when it grows, a run of cells drawn on past a tab or past the row's end, the cursor not put
+// back.
 import { fileURLToPath } from 'node:url';
 import { mutating, redAll } from './mutate.mjs';
 const red = await mutating();
@@ -29,6 +30,7 @@ int main(void) {
   fwrite(big, 1, 1500000, stdout); fwrite("a\\0b", 1, 3, stdout); fwrite(big, 1, 3 << 20, stdout);
   fputs("to stderr\\n", stderr);
   for (i = 0; i < 20000; i++) puts("a line of the many");
+  memset(line, 'z', 170); line[170] = 0; puts(line);
   fputs("end\\tat 8\\b!", stdout);
   return 0;
 }`;
@@ -46,7 +48,7 @@ for (const k of ['code', 'stdout', 'joined', 'cells', 'cursor']) if (a[k] !== b[
 const lines = 'a line of the many\n'.repeat(20000);
 if (!a.stdout.startsWith('one\ntwo\nthree 4\n\n')) wrong.push('start');
 if (!a.stdout.includes('h\u014dst \u2014 \u{1f600}\nafter the host\ncaf\u00e9\ntab\there\rback\b\b!')) wrong.push('host');
-if (!a.stdout.endsWith(`${lines}end\tat 8\b!`)) wrong.push('lines');
+if (!a.stdout.endsWith(`${lines}${'z'.repeat(170)}\nend\tat 8\b!`)) wrong.push('lines');
 if (!a.cells.slice(24 * 160).startsWith([...'end     at !'].join('\x07'))) wrong.push('row');
 if (a.pieces > 30) wrong.push(`pieces:${a.pieces}`);
 
@@ -61,6 +63,8 @@ for (const { title, seen, why } of await redAll(fileURLToPath(import.meta.url), 
   { title: 'a run gone on with after the host wrote', file, change: ['M.stdout.at(-1) !== run ||', ''] },
   { title: 'a control character drawn', file, change: ['} else if (code === 13 || code === 8 || code === 9 || code === 7) {\n      setPos(col, row); putc(code);', '} else if (code === 13 || code === 8 || code === 7) {\n      setPos(col, row); putc(code);'] },
   { title: 'a run not kept when it grows', file, change: ['b.set(run.b); run.b = b;', 'run.b = b;'] },
+  { title: 'a run of cells drawn on past a tab', file, change: ['if (d < 32 && (d === 10 || d === 13 || d === 8 || d === 9 || d === 7)) break;', 'if (d < 32 && (d === 10 || d === 13 || d === 8 || d === 7)) break;'] },
+  { title: 'a run of cells drawn on past the row\'s end', file, change: ['end = Math.min(n, i + TEXT_COLS - col)', 'end = n'] },
   { title: 'the cursor not put back', file, change: ['if (line) { b[at + n] = 10; show(10); }\n    setPos(col, row);', 'if (line) { b[at + n] = 10; show(10); }'] },
 ])) check(!!seen?.[0], `red with ${title}: ${why.slice(0, 160)}`);
 console.log(`gate-stdout: ${bad ? `${bad} FAILED` : 'ok'}`);
