@@ -57,14 +57,44 @@ function track(m, p, a, id, bytes) {
     // A draw's vertices and, for an indexed one, its indices: each buffer's contents by the buffer.
     m.buffer = createHash('sha256').update(bytes).digest('hex');
     m.buffers[m.bound[a[0]] ?? a[0]] = m.buffer;
-  } else if (p === 'bindBuffer') m.bound[a[0]] = id(a[1]);
+  } else if (p === 'bindBuffer') { m.bound[a[0]] = id(a[1]); if (+a[0] !== +fnvArray) m.attribs[`${m.vao}:element`] = id(a[1]); }
   // The vertex attributes, per vertex array object: where each reads (the array buffer bound when its
   // pointer was set), whether it is on, and the constant an attribute that is off reads.
   else if (p === 'vertexAttribPointer') m.attribs[`${m.vao}:${a[0]}:ptr`] = `${a.map(String)}@${m.bound[fnvArray] ?? ''}`;
-  else if (p === 'enableVertexAttribArray' || p === 'disableVertexAttribArray') m.attribs[`${m.vao}:${a[0]}:on`] = p[0] === 'e';
-  else if (p === 'vertexAttrib4f') m.attribs[`const:${a[0]}`] = a.slice(1).map(String).join(',');
+  // an array off is an array never turned on, which is what a new vertex array object has (the slots below say
+  // what a call gives WebGL, not whether it was made)
+  else if (p === 'enableVertexAttribArray') m.attribs[`${m.vao}:${a[0]}:on`] = true;
+  else if (p === 'disableVertexAttribArray') delete m.attribs[`${m.vao}:${a[0]}:on`];
+  // a current value of (0, 0, 0, 1) is the one every attribute starts with
+  else if (p === 'vertexAttrib4f' || p === 'vertexAttrib4fv') {
+    const v = (p === 'vertexAttrib4f' ? a.slice(1) : Array.from(a[1].subarray?.(0, 4) ?? a[1].slice(0, 4))).map((x) => String(Math.fround(x))).join(',');
+    if (v === '0,0,0,1') delete m.attribs[`const:${a[0]}`]; else m.attribs[`const:${a[0]}`] = v;
+  }
   else return false;
   return true;
+}
+/*
+ * REPEATS, printed and not checked: calls that give WebGL the state it already has -- the same program, buffer,
+ * texture, capability, pointer or uniform value -- by the slot each such setter writes in the model, read before
+ * and after. Doom 3's draws make 19 of their 30 calls so, yet a layer that dropped them all (state identical at
+ * every draw) measured within 1% of none in its page: Chrome takes such calls for next to nothing.
+ */
+const REPEATABLE = new Set(['useProgram', 'bindVertexArray', 'activeTexture', 'bindTexture', 'bindBuffer', 'enable', 'disable', 'cullFace',
+  'frontFace', 'vertexAttribPointer', 'enableVertexAttribArray', 'disableVertexAttribArray', 'vertexAttrib4f', 'vertexAttrib4fv']);
+function slot(m, p, a, id) {
+  if (p === 'enable' || p === 'disable') return String(m.caps.has(a[0]));
+  if (p === 'cullFace' || p === 'frontFace') return m.set[p];
+  if (p === 'useProgram') return m.program;
+  if (p === 'bindVertexArray') return m.vao;
+  if (p === 'activeTexture') return String(m.unit);
+  if (p === 'bindTexture') return m.units[m.unit];
+  // ELEMENT_ARRAY_BUFFER belongs to the vertex array object bound, so its slot is that object's
+  if (p === 'bindBuffer') return +a[0] === +fnvArray ? m.bound[a[0]] : m.attribs[`${m.vao}:element`];
+  if (p === 'vertexAttribPointer') return m.attribs[`${m.vao}:${a[0]}:ptr`];
+  if (p === 'enableVertexAttribArray' || p === 'disableVertexAttribArray') return String(m.attribs[`${m.vao}:${a[0]}:on`] ?? false);
+  if (p === 'vertexAttrib4f' || p === 'vertexAttrib4fv') return m.attribs[`const:${a[0]}`];
+  if (/^uniform/.test(p)) return m.uniforms[id(a[0])];
+  return undefined;
 }
 const fnvArray = String((() => { let x = 0x811c9dc5; for (const ch of 'ARRAY_BUFFER') x = Math.imul(x ^ ch.charCodeAt(0), 0x01000193) >>> 0; return x; })());
 const snapshot = (m, p, a) => JSON.stringify({
@@ -98,7 +128,12 @@ const context = new Proxy({}, {
       const bytes = view ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength) : new Uint8Array(0);
       const id = (o) => (o ? `#${rec.ids.get(o)}` : 'null');
       if (p === 'drawArrays' || p === 'drawElements' || p === 'clear') rec.d.update(snapshot(rec.m, p, a));
-      else track(rec.m, p, a, id, bytes);
+      else {
+        const counted = REPEATABLE.has(p) || (/^uniform/.test(p) && p !== 'uniformBlockBinding');
+        const before = counted ? slot(rec.m, p, a, id) : null;
+        track(rec.m, p, a, id, bytes);
+        if (counted && before !== undefined && slot(rec.m, p, a, id) === before) { rec.repeats++; rec.byName[p] = (rec.byName[p] ?? 0) + 1; }
+      }
       // What the reversed-depth-range check below reads: the ranges asked of WebGL, and the shader's
       // z-flip switch.
       if (p === 'depthRange') rec.ranges.push([a[0], a[1]]);
@@ -164,19 +199,39 @@ const CASES = [
     control: ['glBindTexture dropped once init() is done', (M) => { const b = M.rt.glBindTexture; let n = 0; M.rt.glBindTexture = (t, id) => (++n <= 2 ? b(t, id) : undefined); }] },
   { name: 'texobj (display lists)', run: glut('texobj', [0, 25, 50], '2.1'), control: ['glCallList dropped', drop('glCallList')] },
 ];
+/*
+ * Doom 3's ARB path, which none of the programs above takes: tests/gl/scenes.c's scenes for it (gate-gl-webgl holds
+ * their pictures to Mesa), the program pair fed from client arrays and from buffer objects, and the fixed function's
+ * arrays beside them.
+ */
+function scene(name) {
+  return (control) => {
+    const target = { name: 'gl-scenes', dir: 'tests/gl', units: { list: ['scenes.c'] }, compile: { memory: 16, collect: true }, env: ['stdio', 'gl', 'glut'] };
+    const { program } = buildTarget(target, { root: ROOT, envExtra: { gl: { backend: 'webgl' }, glut: { frames: [0], onFrame: () => {} } } });
+    program.M.write = () => {};
+    mutate(program, control);
+    program.run(['scenes', name]);
+  };
+}
+for (const [name, control] of [
+  ['arb-programs', ['glProgramEnvParameter4fvARB dropped', drop('glProgramEnvParameter4fvARB')]],
+  ['arb-vbo', ['glScalef dropped (the last two draws\' matrix)', drop('glScalef')]],
+  ['arb-depth-equal', ['glDepthFunc dropped', drop('glDepthFunc')]],
+  ['ffp-vbo', ['glScalef dropped (the last draw\'s matrix)', drop('glScalef')]],
+]) CASES.push({ name: `scenes ${name}`, run: scene(name), control });
 // In play from swap 0 to 300: the map loads around swap 30. glDepthMask is the sky's and the
 // transparent surfaces' -- state only, between two draws.
 if (Q3) CASES.push({ name: 'quake3 q3dm1', run: quake3(300), control: ['glDepthMask dropped', drop('glDepthMask')] });
 
 const stream = (c, control = null) => {
-  rec = { h: createHash('sha256'), d: createHash('sha256'), m: model(), calls: 0, draws: 0, ids: new WeakMap(), objects: 0, ranges: [], flips: [], zFlip: null };
+  rec = { h: createHash('sha256'), d: createHash('sha256'), m: model(), calls: 0, draws: 0, repeats: 0, byName: {}, ids: new WeakMap(), objects: 0, ranges: [], flips: [], zFlip: null };
   c.run(control);
-  return { calls: rec.calls, draws: rec.draws, sha: rec.h.digest('hex'), state: rec.d.digest('hex'), ranges: rec.ranges, flips: rec.flips };
+  return { calls: rec.calls, draws: rec.draws, repeats: rec.repeats, byName: rec.byName, sha: rec.h.digest('hex'), state: rec.d.digest('hex'), ranges: rec.ranges, flips: rec.flips };
 };
 
 if (CAPTURE) {
   const out = existsSync(GOLDEN) ? JSON.parse(readFileSync(GOLDEN, 'utf8')) : {};
-  for (const c of CASES) { out[c.name] = stream(c); console.log(`${c.name}: ${out[c.name].calls} calls, ${out[c.name].draws} draws`); }
+  for (const c of CASES) { const { repeats: _r, byName: _b, ...kept } = stream(c); out[c.name] = kept; console.log(`${c.name}: ${out[c.name].calls} calls, ${out[c.name].draws} draws`); }
   writeFileSync(GOLDEN, JSON.stringify(out, null, 2) + '\n');
   console.log(`captured ${CASES.length} cases -> goldens/webgl-stream.json`);
   process.exit(0);
@@ -191,6 +246,7 @@ for (const c of CASES) {
   const g = golden[c.name], got = stream(c);
   report(got.state === g.state, `${c.name}: the blessed state at every draw and clear`, `${got.draws} draws`);
   report(got.sha === g.sha, `${c.name}: the blessed stream`, `${got.calls} calls, ${got.draws} draws (blessed: ${g.calls}, ${g.draws})`);
+  if (got.repeats) console.log(`      ${c.name}: ${got.repeats} of ${got.calls} calls repeat the state WebGL has (${Object.entries(got.byName).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, n]) => `${k} ${n}`).join(', ')})`);
   const [what, control] = c.control, m = stream(c, control);
   report(m.sha !== g.sha && m.state !== g.state, `${c.name}: control: ${what} changes both`, `${m.calls} calls, ${m.draws} draws`);
 }
