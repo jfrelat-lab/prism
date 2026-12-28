@@ -2,8 +2,8 @@
   "gears": {
     "calls": 7251,
     "draws": 306,
-    "sha": "7df418db95d92b29451fd32768b0ffedcbb6ad20c50a35f5796e5bcbdc104ad5",
-    "state": "27f29f05944a0d5c57f13c05677184d7026ac5a9ac141836174326fbda6a2bee",
+    "sha": "54ee14c081be5903a28781d82615efc68d2a47430c6b00175e254424ee867f98",
+    "state": "e7056d327b73d324a7f952ddd62822bd6566020f6d7aa4e87fff30539a28dfc9",
     "ranges": [
       [
         0,
@@ -170,8 +170,8 @@
   "morph3d": {
     "calls": 10924,
     "draws": 780,
-    "sha": "6fb8f288511d69d62944a7e4f1a9ef4608b09b5085abe758c38d37f4663c3d91",
-    "state": "81e8b09fa06ac3250e30d0ae70dbaf5a2b87d51109a300b40bc10a4bd16d745a",
+    "sha": "c4e2e642d43fffb67884db1f887bff5c4a22609494d7f1e9a163b886c059b6ac",
+    "state": "f2a0ddd98c802637056db8398c119f016fd8ecbbadec18f96a0a679f7647fd35",
     "ranges": [
       [
         0,
@@ -185,8 +185,8 @@
   "texobj (texture objects)": {
     "calls": 878,
     "draws": 102,
-    "sha": "b7914263e17fca902a2570358b0933678744b8341318ce96dbcde4ca6e2aa803",
-    "state": "2abfca28cac4bee2ef9064b4a9b25419c552218a9a22b99d10f941ebde159968",
+    "sha": "42b684cdb73872acf227184b22adb4f0c3d691fa2a219e25516aa96e8fa75cab",
+    "state": "815947bf2df7f6d1cdb9e96b6dc0377e3e11dc4daf1bf073f1d21f7dbd86362c",
     "ranges": [
       [
         0,
@@ -198,8 +198,8 @@
   "texobj (display lists)": {
     "calls": 1172,
     "draws": 102,
-    "sha": "4f9cbbba13b7896741c20e59b831861bd629feb3afdfb3dac1d403ceee46e4e4",
-    "state": "d5bab5afe25d506de37f6afee932a942558eda53bd7654a4fa08c113179a617f",
+    "sha": "a3b8b94cdb2ffa3b90461df5f83dcb5f9276dc81aea2ed98e694faf3c5adc40f",
+    "state": "563905263c96fcf858864e13cd9089f073d5c36e0c3a30c2a71bc70a6546d1fc",
     "ranges": [
       [
         0,
@@ -211,8 +211,8 @@
   "quake3 q3dm1": {
     "calls": 659370,
     "draws": 45209,
-    "sha": "676a2e263c7f4b3f57f2c73b1f02247e8ac754e091904743274f447669010313",
-    "state": "c99a6f9cff5c07b03c908f40d36bc8b549491c8a9397828cc5232610500d19ab",
+    "sha": "88be8deb74abe77f8af46f4696ceae72eefefb582fbb5ea2d2172a3869e10b30",
+    "state": "01f740108003602064a3257609c946e2c4a88deb1a4c8078577adb8ada62f36f",
     "ranges": [
       [
         0,
@@ -8059,8 +8059,8 @@
   "scenes arb-programs": {
     "calls": 288,
     "draws": 3,
-    "sha": "b3d1b8c4150abb677df78fd96547db7d1636e632a14cc18c3bcb8fa62918f3bc",
-    "state": "e256d7fbc466f889c111c0535fa4815da37ad14aafb203512e60dd0b6d33ba9d",
+    "sha": "e7eaa44701fe77136dabf0c757e474b14d1be4bc9695f4e353b2e8497a915d07",
+    "state": "022876eb08a689cc85edd6dd9e13fad212c924aa9a13233e0e405e31ba5480b3",
     "ranges": [
       [
         0,
@@ -8072,8 +8072,8 @@
   "scenes arb-vbo": {
     "calls": 203,
     "draws": 4,
-    "sha": "72cf9f7c284577642a150aba7d5182605fd60c45521f1c90cc5beda765644989",
-    "state": "cbd5ecc63c9bd0e2e0cea83a327e1c6258d081fec78900112e5bb394cfeb00ad",
+    "sha": "97e3c1474d9a0859b5a188cc9b60af9efe1b0544f95552ac8e496a77d5e70854",
+    "state": "bb2e0df20f5eb6f469f2422067db7648caafdc7f6e9780b359aba02f4bce0f95",
     "ranges": [
       [
         0,
@@ -8085,8 +8085,8 @@
   "scenes arb-depth-equal": {
     "calls": 298,
     "draws": 4,
-    "sha": "85b83e38740de07fac9f1448fa0da699277459496681597142c735f3ccb8e1f0",
-    "state": "95e60a8daee0a1edcd9b39083fcaaeaf50acd2f1347ef800cc4fb8a6ccf573b3",
+    "sha": "96b2d4f9731c72d6bbfa82101d9d251b32ba288e17b00e79d389bf4bdad77bb5",
+    "state": "e43e779f832000eee2e57c8186dcc926655c00a2a2b460b052ef524f23a35343",
     "ranges": [
       [
         0,
@@ -8100,8 +8100,23 @@
   "scenes ffp-vbo": {
     "calls": 256,
     "draws": 3,
-    "sha": "c9b826be994c2e9cd688c652090bb7a9bb3012eed69d9747a6ed2af07f5fab76",
-    "state": "fd50aa23585388c42012db61cf7e27b739a8a455c940ae790b0bcc10f4ea41c6",
+    "sha": "38ac50ff0fbda1966473f03c22ad154e7cfc4c25a57cdca98056a7a4979990ee",
+    "state": "feb7dbab05ad7ebf460a84d506e2cbfe286bc9560221e92da231cc36646cda40",
+    "ranges": [
+      [
+        0,
+        1
+      ]
+    ],
+    "flips": [
+      0
+    ]
+  },
+  "indices": {
+    "calls": 480,
+    "draws": 16,
+    "sha": "b7f9d4cecd9ecc34a5b95d0c68229e15d8fb9f40dcec4746a9d9dbc48189ca41",
+    "state": "754fb5bdab4622e6b74ab54436bc3314185e0b1c4f7a5fd26ee498b5d29e220a",
     "ranges": [
       [
         0,

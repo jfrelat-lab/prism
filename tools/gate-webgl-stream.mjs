@@ -57,6 +57,9 @@ function track(m, p, a, id, bytes) {
     // A draw's vertices and, for an indexed one, its indices: each buffer's contents by the buffer.
     m.buffer = createHash('sha256').update(bytes).digest('hex');
     m.buffers[m.bound[a[0]] ?? a[0]] = m.buffer;
+  } else if (p === 'bufferSubData') {
+    const b = m.bound[a[0]] ?? a[0];
+    m.buffers[b] = createHash('sha256').update(`${m.buffers[b] ?? ''}+${a[1]}`).update(bytes).digest('hex');
   } else if (p === 'bindBuffer') { m.bound[a[0]] = id(a[1]); if (+a[0] !== +fnvArray) m.attribs[`${m.vao}:element`] = id(a[1]); }
   // The vertex attributes, per vertex array object: where each reads (the array buffer bound when its
   // pointer was set), whether it is on, and the constant an attribute that is off reads.
@@ -97,11 +100,18 @@ function slot(m, p, a, id) {
   return undefined;
 }
 const fnvArray = String((() => { let x = 0x811c9dc5; for (const ch of 'ARRAY_BUFFER') x = Math.imul(x ^ ch.charCodeAt(0), 0x01000193) >>> 0; return x; })());
+/*
+ * The state a draw reads. A buffer is named by what it holds, not by which buffer it is: the indices a draw takes
+ * may come from a buffer kept since an earlier draw instead of one filled for it, and the draw is the same; and
+ * of the vertex array objects, the bound one alone.
+ */
+const held = (m, id) => (id === 'null' || id === undefined ? 'none' : m.buffers[id] ?? 'empty');
 const snapshot = (m, p, a) => JSON.stringify({
-  call: `${p}(${a.map(String)})`, caps: [...m.caps].sort(), set: m.set, program: m.program, fb: m.fb, vao: m.vao, buffer: m.buffer,
+  call: `${p}(${a.map(String)})`, caps: [...m.caps].sort(), set: m.set, program: m.program, fb: m.fb, vao: m.vao,
   textures: Object.entries(m.units).sort().map(([u, t]) => [u, t, m.params[t] ?? {}, m.contents[t] ?? '']),
   uniforms: Object.entries(m.uniforms).sort(),
-  buffers: Object.entries(m.buffers).sort(), attribs: Object.entries(m.attribs).sort(),
+  // the arrays of the vertex array object bound (another's are not read), and the attributes' current values
+  attribs: Object.entries(m.attribs).filter(([k]) => k.startsWith(`${m.vao}:`) || k.startsWith('const:')).sort().map(([k, v]) => [k, k.endsWith(':element') ? held(m, v) : k.endsWith(':ptr') ? v.replace(/@([^@]*)$/, (_, id) => `@${held(m, id)}`) : v]),
 });
 
 // A WebGL2 context that does nothing but remember. Constants are numbers derived from their names,
@@ -140,8 +150,11 @@ const context = new Proxy({}, {
       if (p === 'uniform1i' && a[0] === rec.zFlip) rec.flips.push(a[1]);
       if (p === 'getShaderParameter' || p === 'getProgramParameter') return true;
       if (/^(create|getUniformLocation)/.test(p)) {
-        const o = {};
-        rec.ids.set(o, ++rec.objects);   // (a WeakMap has no size: every object was #NaN, one texture as good as another)
+        const o = {}, kind = p === 'getUniformLocation' ? 'Uniform' : p.slice(6);
+        // Numbered by kind, so that one more buffer does not renumber the textures and programs made after it.
+        // (A WeakMap has no size: every object was #NaN, one texture as good as another.)
+        rec.objects[kind] = (rec.objects[kind] ?? 0) + 1;
+        rec.ids.set(o, `${kind}${rec.objects[kind]}`);
         if (p === 'getUniformLocation' && a[1] === 'zFlip') rec.zFlip = o;
         return o;
       }
@@ -219,12 +232,30 @@ for (const [name, control] of [
   ['arb-depth-equal', ['glDepthFunc dropped', drop('glDepthFunc')]],
   ['ffp-vbo', ['glScalef dropped (the last draw\'s matrix)', drop('glScalef')]],
 ]) CASES.push({ name: `scenes ${name}`, run: scene(name), control });
+/*
+ * tests/gl/indices.c: the same index arrays drawn again, changed at their end, their start or their middle, or
+ * fewer of them -- what a draw's indices are must be what the program's bytes say at that draw, whichever buffer
+ * WebGL takes them from. A cache of index lists on the GPU was held to it (red when the kept copy's last word was
+ * not compared, a changed list not filled again, a changed tail not copied) and measured no faster in Doom 3's
+ * page, so it is not in gl.js; the case stays for the next one. Its control reads the third draw's indices 96 entries further along (the rest of that
+ * array, then the next): the state must see it.
+ */
+CASES.push({ name: 'indices', run: (control) => {
+  const target = { name: 'indices', dir: 'tests/gl', units: { list: ['indices.c'] }, env: ['stdio', 'gl', 'glu', 'glut'], compile: { memory: 16 } };
+  const { program } = buildTarget(target, { root: ROOT, envExtra: { gl: { backend: 'webgl' }, glut: { frames: [0], onFrame: () => {} } } });
+  program.M.write = () => {};
+  mutate(program, control);
+  program.run(['indices']);
+}, control: ['the third draw\'s indices read 96 further along', (M) => {
+  const d = M.rt.glDrawElements; let n = 0;
+  M.rt.glDrawElements = (mode, count, type, ptr) => d(mode, count, type, ++n === 3 ? ptr + 4 * 96 : ptr);
+}] });
 // In play from swap 0 to 300: the map loads around swap 30. glDepthMask is the sky's and the
 // transparent surfaces' -- state only, between two draws.
 if (Q3) CASES.push({ name: 'quake3 q3dm1', run: quake3(300), control: ['glDepthMask dropped', drop('glDepthMask')] });
 
 const stream = (c, control = null) => {
-  rec = { h: createHash('sha256'), d: createHash('sha256'), m: model(), calls: 0, draws: 0, repeats: 0, byName: {}, ids: new WeakMap(), objects: 0, ranges: [], flips: [], zFlip: null };
+  rec = { h: createHash('sha256'), d: createHash('sha256'), m: model(), calls: 0, draws: 0, repeats: 0, byName: {}, ids: new WeakMap(), objects: {}, ranges: [], flips: [], zFlip: null };
   c.run(control);
   return { calls: rec.calls, draws: rec.draws, repeats: rec.repeats, byName: rec.byName, sha: rec.h.digest('hex'), state: rec.d.digest('hex'), ranges: rec.ranges, flips: rec.flips };
 };
