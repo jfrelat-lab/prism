@@ -311,16 +311,22 @@ export function makeArbPrograms(ctx) {
   /*
    * The texture each 2D sampler names by its unit (glUniform1i), whatever unit glActiveTexture left
    * current: Craft's block shader reads unit 0 (its atlas) and unit 2 (the sky, for its fog), its text
-   * shader unit 1 or 3. Each goes to WebGL at 8 + its unit, as an ARB program's do.
+   * shader unit 1 or 3. Each goes to WebGL at 8 + its unit, as an ARB program's do. An array of samplers is
+   * one entry per element, `name[k]`: glUniform1iv on the array gives element k values[k] (libGDX's
+   * TextureArraySpriteBatch), glUniform1i on `name[k]` that element alone.
    */
   function samplerTextures(program) {
     const textures = [];
     for (const name of program.samplers ?? []) {
-      const u = program.values.get(name)?.values?.[0] ?? 0;
-      if (u < 0 || u >= s.units.length) continue;
-      const id = u ? s.units[u].bound : s.bound, t = id ? s.textures.get(id) : null;
-      if (t && t.dirty && !t.gpuOwned) { ctx.upload(id, t); t.dirty = false; }
-      textures.push({ name, unit: u, id: t ? id : 0, params: t ? [t.min, t.mag, t.wrapS, t.wrapT] : null });
+      const whole = (program.values.get(name) ?? program.values.get(`${name}[0]`))?.values ?? [], n = Math.max(1, whole.length);
+      for (let k = 0; k < n; k++) {
+        const own = k ? program.values.get(`${name}[${k}]`)?.values?.[0] : undefined;
+        const u = own ?? whole[k] ?? 0;
+        if (u < 0 || u >= s.units.length) continue;
+        const id = u ? s.units[u].bound : s.bound, t = id ? s.textures.get(id) : null;
+        if (t && t.dirty && !t.gpuOwned) { ctx.upload(id, t); t.dirty = false; }
+        textures.push({ name: k ? `${name}[${k}]` : name, unit: u, id: t ? id : 0, params: t ? [t.min, t.mag, t.wrapS, t.wrapT] : null });
+      }
     }
     return textures;
   }

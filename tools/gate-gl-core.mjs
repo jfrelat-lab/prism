@@ -1,6 +1,6 @@
 // gate-gl-core.mjs — what gl.js has of an OpenGL 3.3 CORE profile program, and an LP64 caller's pointers.
 //
-// Two parts:
+// Three parts:
 //   - POINTER WIDTH, in Node. installGL's `ptrSize` is the width of a pointer in the program's memory:
 //     4 for PRISM's own ILP32 programs (the default), 8 for an LP64 guest (MIRAGE's x86-64 Linux 4K
 //     intros). glShaderSource and glCreateShaderProgramv read an array of pointers at that width; the
@@ -8,17 +8,19 @@
 //     in it must be the one glGetAttribLocation finds.
 //     CONTROLS: the same 8-byte array read at width 4 does not give the source back, and a pointer with
 //     a non-zero high half is refused rather than truncated.
+//   - A MIPMAP FILTER AS THE MAG FILTER, in Node: refused as GL refuses it (CONTROL: GL_NEAREST is taken).
 //   - THE CORE PROFILE, in a headless Chrome (WebGL2 on SwiftShader) against Mesa (llvmpipe, a 3.3 core
 //     context on tools/oracle/core-egl.c). One scene, written once below as a list of GL calls, is run
 //     through gl.js's entry points on a flat memory (pointer width 8) and generated as C for Mesa:
 //     #version 330 core shaders given as two strings with a lengths array, vertex array objects, an
 //     interleaved buffer object read by glVertexAttribPointer at byte offsets, an element buffer that
 //     belongs to its VAO, glDrawArrays and glDrawElements from them, uniforms (vec2, float, sampler2D),
-//     a framebuffer object rendering to a texture that the second pass samples, and a program with no
-//     attributes at all (gl_VertexID, an empty VAO, a layout-located output). The two pictures
+//     a framebuffer object rendering to a texture that the second pass samples, a program with no
+//     attributes at all (gl_VertexID, an empty VAO, a layout-located output), and an array of samplers
+//     given its units by one glUniform1iv (each element reads its own unit). The two pictures
 //     must agree within TOL on all but MAX_OFF of the pixels (two rasterisers may own an edge
 //     differently). CONTROLS: the scene with one call changed -- an attribute's offset, the FBO's bind,
-//     a uniform, a VAO bind, the first vertex -- run through gl.js, must NOT agree with Mesa's picture of the scene.
+//     a uniform, a VAO bind, the first vertex, the sampler array's units -- run through gl.js, must NOT agree with Mesa's picture of the scene.
 //
 //   node tools/gate-gl-core.mjs [--png=<dir>]     the Chrome part SKIPs without a Chrome (PRISM_CHROME=<path>)
 import { createServer } from 'node:http';
@@ -86,6 +88,21 @@ function attribAt(width, readAs = width) {
   try { sourceAt(8, { high: 1 }); } catch (e) { refused = /above 4 GiB/.test(e.message); }
   check(refused, 'control: an 8-byte pointer with a non-zero high half is refused, not truncated');
 }
+// A mipmap filter as GL_TEXTURE_MAG_FILTER (libGDX passes its atlases' MipMapLinearLinear there): GL refuses it
+// with GL_INVALID_ENUM and the filter stays what it was. CONTROL: GL_NEAREST is taken.
+{
+  const magAfter = (v) => {
+    const m = flat(), G = (installGL(m.M), m.M.rt), id = m.alloc(4), out = m.alloc(4);
+    G.glGenTextures(1, id); G.glBindTexture(0x0de1, m.dv.getUint32(id, true));
+    G.glTexParameteri(0x0de1, 0x2800, v);
+    const err = G.glGetError();
+    G.glGetTexParameteriv(0x0de1, 0x2800, out);
+    return { err, mag: m.dv.getInt32(out, true) };
+  };
+  const r = magAfter(0x2703), n = magAfter(0x2600);
+  check(r.err === 0x0500 && r.mag === 0x2601, 'GL_LINEAR_MIPMAP_LINEAR as the MAG filter: GL_INVALID_ENUM, and the filter stays GL_LINEAR', JSON.stringify(r));
+  check(n.err === 0 && n.mag === 0x2600, 'control: GL_NEAREST as the MAG filter is taken', JSON.stringify(n));
+}
 
 // ---- the core profile scene ---------------------------------------------------------------------
 const CHROME = process.env.PRISM_CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
@@ -112,6 +129,12 @@ const program = (name, vs, fs) => [{ ret: name, call: ['glCreateProgram'] }, ['g
 // A program with no attributes: the vertex from gl_VertexID, the output with a layout location.
 const VS_C = '#version 330 core\nconst vec2 P[4] = vec2[4](vec2(9.0), vec2(0.25, 0.25), vec2(0.75, 0.25), vec2(0.5, 0.75));\nvoid main() { gl_Position = vec4(P[gl_VertexID], 0.0, 1.0); }\n';
 const FS_C = '#version 330 core\nlayout(location = 0) out vec4 o;\nvoid main() { o = vec4(1.0, 1.0, 0.0, 1.0); }\n';
+// An array of samplers, its units given at once by glUniform1iv (libGDX's TextureArraySpriteBatch): each
+// element reads its own unit -- red from unit 0, green from unit 1, so the quad is yellow.
+const VS_D = '#version 330 core\nlayout(location = 0) in vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }\n';
+const FS_D = '#version 330 core\nout vec4 o;\nuniform sampler2D ts[2];\nvoid main() { o = vec4(texture(ts[0], vec2(0.5)).r, texture(ts[1], vec2(0.5)).g, 0.0, 1.0); }\n';
+// One RGBA texel as a GLint: its bytes are R, G, B, A in memory.
+const texel = (r, g, b) => (255 << 24 | b << 16 | g << 8 | r) | 0;
 const SCENE = [
   // pass 1: into a 32x32 texture through a framebuffer object
   ['glGenTextures', 1, { gen: 'tex' }], ['glBindTexture', 0x0de1, { v: 'tex' }],
@@ -149,6 +172,20 @@ const SCENE = [
   ...shader('vsC', 0x8b31, [VS_C]), ...shader('fsC', 0x8b30, [FS_C]), ...program('progC', 'vsC', 'fsC'),
   ['glGenVertexArrays', 1, { gen: 'vaoC' }], ['glBindVertexArray', { v: 'vaoC' }], ['glUseProgram', { v: 'progC' }],
   ['glDrawArrays', 5, 1, 3],
+  // a sampler array, over the bottom right corner; GL_LINEAR_MIPMAP_LINEAR as a MAG filter is refused (left LINEAR)
+  ['glGenTextures', 1, { gen: 'texR' }], ['glActiveTexture', 0x84c0], ['glBindTexture', 0x0de1, { v: 'texR' }],
+  ['glTexImage2D', 0x0de1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, { i32: [texel(255, 0, 0)] }],
+  ['glTexParameteri', 0x0de1, 0x2801, 0x2600], ['glTexParameteri', 0x0de1, 0x2800, 0x2703], ['glGetError'],
+  ['glGenTextures', 1, { gen: 'texG' }], ['glActiveTexture', 0x84c1], ['glBindTexture', 0x0de1, { v: 'texG' }],
+  ['glTexImage2D', 0x0de1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, { i32: [texel(0, 255, 0)] }],
+  ['glTexParameteri', 0x0de1, 0x2801, 0x2600], ['glActiveTexture', 0x84c0],
+  ...shader('vsD', 0x8b31, [VS_D]), ...shader('fsD', 0x8b30, [FS_D]), ...program('progD', 'vsD', 'fsD'),
+  ['glGenVertexArrays', 1, { gen: 'vaoD' }], ['glBindVertexArray', { v: 'vaoD' }],
+  ['glGenBuffers', 1, { gen: 'vboD' }], ['glBindBuffer', 0x8892, { v: 'vboD' }],
+  ['glBufferData', 0x8892, 48, { f32: [0.5, -1, 1, -1, 1, -0.75, 0.5, -1, 1, -0.75, 0.5, -0.75] }, 0x88e4],
+  ['glVertexAttribPointer', 0, 2, 0x1406, 0, 8, { off: 0 }], ['glEnableVertexAttribArray', 0],
+  ['glUseProgram', { v: 'progD' }], ['glUniform1iv', { loc: ['progD', 'ts'] }, 2, { i32: [0, 1] }],
+  ['glDrawArrays', 4, 0, 6],
 ];
 const at = (pred) => { const i = SCENE.findLastIndex(pred); if (i < 0) throw new Error('control: no such call'); return i; };
 const swap = (i, cmd) => SCENE.map((c, k) => (k === i ? cmd : c));
@@ -158,7 +195,8 @@ const CONTROLS = {
   'pass 2 left drawing into the framebuffer object': drop(at((c) => c[0] === 'glBindFramebuffer' && c[2] === 0)),
   'the last k 1 instead of 0.5': swap(at((c) => c[0] === 'glUniform1f'), ['glUniform1f', { loc: ['progA', 'k'] }, 1]),
   'program A\'s second draw without its VAO bound': drop(at((c) => c[0] === 'glBindVertexArray' && c[1]?.v === 'vaoA')),
-  'the strip from vertex 0, not 1': swap(at((c) => c[0] === 'glDrawArrays'), ['glDrawArrays', 5, 0, 3]),
+  'the strip from vertex 0, not 1': swap(at((c) => c[0] === 'glDrawArrays' && c[1] === 5), ['glDrawArrays', 5, 0, 3]),
+  'the sampler array\'s units 0, 0': swap(at((c) => c[0] === 'glUniform1iv'), ['glUniform1iv', { loc: ['progD', 'ts'] }, 2, { i32: [0, 0] }]),
 };
 
 // Mesa: the scene as C.

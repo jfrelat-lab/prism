@@ -2688,7 +2688,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glTexParameterf: (target, p, v) => {
       const t = targetTexture(target);
-      if (p === TEX.MIN) t.min = v; else if (p === TEX.MAG) t.mag = v;
+      if (p === TEX.MIN) t.min = v;
+      else if (p === TEX.MAG) { if (v !== 0x2600 && v !== 0x2601) { s.error ||= 0x0500; return; } t.mag = v; }   // NEAREST, LINEAR only: GL refuses a mipmap filter
       else if (p === TEX.WRAP_S) t.wrapS = v; else if (p === TEX.WRAP_T) { if (!t.oneD) t.wrapT = v; }
       else if (p === WRAP_R) t.wrapR = v;
       else if (p === 0x884b) {                               // GL_DEPTH_TEXTURE_MODE
