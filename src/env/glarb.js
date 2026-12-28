@@ -253,11 +253,13 @@ export function makeArbPrograms(ctx) {
     const tri = run ? null : ctx.elementTriangles(mode, count, indexAt, false);
     if (!run && !tri) throw new Error(`gl: primitive 0x${mode.toString(16)} under an ARB program is not implemented`);
     if (run ? !run.triangles : !tri.length) return;
+    // The lowest and highest index, for what is uploaded and rebased below; indices into buffers go as they are.
+    const typed = tri instanceof Uint16Array || tri instanceof Uint32Array;
     let lo = Infinity, hi = -1;
-    if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    if (tri && !(resident && typed)) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     if (resident) {
       const attribs = arrays.map(({ loc, a, norm }) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer) } }));
-      const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
+      const indices = run ?? (typed ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
       finish(webgl, link, [], attribs, consts, indices, run ? 3 * run.triangles : tri.length);
       return;
     }

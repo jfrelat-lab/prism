@@ -1288,8 +1288,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const tri = run ? null : elementTriangles(mode, count, indexAt, flat);
     if (!run && !tri) return false;
     if (run ? !run.triangles : !tri.length) return true;
+    // The lowest and highest index, for what is uploaded and rebased below; indices into buffers go as they are.
+    const typed = tri instanceof Uint16Array || tri instanceof Uint32Array;
     let lo = Infinity, hi = -1;
-    if (tri) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
+    if (tri && !(inBuffers && typed)) for (let k = 0; k < tri.length; k++) { const i = tri[k]; if (i < lo) lo = i; if (i > hi) hi = i; }
     const t0 = s.tex, u = s.units;
     const consts = { 1: s.colour, 2: [t0[0], t0[1], t0.length > 2 ? t0[2] : 0, 1], 4: [...s.normal, 0], 5: u[1].coord, 6: u[2].coord, 7: u[3].coord };
     const st = gpuState();
@@ -1297,7 +1299,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const cull = s.caps.has(CAP.CULL_FACE) ? [s.cullFace, s.frontFace] : null;
     if (inBuffers) {
       const attribs = list.map(([loc, a, norm]) => ({ loc, size: a.size, type: a.type, norm, stride: a.step, offset: a.offset, resident: { id: a.buffer, b: s.buffers.get(a.buffer) } }));
-      const indices = run ?? (tri instanceof Uint16Array || tri instanceof Uint32Array ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
+      const indices = run ?? (typed ? tri : hi < 65536 ? Uint16Array.from(tri) : Uint32Array.from(tri));
       webgl.drawArrays(st, key, tnlCached(), [], attribs, consts, indices, cull);
       s.stats.triangles += run ? run.triangles : tri.length / 3; s.stats.gpuDraws++;
       return true;
