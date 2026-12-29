@@ -14,6 +14,7 @@
 //   APPLE   macOS's libSystem (arm64 and x86_64 print alike), LP64
 //   MSVCRT  Visual C++ 7.1's C library (its static libc.lib, the msvcrt.dll family), ILP32
 //   UCRT    Microsoft's Universal CRT, ucrtbase.dll 10.0.26624 (Visual C++ 2015 and later, Windows 10 and 11), ILP32
+//   WATCOM  Open Watcom 2.0's C library for DOS/4GW (WATCOM_LINUX: built for Linux, where %F is C99's), ILP32
 // Conversions a library does not know (%a in MSVCRT, I64 in glibc) are not held, nor are wide strings.
 
 /** Sizes in bits, i386's by default. */
@@ -54,6 +55,21 @@ export const UCRT = {
   nanText: (ind) => (ind ? 'nan(ind)' : 'nan'),
 };
 
+/*
+ * Open Watcom's (bld/clib/streamio/c/prtf.c, bld/mathlib/c/efgfmt.c and ldcvt.c, transcribed): a double's digits
+ * worked out in the x87's 80-bit arithmetic, at most 20 and rounded half up on their own string (watcomFloat), zero
+ * and -0 unsigned, inf and nan never zero-padded, %a with every fraction digit and no precision, a null %s as nothing,
+ * %p as 8 hex digits.
+ */
+export const WATCOM = {
+  name: 'watcom', sizes: ILP32,
+  nil: null, pointer: (v, bits) => v.toString(16).padStart(bits / 4, '0'),
+  nullString: () => '',
+  nanSign: true, float: 'watcom', hex: 'watcom', gCarry: false, lengths: 'watcom', unknownAlone: true, farF: true,
+};
+/** The same library built for Linux, where F is the conversion C99 names. */
+export const WATCOM_LINUX = { ...WATCOM, name: 'watcom-linux', farF: false };
+
 const SIZE_OF_LEN = { hh: 'int', h: 'int', l: 'long', ll: 'llong', q: 'llong', j: 'intmax', z: 'size', t: 'ptrdiff', I64: 'llong', I32: 'int', L: 'llong' };
 
 export function cformat(fmt, arg, d = GLIBC) {
@@ -82,7 +98,16 @@ export function cformat(fmt, arg, d = GLIBC) {
     // Borland's F and N before s or n: a far or a near pointer whatever the memory model.
     const reach = S.int === 16 && (fmt[i] === 'F' || fmt[i] === 'N') && 'sn'.includes(fmt[i + 1]) ? fmt[i++] : '';
     let len = '';
-    if (fmt[i] === 'I' && d.msLengths) {
+    if (d.lengths === 'watcom') {
+      // getprintspecs: one modifier, read by a switch -- ll, l, w, hh, h, I64 (an I without 64 is not one), L
+      // (long double, nothing for an integer), j, z, t, and W and N (far and near); F is far too where the library
+      // has far pointers (DOS, DOS/4GW: __FAR_SUPPORT__), and %F is then no conversion
+      const m = (d.farF ? /^(ll|hh|I64|[lwhLjztWNF])/ : /^(ll|hh|I64|[lwhLjztWN])/).exec(fmt.slice(i, i + 3));
+      if (m) {
+        if ('WNF'.includes(m[1]) && fmt[i + 1] && 'snp'.includes(fmt[i + 1])) throw new Error(`printf %${m[1]}${fmt[i + 1]}: Watcom's far and near pointers are not modelled`);
+        len = m[1] === 'w' ? 'l' : 'LWNF'.includes(m[1]) ? '' : m[1]; i += m[1].length;
+      }
+    } else if (fmt[i] === 'I' && d.msLengths) {
       if (fmt.startsWith('I64', i)) { len = 'I64'; i += 3; } else if (fmt.startsWith('I32', i)) { len = 'I32'; i += 3; } else { len = 'z'; i++; }
     } else while ('hlLqjzt'.includes(fmt[i]) && i < fmt.length) len += fmt[i++];
     const conv = fmt[i];
@@ -139,16 +164,19 @@ export function cformat(fmt, arg, d = GLIBC) {
         const v = Number(arg.next('double'));
         const alt = flags.includes('#'), upper = conv < 'a';
         num = true;
-        const r = d.float === 'msvcrt' ? msvcrtFloat(v, conv.toLowerCase(), prec, alt, d) : exactFloat(v, conv.toLowerCase(), prec, alt, d);
+        const r = d.float === 'msvcrt' ? msvcrtFloat(v, conv.toLowerCase(), prec, alt, d) : d.float === 'watcom' ? watcomFloat(v, conv.toLowerCase(), prec, alt)
+          : exactFloat(v, conv.toLowerCase(), prec, alt, d);
         body = r.text; zeroOK = !r.special || !!d.padSpecial;
         if (r.neg) sign = '-';
         else if (!(r.nan && !d.nanSign)) sign = flags.includes('+') ? '+' : flags.includes(' ') ? ' ' : '';
         if (upper) body = body.toUpperCase();
-        if (body[0] === '0' && (body[1] === 'x' || body[1] === 'X')) { prefix = body.slice(0, 2); body = body.slice(2); }
+        // (Watcom's 0x is a part of the digits: the 0 flag pads before it)
+        if (body[0] === '0' && (body[1] === 'x' || body[1] === 'X') && d.float !== 'watcom') { prefix = body.slice(0, 2); body = body.slice(2); }
         break;
       }
       default:
-        out += fmt.slice(start, i + 1);
+        // Watcom's formstring writes the character alone, none of the specification before it 
+        out += d.unknownAlone ? (fmt[i] ?? '') : fmt.slice(start, i + 1);
         continue;
     }
 
@@ -390,4 +418,179 @@ function msvcrtFloat(v, c, prec, alt, d) {
     if (!alt) text = cropZeros(text);
   }
   return { text, neg: f.neg, special: false, nan: special && Number.isNaN(v) };
+}
+
+// ---------------------------------------------------------------- Open Watcom's conversions
+
+/*
+ * The x87's extended format, as ldcvt.c computes in it (its precision control set to 64 bits, rounding to nearest):
+ * { m, e } is m * 2^e, m a 64-bit BigInt with its top bit set, or m = 0n for zero. Each operation is exact, then
+ * rounded to 64 bits to nearest, ties to even; `sticky` says a part below what is given was dropped (a quotient's).
+ */
+const X64 = 1n << 64n, X63 = 1n << 63n;
+function xRound(m, e, sticky = false) {
+  if (m === 0n) return { m: 0n, e: 0 };
+  let bits = m.toString(2).length, shift = bits - 64;
+  if (shift <= 0) return { m: m << BigInt(-shift), e: e + shift };
+  const S = BigInt(shift), keep = m >> S, rem = m & ((1n << S) - 1n), half = 1n << (S - 1n);
+  let k = keep;
+  if (rem > half || (rem === half && (sticky || (keep & 1n)))) k++;
+  if (k === X64) return { m: X63, e: e + shift + 1 };
+  return { m: k, e: e + shift };
+}
+const xMul = (a, b) => xRound(a.m * b.m, a.e + b.e);
+function xDiv(a, b) {
+  if (a.m === 0n) return a;
+  const n = a.m << 67n, q = n / b.m;
+  return xRound(q, a.e - 67 - b.e, n % b.m !== 0n);
+}
+/** a - b, a >= b >= 0. */
+function xSub(a, b) {
+  if (b.m === 0n) return a;
+  const e = Math.min(a.e, b.e);
+  return xRound((a.m << BigInt(a.e - e)) - (b.m << BigInt(b.e - e)), e);
+}
+/** __LDI4 on a value under 2^31: chopped toward zero. */
+const xInt = (a) => (a.m === 0n ? 0 : Number(a.e >= 0 ? a.m << BigInt(a.e) : a.m >> BigInt(-a.e)));
+const xOf = (n) => xRound(BigInt(n), 0);
+/** The biased exponent field (0 for zero), as ld.exponent. */
+const xExp = (a) => (a.m === 0n ? 0 : a.e + 63 + 0x3fff);
+/** An LDPowTable entry: { low_word, high_word, exponent }. */
+const xConst = (low, high, exp) => ({ m: (BigInt(high) << 32n) | BigInt(low), e: exp - 0x3fff - 63 });
+const LD_POW = [[0x00000000, 0xA0000000, 0x4002], [0x00000000, 0xC8000000, 0x4005], [0x00000000, 0x9C400000, 0x400C], [0x00000000, 0xBEBC2000, 0x4019],
+  [0x04000000, 0x8E1BC9BF, 0x4034], [0x2B70B59E, 0x9DC5ADA8, 0x4069], [0xFFCFA6D5, 0xC2781F49, 0x40D3], [0x80E98CE0, 0x93BA47C9, 0x41A8],
+  [0x9DF9DE8E, 0xAA7EEBFB, 0x4351], [0xA60E91C7, 0xE319A0AE, 0x46A3]].map((t) => xConst(...t));
+const X_E8 = xConst(0, 0xBEBC2000, 0x4019), X_E16 = xConst(0x04000000, 0x8E1BC9BF, 0x4034), X_ONE = xConst(0, 0x80000000, 0x3fff);
+const xLess = (a, b) => xExp(a) < xExp(b) || (xExp(a) === xExp(b) && a.m < b.m);
+/** _LDScale10x: times 10^scale, the factor a product of the table's powers, low ones first (CalcScaleFactor). */
+function xScale10(a, scale) {
+  if (scale === 0) return a;
+  let n = Math.abs(scale), f = X_ONE;
+  for (let k = 0; n > 0; n >>= 1, k++) if (n & 1) f = xMul(f, LD_POW[k]);
+  return scale < 0 ? xDiv(a, f) : xMul(a, f);
+}
+
+/*
+ * __cvtld for a double, then DoFFormat or DoEFormat: the text between the sign and the padding, `neg` the sign
+ * cvt.sign carries (none for zero, nor for a value that rounds to no digits).
+ */
+function watcomFloat(v, c, prec, alt) {
+  if (Number.isNaN(v) || !Number.isFinite(v)) {
+    f64.setFloat64(0, v);
+    return { text: Number.isNaN(v) ? 'nan' : 'inf', neg: f64.getUint8(0) >= 0x80, special: true, nan: Number.isNaN(v) };
+  }
+  f64.setFloat64(0, v);
+  let neg = f64.getUint8(0) >= 0x80;
+  const a = Math.abs(v);
+  if (c === 'a') return { text: hexWatcom(a), neg: a === 0 ? false : neg };
+  // efgfmt.c: the precision (6 if none; 0 is 1 for g), scale 1 but 0 for f, F_DOT for #
+  let ndigits = prec ?? 6;
+  if (c === 'g' && ndigits === 0) ndigits = 1;
+  const F = c === 'f', E = c === 'e', G = c === 'g', scale = F ? 0 : 1;
+  let ld = a === 0 ? { m: 0n, e: 0 } : (() => { const { m, e } = bitsOf(a); return xRound(m, e); })();
+  let xexp = 0, value = 0;
+  if (a === 0) neg = false;
+  else {
+    xexp = Math.trunc(((xExp(ld) - 0x3ffe) * 30103) / 100000) - 4;
+    if (xexp < 0) { xexp = -((-xexp + 3) & ~3); ld = xScale10(ld, -xexp); }
+    else if (xexp > 0) {
+      if (xLess(ld, X_E8)) xexp = 0;
+      else if (xLess(ld, X_E16)) {
+        value = xInt(xDiv(ld, X_E8));
+        ld = xSub(ld, xMul(xOf(value), X_E8));
+        xexp = 8;
+      } else { xexp &= ~3; ld = xScale10(ld, -xexp); }
+    }
+  }
+  let n = F ? ndigits + xexp + 2 + 8 + (scale > 0 ? scale : 0) : ndigits + 4 + 4;
+  if (n > 24) n = 24;
+  // the digits, eight at a time, after a leading '0' for a carry out of 99...9
+  let digits = '';
+  while (n > 0) {
+    n -= 8;
+    if (value === 0) {
+      if (xExp(ld) === 0) break;
+      value = xInt(ld);
+      if (n > 0) ld = xMul(xSub(ld, xOf(value)), X_E8);
+    }
+    digits += String(value).padStart(8, '0');
+    value = 0;
+  }
+  let buf = '0' + digits, p = 1;
+  n = digits.length;
+  xexp += 7;
+  while (buf[p] === '0') { n--; xexp--; p++; }
+  let nsig = ndigits;
+  if (F) { xexp += scale; nsig += xexp + 1; }
+  else if (E) { if (scale > 0) nsig++; else nsig += scale; xexp = xexp + 1 - scale; }
+  if (nsig >= 0) {
+    if (nsig > n) nsig = n;
+    if (nsig > 20) nsig = 20;
+    const drop = n > nsig && buf[p + nsig] >= '5' ? '9' : '0';
+    let i = nsig;
+    // (reading below the digits, as the C does past stkbuf, stops at the leading '0' or before the string)
+    while (--i >= -p && (buf[p + i] ?? '') === drop) nsig--;
+    if (drop === '9') buf = buf.slice(0, p + i) + String.fromCharCode(buf.charCodeAt(p + i) + 1) + buf.slice(p + i + 1);
+    if (i < 0) { p--; nsig++; xexp++; }
+  }
+  if (nsig <= 0) { nsig = 1; xexp = 0; buf = '0' + buf.slice(1); p = 0; neg = false; }
+  const digs = buf.slice(p);
+  const cvt = { ndigits, scale, dot: alt, g: G };
+  const r = F || (G && xexp >= -4 && xexp < ndigits) ? watcomF(cvt, digs, nsig, xexp) : watcomE(cvt, digs, nsig, xexp);
+  return { text: r, neg };
+}
+
+/** DoFFormat: the text it writes with its zeros (nz1, nz2) put where __prtf puts them. */
+function watcomF(cvt, p, nsig, xexp) {
+  let ndigits = cvt.ndigits, buf = '';
+  const z = (k) => '0'.repeat(Math.max(0, k));
+  ++xexp;
+  if (cvt.g) { if (nsig < ndigits && !cvt.dot) ndigits = nsig; ndigits -= xexp; if (ndigits < 0) ndigits = 0; }
+  if (xexp <= 0) {
+    buf = '0' + (ndigits > 0 || cvt.dot ? '.' : '');
+    if (ndigits < -xexp) xexp = -ndigits;
+    const nz1 = -xexp;
+    ndigits += xexp;
+    if (ndigits < nsig) nsig = ndigits;
+    return buf + z(nz1) + p.slice(0, nsig) + z(ndigits - nsig);
+  }
+  if (nsig < xexp) return p.slice(0, nsig) + z(xexp - nsig) + (ndigits > 0 || cvt.dot ? '.' : '') + z(ndigits);
+  buf = p.slice(0, xexp) + (ndigits > 0 || cvt.dot ? '.' : '');
+  nsig -= xexp;
+  if (ndigits < nsig) nsig = ndigits;
+  return buf + p.slice(xexp, xexp + nsig) + z(ndigits - nsig);
+}
+
+/** DoEFormat, with efgfmt.c's exponent of at least two digits. */
+function watcomE(cvt, p, nsig, xexp) {
+  let ndigits = cvt.ndigits, buf = '', nz1 = 0;
+  if (cvt.scale <= 0) ndigits += cvt.scale; else { ndigits -= cvt.scale; ndigits++; }
+  if (cvt.g) { if (nsig < ndigits && !cvt.dot) ndigits = nsig; --ndigits; if (ndigits < 0) ndigits = 0; }
+  let q = 0;
+  if (cvt.scale <= 0) buf += '0';
+  else {
+    let n = Math.min(cvt.scale, nsig);
+    buf += p.slice(0, n); q = n; nsig -= n;
+    if (n < cvt.scale) buf += '0'.repeat(cvt.scale - n);
+  }
+  if (ndigits > 0 || cvt.dot) buf += '.';
+  if (cvt.scale < 0) buf += '0'.repeat(-cvt.scale);
+  if (ndigits > 0) { if (ndigits < nsig) nsig = ndigits; buf += p.slice(q, q + nsig); nz1 = ndigits - nsig; }
+  let x = xexp, sign = '+';
+  if (x < 0) { sign = '-'; x = -x; }
+  const width = x >= 1000 ? 4 : x >= 100 ? 3 : 2;
+  return buf + '0'.repeat(nz1) + 'e' + sign + String(x).padStart(width, '0');
+}
+
+/*
+ * The A format: every fraction digit, no precision; zero as 0x0p+0. A subnormal is a normal number once widened to
+ * 80 bits, so its digit before the point is 1 (__LDClass), with the exponent read off the double: 0x1.<fraction>p-1023.
+ */
+function hexWatcom(a) {
+  if (a === 0) return '0x0p+0';
+  f64.setFloat64(0, a);
+  const hi = f64.getUint32(0), lo = f64.getUint32(4), e = (hi >>> 20) & 0x7ff;
+  let frac = ((BigInt(hi & 0xfffff) << 32n) | BigInt(lo)).toString(16).padStart(13, '0').replace(/0+$/, '');
+  const x = e - 0x3ff;
+  return `0x1${frac ? '.' + frac : ''}p${x >= 0 ? '+' : ''}${x}`;
 }

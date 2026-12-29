@@ -58,6 +58,9 @@ export async function refCached(parts, produce) {
     try { return { ...JSON.parse(readFileSync(file, 'utf8'), revive), cached: true }; } catch { /* unreadable: produce again */ }
   }
   const value = await produce();
+  // A reference that failed to be made ({ error }, the gates' convention) is not kept: kept, it would be the answer
+  // until one of `parts` changed, though the fault was in the tooling (a path, a container), not in them.
+  if (value && typeof value === 'object' && 'error' in value) return { ...value, cached: false };
   mkdirSync(DIR, { recursive: true });
   const tmp = `${file}.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(value, (_k, v) => (v instanceof Uint8Array ? { __u8: Buffer.from(v).toString('base64') } : v)));

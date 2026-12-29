@@ -1165,9 +1165,12 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    **printf is shared too** (2026-12-29): `src/libc/format.js`, the first piece of a C library written once for
    PRISM and MIRAGE: pure functions over an argument reader (`next(type)`, `str`, `store`), with a dialect per
    library -- GLIBC, APPLE, MSVCRT (Visual C++ 7.1's 17 digits, `1.#INF`, three-digit exponents), UCRT (ucrtbase.dll:
-   exact digits, ties away from zero, `-nan(ind)`) -- and its type sizes.
-   runtime.js's printf family is it in glibc's dialect at the program's sizes. FILE, the heap, errno and wide
-   strings stay each host's. Held by tools/gate-libc-format.mjs against the three real libraries.
+   exact digits, ties away from zero, `-nan(ind)`), WATCOM (Open Watcom's ldcvt.c transcribed: its digits worked
+   out in the x87's 80-bit arithmetic, emulated exactly in BigInts, at most 20 and rounded half up; `%F` a far
+   modifier in the DOS library, WATCOM_LINUX where it is C99's) -- and its type sizes.
+   runtime.js's printf family is it in glibc's dialect at the program's sizes, or in the one an environment names
+   (`M.printfDialect`: watcom.js names WATCOM). FILE, the heap, errno and wide strings stay each host's. Held by
+   tools/gate-libc-format.mjs against the real libraries.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from

@@ -26,6 +26,7 @@
 //    `deliverKeyboard` below.
 
 import { SLOT } from './webhost.js';
+import { WATCOM } from '../libc/format.js';
 
 /*
  * Watcom's `union REGS`, in the layout src/env/headers-watcom.js declares. A 32-bit REGS is three
@@ -57,6 +58,7 @@ export function installWatcom(M, {
   mouse = null,              // { position?() | take(), state() } -- INT 33h AX=03h/05h/0Bh read it
 } = {}) {
   M.clockOf = watcomClock;
+  M.printfDialect = WATCOM;        // Watcom's clib prints its own way (x87 digits, %F a modifier...)
   const mod = M.mod;
   const dv = () => mod.dv;
 

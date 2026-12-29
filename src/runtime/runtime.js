@@ -2583,6 +2583,8 @@ export const bytesOf = (s) => {
  */
 const DIALECTS = new Map();
 function dialectOf(M) {
+  // an environment that stands in for a C library of its own (watcom.js) names its printf
+  if (M.printfDialect) return M.printfDialect;
   const int = (M.abi?.int ?? 4) * 8, ptr = (M.abi?.ptr ?? 4) * 8, key = int * 100 + ptr;
   let d = DIALECTS.get(key);
   if (!d) DIALECTS.set(key, d = { ...GLIBC, sizes: { int, long: 32, llong: 64, size: int, ptrdiff: int, intmax: 64, ptr } });

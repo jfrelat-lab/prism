@@ -9,31 +9,37 @@
 //           msvcrt is not involved, only its WriteFile                                -> dialect MSVCRT
 //   ucrt    Microsoft's ucrtbase.dll 10.0.26624 (the Windows SDK's redistributable), loaded by that
 //           program under another name and called as the UCRT's sprintf is; every case      -> dialect UCRT
+//   watcom  Open Watcom 2.0's clib and mathlib built for Linux 386 (wcl386 in the container); every case -> WATCOM_LINUX
+//   watcom-dos  the same library built for DOS (wcl386, CauseWay), run on MIRAGE-DOS with its 80-bit x87:
+//           what Watcom's DOS/4GW programs link; skipped without MIRAGE ($PRISM_MIRAGE)          -> dialect WATCOM
 // Each output line (the text, sprintf's return value, what %n stored) must be the dialect's. The libraries'
 // answers are kept in .oracle/ref-cache (Apple's under this Mac's kernel version), so a later run builds none again.
 // Then the same cases through a program PRISM compiles (Linux target): its printf must be glibc's too.
 //
 // CONTROLS, red: each dialect with one of its differences from the others taken out (glibc's signed NaN,
-// Microsoft's 17-digit rounding and its ties, Apple's %a), and glibc's answers held to Apple's dialect.
+// Microsoft's 17-digit rounding and its ties, Apple's %a, Watcom's 80-bit digits and its DOS %F), and glibc's
+// answers held to Apple's dialect.
 //
-//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt] [--show N]
+//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt|ucrt|watcom|watcom-dos] [--show N]
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { release } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cases, cProgram, STRS } from '../tests/libc/format-cases.mjs';
-import { cformat, GLIBC, APPLE, MSVCRT, UCRT } from '../src/libc/format.js';
-import { up, sh } from './oracle.mjs';
+import { cformat, GLIBC, APPLE, MSVCRT, UCRT, WATCOM, WATCOM_LINUX } from '../src/libc/format.js';
+import { up, sh, watcom } from './oracle.mjs';
 import { compile } from '../src/compile.js';
+import { buildTarget } from '../src/target.js';
 import { refCached } from './ref-cache.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), W = join(ROOT, '.oracle/libc-format');
 const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf(k); return i < 0 ? null : argv[i + 1]; };
 const SHOW = +(opt('--show') ?? 6), ONLY = opt('--only');
 const ALL = cases();
-const listOf = (lib) => ALL.filter((c) => lib === 'ucrt' || !c.only || c.only.includes(lib));
-const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT };
+const listOf = (lib) => ALL.filter((c) => lib === 'ucrt' || lib.startsWith('watcom') || !c.only || c.only.includes(lib));
+const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: WATCOM_LINUX, 'watcom-dos': WATCOM };
+const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 // Microsoft's, from the Windows SDK's Universal CRT Redistributable (Visual Studio's manifest, package
 // Microsoft.Windows.UniversalCRT.Redistributable.Msi 10.0.26624), unpacked into .oracle/ucrt; never committed.
 const UCRT_DLL = join(ROOT, '.oracle/ucrt/redist/tree/Program Files/Windows Kits/10/Redist/ucrt/DLLs/x86/ucrtbase.dll');
@@ -42,7 +48,8 @@ const UCRT_DLL = join(ROOT, '.oracle/ucrt/redist/tree/Program Files/Windows Kits
 async function oracle(lib) {
   // Under Wine the DLL goes by another name: Wine's own DLLs import ucrtbase.dll and would get Microsoft's.
   const src = cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : {});
-  const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : '', lib === 'ucrt' ? readFileSync(UCRT_DLL) : ''], () => {
+  const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : '', lib === 'ucrt' ? readFileSync(UCRT_DLL) : '',
+    lib === 'watcom-dos' ? readFileSync(join(MIRAGE, 'src/fpu-exact.js')) : ''], () => {
     mkdirSync(W, { recursive: true });
     writeFileSync(join(W, `${lib}.c`), src);
     if (lib === 'glibc') {
@@ -50,6 +57,19 @@ async function oracle(lib) {
       const r = sh('cd /work/libc-format && gcc -O0 -w -o glibc glibc.c && ./glibc > glibc.txt');
       if (r.code) return { error: r.stderr || r.stdout };
     } else if (lib === 'apple') execFileSync('sh', ['-c', 'clang -O0 -w -o apple apple.c && ./apple > apple.txt'], { cwd: W });
+    else if (lib === 'watcom') {
+      // Open Watcom's clib and mathlib built for Linux 386: the printf DOS and DOS/4GW programs link (one source).
+      up();
+      const r = watcom('cd /work/libc-format && wcl386 -q -bt=linux -l=linux -ox watcom.c -fe=watcom.elf && ./watcom.elf > watcom.txt');
+      if (r.code) return { error: r.stderr || r.stdout };
+    } else if (lib === 'watcom-dos') {
+      // The DOS/4GW library (CauseWay's extender here: the library is the same), on MIRAGE-DOS's 80-bit x87
+      up();
+      const r = watcom('cd /work/libc-format && mkdir -p wdos && wcl386 -q -bt=dos -l=causeway -ox watcom-dos.c -fe=wdos/WDOS.EXE');
+      if (r.code) return { error: r.stderr || r.stdout };
+      const text = execFileSync('node', [join(ROOT, 'tools/mirage-dos-run.mjs'), join(W, 'wdos/WDOS.EXE')], { maxBuffer: 1 << 26 });
+      writeFileSync(join(W, 'watcom-dos.txt'), text);
+    }
     else {
       if (lib === 'ucrt') copyFileSync(UCRT_DLL, join(W, 'ucrt26624.dll'));
       execFileSync(join(ROOT, '.oracle/msvc/wcl.sh'), [W, 'cl.exe', '/nologo', '/ML', '/O2', `${lib}.c`, 'kernel32.lib'], { stdio: 'ignore' });
@@ -94,6 +114,7 @@ const answers = {};
 for (const lib of Object.keys(LIBS)) {
   if (ONLY && ONLY !== lib) continue;
   if (lib === 'ucrt' && !existsSync(UCRT_DLL)) { console.log(` SKIP ucrt: no ucrtbase.dll at ${UCRT_DLL}`); continue; }
+  if (lib === 'watcom-dos' && !existsSync(join(MIRAGE, 'src/fpu-exact.js'))) { console.log(` SKIP watcom-dos: no MIRAGE at ${MIRAGE} (PRISM_MIRAGE)`); continue; }
   answers[lib] = await oracle(lib);
   const list = listOf(lib), w = wrongs(list, answers[lib], LIBS[lib]);
   report(!w.length, `${lib}: ${list.length} cases`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : 'every one equal');
@@ -114,6 +135,34 @@ if (!ONLY || ONLY === 'glibc') {
     report(!w.length, `PRISM's printf: ${list.length} cases`, w.length ? `${w.length} differ from glibc\n       ${w.slice(0, SHOW).join('\n       ')}` : "every one glibc's");
   }
 }
+/*
+ * The same under the watcom environment (a DOS/4GW program's): its printf must be Watcom's. The run is held to
+ * the DOS build's answers, else the Linux build's with its %F cases left out. Red: the environment's dialect taken
+ * away (glibc's printf then answers).
+ */
+async function underWatcom(env) {
+  const list = listOf('watcom'), src = cProgram(list);
+  const root = join(W, 'env-watcom');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'cases.c'), src);
+  const { program } = buildTarget({ name: 'libc-format-watcom', dir: '.', units: { list: ['cases.c'] }, defines: { __WATCOMC__: '1300', __386__: '1' }, env }, { root });
+  const lines = program.run(['CASES.EXE']).stdout.split('\n').slice(0, -1);
+  const dos = answers['watcom-dos'] ?? (existsSync(join(MIRAGE, 'src/fpu-exact.js')) ? await oracle('watcom-dos') : null);
+  const theirs = dos ?? answers.watcom ?? await oracle('watcom');
+  return list.flatMap((c, i) => {
+    if (!dos && /F$/.test(c.f)) return [];
+    const [, r, ...rest] = (lines[i] ?? '').split('\t'); const n = rest.pop(), t = rest.join('\t'), a = theirs[i];
+    return a[0] === t && a[1] === +r && a[2] === +n ? [] : [`${c.f} v=${c.v.toString(16)}: watcom [${a.join('|')}] PRISM [${t}|${r}|${n}]`];
+  });
+}
+if (!ONLY || ONLY.startsWith('watcom')) {
+  try {
+    const w = await underWatcom(['stdio', 'watcom']);
+    report(!w.length, "PRISM's printf, env watcom", w.length ? `${w.length} differ from Watcom\n       ${w.slice(0, SHOW).join('\n       ')}` : "every one Watcom's");
+    const red = (await underWatcom(['stdio'])).length;
+    report(red > 0, 'control: the same program without the watcom environment', `${red} cases differ`);
+  } catch (e) { report(false, "PRISM's printf, env watcom: the table compiles and runs", e.message.split('\n')[0]); }
+}
 if (!ONLY) {
   const red = (what, lib, d) => { const n = wrongs(listOf(lib), answers[lib], d).length; report(n > 0, `control: ${what}`, `${n} cases differ`); };
   red("glibc's NaN unsigned", 'glibc', { ...GLIBC, nanSign: false });
@@ -121,7 +170,9 @@ if (!ONLY) {
   red("Apple's %a as glibc's", 'apple', { ...APPLE, hex: 'glibc' });
   red("Microsoft's 17th-digit ties to even", 'msvcrt', { ...MSVCRT, tieDown: false });
   if (answers.ucrt) red("the Universal CRT's ties to even", 'ucrt', { ...UCRT, away: false });
+  red("Watcom's digits exact", 'watcom', { ...WATCOM_LINUX, float: 'exact' });
+  if (answers['watcom-dos']) red("Watcom's DOS %F as C99's", 'watcom-dos', WATCOM_LINUX);
   red("glibc's answers in Apple's dialect", 'glibc', APPLE);
 }
-console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1 and the Universal CRT print.");
+console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1, the Universal CRT and Open Watcom print.");
 process.exit(bad ? 1 : 0);
