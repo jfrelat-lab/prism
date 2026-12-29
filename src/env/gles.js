@@ -65,7 +65,7 @@ export function gles1(gl, guest, at = () => [0, 0], { error = () => {}, vendor =
   const int = (what) => guest.get32(ask('glGetIntegerv', what)) | 0;
 
   // ---- floats where OpenGL has doubles, and OpenGL's functions under ES's names ----
-  for (const [name, as, sig] of [['glFrustumf', 'glFrustum', 'ffffff'], ['glOrthof', 'glOrtho', 'ffffff'], ['glClearDepthf', 'glClearDepth', 'f'], ['glDepthRangef', 'glDepthRange', 'ff']]) es[name] = [sig, (...a) => call(as, ...a)];
+  for (const [name, as, sig] of [['glFrustumf', 'glFrustum', 'ffffff'], ['glOrthof', 'glOrtho', 'ffffff'], ]) es[name] = [sig, (...a) => call(as, ...a)];
   for (const n of ['GenFramebuffers', 'DeleteFramebuffers', 'BindFramebuffer', 'IsFramebuffer', 'CheckFramebufferStatus', 'FramebufferTexture2D', 'FramebufferRenderbuffer', 'GenRenderbuffers', 'DeleteRenderbuffers', 'BindRenderbuffer', 'IsRenderbuffer', 'RenderbufferStorage', 'GetRenderbufferParameteriv', 'GetFramebufferAttachmentParameteriv', 'GenerateMipmap', 'BlendEquation', 'BlendFuncSeparate', 'BlendEquationSeparate']) { const f = gl[`gl${n}`] || gl[`gl${n}EXT`]; if (f) es[`gl${n}OES`] = f; }
   const planes = (plane, v) => { const p = room(64); v.forEach((d, i) => guest.setf64(p + 8 * i, d)); return call('glClipPlane', plane, p); };
   es.glClipPlanef = ['up', (plane, p) => planes(plane, [0, 1, 2, 3].map((i) => guest.getf32(p + 4 * i)))]; es.glClipPlanex = ['up', (plane, p) => planes(plane, fixed(p, 4))];
@@ -172,15 +172,22 @@ export function gles1(gl, guest, at = () => [0, 0], { error = () => {}, vendor =
   const now = { 0x8ca6: [0], 0x8ca7: [0], 0x0c23: [1, 1, 1, 1] };
   const keep = (n, p, of) => { const f = es[n]; if (f) es[n] = [f[0], (...a) => { now[p] = of(a); return f[1](...a); }]; };
   keep('glBindFramebufferOES', 0x8ca6, (a) => [a[1]]); keep('glBindRenderbufferOES', 0x8ca7, (a) => [a[1]]); keep('glColorMask', 0x0c23, (a) => a.map((v) => (v & 255 ? 1 : 0)));
-  const words = { 0x1f00: vendor, 0x1f01: 'PRISM', 0x1f02: 'OpenGL ES-CM 1.1', 0x1f03: EXTENSIONS.join(' ') };
-  es.glGetString = ['u', (n) => (words[n] ? guest.string(words[n]) : 0)];
-  const limit = (n, set, size = 4) => { const f = es[n]; if (f) es[n] = [f[0], (p, to) => { const v = LIMITS[p] || now[p]; if (!v) return f[1](p, to); v.forEach((d, i) => set(to + size * i, d)); return undefined; }]; };
+  return common(es, guest, at, error, { 0x1f00: vendor, 0x1f01: 'PRISM', 0x1f02: 'OpenGL ES-CM 1.1', 0x1f03: EXTENSIONS.join(' ') }, new Proxy(LIMITS, { get: (t, p) => t[p] || now[p] }));
+}
+
+/*
+ * What ES 1.1 and 2.0 share over OpenGL: the strings `words` (glGetString of another name is GL_INVALID_ENUM), the
+ * answers `answers` gl.js does not give ({ name: values }, read when asked), a name no glGet knows set as
+ * GL_INVALID_ENUM as both specify (gl.js throws on it, which names a gap on the desktop), the view moved by `at()`,
+ * and the active attributes and uniforms PRISM does not tell yet.
+ */
+function common(es, guest, at, error, words, answers) {
+  const texts = new Map();
+  es.glGetString = ['u', (n) => { if (!words[n]) { error(0x0500); return 0; } if (!texts.has(n)) texts.set(n, guest.string(words[n])); return texts.get(n); }];
   // A view smaller than the screen is a part of the one canvas, `at()` its lower left corner: what is told of pixels there moves with it, but for a framebuffer of the program's own.
   let own = 0; for (const n of ['glBindFramebuffer', 'glBindFramebufferOES']) { const f = es[n]; if (f) es[n] = [f[0], (...a) => { own = a[1]; return f[1](...a); }]; }
   const off = () => (own ? [0, 0] : at()); for (const n of ['glViewport', 'glScissor', 'glReadPixels', 'glCopyTexImage2D', 'glCopyTexSubImage2D']) { const f = es[n], i = { glCopyTexImage2D: 3, glCopyTexSubImage2D: 4 }[n] || 0; if (f) es[n] = [f[0], (...a) => { const [x, y] = off(); a[i] += x; a[i + 1] += y; return f[1](...a); }]; }
   for (const [n, get, set] of [['glGetIntegerv', guest.get32, guest.set32], ['glGetFloatv', guest.getf32, guest.setf32]]) { const f = es[n]; if (f) es[n] = [f[0], (p, to) => { const r = f[1](p, to); if (p === 0x0ba2 || p === 0x0c10) off().forEach((d, i) => set(to + 4 * i, (n === 'glGetFloatv' ? get(to + 4 * i) : get(to + 4 * i) | 0) - d)); return r; }]; }
-  es.glReleaseShaderCompiler ||= ['', () => undefined];
-  es.glGetShaderPrecisionFormat ||= ['uupp', (stage, kind, range, bits) => { const real = kind < 0x8df3; guest.set32(range, real ? 127 : 31); guest.set32(range + 4, real ? 127 : 30); guest.set32(bits, real ? 23 : 0); }];
   // A program's active attributes and uniforms, which PRISM does not tell yet: those its shaders' texts declare and use.
   if (!es.glGetActiveAttrib && es.glShaderSource) {
     const text = new Map(), made = new Map(), str = (p) => { let t = ''; for (let c; (c = guest.get8(p) & 255); p++) t += String.fromCharCode(c); return t; };
@@ -203,18 +210,43 @@ export function gles1(gl, guest, at = () => [0, 0], { error = () => {}, vendor =
     const COUNTS = { 0x8b89: (p) => active(p, 'attribute').length, 0x8b86: (p) => active(p, 'uniform').length, 0x8b8a: (p) => Math.max(0, ...active(p, 'attribute').map((v) => v.name.length + 1)), 0x8b87: (p) => Math.max(0, ...active(p, 'uniform').map((v) => v.name.length + 1)), 0x8b85: (p) => (made.get(p) || new Set()).size };
     const iv = es.glGetProgramiv; if (iv) es.glGetProgramiv = [iv[0], (p, what, v) => (COUNTS[what] ? void guest.set32(v, COUNTS[what](p)) : iv[1](p, what, v))];
   }
+  const UNKNOWN = /^gl: glGet(Integer|Float|Boolean)v 0x/;
+  const limit = (n, set, size = 4) => { const f = es[n]; if (f) es[n] = [f[0], (p, to) => {
+    const v = answers[p];
+    if (v) { v.forEach((d, i) => set(to + size * i, d)); return undefined; }
+    try { return f[1](p, to); } catch (e) { if (!UNKNOWN.test(e.message)) throw e; error(0x0500); return undefined; }
+  }]; };
   limit('glGetIntegerv', guest.set32); limit('glGetFloatv', guest.setf32); limit('glGetBooleanv', (p, v) => guest.set8(p, v ? 1 : 0), 1);
   return es;
 }
 
+const EXTENSIONS2 = ['GL_OES_compressed_ETC1_RGB8_texture', 'GL_OES_element_index_uint', 'GL_OES_rgb8_rgba8', 'GL_OES_texture_npot', 'GL_OES_depth24', 'GL_EXT_texture_format_BGRA8888'];
+/*
+ * What OpenGL ES 2.0 can be asked that gl.js does not answer as ES: the compressed formats (ETC1, which gl.js
+ * decodes), the colour read glReadPixels takes besides RGBA bytes (the same), the core framebuffer bindings.
+ */
+const LIMITS2 = { 0x86a2: [1], 0x86a3: [0x8d64], 0x8b9a: [0x1401], 0x8b9b: [0x1908] };
+
+/**
+ * ES 2.0's entries over OpenGL's (`gl`, { name: [signature, fn] }, as gles1's): gl.js's own programs, shaders,
+ * generic attributes and buffers as they are, its float forms and precision answers (OpenGL 4.1's), with what ES 2.0
+ * says it is -- version, GLSL ES 1.00 -- and the rest of common().
+ */
+export function gles2(gl, guest, at = () => [0, 0], { error = () => {}, vendor = 'MIRAGE' } = {}) {
+  const es = { ...gl }, now = { 0x8ca6: [0], 0x8ca7: [0] };
+  for (const [n, p] of [['glBindFramebuffer', 0x8ca6], ['glBindRenderbuffer', 0x8ca7]]) { const f = es[n]; if (f) es[n] = [f[0], (...a) => { now[p] = [a[1]]; return f[1](...a); }]; }
+  const words = { 0x1f00: vendor, 0x1f01: 'PRISM', 0x1f02: 'OpenGL ES 2.0 PRISM', 0x1f03: EXTENSIONS2.join(' '), 0x8b8c: 'OpenGL ES GLSL ES 1.00 PRISM' };
+  return common(es, guest, at, error, words, new Proxy(LIMITS2, { get: (t, p) => t[p] ?? now[p] }));
+}
+
 // ---------------------------------------------------------------- PRISM's host
 
-/** The gles1 environment: ES's entries in M.rt, over the gl environment's own (taken before any is replaced). */
-export function installGles(M, { vendor = 'PRISM' } = {}) {
+/** The gles1 (or, `es: 2`, gles2) environment: ES's entries in M.rt, over the gl environment's own (taken before any is replaced). */
+export function installGles(M, { vendor = 'PRISM', es: version = 1 } = {}) {
   if (!M.gl) throw new Error('gles: needs the gl environment');
   const gl = {};
   for (const [k, f] of Object.entries(M.rt)) if (k.startsWith('gl') && typeof f === 'function') gl[k] = ['', f];
-  const es = gles1(gl, guestOf(M), () => [0, 0], { error: (e) => M.gl.setError(e), vendor });
+  const es = (version === 2 ? gles2 : gles1)(gl, guestOf(M), () => [0, 0], { error: (e) => M.gl.setError(e), vendor });
   for (const [k, [, f]] of Object.entries(es)) if (gl[k]?.[1] !== f) M.rt[k] = f;
   return es;
 }
@@ -225,7 +257,7 @@ export function glesBuiltins(T) {
   const I = T.INT, U = T.UINT, V = T.VOID, F = T.FLOAT, P = T.ptr(T.CHAR), B = T.UCHAR, S = T.SHORT;
   const f = (ret, ...params) => ({ ret, params });
   const out = {
-    glFrustumf: f(V, F, F, F, F, F, F), glOrthof: f(V, F, F, F, F, F, F), glClearDepthf: f(V, F), glDepthRangef: f(V, F, F),
+    glFrustumf: f(V, F, F, F, F, F, F), glOrthof: f(V, F, F, F, F, F, F),
     glClipPlanef: f(V, U, P), glClipPlanex: f(V, U, P),
     glAlphaFuncx: f(V, U, I), glClearColorx: f(V, I, I, I, I), glClearDepthx: f(V, I), glColor4x: f(V, I, I, I, I), glDepthRangex: f(V, I, I),
     glFrustumx: f(V, I, I, I, I, I, I), glOrthox: f(V, I, I, I, I, I, I), glLineWidthx: f(V, I), glMultiTexCoord4x: f(V, U, I, I, I, I),
@@ -233,7 +265,6 @@ export function glesBuiltins(T) {
     glTranslatex: f(V, I, I, I),
     glLoadMatrixx: f(V, P), glMultMatrixx: f(V, P), glGetFixedv: f(V, U, P),
     glPointParameterf: f(V, U, F), glPointParameterfv: f(V, U, P), glPointSizePointerOES: f(V, U, I, P),
-    glReleaseShaderCompiler: f(V), glGetShaderPrecisionFormat: f(V, U, U, P, P),
   };
   for (const n of ['Fog', 'LightModel', 'PointParameter']) { out[`gl${n}x`] = f(V, U, I); out[`gl${n}xv`] = f(V, U, P); }
   for (const n of ['Light', 'Material', 'TexEnv', 'TexParameter']) { out[`gl${n}x`] = f(V, U, U, I); out[`gl${n}xv`] = f(V, U, U, P); }

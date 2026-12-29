@@ -2382,6 +2382,20 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glDepthMask: (m) => { s.depthMask = !!m; },
     glDepthRange: (n, f) => { s.depthRange = [clamp01(n), clamp01(f)]; },
     glClearDepth: (d) => { s.clearDepth = clamp01(d); },
+    /*
+     * OpenGL 4.1's (ARB_ES2_compatibility), OpenGL ES 2.0's core: the float forms of the two; the precision a stage
+     * computes in, which glsl.js and WebGL alike give every kind as 32-bit floats and ints (so highp's answer for
+     * lowp and mediump too, more than ES asks); no compiler to release; no binary shader format to load one in.
+     */
+    glClearDepthf: (d) => { s.clearDepth = clamp01(d); },
+    glDepthRangef: (n, f) => { s.depthRange = [clamp01(n), clamp01(f)]; },
+    glGetShaderPrecisionFormat: (stage, kind, range, bits) => {
+      if ((stage !== 0x8b30 && stage !== 0x8b31) || kind < 0x8df0 || kind > 0x8df5) { s.error ||= 0x0500; return; }
+      const real = kind < 0x8df3;
+      G.set32(range, real ? 127 : 31); G.set32(range + 4, real ? 127 : 30); G.set32(bits, real ? 23 : 0);
+    },
+    glReleaseShaderCompiler: () => {},
+    glShaderBinary: () => { s.error ||= 0x0500; },
     glAlphaFunc: (f, ref) => { s.alphaFunc = f; s.alphaRef = clamp01(ref); },
     glBlendFunc: (sf, df) => { s.blend = [sf, df, sf, df]; },
     glBlendFuncSeparate: (sf, df, sa, da) => { s.blend = [sf, df, sa, da]; },
@@ -3280,6 +3294,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       // FOG_MODE, LIGHT_MODEL_TWO_SIDE and LOCAL_VIEWER
       : p === 0x0b65 ? [s.fog.mode] : p === 0x0b52 ? [s.twoSide ? 1 : 0] : p === 0x0b51 ? [s.localViewer ? 1 : 0]
       : p === 0x0c21 ? [s.indexMask | 0] : p === 0x0b43 ? [s.edgeFlag ? 1 : 0] : p >= 0x0cb0 && p <= 0x0cb9 ? [s.pixelMaps[p - 0x0cb0].length] : p === 0x0d34 ? [MAX_PIXEL_MAP]
+      // ARB_ES2_compatibility's (OpenGL ES 2.0's) limits in vec4s: the browser's under WebGL, which compiles the
+      // shaders; else Mesa 22's llvmpipe's (glsl.js has none). SHADER_COMPILER; no shader or program binary format.
+      : p === 0x8dfb || p === 0x8dfd ? [webgl?.parameter(p) ?? 4096] : p === 0x8dfc ? [webgl?.parameter(p) ?? 32]
+      : p === 0x8dfa ? [1] : p === 0x8df9 || p === 0x87fe ? [0] : p === 0x8df8 || p === 0x87ff ? []
+      // OpenGL 2.0's: glarb.js's 16 generic attributes; the program units, one set both stages sample through
+      // (glsl.js binds a vertex shader's samplers as a fragment shader's); a renderbuffer as large as a texture.
+      : p === 0x8869 ? [16] : p === 0x8b4c || p === 0x8b4d ? [PROGRAM_UNITS] : p === 0x84e8 ? [16384]
       : null;
   }
   /*
@@ -4558,6 +4579,8 @@ void main() {
     if (!key || !same(st, pending) || m !== mode || n + count > MAXV) { flush(); key = true; pending = st; mode = m; }
   };
   return {
+    /** What the browser answers for an implementation limit. */
+    parameter: (p) => g.getParameter(p),
     /** Draw into, and read, the drawable `win` from now on; made here the first time. */
     drawable(win) {
       flush();
@@ -5082,7 +5105,8 @@ export function glBuiltins(T) {
     glActiveTexture: f(V, U), glClientActiveTexture: f(V, U),
     glClear: f(V, U), glClearColor: f(V, F, F, F, F), glEnable: f(V, U), glDisable: f(V, U),
     glShadeModel: f(V, U), glCullFace: f(V, U), glFrontFace: f(V, U), glViewport: f(V, I, I, I, I),
-    glDepthFunc: f(V, U), glDepthMask: f(V, U), glDepthRange: f(V, D, D), glClearDepth: f(V, D), glAlphaFunc: f(V, U, F), glBlendFunc: f(V, U, U), glBlendFuncSeparate: f(V, U, U, U, U), glBlendEquation: f(V, U), glBlendEquationSeparate: f(V, U, U),
+    glDepthFunc: f(V, U), glDepthMask: f(V, U), glDepthRange: f(V, D, D), glClearDepth: f(V, D), glDepthRangef: f(V, F, F), glClearDepthf: f(V, F),
+    glGetShaderPrecisionFormat: f(V, U, U, P, P), glReleaseShaderCompiler: f(V), glShaderBinary: f(V, I, P, U, P, I), glAlphaFunc: f(V, U, F), glBlendFunc: f(V, U, U), glBlendFuncSeparate: f(V, U, U, U, U), glBlendEquation: f(V, U), glBlendEquationSeparate: f(V, U, U),
     glMatrixMode: f(V, U), glLoadIdentity: f(V), glLoadMatrixf: f(V, P), glPushMatrix: f(V), glPopMatrix: f(V), glPushAttrib: f(V, U), glPopAttrib: f(V), glPushClientAttrib: f(V, U), glPopClientAttrib: f(V),
     glTranslatef: f(V, F, F, F), glRotatef: f(V, F, F, F, F), glScalef: f(V, F, F, F),
     glFrustum: f(V, D, D, D, D, D, D), glOrtho: f(V, D, D, D, D, D, D), glGetFloatv: f(V, U, P),

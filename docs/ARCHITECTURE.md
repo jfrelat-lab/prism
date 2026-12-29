@@ -1173,6 +1173,10 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from
    M.rt, MIRAGE from its own; what only ES refuses (GL_POLYGON) goes through gl.js's `setError`. ETC1 is gl.js's own
    (src/env/etc.js). Held to Mesa's OpenGL ES by tools/gate-gles1.mjs on MIRAGE's own scenes.
+   **OpenGL ES 2.0** (`gles2` in the same file, the `gles2` environment, `<GLES2/gl2.h>`) is gl.js's own GL 2.0
+   programs, shaders and buffers as they are; gl.js answers OpenGL 4.1's ES 2.0 names (the vec4 limits, the browser's
+   under WebGL; glGetShaderPrecisionFormat; glClearDepthf...), gles2 what ES 2.0 says it is, and both ES layers set
+   GL_INVALID_ENUM for a name no glGet knows, where desktop gl.js throws. Held by tools/gate-gles2.mjs.
    **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
    MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
    D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).

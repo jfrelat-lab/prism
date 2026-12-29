@@ -5,7 +5,7 @@
 // by a program compiled against Mesa's own header in the oracle container, and must be equal; and
 // the types PRISM declares must have the sizes Mesa's do on i386.
 import { GL_H, GLX_H } from '../src/env/headers-gl.js';
-import { GLES_H, GLES_EXT_H } from '../src/env/headers-gles.js';
+import { GLES_H, GLES_EXT_H, GLES2_H } from '../src/env/headers-gles.js';
 import { up, put, sh } from './oracle.mjs';
 
 const names = [...(GL_H + GLX_H).matchAll(/^#define\s+(GLX?_[A-Z0-9_]+)\s+(\S+)/gm)].map((m) => [m[1], Number(m[2])]);
@@ -49,5 +49,14 @@ else console.log(`  ok   ${esNames.length} of ${esNames.length} OpenGL ES consta
 const fixedOk = esMesa.get('GLfixed') === 4 && esMesa.get('GLclampx') === 4 && /typedef int GLfixed;/.test(GLES_H) && /typedef int GLclampx;/.test(GLES_H);
 if (!fixedOk) bad++;
 console.log(`${fixedOk ? '  ok ' : ' BAD '}  GLfixed and GLclampx: an int, as Mesa's are 4 bytes`);
-console.log(bad ? `\n${bad} WRONG` : "\nPRISM's <GL/gl.h> and <GLES/gl.h> say what Mesa's says.");
+// <GLES2/gl2.h>: the values it adds to desktop GL's, against Mesa's OpenGL ES 2.0 header, likewise apart.
+const es2Names = [...GLES2_H.matchAll(/^#define\s+(GL_[A-Z0-9_]+)\s+(0x[0-9A-F]+|\d+)\s*$/gm)].map((m) => [m[1], Number(m[2])]);
+put('gles2abi.c', `#include <GLES2/gl2.h>\n#include <stdio.h>\nint main(void) {\n${es2Names.map(([n]) => `#ifdef ${n}\n  printf("%s %lld\\n", "${n}", (long long)(${n}));\n#endif`).join('\n')}\n  return 0;\n}\n`);
+const r2 = sh('cd /work && gcc -o gles2abi gles2abi.c && ./gles2abi');
+if (r2.code !== 0) throw new Error(r2.stderr || r2.stdout);
+const es2Mesa = new Map(r2.stdout.trim().split('\n').map((l) => { const [k, v] = l.split(' '); return [k, Number(v)]; }));
+const es2Wrong = es2Names.filter(([n, v]) => es2Mesa.get(n) !== v);
+if (es2Wrong.length) { bad++; for (const [n, v] of es2Wrong) console.log(` BAD  ${n}: prism ${v}  mesa ${es2Mesa.get(n) ?? 'not defined'}`); }
+else console.log(`  ok   ${es2Names.length} of ${es2Names.length} OpenGL ES 2.0 constants equal Mesa's`);
+console.log(bad ? `\n${bad} WRONG` : "\nPRISM's <GL/gl.h>, <GLES/gl.h> and <GLES2/gl2.h> say what Mesa's says.");
 process.exit(bad ? 1 : 0);
