@@ -4,6 +4,8 @@
  * pipeline GLQuake leans on, so a difference names that part:
  *
  *   tex-nearest   a 64x64 checker, receding in perspective, GL_NEAREST (no mipmaps)
+ *   wrap-blend-eq a 4x2 texture under GL_MIRRORED_REPEAT, nearest and linear, coordinates -1.25 to 2.5; then five
+ *                 quads over stripes, one per glBlendEquation (ADD, SUBTRACT, REVERSE_SUBTRACT, MIN, MAX)
  *   tex-linear    the same, GL_LINEAR
  *   mip-nn        the same with its own mip chain, GL_NEAREST_MIPMAP_NEAREST
  *   mip-ln        GL_LINEAR_MIPMAP_NEAREST (Quake's default)
@@ -2544,6 +2546,43 @@ static void display(void) {
     glPointParameterfvARB(GL_POINT_DISTANCE_ATTENUATION_ARB, one);
     glPointSize(1);
     glDisable(GL_POINT_SPRITE_ARB); glDisable(GL_TEXTURE_2D); glDisable(GL_BLEND);
+  } else if (!strcmp(scene, "wrap-blend-eq")) {
+    /* GL_MIRRORED_REPEAT (1.4) on s and t, nearest and linear; then glBlendEquation's five over stripes. */
+    static const unsigned char t3[3 * 2 * 4] = { 255,0,0, 0,255,0, 255,255,0, 0,0,255, 255,0,255, 0,255,255, 255,255,255, 40,40,40 };
+    glDisable(GL_DEPTH_TEST);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 4, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, t3);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
+    glEnable(GL_TEXTURE_2D);
+    for (int k = 0; k < 2; k++) {
+      GLenum f = k ? GL_LINEAR : GL_NEAREST;
+      float x0 = -0.95f + k * 0.97f;
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+      glBegin(GL_QUADS);
+      glTexCoord2f(-1.25f, -1.5f); glVertex2f(x0, 0.05f); glTexCoord2f(2.25f, -1.5f); glVertex2f(x0 + 0.9f, 0.05f);
+      glTexCoord2f(2.25f, 2.5f); glVertex2f(x0 + 0.9f, 0.95f); glTexCoord2f(-1.25f, 2.5f); glVertex2f(x0, 0.95f);
+      glEnd();
+    }
+    glDisable(GL_TEXTURE_2D);
+    for (int k = 0; k < 4; k++) {
+      glColor3f(k & 1 ? 0.9f : 0.2f, k & 2 ? 0.8f : 0.3f, 0.5f);
+      glBegin(GL_QUADS); glVertex2f(-1, -1 + k * 0.25f); glVertex2f(1, -1 + k * 0.25f); glVertex2f(1, -0.75f + k * 0.25f); glVertex2f(-1, -0.75f + k * 0.25f); glEnd();
+    }
+    static const GLenum eq[5] = { GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX };
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    for (int k = 0; k < 5; k++) {
+      glBlendEquation(eq[k]);
+      glColor4f(0.7f, 0.4f, 0.1f, 0.6f);
+      glBegin(GL_QUADS); glVertex2f(-0.95f + k * 0.39f, -0.98f); glVertex2f(-0.6f + k * 0.39f, -0.98f); glVertex2f(-0.6f + k * 0.39f, -0.02f); glVertex2f(-0.95f + k * 0.39f, -0.02f); glEnd();
+    }
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+    glBlendEquation(GL_FUNC_ADD); glDisable(GL_BLEND);
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   }
   glutSwapBuffers();
 }

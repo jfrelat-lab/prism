@@ -20,9 +20,9 @@
 //   - clipping: against the NEAR plane of the view volume, in clip space (Sutherland-Hodgman), with
 //     every attribute interpolated linearly there; x, y and far are left to the viewport and depth.
 //   - textures: objects, levels, RGB/RGBA/LUMINANCE/ALPHA/INTENSITY, NEAREST/LINEAR and the four
-//     mipmap filters with the specification's level selection, REPEAT/CLAMP, MODULATE/REPLACE/DECAL.
+//     mipmap filters with the specification's level selection, REPEAT/CLAMP/MIRRORED_REPEAT, MODULATE/REPLACE/DECAL.
 //   - per fragment, in the specification's order: texturing, fog (LINEAR/EXP/EXP2 on eye distance),
-//     alpha test, depth test (every function, DepthMask, DepthRange), blending (every factor).
+//     alpha test, depth test (every function, DepthMask, DepthRange), blending (every factor, every equation).
 //   - rasterisation: pixel centres and the top-left fill rule, CULL_FACE by window-space winding,
 //     perspective-correct colour, texture coordinates and fog distance.
 // NOT implemented, and refused rather than approximated: colour-index textures.
@@ -61,6 +61,15 @@ const LIGHT_COLOUR = new Set([0x1200, 0x1201, 0x1202]);
 const COLOUR_STATE = new Set([0x0b00, 0x0b04, 0x0b53, 0x0b66, 0x0c22, 0x0b70, 0x0b73, 0x0bc2]);
 // What glEnable acts on (the rest are named in CAP): texture generation, colour material.
 const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804, 0x0bf2]);
+/*
+ * Every capability glEnable takes: Mesa 22's compatibility context (GL 4.5 and its extensions), asked number by
+ * number from 0 to 0xffff (tools/oracle/gl-caps.c). Another is GL_INVALID_ENUM and changes nothing; one of these gl.js does not implement
+ * is only said once (glEnable).
+ */
+const VALID_CAPS = new Set([...KNOWN_CAPS, 0x0b10, 0x0b20, 0x0b41, 0x0bd0, 0x0bf1, 0x0c62, 0x0c63, 0x2a01, 0x2a02,
+  ...Array.from({ length: 8 }, (_, k) => 0x3000 + k), ...Array.from({ length: 8 }, (_, k) => 0x4000 + k), 0x803a, 0x806f, 0x8074, 0x8075, 0x8076, 0x8077,
+  0x8078, 0x8079, 0x809d, 0x809e, 0x809f, 0x80a0, 0x80ab, 0x8242, 0x8457, 0x8458, 0x845e, 0x84f5, 0x8642, 0x8643, 0x864f, 0x884f, 0x8910,
+  0x8920, 0x8c36, 0x8c89, 0x8d69, 0x8db9, 0x8e51, 0x8f9d, 0x9285, 0x92e0]);
 /*
  * glPushAttrib's groups: the fields of the state each saves, and its enables. Texture units 1 and 2,
  * and the ENABLE group's every capability, are glPushAttrib's own (they are not plain fields).
@@ -149,9 +158,14 @@ const COMPILE_AND_EXECUTE = 0x1301;
 const TEX = {
   MAG: 0x2800, MIN: 0x2801, WRAP_S: 0x2802, WRAP_T: 0x2803,
   NEAREST: 0x2600, LINEAR: 0x2601, NN: 0x2700, LN: 0x2701, NL: 0x2702, LL: 0x2703,
-  REPEAT: 0x2901, CLAMP: 0x2900, CLAMP_TO_EDGE: 0x812f,
+  REPEAT: 0x2901, CLAMP: 0x2900, CLAMP_TO_EDGE: 0x812f, MIRRORED: 0x8370,
   ENV_MODE: 0x2200, MODULATE: 0x2100, REPLACE: 0x1e01, DECAL: 0x2101, COMBINE: 0x8570, ADD: 0x0104, BLEND: 0x0be2,
 };
+// What glTexParameter takes for a minifying filter and a wrap (GL_CLAMP_TO_BORDER sampled as CLAMP_TO_EDGE); another is GL_INVALID_ENUM.
+const MIN_FILTERS = new Set([TEX.NEAREST, TEX.LINEAR, TEX.NN, TEX.LN, TEX.NL, TEX.LL]);
+const WRAPS = new Set([TEX.REPEAT, TEX.CLAMP, TEX.CLAMP_TO_EDGE, TEX.MIRRORED, 0x812d]);
+// glBlendEquation's: FUNC_ADD, MIN, MAX, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT.
+const BLEND_EQ = new Set([0x8006, 0x8007, 0x8008, 0x800a, 0x800b]);
 /*
  * ARB_multitexture: FOUR UNITS. Unit 0's state is where it always was (s.bound, s.envMode, s.texGen,
  * s.tex, s.arrays.tex, s.stacks[GL_TEXTURE], its enables in s.caps), so a program that uses one unit
@@ -1445,13 +1459,17 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * expressions it always was, so a picture is the same to the bit.
    */
   const BORDER = [0, 0, 0, 0];
+  /** GL_MIRRORED_REPEAT: every other copy of the image backwards, the period 2n. */
+  const mirror = (i, n) => { const m = ((i % (2 * n)) + 2 * n) % (2 * n); return m < n ? m : 2 * n - 1 - m; };
   /** Where texel (i, j) of level L is after wrapping, or -1 for the border (a linear filter past GL_CLAMP's edge). */
   function texelAt(t, L, i, j, border) {
     if (border && ((t.wrapS === TEX.CLAMP && (i < 0 || i >= L.w)) || (t.wrapT === TEX.CLAMP && (j < 0 || j >= L.h)))) return -1;
     // REPEAT on a power-of-two size is a mask: the same residue as ((i % w) + w) % w for any int i.
     if (t.wrapS === TEX.REPEAT) i = (L.w & (L.w - 1)) === 0 ? i & (L.w - 1) : ((i % L.w) + L.w) % L.w;
+    else if (t.wrapS === TEX.MIRRORED) i = mirror(i, L.w);
     else i = Math.min(L.w - 1, Math.max(0, i));
     if (t.wrapT === TEX.REPEAT) j = (L.h & (L.h - 1)) === 0 ? j & (L.h - 1) : ((j % L.h) + L.h) % L.h;
+    else if (t.wrapT === TEX.MIRRORED) j = mirror(j, L.h);
     else j = Math.min(L.h - 1, Math.max(0, j));
     return (j * L.w + i) * 4;
   }
@@ -1632,8 +1650,16 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       // alpha by its own factors (glBlendFuncSeparate), the same ones unless a program set others
       const sa = s.blend[2] === s.blend[0] ? sf[3] : BLEND(s.blend[2], out, dst, out[3], dst[3])[3];
       const da = s.blend[3] === s.blend[1] ? df[3] : BLEND(s.blend[3], out, dst, out[3], dst[3])[3];
-      o0 = clamp01(out[0] * sf[0] + dst[0] * df[0]); o1 = clamp01(out[1] * sf[1] + dst[1] * df[1]);
-      o2 = clamp01(out[2] * sf[2] + dst[2] * df[2]); o3 = clamp01(out[3] * sa + dst[3] * da);
+      const [eq, eqA] = s.blendEq;
+      if (eq === 0x8006 && eqA === 0x8006) {
+        o0 = clamp01(out[0] * sf[0] + dst[0] * df[0]); o1 = clamp01(out[1] * sf[1] + dst[1] * df[1]);
+        o2 = clamp01(out[2] * sf[2] + dst[2] * df[2]); o3 = clamp01(out[3] * sa + dst[3] * da);
+      } else {
+        // MIN and MAX take the colours themselves, no factor (GL 1.4, 4.1.8)
+        const by = (e, x, f, y, g) => clamp01(e === 0x8006 ? x * f + y * g : e === 0x800a ? x * f - y * g : e === 0x800b ? y * g - x * f : e === 0x8007 ? Math.min(x, y) : Math.max(x, y));
+        o0 = by(eq, out[0], sf[0], dst[0], df[0]); o1 = by(eq, out[1], sf[1], dst[1], df[1]);
+        o2 = by(eq, out[2], sf[2], dst[2], df[2]); o3 = by(eqA, out[3], sa, dst[3], da);
+      }
     }
     const m = s.colorMask;
     if (m[0]) s.color[o] = Math.round(o0 * 255);
@@ -2109,11 +2135,16 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * textures and colour are the program's, so the fixed function's units -- the dearest part of gpuState,
    * which Doom 3's units invalidate between nearly every draw -- are not worked out for it.
    */
+  /** The blend state as one key: the factors, then `|rgb,alpha` when the equation is not FUNC_ADD (sendBlend). */
+  const blendKey = () => {
+    const f = s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',');
+    return s.blendEq[0] === 0x8006 && s.blendEq[1] === 0x8006 ? f : `${f}|${s.blendEq.join(',')}`;
+  };
   function rasterState() {
     if (gpuCache) return gpuCache;
     if (s.caps.has(0x0bf2) && s.logicOp !== 0x1503) throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`);
     return {
-      blend: s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
+      blend: s.caps.has(CAP.BLEND) ? blendKey() : '',
       depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
       scissor: s.caps.has(CAP.SCISSOR_TEST) ? s.scissor.join(',') : '',
@@ -2149,7 +2180,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
         : (() => { throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`); })(),
       // ...the logical operation replacing blending while it is on (GL 1.1, 4.1.7)
       blend: s.caps.has(0x0bf2) && s.logicOp === 0x150a && glsl.current() ? '775,0,773,0'
-        : s.caps.has(CAP.BLEND) ? (s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',')) : '',
+        : s.caps.has(CAP.BLEND) ? blendKey() : '',
       alpha: s.caps.has(CAP.ALPHA_TEST) ? `${s.alphaFunc},${s.alphaRef}` : '',
       depth: s.caps.has(CAP.DEPTH_TEST) ? `${s.depthFunc},${s.depthMask}` : '',
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
@@ -2329,6 +2360,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glClearColor: (r, g, b, a) => { s.clear = [r, g, b, a].map(clamp01); },
     glEnable: (cap) => {
+      if (!VALID_CAPS.has(cap)) { s.error ||= 0x0500; return; }
       // Enabling GL_COLOR_MATERIAL sets the material from the current colour at once, as Mesa does.
       if (cap === 0x0b57 && !s.caps.has(cap)) { s.caps.add(cap); trackColour(); return; }
       if (s.activeUnit && UNIT_CAPS.has(cap)) { s.units[s.activeUnit].caps.add(cap); return; }
@@ -2341,7 +2373,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       s.caps.add(cap);
     },
     glColorMaterial: (face, mode) => { s.colourMaterial = { face, mode }; },
-    glDisable: (cap) => { if (s.activeUnit && UNIT_CAPS.has(cap)) { s.units[s.activeUnit].caps.delete(cap); return; } s.caps.delete(cap); },
+    glDisable: (cap) => { if (!VALID_CAPS.has(cap)) { s.error ||= 0x0500; return; } if (s.activeUnit && UNIT_CAPS.has(cap)) { s.units[s.activeUnit].caps.delete(cap); return; } s.caps.delete(cap); },
     glShadeModel: (m) => { s.shade = m; },
     glCullFace: (m) => { s.cullFace = m; },
     glFrontFace: (m) => { s.frontFace = m; },
@@ -2353,9 +2385,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glAlphaFunc: (f, ref) => { s.alphaFunc = f; s.alphaRef = clamp01(ref); },
     glBlendFunc: (sf, df) => { s.blend = [sf, df, sf, df]; },
     glBlendFuncSeparate: (sf, df, sa, da) => { s.blend = [sf, df, sa, da]; },
-    // FUNC_ADD only, the one both rasterisers blend with; another is refused by name.
     glBlendEquationSeparate: (rgb, a) => {
-      if (rgb !== 0x8006 || a !== 0x8006) throw new Error(`gl: blend equation 0x${rgb.toString(16)}/0x${a.toString(16)} is not implemented`);
+      if (!BLEND_EQ.has(rgb) || !BLEND_EQ.has(a)) { s.error ||= 0x0500; return; }
       s.blendEq = [rgb, a];
     },
     glBlendEquation: (e) => exec.glBlendEquationSeparate(e, e),
@@ -2423,7 +2454,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       }
       if (a.arrays) { s.arrays = a.arrays; a.unitArrays.forEach((x, k) => { if (x) s.units[k].array = x; }); }
     },
-    glPopMatrix: () => { const st = stackOf(s.mode); if (st.length > 1) st.pop(); },
+    glPopMatrix: () => { const st = stackOf(s.mode); if (st.length > 1) st.pop(); else s.error ||= 0x0504; },   // GL_STACK_UNDERFLOW
     glTranslatef: (x, y, z) => { const t = ident(); t[12] = x; t[13] = y; t[14] = z; setTop(mul(top(), t)); },
     glScalef: (x, y, z) => { const t = ident(); t[0] = x; t[5] = y; t[10] = z; setTop(mul(top(), t)); },
     glRotatef: (angle, x, y, z) => {
@@ -2691,6 +2722,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glTexParameterf: (target, p, v) => {
       const t = targetTexture(target);
+      if ((p === TEX.MIN && !MIN_FILTERS.has(v)) || ((p === TEX.WRAP_S || p === TEX.WRAP_T || p === WRAP_R) && !WRAPS.has(v))) { s.error ||= 0x0500; return; }
       if (p === TEX.MIN) t.min = v;
       else if (p === TEX.MAG) { if (v !== 0x2600 && v !== 0x2601) { s.error ||= 0x0500; return; } t.mag = v; }   // NEAREST, LINEAR only: GL refuses a mipmap filter
       else if (p === TEX.WRAP_S) t.wrapS = v; else if (p === TEX.WRAP_T) { if (!t.oneD) t.wrapT = v; }
@@ -2855,7 +2887,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const inv = invert4(s.stacks[MODELVIEW].at(-1));
       s.clipPlanes[i] = [0, 1, 2, 3].map((c) => eq[0] * inv[c * 4] + eq[1] * inv[c * 4 + 1] + eq[2] * inv[c * 4 + 2] + eq[3] * inv[c * 4 + 3]);
     },
-    glLineWidth: (w) => { s.lineWidth = w; },
+    glLineWidth: (w) => { if (!(w > 0)) { s.error ||= 0x0501; return; } s.lineWidth = w; },
     glLineStipple: (factor, pattern) => { s.lineStipple = { factor: Math.min(Math.max(factor, 1), 256), pattern: pattern & 0xffff }; },
     glPolygonStipple: (rows) => { s.polyStipple = rows; },
     glPixelZoom: (x, y) => { s.pixelZoom = [x, y]; },
@@ -3493,7 +3525,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // Inside a list being compiled, recorded as what they draw (LIST_DEREF): these two are api's own,
     // outside the wrapper that records exec's calls.
     glDrawArrays: (mode, first, count) => {
-      if (count < 0) { s.error ||= 0x0501; return; }            // GL_INVALID_VALUE, nothing drawn
+      if (count < 0) { s.error ||= 0x0501; return; }
+      if (mode > 0xe) { s.error ||= 0x0500; return; }           // past GL_PATCHES: no primitive            // GL_INVALID_VALUE, nothing drawn
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawArrays([mode, first, count])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
       const indexAt = (i) => first + i;
       indexAt.first = first;
@@ -3506,6 +3539,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glDrawElements: (mode, count, type, ptr) => {
       if (count < 0) { s.error ||= 0x0501; return; }
+      if (mode > 0xe) { s.error ||= 0x0500; return; }
       if (s.recording) { s.recording.push(...LIST_DEREF.glDrawElements([mode, count, type, ptr])); if (s.recordMode !== COMPILE_AND_EXECUTE) return; }
       if (s.elementBuffer) ptr += s.buffers.get(s.elementBuffer).at;
       const size = type === 0x1405 ? 4 : type === 0x1403 ? 2 : type === 0x1401 ? 1 : 0;
@@ -4139,7 +4173,7 @@ void main() {
   const BASES = { RGB: 0, RGBA: 1, L: 2, LA: 3, A: 4, I: 5 };
   const ENVS = { 0x2100: 0, 0x1e01: 1, 0x2101: 2 };
   const FILT = { 0x2600: g.NEAREST, 0x2601: g.LINEAR, 0x2700: g.NEAREST_MIPMAP_NEAREST, 0x2701: g.LINEAR_MIPMAP_NEAREST, 0x2702: g.NEAREST_MIPMAP_LINEAR, 0x2703: g.LINEAR_MIPMAP_LINEAR };
-  const WRAP = { 0x2901: g.REPEAT, 0x2900: g.CLAMP_TO_EDGE, 0x812f: g.CLAMP_TO_EDGE };
+  const WRAP = { 0x2901: g.REPEAT, 0x2900: g.CLAMP_TO_EDGE, 0x812f: g.CLAMP_TO_EDGE, 0x812d: g.CLAMP_TO_EDGE, 0x8370: g.MIRRORED_REPEAT };
   let zFlip = 0, view = [0, 0, w, h];
   /*
    * What WebGL was last told, piece by piece, so that a batch sends only what differs from the one
@@ -4147,7 +4181,7 @@ void main() {
    * ends one -- and sending all of the state with each was a fifth of its frame. Whatever else
    * touches the same WebGL state (clear, upload, readDepth) forgets the pieces it changed.
    */
-  let applied = { program: 'fixed' }, culling = false;
+  let applied = { program: 'fixed', blendEq: '' }, culling = false;   // WebGL starts with FUNC_ADD
   let texParams = new Map();                // texture id -> its min, mag and wraps as last set
   let gpuTex3 = new Map(), texParams3 = new Map();   // the same for GL_TEXTURE_3D (its default object is id 0)
   // ARB programs (drawProgram): cube textures, the linked programs by their pair, and their buffers
@@ -4266,10 +4300,12 @@ void main() {
   // The raster state's parts, each sent when it is not what WebGL already has (apply, applyRaster).
   const sendBlend = (st) => put('blend', st.blend, () => {
     if (!st.blend) { g.disable(g.BLEND); return; }
-    const f = st.blend.split(',').map(Number);
+    const [factors, eq] = st.blend.split('|'), f = factors.split(',').map(Number);
     g.enable(g.BLEND);
     if (f.length === 4) { g.blendFuncSeparate(f[0], f[1], f[2], f[3]); }
     else g.blendFunc(f[0], f[1]);
+    // The equation apart, sent when it changes: almost every program blends with FUNC_ADD alone.
+    put('blendEq', eq ?? '', () => { if (eq) { const [e, a] = eq.split(',').map(Number); g.blendEquationSeparate(e, a); } else g.blendEquation(g.FUNC_ADD); });
   });
   const sendDepth = (st) => put('depth', st.depth, () => { if (st.depth) { const [f, m] = st.depth.split(','); g.enable(g.DEPTH_TEST); g.depthFunc(+f); g.depthMask(m === 'true'); } else g.disable(g.DEPTH_TEST); });
   /*

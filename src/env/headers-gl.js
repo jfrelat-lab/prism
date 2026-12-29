@@ -1176,6 +1176,14 @@ void glBlitFramebufferEXT(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GL
 #define GL_GENERATE_MIPMAP 0x8191
 void glTexImage3D(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const GLvoid *pixels);
 void glTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const GLvoid *pixels);
+/* GL 1.2's imaging subset: the blend equation, which Mesa's gl.h declares here. */
+#define GL_FUNC_ADD 0x8006
+#define GL_MIN 0x8007
+#define GL_MAX 0x8008
+#define GL_BLEND_EQUATION 0x8009
+#define GL_FUNC_SUBTRACT 0x800A
+#define GL_FUNC_REVERSE_SUBTRACT 0x800B
+void glBlendEquation(GLenum mode);
 #endif
 `;
 
@@ -1571,6 +1579,10 @@ void glVertexAttrib4fARB(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat 
  * glsl.js implement. GLEW's interface (<GL/glew.h>, glew-h.js) asks for them: a GLEW program -- Craft --
  * calls glUseProgram as a function.
  */
+#ifndef GL_VERSION_1_4
+#define GL_VERSION_1_4 1
+#define GL_MIRRORED_REPEAT 0x8370
+#endif
 #ifndef GL_VERSION_1_5
 #define GL_VERSION_1_5 1
 typedef long GLsizeiptr;
@@ -1603,6 +1615,7 @@ void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void
 #define GL_VERSION_2_0 1
 typedef char GLchar;
 #define GL_BLEND_EQUATION_RGB 0x8009
+#define GL_BLEND_EQUATION_ALPHA 0x883D
 #define GL_VERTEX_ATTRIB_ARRAY_ENABLED 0x8622
 #define GL_VERTEX_ATTRIB_ARRAY_SIZE 0x8623
 #define GL_VERTEX_ATTRIB_ARRAY_STRIDE 0x8624
@@ -1652,6 +1665,7 @@ typedef char GLchar;
 #define GL_SHADING_LANGUAGE_VERSION 0x8B8C
 #define GL_CURRENT_PROGRAM 0x8B8D
 #ifdef GL_GLEXT_PROTOTYPES
+void glBlendEquationSeparate(GLenum modeRGB, GLenum modeAlpha);
 void glAttachShader(GLuint program, GLuint shader);
 void glBindAttribLocation(GLuint program, GLuint index, const GLchar *name);
 void glCompileShader(GLuint shader);

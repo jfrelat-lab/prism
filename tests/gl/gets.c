@@ -11,7 +11,9 @@
  * window, which is Mesa's on one side and gl.js's on the other, so the gate compares them only with
  * each other and with gl.js's framebuffer, not with Mesa.
  */
+#define GL_GLEXT_PROTOTYPES
 #include <GL/glut.h>
+#include <GL/glext.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -279,6 +281,29 @@ static void mapsClipStipple(void) {
   err("maps");
 }
 
+/* What a wrong name or value sets, and that the call then changes nothing. */
+static void errors(void) {
+  GLint v;
+  err("before-errors");
+  glEnable(0x1234); printf("enable-unknown 0x%x\n", glGetError());
+  glDisable(0x1234); printf("disable-unknown 0x%x\n", glGetError());
+  glBindTexture(GL_TEXTURE_2D, 7);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 5); printf("min-filter-5 0x%x\n", glGetError());
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &v); printf("min-filter-kept 0x%x\n", v);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 5); printf("wrap-5 0x%x\n", glGetError());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT); printf("wrap-mirrored 0x%x\n", glGetError());
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &v); printf("wrap-kept 0x%x\n", v);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glMatrixMode(GL_MODELVIEW); glPopMatrix(); printf("pop-empty 0x%x\n", glGetError());
+  glLineWidth(-1); printf("line-width-negative 0x%x\n", glGetError());
+  glDrawArrays(0x77, 0, 3); printf("draw-mode-unknown 0x%x\n", glGetError());
+  glBlendEquation(0x1234); printf("blend-equation-unknown 0x%x\n", glGetError());
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &v); printf("blend-equation-kept 0x%x\n", v);
+  glBlendEquationSeparate(GL_FUNC_SUBTRACT, GL_MIN); glGetIntegerv(GL_BLEND_EQUATION_RGB, &v); printf("blend-equation-rgb 0x%x", v);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &v); printf(" alpha 0x%x 0x%x\n", v, glGetError());
+  glBlendEquation(GL_FUNC_ADD);
+}
+
 static void display(void) {}
 
 int main(int argc, char **argv) {
@@ -295,5 +320,6 @@ int main(int argc, char **argv) {
   interleaved();
   texgenEnvParams();
   mapsClipStipple();
+  errors();
   return 0;
 }

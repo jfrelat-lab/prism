@@ -30,7 +30,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = join(ROOT, 'goldens', 'gl-webgl.json');
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'level-range', 'rect-forms', 'multitex-shadow', 'multitex-four', 'env-add-blend', 'large-primitive', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'arb-depth-texture', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines'];
+  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'level-range', 'rect-forms', 'multitex-shadow', 'multitex-four', 'env-add-blend', 'large-primitive', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'arb-programs', 'arb-depth-equal', 'arb-depth-texture', 'cube-fixed', 'texgen-projective', 'fog-pass', 'arb-vbo', 'ffp-vbo', 'lists-kept', 'glsl-wide-lines', 'wrap-blend-eq'];
 const args = process.argv.slice(2);
 const CAPTURE = args.includes('--capture');
 // --cpu: vertices transformed in JavaScript, as before P15.15's vertex shader -- to compare the two.
