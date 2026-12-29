@@ -98,6 +98,51 @@ static void ucrt(void) {
  * The C program: each case of `list` through sprintf, one line each: index, the return value, the text, n.
  * `ucrt`: the file name of a ucrtbase.dll whose sprintf to use (UCRT above) rather than the program's own C library's.
  */
+/*
+ * The table for a 16-bit C library with no 64-bit type (Borland C++ 3.1): a case's bits as two unsigned longs, an
+ * int and an unsigned the low 16 of them, a long the low 32. Kinds i64 and ptr cannot be asked; `list` must not hold
+ * them. A large-model program keeps each module's string literals in one 64 KB segment, so ask in chunks. `sep`, a
+ * C string's text, separates the fields (FreeDOS expands a tab written to COM1).
+ */
+export function cProgram16(list, { sep = '\\t' } = {}) {
+  const bad = list.find((c) => c.k === 'i64' || c.k === 'ptr');
+  if (bad) throw new Error(`cProgram16: a ${bad.k} case (${bad.f}) cannot be asked of a 16-bit library`);
+  const half = (v, s) => `0x${((v >> s) & 0xffffffffn).toString(16)}UL`;
+  return `#include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
+typedef struct { const char *f; int k; unsigned long lo, hi; int w, p; } Case;
+static const char *strs[] = { ${STRS.map(cstr).join(', ')} };
+static const Case cases[] = {
+${list.map((c) => `  { ${cstr(c.f)}, ${KIND[c.k] ?? 0}, ${half(c.v, 0n)}, ${half(c.v, 32n)}, ${c.w}, ${c.p} },`).join('\n')}
+};
+static double dbl_of(const Case *c) { union { unsigned long u[2]; double d; } x; x.u[0] = c->lo; x.u[1] = c->hi; return x.d; }
+static char b[2048];
+int main(void) {
+  int i;
+  for (i = 0; i < (int)(sizeof cases / sizeof *cases); i++) {
+    const Case *c = &cases[i];
+    int n = -1, r = 0, iv = (int)c->lo;
+    switch (c->k) {
+      case 0: r = sprintf(b, c->f, iv); break;
+      case 1: r = sprintf(b, c->f, (unsigned)iv); break;
+      case 2: r = sprintf(b, c->f, (long)c->lo); break;
+      case 4: r = sprintf(b, c->f, dbl_of(c)); break;
+      case 6: r = sprintf(b, c->f, iv < 0 ? (const char *)NULL : strs[iv]); break;
+      case 7: r = sprintf(b, c->f, iv); break;
+      case 8: r = sprintf(b, c->f, &n); break;
+      case 9: r = sprintf(b, c->f, iv, &n); break;
+      case 10: r = sprintf(b, c->f, c->w, iv); break;
+      case 11: r = sprintf(b, c->f, c->p, dbl_of(c)); break;
+      case 12: r = sprintf(b, c->f, c->w, c->p, dbl_of(c)); break;
+    }
+    printf("%d${sep}%d${sep}%s${sep}%d\\n", i, r, b, n);
+  }
+  return 0;
+}
+`;
+}
+
 export function cProgram(list, { ucrt = null, ucrtOptions = 1 } = {}) {
   return `#include <stdio.h>
 #include <stdlib.h>

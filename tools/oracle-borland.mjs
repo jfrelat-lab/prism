@@ -12,7 +12,7 @@
 //
 //   import { bccRun } from './oracle-borland.mjs';
 //   const outs = bccRun([{ name: 'P1', source }], { bc: '/path/to/BC31', options: ['-mm', '-a', '-K'] });
-//   // -> [{ name, compiled, stdout, compileLog }]; a program may carry `args`, its command line
+//   // -> [{ name, compiled, stdout, compileLog, exe }]; a program may carry `args`, its command line
 //
 // Programs are run in one DOSBox-X session per call, in order, so a batch costs one start-up.
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ export const BC_DEFAULT = process.env.PRISM_BC ?? join(process.env.HOME ?? '', '
  * Compile and run each program. `includes` maps extra directories (host paths) that the programs may
  * #include from; they are mounted as drives and passed to BCC as -I.
  */
-export function bccRun(programs, { bc = BC_DEFAULT, options = [], includes = [] } = {}) {
+export function bccRun(programs, { bc = BC_DEFAULT, options = [], includes = [], run = true } = {}) {
   if (!existsSync(join(bc, 'BIN', 'BCC.EXE'))) throw new Error(`oracle-borland: no BIN/BCC.EXE under ${bc}`);
   const work = mkdtempSync(join(tmpdir(), 'bcc-'));
   const drives = ['E', 'F', 'G', 'H'];
@@ -43,7 +43,8 @@ export function bccRun(programs, { bc = BC_DEFAULT, options = [], includes = [] 
     for (const cmd of p.before ?? []) bat.push(cmd);
     const extra = (p.link ?? []).map((f) => f.toUpperCase()).join(' ');
     bat.push(`c:\\bin\\bcc ${options.join(' ')} -I${inc} -LC:\\LIB -e${p.name}.EXE ${p.name}.C ${extra} > ${p.name}.CL`);
-    bat.push(`if exist ${p.name}.EXE ${p.name}.EXE${p.args ? ` ${p.args}` : ''} > ${p.name}.OUT`);
+    // run: false compiles only, for a program run elsewhere (`exe`: DOSBox-X's x87 computes in doubles)
+    if (run) bat.push(`if exist ${p.name}.EXE ${p.name}.EXE${p.args ? ` ${p.args}` : ''} > ${p.name}.OUT`);
   }
   writeFileSync(join(work, 'RUN.BAT'), `${bat.join('\r\n')}\r\n`);
   const mounts = ['-c', `mount c "${bc}"`, '-c', `mount d "${work}"`];
@@ -58,6 +59,7 @@ export function bccRun(programs, { bc = BC_DEFAULT, options = [], includes = [] 
     compiled: existsSync(join(work, `${p.name}.EXE`)),
     stdout: read(`${p.name}.OUT`),
     compileLog: read(`${p.name}.CL`),
+    exe: existsSync(join(work, `${p.name}.EXE`)) ? join(work, `${p.name}.EXE`) : null,
   }));
 }
 

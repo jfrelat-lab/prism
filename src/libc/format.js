@@ -70,9 +70,19 @@ export const WATCOM = {
 /** The same library built for Linux, where F is the conversion C99 names. */
 export const WATCOM_LINUX = { ...WATCOM, name: 'watcom-linux', farF: false };
 
+/*
+ * Borland C++ 3.1's library, large model (CL.LIB, MATHL.LIB): a 16-bit int and size_t, a 32-bit long and far
+ * pointer, no 64-bit type. Its printf is its own machine (borlandFormat, transcribed): it shares nothing with C's.
+ */
+export const BORLAND = {
+  name: 'borland', sizes: { int: 16, long: 32, llong: 32, size: 16, ptrdiff: 16, intmax: 32, ptr: 32 },
+  engine: 'borland',
+};
+
 const SIZE_OF_LEN = { hh: 'int', h: 'int', l: 'long', ll: 'llong', q: 'llong', j: 'intmax', z: 'size', t: 'ptrdiff', I64: 'llong', I32: 'int', L: 'llong' };
 
 export function cformat(fmt, arg, d = GLIBC) {
+  if (d.engine === 'borland') return borlandFormat(fmt, arg, d);
   const S = d.sizes;
   let out = '';
   for (let i = 0; i < fmt.length; i++) {
@@ -593,4 +603,246 @@ function hexWatcom(a) {
   let frac = ((BigInt(hi & 0xfffff) << 32n) | BigInt(lo)).toString(16).padStart(13, '0').replace(/0+$/, '');
   const x = e - 0x3ff;
   return `0x1${frac ? '.' + frac : ''}p${x >= 0 ? '+' : ''}${x}`;
+}
+
+// ---------------------------------------------------------------- Borland C++ 3.1's printf
+
+/*
+ * Transcribed from the library's own code (CL.LIB's __VPRINTER and __LONGTOA, MATHL.LIB's __turboCvt, __XCVT
+ * and __POW10, disassembled), step for step: the quirks are the code's, not choices. %p, and L before a double,
+ * are not modelled. The x87 runs with Borland's control word on a 387: 64-bit precision, rounding to nearest.
+ */
+// __VPRINTER's class of each character from ' ' to DEL (its _DATA from offset 7, as the library holds it)
+const B_CLASS = '00 14 14 01 14 15 14 14 14 14 02 00 14 03 04 14 09 05 05 05 05 05 05 05 05 05 14 14 14 14 14 14 14 14 14 14 14 0f 17 0f 08 14 14 14 07 14 16 14 14 14 14 14 14 14 14 14 0d 14 14 14 14 14 14 14 14 14 14 10 0a 0f 0f 0f 08 0a 14 14 06 14 12 0b 0e 14 14 11 14 0c 14 14 0d 14 14 14 14 14 14 14'.split(' ').map((h) => parseInt(h, 16));
+
+function borlandFormat(fmt, arg, d) {
+  const farDefault = d.sizes.ptr === 32;
+  let out = '';
+  for (let i = 0; i < fmt.length; i++) {
+    if (fmt[i] !== '%') { out += fmt[i]; continue; }
+    const after = i + 1;                                     // [bp-10h]: where an unknown conversion prints from
+    if (fmt[after] === '%') { out += '%'; i = after; continue; }
+    let flags = farDefault ? 0x20 : 0, stage = 0, width = -1, prec = -1, signCh = '', zeros = 0;
+    let j = after, body = null, conv = '';
+    const unknown = () => { out += '%' + fmt.slice(after); return true; };
+    let stop = false;
+    for (;; j++) {
+      const c = fmt[j] ?? '\0', code = c.charCodeAt(0) - 0x20;
+      const cls = code >= 0 && code < 0x60 ? B_CLASS[code] : 20;
+      if (cls >= 19 && cls <= 21) { stop = unknown(); break; }
+      if (cls === 0) { if (stage) { stop = unknown(); break; } if (signCh !== '+') signCh = c; continue; }
+      if (cls === 1) { if (stage) { stop = unknown(); break; } flags |= 1; continue; }
+      if (cls === 3) { if (stage) { stop = unknown(); break; } flags |= 2; continue; }
+      if (cls === 22) { flags &= ~0x20; stage = 5; continue; }
+      if (cls === 23) { flags |= 0x20; stage = 5; continue; }
+      if (cls === 6) { flags |= 0x10; stage = 5; continue; }
+      if (cls === 7) { flags = (flags | 0x100) & ~0x10; stage = 5; continue; }
+      if (cls === 8) { flags &= ~0x10; stage = 5; continue; }
+      if (cls === 9 && stage === 0) { if (!(flags & 2)) { flags |= 8; stage = 1; } continue; }
+      if (cls === 2) {
+        const v = (Number(arg.next('int')) << 16) >> 16;
+        if (stage < 2) { width = v < 0 ? -v : v; if (v < 0) flags |= 2; stage = 3; continue; }
+        if (stage === 4) { prec = v; stage = 5; continue; }
+        stop = unknown(); break;
+      }
+      if (cls === 4) { if (stage >= 4) { stop = unknown(); break; } stage = 4; prec++; continue; }
+      if (cls === 5 || cls === 9) {
+        const v = c.charCodeAt(0) - 48;
+        if (stage <= 2) { stage = 2; width = width < 0 ? v : (width * 10 + v) & 0xffff; continue; }
+        if (stage === 4) { prec = prec === 0 ? v : (prec * 10 + v) & 0xffff; continue; }
+        stop = unknown(); break;
+      }
+      conv = c;
+      break;
+    }
+    if (stop) return out;
+    i = j;
+    let str;
+    if (cls(conv) >= 10 && cls(conv) <= 13) {                 // d i o u x X, through __LONGTOA
+      const base = conv === 'o' ? 8 : 'xX'.includes(conv) ? 16 : 10, signed = conv === 'd' || conv === 'i';
+      if (base !== 10) signCh = '';
+      let v;
+      if (flags & 0x10) v = Number(arg.next('long')) | 0;
+      else { const w = Number(arg.next('int')) & 0xffff; v = signed ? (w << 16) >> 16 : w; }
+      if (v === 0 && prec === 0) str = '';
+      else {
+        if (v !== 0) flags |= 4;
+        let n = v, s = '';
+        if (n < 0 && signed) { s = '-'; n = -n; }
+        n >>>= 0;
+        const digits = n.toString(base);
+        str = s + (conv === 'X' ? digits.toUpperCase() : digits);
+      }
+      ({ str, zeros } = borlandWidths(str, flags, width, prec, signCh, prec >= 0));
+    } else if ('eEfgG'.includes(conv)) {
+      if (flags & 0x100) throw new Error('printf %L before a double: Borland\'s long double is not modelled');
+      str = borlandCvt(Number(arg.next('double')), flags & 1, conv, prec < 0 ? 6 : prec, d);
+      ({ str, zeros } = borlandWidths(str, flags, width, prec, signCh, false));
+    } else if (conv === 'c') { str = String.fromCharCode(Number(arg.next('int')) & 0xff); }
+    else if (conv === 's') {
+      const p = Number(arg.next(flags & 0x20 ? (farDefault ? 'ptr' : 'farptr') : (farDefault ? 'nearptr' : 'ptr')));
+      str = p === 0 ? '(null)' : arg.str(p);
+      if (prec >= 0 && str.length > prec) str = str.slice(0, prec);
+    } else if (conv === 'n') {
+      const p = Number(arg.next(flags & 0x20 ? (farDefault ? 'ptr' : 'farptr') : (farDefault ? 'nearptr' : 'ptr')));
+      arg.store(p, flags & 0x10 ? 'long' : 'int', out.length);
+      continue;
+    } else throw new Error(`printf %${conv}: Borland's is not modelled`);
+    // 37Eh: the field
+    let bx = width, cx = str.length, k = 0, prefix = false;
+    if ((flags & 5) === 5) {
+      if (conv === 'o') { if (zeros <= 0) zeros = 1; }
+      else if (conv === 'x' || conv === 'X') { prefix = true; bx -= 2; zeros -= 2; if (zeros < 0) zeros = 0; }
+    }
+    cx += zeros;
+    if (!(flags & 2)) while (bx > cx) { out += ' '; bx--; }
+    if (prefix) out += '0' + conv;
+    if (zeros > 0) {
+      cx -= zeros; bx -= zeros;
+      if ('- +'.includes(str[0] ?? '\0')) { out += str[k++]; cx--; bx--; }
+      out += '0'.repeat(zeros);
+    }
+    if (cx) { bx -= cx; out += str.slice(k, k + cx); }
+    if (bx > 0) out += ' '.repeat(bx);
+  }
+  return out;
+  function cls(c) { const code = c.charCodeAt(0) - 0x20; return code >= 0 && code < 0x60 ? B_CLASS[code] : 20; }
+}
+
+/** 23Bh to 37Bh: the zeros a precision or the 0 flag asks for, and the sign character put before the digits. */
+function borlandWidths(str, flags, width, prec, signCh, byPrecision) {
+  let zeros = 0;
+  const len = () => str.length - (str[0] === '-' ? 1 : 0);
+  if (byPrecision) { const z = prec - len(); if (z > 0) zeros = z; }
+  else if ((flags & 8) && width > 0) { const z = width - len(); if (z > 0) zeros = z; }
+  let signed = str[0] === '-';
+  if (!signed && signCh) { str = signCh + str; signed = true; }
+  if (signed && zeros > 0 && prec < 0) zeros--;
+  return { str, zeros };
+}
+
+/** __turboCvt: the digits of __XCVT laid out as %e, %f or %g. */
+function borlandCvt(v, alt, conv, prec, d) {
+  if (prec > 40) prec = 40;
+  const p4 = prec, up = conv.toUpperCase();
+  let nd;
+  if (up === 'F') nd = -prec;
+  else if (prec > 0) nd = prec;
+  else nd = 1;
+  if (up === 'E' && (up === 'F' || prec > 0)) { nd++; prec++; }
+  const { digits, dx: bx0, sign } = borlandXcvt(v, nd, d);
+  if (bx0 === 0x7fff) return (sign ? '-' : '+') + 'INF';
+  if (bx0 === 0x7ffe) return (sign ? '-' : '+') + 'NAN';
+  let out = sign ? '-' : '';
+  const start = 0;                          // the buffer's start, before the sign
+  let bx = bx0;
+  const trim = () => {
+    let end = out.length;
+    if (up === 'G') { while (out[end - 1] === '0') { end--; if (!(end > start)) { out = out.slice(0, end); return; } } }
+    if (out[end - 1] === '.') end--;
+    out = out.slice(0, end);
+  };
+  const fixed = up === 'F' ? bx <= 40 : up === 'E' ? false : !(bx < -3 || bx > (prec || 1)) && bx <= 40;
+  if (fixed) {
+    let cx = 0;
+    if (bx <= 0) { out += '0.'; cx = 1; if (bx < 0) { out += '0'.repeat(-bx); bx = 0; cx = 0; } }
+    for (const ch of digits) { out += ch; bx--; if (bx === 0) { out += '.'; cx++; } }
+    cx += p4;
+    let skip = false;
+    if (prec > cx) { const n = prec - cx; bx += n; out += '0'.repeat(n); bx--; if (bx === 0) skip = true; }
+    if (!skip) { bx--; if (bx === 0) skip = true; }
+    if (!skip && !alt) trim();
+    if (out.length === start) out += '0';
+    return out;
+  }
+  out += digits[0];
+  if (digits.length < 2) { if (alt) out += '.'; }
+  else { out += '.' + digits.slice(1); if (!alt) trim(); }
+  out += conv === conv.toLowerCase() ? 'e' : 'E';
+  let x = bx - 1;
+  out += x < 0 ? '-' : '+';
+  if (x < 0) x = -x;
+  return out + (x > 999 ? String(x) : x > 99 ? String(x) : String(x).padStart(2, '0'));
+}
+
+/*
+ * __XCVT: ndigits significant digits (ndigits > 0) or -ndigits after the point, at most 18 of them computed (the
+ * rest zeros, up to 40), and dx with the value 0.<digits> * 10^dx. 0x7fff for infinity, 0x7ffe for a NaN.
+ */
+function borlandXcvt(v, ndigits, d = {}) {
+  f64.setFloat64(0, v);
+  const sign = f64.getUint8(0) >= 0x80 ? 1 : 0;
+  const a = Math.abs(v);
+  if (Number.isNaN(v)) return { digits: '', dx: 0x7ffe, sign };
+  if (a === Infinity) return { digits: '', dx: 0x7fff, sign };
+  const zeroPath = () => {
+    let cx = ndigits > 0 ? ndigits : -ndigits + 1;
+    if (cx > 40) cx = 40;
+    return { digits: '0'.repeat(cx), dx: 1, sign };
+  };
+  if (a === 0) return zeroPath();
+  const { m, e } = bitsOf(a);
+  let y = xRound(m, e);
+  const E = xExp(y), top = Number(y.m >> 56n) & 0xff;
+  const sum = (((E - 0x3fff) * 0x4d10) | 0) + ((top << 1) & 0xff) * 0x4d;
+  let dx = (sum >> 16) + ((sum & 0xffff) ? 1 : 0);
+  let ax = ndigits > 0 ? ndigits : -ndigits + dx;
+  if (ndigits <= 0 && ax < 0) return zeroPath();
+  if (ax > 18) ax = 18;
+  let bx = ax;
+  for (let s = bx - dx; s !== 0;) {
+    const n = Math.min(Math.abs(s), 0x1344), p = borlandPow10(n);
+    if (s < 0) { y = xDiv(y, p); s += n; } else { y = xMul(y, p); s -= n; }
+  }
+  const TEN = xOf(10);
+  if (!xLess(y, borlandPow10(bx))) {
+    dx++; bx++;
+    if (bx > 18 || ndigits > 0) { y = xDiv(y, TEN); bx--; }
+  } else if (xLess(y, borlandPow10(bx - 1))) {
+    dx--; bx--;
+    if (ndigits > 0) { y = xMul(y, TEN); bx++; }
+  }
+  if (bx < 0) return zeroPath();
+  // FRNDINT, to nearest, ties to even; FBSTP: 18 BCD digits, or the packed indefinite past 10^18 - 1
+  // (fbstpDouble: the integer through the nearest double, as an x87 kept in doubles stores it -- a gate's control)
+  const r = d.fbstpDouble ? BigInt(Number(xRoundInt(y))) : xRoundInt(y);
+  const bcd = r > 999999999999999999n ? [0, 0, 0, 0, 0, 0, 0, 0xc0, 0xff, 0xff]
+    : [...r.toString().padStart(18, '0')].reverse().reduce((t, ch, k) => { t[k >> 1] |= (ch.charCodeAt(0) - 48) << ((k & 1) * 4); return t; }, new Array(10).fill(0));
+  let digits = '', ch = 0;
+  if (bx === 0) { if ((bcd[0] ^ 1) !== 0) return zeroPath(); }
+  else {
+    const out = [];
+    for (let k = 0; k < bx; k++) { const c = 0x30 + ((bcd[k >> 1] >> ((k & 1) * 4)) & 0xf); out.unshift(String.fromCharCode(c)); ch |= c; }
+    digits = out.join('');
+  }
+  if ((ch & 0xf) === 0) {
+    dx++;
+    if (ndigits <= 0) digits += '0';
+    if (digits.length) digits = '1' + digits.slice(1);
+  }
+  let cx = ndigits > 0 ? ndigits : -ndigits + dx;
+  if (cx < 0 || cx > 40) cx = 40;
+  if (cx > digits.length) digits += '0'.repeat(cx - digits.length);
+  return { digits, dx, sign };
+}
+
+/** __POW10: 10^n for |n| <= 4932, as an 80-bit value: 10^(n&7), then the table's powers, the reciprocal for n < 0. */
+const B_POW = [[0, 0xBEBC2000, 0x4019], [0x04000000, 0x8E1BC9BF, 0x4034], [0x2B70B59E, 0x9DC5ADA8, 0x4069], [0xFFCFA6D5, 0xC2781F49, 0x40D3],
+  [0x80E98CE0, 0x93BA47C9, 0x41A8], [0x9DF9DE8E, 0xAA7EEBFB, 0x4351], [0xA60E91C7, 0xE319A0AE, 0x46A3], [0x81750C17, 0xC9767586, 0x4D48],
+  [0xC53D5DE5, 0x9E8B3B5D, 0x5A92], [0x8A20979B, 0xC4605202, 0x7525]].map((t) => xConst(...t));
+function borlandPow10(n) {
+  if (n === 0) return X_ONE;
+  let k = Math.abs(n), p = xOf(10 ** (k & 7));
+  k >>= 3;
+  for (let b = 0; k; b++, k >>= 1) if (k & 1) p = xMul(p, B_POW[b]);
+  return n < 0 ? xDiv(X_ONE, p) : p;
+}
+/** FRNDINT to nearest, ties to even, of a positive extended value: the integer. */
+function xRoundInt(a) {
+  if (a.m === 0n) return 0n;
+  if (a.e >= 0) return a.m << BigInt(a.e);
+  const S = BigInt(-a.e);
+  if (S > 65n) return 0n;
+  const q = a.m >> S, rem = a.m & ((1n << S) - 1n), half = 1n << (S - 1n);
+  return rem > half || (rem === half && (q & 1n)) ? q + 1n : q;
 }

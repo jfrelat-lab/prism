@@ -12,22 +12,26 @@
 //   watcom  Open Watcom 2.0's clib and mathlib built for Linux 386 (wcl386 in the container); every case -> WATCOM_LINUX
 //   watcom-dos  the same library built for DOS (wcl386, CauseWay), run on MIRAGE-DOS with its 80-bit x87:
 //           what Watcom's DOS/4GW programs link; skipped without MIRAGE ($PRISM_MIRAGE)          -> dialect WATCOM
+//   borland Borland C++ 3.1's large-model library: BCC in DOSBox-X, the programs in QEMU on FreeDOS (tools/qemu-dos.mjs,
+//           an x87 whose FBSTP is a 387's); no 64-bit or pointer cases; skipped without them      -> dialect BORLAND
 // Each output line (the text, sprintf's return value, what %n stored) must be the dialect's. The libraries'
 // answers are kept in .oracle/ref-cache (Apple's under this Mac's kernel version), so a later run builds none again.
 // Then the same cases through a program PRISM compiles (Linux target): its printf must be glibc's too.
 //
 // CONTROLS, red: each dialect with one of its differences from the others taken out (glibc's signed NaN,
-// Microsoft's 17-digit rounding and its ties, Apple's %a, Watcom's 80-bit digits and its DOS %F), and glibc's
-// answers held to Apple's dialect.
+// Microsoft's 17-digit rounding and its ties, Apple's %a, Watcom's 80-bit digits and its DOS %F, Borland's FBSTP),
+// glibc's answers held to Apple's dialect and Borland's to glibc's.
 //
-//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt|ucrt|watcom|watcom-dos] [--show N]
+//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt|ucrt|watcom|watcom-dos|borland] [--show N]
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { release } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cases, cProgram, STRS } from '../tests/libc/format-cases.mjs';
-import { cformat, GLIBC, APPLE, MSVCRT, UCRT, WATCOM, WATCOM_LINUX } from '../src/libc/format.js';
+import { cases, cProgram, cProgram16, STRS } from '../tests/libc/format-cases.mjs';
+import { cformat, GLIBC, APPLE, MSVCRT, UCRT, WATCOM, WATCOM_LINUX, BORLAND } from '../src/libc/format.js';
+import { bccRun, BC_DEFAULT } from './oracle-borland.mjs';
+import { qemuDos, qemuDosMissing } from './qemu-dos.mjs';
 import { up, sh, watcom } from './oracle.mjs';
 import { compile } from '../src/compile.js';
 import { buildTarget } from '../src/target.js';
@@ -37,8 +41,9 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), W = join(ROOT, '.
 const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf(k); return i < 0 ? null : argv[i + 1]; };
 const SHOW = +(opt('--show') ?? 6), ONLY = opt('--only');
 const ALL = cases();
-const listOf = (lib) => ALL.filter((c) => lib === 'ucrt' || lib.startsWith('watcom') || !c.only || c.only.includes(lib));
-const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: WATCOM_LINUX, 'watcom-dos': WATCOM };
+const listOf = (lib) => ALL.filter((c) => lib === 'borland' ? c.k !== 'i64' && c.k !== 'ptr'
+  : lib === 'ucrt' || lib.startsWith('watcom') || !c.only || c.only.includes(lib));
+const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: WATCOM_LINUX, 'watcom-dos': WATCOM, borland: BORLAND };
 const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 // Microsoft's, from the Windows SDK's Universal CRT Redistributable (Visual Studio's manifest, package
 // Microsoft.Windows.UniversalCRT.Redistributable.Msi 10.0.26624), unpacked into .oracle/ucrt; never committed.
@@ -47,9 +52,23 @@ const UCRT_DLL = join(ROOT, '.oracle/ucrt/redist/tree/Program Files/Windows Kits
 /** One library's answers: per case [text, return value, n]. */
 async function oracle(lib) {
   // Under Wine the DLL goes by another name: Wine's own DLLs import ucrtbase.dll and would get Microsoft's.
-  const src = cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : {});
+  // Borland's: chunks of 2,000, a large-model module keeping its string literals in one 64 KB segment
+  const chunks = [];
+  if (lib === 'borland') for (let i = 0, l = listOf(lib); i < l.length; i += 2000) chunks.push(cProgram16(l.slice(i, i + 2000), { sep: '|' }));
+  const src = lib === 'borland' ? chunks.join('\f') : cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : {});
   const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : '', lib === 'ucrt' ? readFileSync(UCRT_DLL) : '',
-    lib === 'watcom-dos' ? readFileSync(join(MIRAGE, 'src/fpu-exact.js')) : ''], () => {
+    lib === 'watcom-dos' ? readFileSync(join(MIRAGE, 'src/fpu-exact.js')) : '',
+    lib === 'borland' ? readFileSync(join(BC_DEFAULT, 'LIB', 'CL.LIB')) : ''], async () => {
+    if (lib === 'borland') {
+      // Borland C++ 3.1 compiles in DOSBox-X; the programs run in QEMU on FreeDOS, whose x87 makes Borland's FBSTP
+      // digits as a 387 does (tools/qemu-dos.mjs). Its fields come separated by '|': FreeDOS expands a tab on COM1.
+      const outs = bccRun(chunks.map((source, i) => ({ name: `FMT${i}`, source })), { options: ['-ml', '-f87', '-w-'], run: false });
+      const dir = join(W, 'borland-dos');
+      mkdirSync(dir, { recursive: true });
+      for (const o of outs) { if (!o.exe) return { error: `${o.name}: ${o.compileLog}` }; copyFileSync(o.exe, join(dir, `${o.name}.EXE`)); }
+      const text = await qemuDos(dir, outs.map((o) => o.name), { seconds: 900 });
+      return { text: text.split('\n').filter((l) => /^\d+\|/.test(l)).map((l) => { const a = l.split('|'); return [a[0], a[1], a.slice(2, -1).join('|'), a.at(-1)].join('\t'); }).join('\n') + '\n' };
+    }
     mkdirSync(W, { recursive: true });
     writeFileSync(join(W, `${lib}.c`), src);
     if (lib === 'glibc') {
@@ -114,7 +133,9 @@ const answers = {};
 for (const lib of Object.keys(LIBS)) {
   if (ONLY && ONLY !== lib) continue;
   if (lib === 'ucrt' && !existsSync(UCRT_DLL)) { console.log(` SKIP ucrt: no ucrtbase.dll at ${UCRT_DLL}`); continue; }
-  if (lib === 'watcom-dos' && !existsSync(join(MIRAGE, 'src/fpu-exact.js'))) { console.log(` SKIP watcom-dos: no MIRAGE at ${MIRAGE} (PRISM_MIRAGE)`); continue; }
+  if (lib === 'watcom-dos' && !existsSync(join(MIRAGE, 'src/fpu-exact.js'))) { console.log(` SKIP ${lib}: no MIRAGE at ${MIRAGE} (PRISM_MIRAGE)`); continue; }
+  if (lib === 'borland' && !existsSync(join(BC_DEFAULT, 'BIN', 'BCC.EXE'))) { console.log(` SKIP borland: no Borland C++ 3.1 at ${BC_DEFAULT} (PRISM_BC)`); continue; }
+  if (lib === 'borland' && qemuDosMissing()) { console.log(` SKIP borland: ${qemuDosMissing()}`); continue; }
   answers[lib] = await oracle(lib);
   const list = listOf(lib), w = wrongs(list, answers[lib], LIBS[lib]);
   report(!w.length, `${lib}: ${list.length} cases`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : 'every one equal');
@@ -163,6 +184,36 @@ if (!ONLY || ONLY.startsWith('watcom')) {
     report(red > 0, 'control: the same program without the watcom environment', `${red} cases differ`);
   } catch (e) { report(false, "PRISM's printf, env watcom: the table compiles and runs", e.message.split('\n')[0]); }
 }
+/*
+ * And under the borland environment (a 16-bit DOS program's), in both of Borland's data models: its printf must be
+ * Borland's, held to the large-model library's answers (the medium one differs only in its pointers' default
+ * width, which no case asks). Red: the environment's dialect taken away.
+ */
+async function underBorland(model, env) {
+  const list = listOf('borland'), theirs = answers.borland, out = [];
+  const root = join(W, 'env-borland');
+  mkdirSync(root, { recursive: true });
+  for (let i = 0; i < list.length; i += 2000) {
+    writeFileSync(join(root, 'cases.c'), cProgram16(list.slice(i, i + 2000)));
+    const { program } = buildTarget({ name: 'libc-format-borland', dir: '.', units: { list: ['cases.c'] }, env,
+      compile: { memory: 16, c89: true, model } }, { root });
+    out.push(...program.run(['CASES.EXE']).stdout.split('\n').slice(0, -1));
+  }
+  return list.flatMap((c, i) => {
+    const [, r, ...rest] = (out[i] ?? '').split('\t'); const n = rest.pop(), t = rest.join('\t'), a = theirs[i];
+    return a[0] === t && a[1] === +r && a[2] === +n ? [] : [`${c.f} v=${c.v.toString(16)}: borland [${a.join('|')}] PRISM [${t}|${r}|${n}]`];
+  });
+}
+if (answers.borland) {
+  for (const model of ['dos16l', 'dos16m']) {
+    try {
+      const w = await underBorland(model, { stdio: {}, borland: {} });
+      report(!w.length, `PRISM's printf, env borland, ${model}`, w.length ? `${w.length} differ from Borland\n       ${w.slice(0, SHOW).join('\n       ')}` : "every one Borland's");
+    } catch (e) { report(false, `PRISM's printf, env borland, ${model}: the table compiles and runs`, e.message.split('\n')[0]); }
+  }
+  const red = (await underBorland('dos16l', { stdio: {} })).length;
+  report(red > 0, 'control: the same program without the borland environment', `${red} cases differ`);
+}
 if (!ONLY) {
   const red = (what, lib, d) => { const n = wrongs(listOf(lib), answers[lib], d).length; report(n > 0, `control: ${what}`, `${n} cases differ`); };
   red("glibc's NaN unsigned", 'glibc', { ...GLIBC, nanSign: false });
@@ -172,7 +223,11 @@ if (!ONLY) {
   if (answers.ucrt) red("the Universal CRT's ties to even", 'ucrt', { ...UCRT, away: false });
   red("Watcom's digits exact", 'watcom', { ...WATCOM_LINUX, float: 'exact' });
   if (answers['watcom-dos']) red("Watcom's DOS %F as C99's", 'watcom-dos', WATCOM_LINUX);
+  if (answers.borland) {
+    red("Borland's FBSTP through a double (MIRAGE's and DOSBox-X's x87)", 'borland', { ...BORLAND, fbstpDouble: true });
+    red("Borland's answers in glibc's dialect at its sizes", 'borland', { ...GLIBC, sizes: BORLAND.sizes });
+  }
   red("glibc's answers in Apple's dialect", 'glibc', APPLE);
 }
-console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1, the Universal CRT and Open Watcom print.");
+console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1, the Universal CRT, Open Watcom and Borland C++ print.");
 process.exit(bad ? 1 : 0);

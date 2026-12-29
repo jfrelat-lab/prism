@@ -28,6 +28,7 @@
 // as a VGA is, and pretending one exists would hand the program invented registers. An emulator owns
 // real BIOS services; this is the seam they plug into, exactly as ports.js is for ports.
 
+import { BORLAND } from '../libc/format.js';
 import { DOS_DATE_ADD } from './borland-lib.js';
 
 /** Borland's <dos.h>, in the real-mode shape: far pointers are linear (headers-watcom.js says why). */
@@ -155,6 +156,10 @@ export const BORLAND_BUILTINS = Object.fromEntries(['getvect', 'setvect', 'harde
 const hex = (n, w = 2) => n.toString(16).toUpperCase().padStart(w, '0');
 
 export function installBorland(M, { services = {} } = {}) {
+  // Borland's printf (format.js BORLAND, transcribed from CL.LIB and CM.LIB), at the model's sizes: its data
+  // pointers far in the large model, near in the medium one. Read when printf first runs, M.abi set by then.
+  let dialect = null;
+  Object.defineProperty(M, 'printfDialect', { configurable: true, get: () => dialect ??= { ...BORLAND, sizes: { ...BORLAND.sizes, ptr: (M.abi?.ptr ?? 4) * 8 } } });
   const dv = () => M.mod.dv;
   const state = { installed: new Set(), harderr: 0, calls: [] };
   const tableFits = () => {

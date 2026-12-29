@@ -1167,7 +1167,10 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    library -- GLIBC, APPLE, MSVCRT (Visual C++ 7.1's 17 digits, `1.#INF`, three-digit exponents), UCRT (ucrtbase.dll:
    exact digits, ties away from zero, `-nan(ind)`), WATCOM (Open Watcom's ldcvt.c transcribed: its digits worked
    out in the x87's 80-bit arithmetic, emulated exactly in BigInts, at most 20 and rounded half up; `%F` a far
-   modifier in the DOS library, WATCOM_LINUX where it is C99's) -- and its type sizes.
+   modifier in the DOS library, WATCOM_LINUX where it is C99's), BORLAND (Borland C++ 3.1's large-model __VPRINTER,
+   __turboCvt and __XCVT disassembled from CL.LIB and MATHL.LIB and transcribed step for step: digits by FRNDINT and
+   FBSTP, 18 of them, the rest zeros up to 40; `+` on %u, `0x` eating the precision, an unknown conversion printing
+   the rest of the format and ending printf) -- and its type sizes.
    runtime.js's printf family is it in glibc's dialect at the program's sizes, or in the one an environment names
    (`M.printfDialect`: watcom.js names WATCOM). FILE, the heap, errno and wide strings stay each host's. Held by
    tools/gate-libc-format.mjs against the real libraries.
