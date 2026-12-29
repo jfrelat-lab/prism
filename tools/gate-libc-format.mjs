@@ -7,6 +7,8 @@
 //   apple   this Mac's libSystem (clang, native; arm64 and x86_64 under Rosetta print alike) -> dialect APPLE
 //   msvcrt  Visual C++ 7.1's static libc.lib, linked by its own cl, run under Wine: Wine's own
 //           msvcrt is not involved, only its WriteFile                                -> dialect MSVCRT
+//   ucrt    Microsoft's ucrtbase.dll 10.0.26624 (the Windows SDK's redistributable), loaded by that
+//           program under another name and called as the UCRT's sprintf is; every case      -> dialect UCRT
 // Each output line (the text, sprintf's return value, what %n stored) must be the dialect's. The libraries'
 // answers are kept in .oracle/ref-cache (Apple's under this Mac's kernel version), so a later run builds none again.
 // Then the same cases through a program PRISM compiles (Linux target): its printf must be glibc's too.
@@ -15,13 +17,13 @@
 // Microsoft's 17-digit rounding and its ties, Apple's %a), and glibc's answers held to Apple's dialect.
 //
 //   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt] [--show N]
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { release } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cases, cProgram, STRS } from '../tests/libc/format-cases.mjs';
-import { cformat, GLIBC, APPLE, MSVCRT } from '../src/libc/format.js';
+import { cformat, GLIBC, APPLE, MSVCRT, UCRT } from '../src/libc/format.js';
 import { up, sh } from './oracle.mjs';
 import { compile } from '../src/compile.js';
 import { refCached } from './ref-cache.mjs';
@@ -30,13 +32,17 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), W = join(ROOT, '.
 const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf(k); return i < 0 ? null : argv[i + 1]; };
 const SHOW = +(opt('--show') ?? 6), ONLY = opt('--only');
 const ALL = cases();
-const listOf = (lib) => ALL.filter((c) => !c.only || c.only.includes(lib));
-const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT };
+const listOf = (lib) => ALL.filter((c) => lib === 'ucrt' || !c.only || c.only.includes(lib));
+const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT };
+// Microsoft's, from the Windows SDK's Universal CRT Redistributable (Visual Studio's manifest, package
+// Microsoft.Windows.UniversalCRT.Redistributable.Msi 10.0.26624), unpacked into .oracle/ucrt; never committed.
+const UCRT_DLL = join(ROOT, '.oracle/ucrt/redist/tree/Program Files/Windows Kits/10/Redist/ucrt/DLLs/x86/ucrtbase.dll');
 
 /** One library's answers: per case [text, return value, n]. */
 async function oracle(lib) {
-  const src = cProgram(listOf(lib));
-  const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : ''], () => {
+  // Under Wine the DLL goes by another name: Wine's own DLLs import ucrtbase.dll and would get Microsoft's.
+  const src = cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : {});
+  const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : '', lib === 'ucrt' ? readFileSync(UCRT_DLL) : ''], () => {
     mkdirSync(W, { recursive: true });
     writeFileSync(join(W, `${lib}.c`), src);
     if (lib === 'glibc') {
@@ -45,8 +51,9 @@ async function oracle(lib) {
       if (r.code) return { error: r.stderr || r.stdout };
     } else if (lib === 'apple') execFileSync('sh', ['-c', 'clang -O0 -w -o apple apple.c && ./apple > apple.txt'], { cwd: W });
     else {
-      execFileSync(join(ROOT, '.oracle/msvc/wcl.sh'), [W, 'cl.exe', '/nologo', '/ML', '/O2', 'msvcrt.c'], { stdio: 'ignore' });
-      execFileSync('sh', ['-c', `docker run --rm --platform linux/386 -v "${ROOT}/.oracle/msvc/winehi/winehi:/usr/lib/wine/winehi:ro" -v "${W}:/work" -w /work -e WINEDEBUG=-all -e WINEPREFIX=/tmp/wine -e WINELOADER=/usr/lib/wine/winehi prism-msvc-wine /usr/lib/wine/winehi msvcrt.exe > msvcrt.txt 2>/dev/null`], { cwd: W });
+      if (lib === 'ucrt') copyFileSync(UCRT_DLL, join(W, 'ucrt26624.dll'));
+      execFileSync(join(ROOT, '.oracle/msvc/wcl.sh'), [W, 'cl.exe', '/nologo', '/ML', '/O2', `${lib}.c`, 'kernel32.lib'], { stdio: 'ignore' });
+      execFileSync('sh', ['-c', `docker run --rm --platform linux/386 -v "${ROOT}/.oracle/msvc/winehi/winehi:/usr/lib/wine/winehi:ro" -v "${W}:/work" -w /work -e WINEDEBUG=-all -e WINEPREFIX=/tmp/wine -e WINELOADER=/usr/lib/wine/winehi prism-msvc-wine /usr/lib/wine/winehi ${lib}.exe > ${lib}.txt 2>/dev/null`], { cwd: W });
     }
     return { text: readFileSync(join(W, `${lib}.txt`), 'latin1').replace(/\r\n/g, '\n') };
   });
@@ -86,6 +93,7 @@ const wrongs = (list, answers, d) => list.flatMap((c, i) => {
 const answers = {};
 for (const lib of Object.keys(LIBS)) {
   if (ONLY && ONLY !== lib) continue;
+  if (lib === 'ucrt' && !existsSync(UCRT_DLL)) { console.log(` SKIP ucrt: no ucrtbase.dll at ${UCRT_DLL}`); continue; }
   answers[lib] = await oracle(lib);
   const list = listOf(lib), w = wrongs(list, answers[lib], LIBS[lib]);
   report(!w.length, `${lib}: ${list.length} cases`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : 'every one equal');
@@ -112,7 +120,8 @@ if (!ONLY) {
   red("Microsoft's doubles exact", 'msvcrt', { ...MSVCRT, float: 'exact' });
   red("Apple's %a as glibc's", 'apple', { ...APPLE, hex: 'glibc' });
   red("Microsoft's 17th-digit ties to even", 'msvcrt', { ...MSVCRT, tieDown: false });
+  if (answers.ucrt) red("the Universal CRT's ties to even", 'ucrt', { ...UCRT, away: false });
   red("glibc's answers in Apple's dialect", 'glibc', APPLE);
 }
-console.log(bad ? `\ngate-libc-format: ${bad} BAD` : '\ngate-libc-format: one printf prints what glibc, Apple and Visual C++ print.');
+console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1 and the Universal CRT print.");
 process.exit(bad ? 1 : 0);

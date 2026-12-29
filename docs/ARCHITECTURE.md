@@ -1164,7 +1164,8 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    one side compiles a program's source, the other serves a binary.
    **printf is shared too** (2026-12-29): `src/libc/format.js`, the first piece of a C library written once for
    PRISM and MIRAGE: pure functions over an argument reader (`next(type)`, `str`, `store`), with a dialect per
-   library -- GLIBC, APPLE, MSVCRT (Visual C++'s 17 digits, `1.#INF`, three-digit exponents) -- and its type sizes.
+   library -- GLIBC, APPLE, MSVCRT (Visual C++ 7.1's 17 digits, `1.#INF`, three-digit exponents), UCRT (ucrtbase.dll:
+   exact digits, ties away from zero, `-nan(ind)`) -- and its type sizes.
    runtime.js's printf family is it in glibc's dialect at the program's sizes. FILE, the heap, errno and wide
    strings stay each host's. Held by tools/gate-libc-format.mjs against the three real libraries.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's

@@ -13,6 +13,7 @@
 //   GLIBC   glibc 2.36, i386 (PRISM's Linux targets)
 //   APPLE   macOS's libSystem (arm64 and x86_64 print alike), LP64
 //   MSVCRT  Visual C++ 7.1's C library (its static libc.lib, the msvcrt.dll family), ILP32
+//   UCRT    Microsoft's Universal CRT, ucrtbase.dll 10.0.26624 (Visual C++ 2015 and later, Windows 10 and 11), ILP32
 // Conversions a library does not know (%a in MSVCRT, I64 in glibc) are not held, nor are wide strings.
 
 /** Sizes in bits, i386's by default. */
@@ -38,7 +39,19 @@ export const MSVCRT = {
   name: 'msvcrt', sizes: ILP32,
   nil: null, pointer: (v, bits) => v.toString(16).toUpperCase().padStart(bits / 4, '0'),
   nullString: () => '(null)',
-  nanSign: true, float: 'msvcrt', hex: null, gCarry: false, tieDown: true,
+  nanSign: true, float: 'msvcrt', hex: null, gCarry: false, tieDown: true, msLengths: true,
+};
+/*
+ * Microsoft's Universal CRT (ucrtbase.dll 10.0.26624, called as its headers' sprintf calls it): exact digits with an
+ * exact tie away from zero (%.0f of 2.5 is 3, %.1f of 0.25 is 0.3), the 0 flag padding inf and nan too, the x87's
+ * default NaN as -nan(ind), %a with all 13 digits, %#g of 0 with a digit more than C's, Visual C++'s %p.
+ */
+export const UCRT = {
+  name: 'ucrt', sizes: ILP32,
+  nil: null, pointer: MSVCRT.pointer,
+  nullString: () => '(null)',
+  nanSign: true, float: 'exact', away: true, hex: 'ucrt', gCarry: false, msLengths: true, padSpecial: true, gZeroWide: true,
+  nanText: (ind) => (ind ? 'nan(ind)' : 'nan'),
 };
 
 const SIZE_OF_LEN = { hh: 'int', h: 'int', l: 'long', ll: 'llong', q: 'llong', j: 'intmax', z: 'size', t: 'ptrdiff', I64: 'llong', I32: 'int', L: 'llong' };
@@ -69,7 +82,7 @@ export function cformat(fmt, arg, d = GLIBC) {
     // Borland's F and N before s or n: a far or a near pointer whatever the memory model.
     const reach = S.int === 16 && (fmt[i] === 'F' || fmt[i] === 'N') && 'sn'.includes(fmt[i + 1]) ? fmt[i++] : '';
     let len = '';
-    if (fmt[i] === 'I' && d === MSVCRT) {
+    if (fmt[i] === 'I' && d.msLengths) {
       if (fmt.startsWith('I64', i)) { len = 'I64'; i += 3; } else if (fmt.startsWith('I32', i)) { len = 'I32'; i += 3; } else { len = 'z'; i++; }
     } else while ('hlLqjzt'.includes(fmt[i]) && i < fmt.length) len += fmt[i++];
     const conv = fmt[i];
@@ -122,12 +135,12 @@ export function cformat(fmt, arg, d = GLIBC) {
         continue;
       }
       case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
-        if (conv === 'a' || conv === 'A' ? !d.hex : conv === 'F' && d === MSVCRT) { out += fmt.slice(start, i + 1); continue; }
+        if (conv === 'a' || conv === 'A' ? !d.hex : conv === 'F' && d.float === 'msvcrt') { out += fmt.slice(start, i + 1); continue; }
         const v = Number(arg.next('double'));
         const alt = flags.includes('#'), upper = conv < 'a';
         num = true;
         const r = d.float === 'msvcrt' ? msvcrtFloat(v, conv.toLowerCase(), prec, alt, d) : exactFloat(v, conv.toLowerCase(), prec, alt, d);
-        body = r.text; zeroOK = !r.special;
+        body = r.text; zeroOK = !r.special || !!d.padSpecial;
         if (r.neg) sign = '-';
         else if (!(r.nan && !d.nanSign)) sign = flags.includes('+') ? '+' : flags.includes(' ') ? ' ' : '';
         if (upper) body = body.toUpperCase();
@@ -161,35 +174,35 @@ function bitsOf(d) {
   return raw === 0 ? { m: frac, e: -1074 } : { m: frac | 0x10000000000000n, e: raw - 1075 };
 }
 
-/** round(m * 2^e * 10^p), ties to even. */
-function scaled(m, e, p) {
+/** round(m * 2^e * 10^p), ties to even (away from zero with `away`). */
+function scaled(m, e, p, away = false) {
   let num = m, den = 1n;
   if (e >= 0) num <<= BigInt(e); else den <<= BigInt(-e);
   if (p >= 0) num *= 10n ** BigInt(p); else den *= 10n ** BigInt(-p);
   let q = num / den;
   const r2 = (num - q * den) * 2n;
-  if (r2 > den || (r2 === den && (q & 1n))) q++;
+  if (r2 > den || (r2 === den && (away || (q & 1n)))) q++;
   return q;
 }
 
 /** %f's text of |v| (finite) with p decimals, exact; the point forced by `alt`. */
-function fixedAbs(a, p, alt) {
+function fixedAbs(a, p, alt, away = false) {
   let digits;
   if (p <= 20 && a < 1e21) {
     // toFixed is exact but rounds a tie away from zero; only an exact tie, written in one more digit ending in 5, can differ.
-    const t = a.toFixed(p), more = p < 100 ? a.toFixed(p + 1) : null;
+    const t = a.toFixed(p), more = p < 100 && !away ? a.toFixed(p + 1) : null;
     if (more === null || !(more.endsWith('5') && Number(more) === a)) return p === 0 && alt ? t + '.' : t;
   }
   const { m, e } = bitsOf(a);
-  digits = scaled(m, e, p).toString().padStart(p + 1, '0');
+  digits = scaled(m, e, p, away).toString().padStart(p + 1, '0');
   const int = digits.slice(0, digits.length - p), frac = digits.slice(digits.length - p);
   return p || alt ? `${int}.${frac}` : int;
 }
 
 /** The P+1 significant digits of |v| (finite, nonzero), rounded to even, and its decimal exponent. */
-function expDigits(a, P) {
+function expDigits(a, P, away = false) {
   if (P < 100) {
-    const t = a.toExponential(P), more = P < 99 ? a.toExponential(P + 1) : null;
+    const t = a.toExponential(P), more = P < 99 && !away ? a.toExponential(P + 1) : null;
     if (more === null || !(/5e/.test(more) && Number(more) === a)) {
       const at = t.indexOf('e');
       return [t.slice(0, at).replace('.', ''), Number(t.slice(at + 1))];
@@ -198,7 +211,7 @@ function expDigits(a, P) {
   const { m, e } = bitsOf(a);
   let x = Math.floor(Math.log10(a));
   for (;;) {
-    const s = scaled(m, e, P - x).toString();
+    const s = scaled(m, e, P - x, away).toString();
     if (s.length > P + 1) { x++; continue; }
     if (s.length < P + 1) { x--; continue; }
     return [s, x];
@@ -208,23 +221,28 @@ function expDigits(a, P) {
 const expText = (digits, x, P, alt, n = 2) => `${digits[0]}${P || alt ? '.' : ''}${digits.slice(1)}e${x < 0 ? '-' : '+'}${String(Math.abs(x)).padStart(n, '0')}`;
 
 function exactFloat(v, c, prec, alt, d) {
-  if (Number.isNaN(v)) { f64.setFloat64(0, v); return { text: 'nan', neg: d.nanSign && f64.getUint8(0) >= 0x80, special: true, nan: true }; }
-  const neg = v < 0 || Object.is(v, -0), a = Math.abs(v);
+  if (Number.isNaN(v)) {
+    f64.setFloat64(0, v);
+    const neg = f64.getUint8(0) >= 0x80, ind = neg && f64.getUint32(0) === 0xfff80000 && f64.getUint32(4) === 0;
+    return { text: d.nanText ? d.nanText(ind) : 'nan', neg: d.nanSign && neg, special: true, nan: true };
+  }
+  const neg = v < 0 || Object.is(v, -0), a = Math.abs(v), away = !!d.away;
   if (a === Infinity) return { text: 'inf', neg, special: true };
-  if (c === 'a') return { text: d.hex === 'apple' ? hexApple(a, prec, alt) : hexGlibc(a, prec, alt), neg };
-  if (c === 'f') return { text: fixedAbs(a, prec ?? 6, alt), neg };
+  if (c === 'a') return { text: d.hex === 'apple' ? hexApple(a, prec, alt) : d.hex === 'ucrt' ? hexUcrt(a, prec, alt) : hexGlibc(a, prec, alt), neg };
+  if (c === 'f') return { text: fixedAbs(a, prec ?? 6, alt, away), neg };
   if (c === 'e') {
     const P = prec ?? 6;
     if (a === 0) return { text: expText('0'.repeat(P + 1), 0, P, alt), neg };
-    const [s, x] = expDigits(a, P);
+    const [s, x] = expDigits(a, P, away);
     return { text: expText(s, x, P, alt), neg };
   }
   // %g (C99 7.19.6.1p8): X the exponent style e would have; style f with P-1-X decimals when P > X >= -4.
   const P = prec === 0 ? 1 : prec ?? 6;
   let x = 0, s = null;
-  if (a !== 0) [s, x] = expDigits(a, P - 1);
+  if (a !== 0) [s, x] = expDigits(a, P - 1, away);
   let t;
-  if (P > x && x >= -4) t = fixedAbs(a, P - 1 - x, alt);
+  if (a === 0 && d.gZeroWide) t = fixedAbs(0, P, alt);
+  else if (P > x && x >= -4) t = fixedAbs(a, P - 1 - x, alt, away);
   else if (d.gCarry && alt && x === P && a < 10 ** x) t = expText('1', x, 0, true);
   else t = a === 0 ? expText('0'.repeat(P), 0, P - 1, alt) : expText(s, x, P - 1, alt);
   if (!alt) t = cropZeros(t);
@@ -280,6 +298,18 @@ function hexApple(a, prec, alt) {
     digits = prec ? q.toString(16).padStart(prec, '0') : '';
   } else digits = frac.toString(16).padStart(13, '0') + '0'.repeat(prec - 13);
   return `0x${lead}${digits || alt ? '.' : ''}${digits}p${x < 0 ? '-' : '+'}${Math.abs(x)}`;
+}
+
+/**
+ * %a as the Universal CRT writes it: all 13 fraction digits when no precision is given, subnormals as glibc (0x0.,
+ * -1022); with a precision, cut where Apple's is (the first digit dropped decides, up from 9).
+ */
+function hexUcrt(a, prec, alt) {
+  if (prec !== null) {
+    if (a !== 0 && a < 2.2250738585072014e-308) return hexGlibc(a, prec, alt);
+    return a === 0 ? `0x0${prec || alt ? '.' : ''}${'0'.repeat(prec)}p+0` : hexApple(a, prec, alt);
+  }
+  return hexGlibc(a, 13, alt);
 }
 
 // ---------------------------------------------------------------- Visual C++'s conversions

@@ -5,7 +5,8 @@
 //   int  (int)v            uint (unsigned)v        long (long)(int)v      i64 (64-bit)v     dbl  the double of bits v
 //   ptr  (void *)v         str  STRS[v] (a null pointer for -1)          chr  (int)v
 //   n    &n                in   (int)v, &n         wi   w, (int)v          pd   p, the double v   wpd  w, p, the double v
-// `only`: the libcs a case is asked of (C99's hh, ll, z, j, t, %a and %F are not Visual C++ 2003's; I64 is only its).
+// `only`: the libcs a case is asked of (C99's hh, ll, z, j, t, %a and %F are not Visual C++ 2003's; I64 is only
+// Microsoft's). Microsoft's Universal CRT knows both, and is asked every case.
 
 const bitsOf = (d) => { const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, d); return b.getBigUint64(0); };
 export const STRS = ['hello', '', 'a much longer string'];
@@ -69,9 +70,38 @@ export function cases() {
 const KIND = { none: 0, int: 0, uint: 1, long: 2, i64: 3, dbl: 4, ptr: 5, str: 6, chr: 7, n: 8, in: 9, wi: 10, pd: 11, wpd: 12 };
 const cstr = (s) => `"${s.replace(/["\\]/g, (c) => `\\${c}`)}"`;
 
-/** The C program: each case of `list` through sprintf, one line each: index, the return value, the text, n. */
-export function cProgram(list) {
+/*
+ * Microsoft's Universal CRT (ucrtbase.dll), loaded beside the program and called as its headers' sprintf does:
+ * __stdio_common_vsprintf with the "legacy vsprintf termination" option and no locale. %n needs
+ * _set_printf_count_output(1); without it the UCRT stops the program. `dll`: the file to load (under Wine another name
+ * than ucrtbase.dll, which Wine's own DLLs import).
+ */
+const UCRT = (dll, options) => `#include <windows.h>
+#include <stdarg.h>
+#define UCRT_DLL "${dll}"
+typedef int (__cdecl *common_t)(unsigned __int64, char *, size_t, const char *, void *, va_list);
+static common_t common;
+static int usp(char *b, const char *f, ...) { va_list ap; int r; va_start(ap, f); r = common(${options}, b, (size_t)-1, f, 0, ap); va_end(ap); return r; }
+static void ucrt(void) {
+  HMODULE m = LoadLibraryA(UCRT_DLL);
+  int (__cdecl *count)(int);
+  if (!m) { printf("no ucrtbase.dll\\n"); exit(2); }
+  common = (common_t)GetProcAddress(m, "__stdio_common_vsprintf");
+  count = (int (__cdecl *)(int))GetProcAddress(m, "_set_printf_count_output");
+  if (!common || !count) { printf("ucrtbase.dll lacks __stdio_common_vsprintf\\n"); exit(2); }
+  count(1);
+}
+#define sprintf usp
+`;
+
+/**
+ * The C program: each case of `list` through sprintf, one line each: index, the return value, the text, n.
+ * `ucrt`: the file name of a ucrtbase.dll whose sprintf to use (UCRT above) rather than the program's own C library's.
+ */
+export function cProgram(list, { ucrt = null, ucrtOptions = 1 } = {}) {
   return `#include <stdio.h>
+#include <stdlib.h>
+${ucrt ? UCRT(ucrt, ucrtOptions) : ''}
 #include <stddef.h>
 #ifdef _MSC_VER
 typedef unsigned __int64 U64; typedef __int64 I64;
@@ -89,7 +119,7 @@ static double dbl_of(U64 b) { union { U64 u; double d; } x; x.u = b; return x.d;
 int main(void) {
   static char b[8192];
   int i;
-  for (i = 0; i < (int)(sizeof cases / sizeof *cases); i++) {
+${ucrt ? '  ucrt();\n' : ''}  for (i = 0; i < (int)(sizeof cases / sizeof *cases); i++) {
     const Case *c = &cases[i];
     int n = -1, r = 0, iv = (int)c->v;
     switch (c->k) {
