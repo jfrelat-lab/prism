@@ -179,6 +179,8 @@ const UNITS = 4;
  * eight an ARB fragment program addresses (glarb.js; Doom 3's interaction program samples seven).
  */
 const PROGRAM_UNITS = 8;
+// The 16-bit packed texel types: the format each packs, its components' widths from the high bits down.
+const PACKED = { 0x8363: { format: 0x1907, bits: [5, 6, 5] }, 0x8033: { format: 0x1908, bits: [4, 4, 4, 4] }, 0x8034: { format: 0x1908, bits: [5, 5, 5, 1] } };
 const CUBE_MAP = 0x8513, CUBE_FACE0 = 0x8515;
 const isCubeFace = (target) => target >= CUBE_FACE0 && target < CUBE_FACE0 + 6;
 /*
@@ -2237,14 +2239,33 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * to an 8-bit format -- converted first into tightly packed bytes, then read as those. GL_UNSIGNED_SHORT
    * ones likewise, 65535 being 1.
    */
+  /*
+   * OpenGL 1.2's (and ES 1.1 and 2.0's) 16-bit packed texels, one short a pixel, red in its high bits: 5_6_5 for
+   * GL_RGB, 4_4_4_4 and 5_5_5_1 for GL_RGBA (another format is GL_INVALID_OPERATION, set where the call is taken).
+   * A component widened to 8 bits as round(x * 255 / max), what Mesa stores (gate-gles1's 16-bit scenes).
+   */
+  function packedRGBA(type, w, h, ptr) {
+    const out = new Uint8Array(w * h * 4), l = s.unpackRowLength > 0 ? s.unpackRowLength : w;
+    const row = Math.ceil((2 * l) / s.unpackAlign) * s.unpackAlign, bits = PACKED[type].bits;
+    if (w <= 0 || h <= 0) return out;
+    ptr += s.unpackSkipRows * row + s.unpackSkipPixels * 2;
+    const b = bytesAt(ptr, (h - 1) * row + 2 * w), up = bits.map((n) => 255 / ((1 << n) - 1));
+    for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
+      let v = b[y * row + 2 * x] | (b[y * row + 2 * x + 1] << 8), shift = 16;
+      for (let c = 0; c < bits.length; c++) { shift -= bits[c]; out[o + c] = Math.round(((v >> shift) & ((1 << bits[c]) - 1)) * up[c]); }
+      if (bits.length === 3) out[o + 3] = 255;
+    }
+    return out;
+  }
   // A compressed image's texels come decoded (glCompressedTexSubImage2D); anything else is read from the program.
   const rgbaOf = (format, w, h, ptr, type) => (ptr instanceof Uint8Array ? ptr : toRGBA(format, w, h, ptr, type));
   function toRGBA(format, w, h, ptr, type = 0x1401) {
     const out = new Uint8Array(w * h * 4);
     const n = { [FMT.RGBA]: 4, [FMT.RGB]: 3, [FMT.LUMINANCE]: 1, [FMT.ALPHA]: 1, [FMT.LUMINANCE_ALPHA]: 2, [FMT.INTENSITY]: 1 }[format];
     if (!n) throw new Error(`gl: pixel format 0x${format.toString(16)} (colour index needs an extension PRISM does not advertise)`);
+    if (PACKED[type]) return packedRGBA(type, w, h, ptr);
     const size = { 0x1401: 1, 0x1403: 2, 0x1406: 4 }[type];
-    if (!size) throw new Error(`gl: texel type 0x${type.toString(16)} (GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT or GL_FLOAT)`);
+    if (!size) throw new Error(`gl: texel type 0x${type.toString(16)} (GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_FLOAT or a 16-bit packed one)`);
     // GL 1.1 3.6.3: a row is ROW_LENGTH pixels when that is set, else the image's width, rounded up to
     // the alignment; SKIP_ROWS rows and SKIP_PIXELS pixels are passed over before the first texel.
     const l = s.unpackRowLength > 0 ? s.unpackRowLength : w;
@@ -3789,6 +3810,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glAreTexturesResident: () => 1,
     glPixelStoref: (p, v) => api.glPixelStorei(p, Math.round(v)),
   });
+  // A packed texel type with a format it does not pack (OpenGL 1.2, ES 2.0: GL_INVALID_OPERATION), and nothing done.
+  for (const n of ['glTexImage2D', 'glTexSubImage2D']) {
+    const f = api[n];
+    api[n] = (...a) => { const p = PACKED[a[7]]; if (p && a[6] !== p.format) { s.error ||= 0x0502; return undefined; } return f(...a); };
+  }
   Object.assign(M.rt, api);
 
   const gl = {

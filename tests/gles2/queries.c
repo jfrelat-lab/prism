@@ -22,6 +22,38 @@ static void floats(const char *name, GLenum p, int n) {
   printf(" err=0x%x\n", glGetError());
 }
 
+/* A 2 x 2 texture of a 16-bit packed type, its top right texel replaced by glTexSubImage2D, read back through a
+ * framebuffer as RGBA bytes; then the type with the format it does not pack, which must be refused. */
+static void packed(const char *name, GLenum format, GLenum type, GLenum wrong) {
+  static const GLushort four[4] = { 0xF800, 0x07E0, 0x001F, 0x8421 }, one = 0x5A5A;
+  GLuint t, fb;
+  unsigned char px[16];
+  int i;
+  glGenTextures(1, &t);
+  glBindTexture(GL_TEXTURE_2D, t);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+  glTexImage2D(GL_TEXTURE_2D, 0, format, 2, 2, 0, format, type, four);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 1, 1, format, type, &one);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+  for (i = 0; i < 16; i++) px[i] = 7;
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  printf("%s", name);
+  for (i = 0; i < 16; i++) printf(" %d", px[i]);
+  printf(" err=0x%x\n", glGetError());
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glTexImage2D(GL_TEXTURE_2D, 0, wrong, 2, 2, 0, wrong, type, four);
+  printf("%s_wrong_format err=0x%x\n", name, glGetError());
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, wrong, type, &one);
+  printf("%s_wrong_format_sub err=0x%x\n", name, glGetError());
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &t);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
 void queries(void) {
   static const GLenum stages[] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
   static const GLenum kinds[] = { GL_LOW_FLOAT, GL_MEDIUM_FLOAT, GL_HIGH_FLOAT, GL_LOW_INT, GL_MEDIUM_INT, GL_HIGH_INT };
@@ -78,5 +110,8 @@ void queries(void) {
   glShaderBinary(1, &sh, 0x1234, blob, 4);
   printf("shader_binary err=0x%x\n", glGetError());
   glDeleteShader(sh);
+  packed("texels_565", GL_RGB, GL_UNSIGNED_SHORT_5_6_5, GL_RGBA);
+  packed("texels_4444", GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, GL_RGB);
+  packed("texels_5551", GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, GL_RGB);
   printf("end err=0x%x\n", glGetError());
 }

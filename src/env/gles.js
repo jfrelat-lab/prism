@@ -39,17 +39,6 @@ export function paletted(format, bytes, width, height, levels) {
 /** What the same texture takes in bytes. */
 const palettedSize = (format, w, h, levels) => { const k = format - 0x8b90, wide = k >= 5; let n = (wide ? 256 : 16) * [3, 4, 2, 2, 2][k % 5]; for (let l = 0; l < levels; l++) { const t = Math.max(1, w >> l) * Math.max(1, h >> l); n += wide ? t : (t + 1) >> 1; } return n; };
 
-/** 16-bit texels (565, 4444, 5551) as RGBA bytes, rows `align` bytes apart at least. */
-export function packed(type, b, w, h, align) {
-  const px = new Uint8Array(w * h * 4), row = Math.ceil((2 * w) / align) * align, up = (x, bits) => Math.round((x * 255) / ((1 << bits) - 1));
-  for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
-    const v = b[y * row + 2 * x] | (b[y * row + 2 * x + 1] << 8);
-    px.set(type === 0x8363 ? [up(v >> 11, 5), up((v >> 5) & 63, 6), up(v & 31, 5), 255] : type === 0x8033 ? [(v >> 12) * 17, ((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17] : [up(v >> 11, 5), up((v >> 6) & 31, 5), up((v >> 1) & 31, 5), v & 1 ? 255 : 0], o);
-  }
-  return px;
-}
-
-
 /** ES 1.1's entries ({ name: [signature, fn] }) over OpenGL's (`gl`, the same shape), on PRISM's guest interface (pointers are its addresses). */
 /*
  * `at()`: where the view's lower left corner is on the host's one canvas (MIRAGE's Android windows); `error(code)` sets
@@ -131,12 +120,8 @@ export function gles1(gl, guest, at = () => [0, 0], { error = () => {}, vendor =
 
   // ---- textures: BGRA storage, the compressed formats, the rectangle glDrawTex* takes from one ----
   const crop = new Map(), bound = () => int(0x8069);
-  const short = (type) => type === 0x8363 || type === 0x8033 || type === 0x8034;
-  const texels = (type, w, h, p) => { if (!p) return 0; const align = int(0x0cf5), px = packed(type, guest.copyIn(p, Math.ceil((2 * w) / align) * align * h), w, h, align), q = room(px.length); guest.copyOut(q, px); return q; };
-  es.glTexImage2D = [gl.glTexImage2D[0], (t, l, inner, w, h, border, format, type, p) => (short(type)
-    ? call('glTexImage2D', t, l, format, w, h, border, 0x1908, 0x1401, texels(type, w, h, p)) : call('glTexImage2D', t, l, inner === 0x80e1 ? 0x1908 : inner, w, h, border, format, type, p))];
-  es.glTexSubImage2D = [gl.glTexSubImage2D[0], (t, l, tx, ty, w, h, format, type, p) => (short(type)
-    ? call('glTexSubImage2D', t, l, tx, ty, w, h, 0x1908, 0x1401, texels(type, w, h, p)) : call('glTexSubImage2D', t, l, tx, ty, w, h, format, type, p))];
+  // (the 16-bit packed texels are gl.js's own: OpenGL 1.2 has them)
+  es.glTexImage2D = [gl.glTexImage2D[0], (t, l, inner, w, h, border, format, type, p) => call('glTexImage2D', t, l, inner === 0x80e1 ? 0x1908 : inner, w, h, border, format, type, p)];
   es.glCompressedTexImage2D = ['uiuiiiip', (target, level, format, w, h, border, size, p) => {
     const pal = format >= 0x8b90 && format <= 0x8b99;
     if (!pal) return call('glCompressedTexImage2D', target, level, format, w, h, border, size, p);     // ETC1 too: gl.js's own
