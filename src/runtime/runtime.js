@@ -10,6 +10,7 @@ import { makeX86, sig24 } from '../asm/msvc-rt.js';
 import * as T from '../sema/types.js';
 import { erf, erfc } from './erf.js';
 import { zoneAt, tzName } from './posix-tz.js';
+import { cformat, GLIBC } from '../libc/format.js';
 
 /*
  * The x87 at single precision (M.pcAdd and the rest): `s` is a double result and `e` the sign-bearing
@@ -2575,210 +2576,59 @@ export const bytesOf = (s) => {
   return out;
 };
 
-export function format(M, fmtPtr, args) {
-  const fmt = M.cstr(fmtPtr);
-  const src = Array.isArray(args) ? arrayReader(args) : args;
-  let out = '';
-  // `*` and %c take an int; %s a data pointer. Array readers (i386) have no widths to choose between.
-  const nextArg = () => (src.int ?? src.i32)();
-  const nextPtr = () => (src.ptr ?? src.i32)();
-  const intBits = src.intBits ?? 32;
-
-  for (let i = 0; i < fmt.length; i++) {
-    const c = fmt[i];
-    if (c !== '%') { out += c; continue; }
-    i++;
-    if (fmt[i] === '%') { out += '%'; continue; }
-
-    let flags = '';
-    /*
-     * `'` (thousands grouping, POSIX) is read and has no effect: grouping comes from the locale's
-     * LC_NUMERIC, and PRISM's only locale is "C", whose thousands separator is empty -- glibc and the
-     * BSD libc both print %'d there as %d. Not reading it printed the conversion back verbatim.
-     */
-    while ("-+ #0'".includes(fmt[i])) flags += fmt[i++];
-    let width = '';
-    if (fmt[i] === '*') { width = String(nextArg() | 0); i++; }
-    else while (/[0-9]/.test(fmt[i])) width += fmt[i++];
-    let prec = null;
-    if (fmt[i] === '.') {
-      i++; prec = '';
-      if (fmt[i] === '*') { prec = String(nextArg() | 0); i++; }
-      else while (/[0-9]/.test(fmt[i])) prec += fmt[i++];
-      /*
-       * C99 7.19.6.1p4: a '.' with no digits after it means a precision of ZERO. Every call site
-       * below used to read the empty string as "no precision given" and substitute its own default,
-       * so `printf("%.u", 0)` printed "0" where C prints nothing, and `printf("%.f", 1.5)` printed
-       * six decimals instead of none. Settled here so no call site has to remember.
-       */
-      if (prec === '') prec = '0';
-    }
-    /*
-     * The length modifier does two different jobs and only one of them was being done.
-     *
-     * WIDENING: `ll` (and q, j) is 64 bits on i386, and the emitter hands a BigInt for those.
-     * Everything else is 32 bits, `l` included.
-     *
-     * NARROWING: `h` and `hh` do not change how the argument ARRIVES -- default promotion has
-     * already made it an int -- they change what the conversion prints. C99 7.19.6.1p7 says the
-     * value is converted to short or signed char first, so `%hhd` of 4104 is 8, not 4104. gcc's
-     * pr78622.c checks exactly that and it was passing only because __builtin_snprintf was missing:
-     * a refusal was hiding a wrong answer.
-     */
-    let len = '';
-    // Borland's F and N, before a pointer conversion: the argument is a far or a near pointer whatever the model.
-    const reach = intBits === 16 && (fmt[i] === 'F' || fmt[i] === 'N') && 'sn'.includes(fmt[i + 1]) ? fmt[i++] : '';
-    while ('hlLqjzt'.includes(fmt[i])) len += fmt[i++];
-    const wide64 = len.includes('ll') || len === 'q' || len === 'j';
-    // An integer conversion reads an int, or a long with `l` -- which differ under a 16-bit model --
-    // and its value is taken at that width.
-    const isLong = !wide64 && len.includes('l');
-    const intIn = () => (wide64 ? src.i64() : isLong ? (src.long ?? src.i32)() : nextArg());
-    const bits = wide64 ? 64 : isLong ? 32 : intBits;
-    const narrowBits = len === 'hh' ? 8 : len === 'h' ? 16 : 0;
-    const narrow = (v, signed) => {
-      if (!narrowBits || typeof v === 'bigint') return v;
-      const sh = 32 - narrowBits;
-      return signed ? (v << sh) >> sh : (v << sh) >>> sh;
-    };
-
-    const conv = fmt[i];
-    let body;
-    switch (conv) {
-      case 'd': case 'i': body = String(intArg(narrow(intIn(), true), bits, true)); break;
-      case 'u': body = String(intArg(narrow(intIn(), false), bits, false)); break;
-      case 'x': body = intArg(narrow(intIn(), false), bits, false).toString(16); break;
-      case 'X': body = intArg(narrow(intIn(), false), bits, false).toString(16).toUpperCase(); break;
-      case 'o': body = intArg(narrow(intIn(), false), bits, false).toString(8); break;
-      case 'c': body = String.fromCharCode(nextArg() & 0xff); break;
-      case 's': {
-        const p = (reach === 'F' ? M.lin(src.long()) : reach === 'N' ? nextArg() & 0xffff : nextPtr()) | 0;
-        body = p === 0 ? '(null)' : M.cstr(p);
-        if (prec !== null) body = body.slice(0, +prec);
-        break;
-      }
-      case 'p': {
-        // Borland prints a pointer as its segment and offset, which no PRISM address reproduces.
-        if (intBits !== 32) throw new Error('printf %p under a 16-bit model: Borland prints SSSS:OOOO, which PRISM does not model');
-        const v = (nextPtr() | 0) >>> 0;
-        body = v === 0 ? '(nil)' : '0x' + v.toString(16);
-        break;
-      }
-      case 'f': case 'F': body = fixed(src.f64(), prec === null ? 6 : +prec); break;
-      case 'e': case 'E': {
-        const p = prec === null ? 6 : +prec;
-        const v = src.f64();
-        const nf = nonFinite(v);
-        if (nf !== null) { body = nf; if (conv === 'E') body = body.toUpperCase(); break; }
-        body = signOfZero(v) + expo(v, p);
-        // C writes at least two exponent digits; JS writes one.
-        body = body.replace(/e([-+])(\d)$/, 'e$10$2');
-        if (conv === 'E') body = body.toUpperCase();
-        break;
-      }
-      case 'g': case 'G': {
-        const p = prec === null ? 6 : Math.max(1, +prec);
-        const v = src.f64();
-        const nf = nonFinite(v);
-        if (nf !== null) { body = nf; if (conv === 'G') body = body.toUpperCase(); break; }
-        body = gStyle(v, p, flags.includes('#'));
-        if (conv === 'G') body = body.toUpperCase();
-        break;
-      }
-      case 'a': case 'A': {
-        const v = src.f64();
-        const nf = nonFinite(v);
-        if (nf !== null) { body = nf; if (conv === 'A') body = body.toUpperCase(); break; }
-        body = hexFloat(v, prec === null ? null : +prec);
-        if (conv === 'A') body = body.toUpperCase();
-        break;
-      }
-      default:
-        out += '%' + flags + width + (prec !== null ? '.' + prec : '') + (conv ?? '');
-        continue;
-    }
-
-    /*
-     * Flags, precision and width -- for every numeric conversion, which is the part that was wrong.
-     *
-     * This block used to run only for `diuxXo`, so a float received width padding and NOTHING else:
-     * no `+`, no leading space, no zero fill, no `#`. `printf("%+#014.0f", 100)` produced "          100"
-     * where C produces "+000000000100.", and Lua's strings.lua:351 asserts exactly that.
-     *
-     * Integers and floats differ in two specific ways, and both are in C99 7.19.6.1p6-8 rather than
-     * in anybody's intuition:
-     *
-     *   - the `0` flag is IGNORED for d,i,o,u,x,X when a precision is given, and honoured for the
-     *     float conversions regardless;
-     *   - `#` means a base prefix for o,x,X and a forced decimal point for e,E,f,F,g,G.
-     */
-    const isInt = 'diuxXo'.includes(conv);
-    const isFloat = 'eEfFgGaA'.includes(conv);
-    if (isInt || isFloat) {
-      let neg = body.startsWith('-');
-      if (neg) body = body.slice(1);
-      /*
-       * inf and nan take no padding, no point and no prefix -- and ONLY a float conversion can
-       * produce them. Testing every conversion for a letter made `%04X` of 0x6C print "  6C": the
-       * hex digits ARE letters, so every value with an a-f digit silently lost its zero fill.
-       */
-      const special = isFloat && /^-?(inf|nan)$/i.test(body);
-      if (isInt) {
-        // Precision 0 with a value of 0 converts to NO characters at all (C99 7.19.6.1p8) -- which is
-        // why the precision has to be distinguishable from absent, and why `%.u` of 0 is "".
-        if (prec !== null && +prec === 0 && body === '0') body = '';
-        else if (prec !== null && body.length < +prec) body = '0'.repeat(+prec - body.length) + body;
-        if (flags.includes('#') && (conv === 'x' || conv === 'X') && body !== '0') body = (conv === 'x' ? '0x' : '0X') + body;
-        // `#` on octal prefixes a 0, and only if there is not one already: `%#o` of 8 is "010", of 0 is
-        // "0" and not "00". It was implemented for x and X alone, so `%#12o` of 10 gave "10" not "012".
-        if (flags.includes('#') && conv === 'o' && !body.startsWith('0')) body = '0' + body;
-      } else if (flags.includes('#') && !special && !body.includes('.')) {
-        // The point goes before the exponent, not at the end: `%#.0e` of 1 is "1.e+00".
-        const e = body.search(/[eEpP]/);
-        body = e < 0 ? body + '.' : body.slice(0, e) + '.' + body.slice(e);
-      }
-      if (neg) body = '-' + body;
-      else if (flags.includes('+')) body = '+' + body;
-      else if (flags.includes(' ')) body = ' ' + body;
-      if (width && body.length < +width) {
-        if (flags.includes('-')) body = body.padEnd(+width);
-        else if (flags.includes('0') && !special && (isFloat || prec === null)) {
-          /*
-           * The zeros go after ANYTHING that has to stay leftmost -- the sign, and also the `0x`
-           * that `#` prefixes. Treating only the sign that way printed `%#010x` of 255 as
-           * "0000000xff" where C gives "0x000000ff". Octal's `#` needs no such care: the 0 it
-           * prepends is an ordinary digit and belongs with the rest.
-           */
-          const head = (/^([-+ ]?)(0[xX])?/.exec(body) ?? ['', '', ''])[0];
-          const rest = body.slice(head.length);
-          body = head + '0'.repeat(+width - body.length) + rest;
-        } else body = body.padStart(+width);
-      }
-    } else if (width) {
-      body = flags.includes('-') ? body.padEnd(+width) : body.padStart(+width);
-    }
-    out += body;
-  }
-  return out;
-}
-
-/**
- * One integer argument, at the width the conversion asks for. Returns a Number for 32-bit and a
- * BigInt for 64-bit, because neither JS type converts to the other implicitly — `nextArg() | 0` on a
- * BigInt throws outright, which is how `%lld` announced itself.
+/*
+ * printf's conversions are src/libc/format.js's, glibc's dialect at the program's own sizes: under a 16-bit
+ * model an int, a size_t and a near pointer are 16 bits. The arguments come from an array (a call the emitter
+ * passed) or from a va_list (vaReader).
  */
-function intArg(v, bits, signed) {
-  if (bits === 64) {
-    const b = typeof v === 'bigint' ? v : BigInt(Math.trunc(Number(v) || 0));
-    return signed ? BigInt.asIntN(64, b) : BigInt.asUintN(64, b);
-  }
-  const n = typeof v === 'bigint' ? Number(BigInt.asIntN(32, v)) : (v | 0);
-  if (bits === 16) return signed ? (n << 16) >> 16 : n & 0xffff;
-  return signed ? (n | 0) : (n >>> 0);
+const DIALECTS = new Map();
+function dialectOf(M) {
+  const int = (M.abi?.int ?? 4) * 8, ptr = (M.abi?.ptr ?? 4) * 8, key = int * 100 + ptr;
+  let d = DIALECTS.get(key);
+  if (!d) DIALECTS.set(key, d = { ...GLIBC, sizes: { int, long: 32, llong: 64, size: int, ptrdiff: int, intmax: 64, ptr } });
+  return d;
+}
+export function format(M, fmtPtr, args) {
+  const src = Array.isArray(args) ? arrayReader(args) : args;
+  const int = src.int ?? src.i32, long = src.long ?? src.i32, ptr = src.ptr ?? src.i32;
+  const arg = {
+    next(type) {
+      switch (type) {
+        case 'int': case 'size': case 'ptrdiff': return int();
+        case 'long': return long();
+        case 'llong': case 'intmax': return src.i64();
+        case 'double': return src.f64();
+        case 'ptr': return ptr();
+        case 'farptr': return M.lin(long());
+        case 'nearptr': return int() & 0xffff;
+      }
+      throw new Error(`printf: no ${type} argument`);
+    },
+    str: (p, max) => { const s = M.cstr(p); return max === undefined ? s : s.slice(0, max); },
+    store(p, type, n) {
+      const dv = M.mod.dv;
+      if (type === 'char') dv.setInt8(p, n);
+      else if (type === 'short' || (type === 'int' && M.abi?.int === 2)) dv.setInt16(p, n, true);
+      else if (type === 'llong' || type === 'intmax') dv.setBigInt64(p, BigInt(n), true);
+      else dv.setInt32(p, n, true);
+    },
+  };
+  return cformat(M.cstr(fmtPtr), arg, dialectOf(M));
+}
+
+/** m * 2^e, read straight out of a positive double's bits: 1 sign, 11 exponent, 52 mantissa. */
+function bitsOf(a) {
+  const buf = new DataView(new ArrayBuffer(8));
+  buf.setFloat64(0, a);
+  const bits = buf.getBigUint64(0);
+  const rawExp = Number((bits >> 52n) & 0x7ffn);
+  const frac52 = bits & 0xfffffffffffffn;
+  // A subnormal has no implicit leading 1, and its exponent is fixed at the smallest one.
+  return { m: rawExp === 0 ? frac52 : (frac52 | 0x10000000000000n), e: rawExp === 0 ? -1074 : rawExp - 1075 };
 }
 
 /**
- * `%.*f`, expanded EXACTLY.
+ * `%.*f`, expanded EXACTLY (fcvt_r's; printf's is src/libc/format.js).
  *
  * Two things this has to get right, and the arithmetic of doubles gives neither for free.
  *
@@ -2794,137 +2644,8 @@ function intArg(v, bits, signed) {
  * rather than a floating-point guess. There is no double rounding left to worry about, which the
  * scaled-multiply version had by construction.
  */
-/**
- * The minus sign of a negative zero, which JavaScript drops on the way to text.
- *
- * `String(-0)` is "0" and `(-0).toExponential(2)` is "0.00e+0"; C prints "-0" and "-0.00e+00". The
- * value itself survives -- `1/-0` is -Infinity here as everywhere -- so this is purely a formatting
- * loss, and the only place it can be repaired is at the point of formatting. `fixed()` already had
- * to handle it separately, which is what made it worth naming.
- *
- * Lua found it through `%a`. Its hex-float writer special-cases zero as `l_sprintf(buff, sz,
- * LUA_NUMBER_FMT "x0p+0", x)` -- so the sign of `string.format("%a", -0.0)` comes out of OUR `%g`,
- * three layers away from anything that mentions hexadecimal. The same bug made `tostring(-0.0)`
- * print "0.0" instead of "-0.0", since that is `%.14g` too.
- */
-const signOfZero = (v) => (Object.is(v, -0) ? '-' : '');
-
-/**
- * `%a`, as glibc prints it: 0x1.6p-1 -- a leading 1 (0 for zero and for subnormals, which keep the
- * exponent -1022), the fraction in hex without its trailing zeros, the exponent in decimal with its
- * sign. With a precision, the fraction is rounded to that many digits, half to even, and a carry
- * reaches the leading digit (`%.0a` of 1.5 is 0x2p+0).
- */
-const hexFloat = (v, prec) => {
-  const dv = new DataView(new ArrayBuffer(8));
-  dv.setFloat64(0, v);
-  const hi = dv.getUint32(0), lo = dv.getUint32(4);
-  const sign = hi >>> 31 ? '-' : '';
-  const bexp = (hi >>> 20) & 0x7ff;
-  let mant = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
-  let lead = bexp === 0 ? 0n : 1n;
-  const exp = bexp === 0 ? (mant === 0n ? 0 : -1022) : bexp - 1023;
-  let digits;
-  if (prec === null) digits = mant.toString(16).padStart(13, '0').replace(/0+$/, '');
-  else {
-    if (prec < 13) {
-      const shift = BigInt(4 * (13 - prec)), half = 1n << (shift - 1n);
-      let q = mant >> shift;
-      const rem = mant & ((1n << shift) - 1n);
-      // Half to even, and with no fraction digit left the digit to make even is the leading one.
-      if (rem > half || (rem === half && ((prec ? q : lead) & 1n))) q++;
-      if (q >> BigInt(4 * prec)) { lead += 1n; q &= (1n << BigInt(4 * prec)) - 1n; }
-      mant = q;
-    } else mant <<= BigInt(4 * (prec - 13));
-    digits = prec ? mant.toString(16).padStart(prec, '0') : '';
-  }
-  return `${sign}0x${lead}${digits ? '.' + digits : ''}p${exp < 0 ? '-' : '+'}${Math.abs(exp)}`;
-};
-
-/**
- * What C prints for a value that is not a number: "nan", "inf", "-inf" -- and the uppercase
- * conversions get "NAN"/"INF" for free, because they upper-case the whole body afterwards.
- *
- * `fixed()` had this right and `%e`/`%g` did not, so `printf("%g", 1.0/0.0)` produced the JavaScript
- * spelling "Infinity". Lua's strings.lua:329 asserts `string.format("%a", 1/0)` starts with "inf",
- * and its hex-float writer delegates the non-finite case to `%g` -- the same three-layer path that
- * exposed the negative zero above. Returning null means "an ordinary number, carry on".
- */
-const nonFinite = (v) => (Number.isNaN(v) ? 'nan' : Number.isFinite(v) ? null : (v > 0 ? 'inf' : '-inf'));
-
-/**
- * `%g` / `%G`, by the rule C states rather than by whatever `toPrecision` happens to do.
- *
- * C99 7.19.6.1p8: with precision P (a P of 0 counts as 1) and X the decimal exponent the value would
- * have in style e -- style f is used with precision P-1-X when P > X >= -4, and style e with
- * precision P-1 otherwise. Trailing zeros are then removed from the fractional part unless `#`.
- *
- * The old one-liner, `String(Number(v.toPrecision(P)))`, agrees with that surprisingly often, which
- * is why it survived: it is right for 0.1, for 100, for 1e30. It is wrong exactly where the two
- * disagree about the crossover, and `printf("%.1g", 1024)` is such a place -- X is 3 and P is 1, so
- * C picks style e and prints "1e+03" while `String(1000)` prints "1000". Lua's strings.lua:361
- * asserts that one. It also wrote one-digit exponents, where C writes at least two.
- */
-function gStyle(v, P, alt) {
-  const p = P < 1 ? 1 : P;
-  const style = expo(v, p - 1), X = Number(style.split('e')[1]);
-  // Only one of these two branches loses the sign of a negative zero: `fixed` carries it, and
-  // `toExponential` does not. Adding it at the call site instead gave `%g` of -0.0 as "--0".
-  let body = (p > X && X >= -4)
-    ? fixed(v, Math.max(0, p - 1 - X))
-    : signOfZero(v) + style;
-  if (!alt) {
-    // Only the mantissa's fractional zeros go, and the point with them if nothing is left after it.
-    const e = body.search(/[eE]/);
-    let mant = e < 0 ? body : body.slice(0, e);
-    const exp = e < 0 ? '' : body.slice(e);
-    if (mant.includes('.')) mant = mant.replace(/0+$/, '').replace(/\.$/, '');
-    body = mant + exp;
-  }
-  return body.replace(/e([-+])(\d)$/, 'e$10$2');
-}
-
-/**
- * toExponential as C rounds it: half to even where JavaScript rounds half up (`%.0e` of 2.5 is 2e+00), and with
- * any number of digits where JavaScript stops at 100.
- */
-function expo(v, p) {
-  if (p < 100) {
-    // Only a value exactly half way differs, and one digit more then writes it exactly, ending in 5.
-    const next = p < 99 ? v.toExponential(p + 1) : null;
-    if (next !== null && !(/5e/.test(next) && Number(next) === v)) return v.toExponential(p);
-  }
-  if (v === 0) return `0${p ? `.${'0'.repeat(p)}` : ''}e+0`;
-  const { m, e } = bitsOf(Math.abs(v));
-  let X = Number(v.toExponential(20).split('e')[1]);
-  for (;;) {
-    const shift = p - X;
-    let num = m * (e > 0 ? 1n << BigInt(e) : 1n), den = e < 0 ? 1n << BigInt(-e) : 1n;
-    if (shift > 0) num *= 10n ** BigInt(shift); else den *= 10n ** BigInt(-shift);
-    let q = num / den;
-    const r2 = (num % den) * 2n;
-    if (r2 > den || (r2 === den && (q & 1n) === 1n)) q += 1n;
-    const digits = q.toString();
-    if (digits.length > p + 1) { X++; continue; }
-    if (digits.length < p + 1) { X--; continue; }
-    return `${v < 0 ? '-' : ''}${digits[0]}${p ? `.${digits.slice(1)}` : ''}e${X < 0 ? '-' : '+'}${Math.abs(X)}`;
-  }
-}
-
-/** m * 2^e, read straight out of a positive double's bits: 1 sign, 11 exponent, 52 mantissa. */
-function bitsOf(a) {
-  const buf = new DataView(new ArrayBuffer(8));
-  buf.setFloat64(0, a);
-  const bits = buf.getBigUint64(0);
-  const rawExp = Number((bits >> 52n) & 0x7ffn);
-  const frac52 = bits & 0xfffffffffffffn;
-  // A subnormal has no implicit leading 1, and its exponent is fixed at the smallest one.
-  return { m: rawExp === 0 ? frac52 : (frac52 | 0x10000000000000n), e: rawExp === 0 ? -1074 : rawExp - 1075 };
-}
-
 function fixed(v, p) {
-  const nf = nonFinite(v);
-  if (nf !== null) return nf;
+  if (!Number.isFinite(v)) return Number.isNaN(v) ? 'nan' : v > 0 ? 'inf' : '-inf';
   const neg = v < 0 || Object.is(v, -0);
   const a = Math.abs(v);
 

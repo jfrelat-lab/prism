@@ -1,0 +1,118 @@
+// gate-libc-format.mjs — src/libc/format.js prints what three real C libraries print, case for case.
+//
+// tests/libc/format-cases.mjs lists ~9,000 printf cases (every flag, width and precision over the integer
+// conversions; the doubles where libraries part ways: ties, subnormals, the largest, carries, infinities and
+// NaNs; strings, null strings, pointers, %n, * widths). The same table, compiled as C, runs through:
+//   glibc   the oracle container's (i386 Debian, gcc)                                  -> dialect GLIBC
+//   apple   this Mac's libSystem (clang, native; arm64 and x86_64 under Rosetta print alike) -> dialect APPLE
+//   msvcrt  Visual C++ 7.1's static libc.lib, linked by its own cl, run under Wine: Wine's own
+//           msvcrt is not involved, only its WriteFile                                -> dialect MSVCRT
+// Each output line (the text, sprintf's return value, what %n stored) must be the dialect's. The libraries'
+// answers are kept in .oracle/ref-cache (Apple's under this Mac's kernel version), so a later run builds none again.
+// Then the same cases through a program PRISM compiles (Linux target): its printf must be glibc's too.
+//
+// CONTROLS, red: each dialect with one of its differences from the others taken out (glibc's signed NaN,
+// Microsoft's 17-digit rounding and its ties, Apple's %a), and glibc's answers held to Apple's dialect.
+//
+//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt] [--show N]
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { release } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cases, cProgram, STRS } from '../tests/libc/format-cases.mjs';
+import { cformat, GLIBC, APPLE, MSVCRT } from '../src/libc/format.js';
+import { up, sh } from './oracle.mjs';
+import { compile } from '../src/compile.js';
+import { refCached } from './ref-cache.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), W = join(ROOT, '.oracle/libc-format');
+const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf(k); return i < 0 ? null : argv[i + 1]; };
+const SHOW = +(opt('--show') ?? 6), ONLY = opt('--only');
+const ALL = cases();
+const listOf = (lib) => ALL.filter((c) => !c.only || c.only.includes(lib));
+const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT };
+
+/** One library's answers: per case [text, return value, n]. */
+async function oracle(lib) {
+  const src = cProgram(listOf(lib));
+  const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : ''], () => {
+    mkdirSync(W, { recursive: true });
+    writeFileSync(join(W, `${lib}.c`), src);
+    if (lib === 'glibc') {
+      up();
+      const r = sh('cd /work/libc-format && gcc -O0 -w -o glibc glibc.c && ./glibc > glibc.txt');
+      if (r.code) return { error: r.stderr || r.stdout };
+    } else if (lib === 'apple') execFileSync('sh', ['-c', 'clang -O0 -w -o apple apple.c && ./apple > apple.txt'], { cwd: W });
+    else {
+      execFileSync(join(ROOT, '.oracle/msvc/wcl.sh'), [W, 'cl.exe', '/nologo', '/ML', '/O2', 'msvcrt.c'], { stdio: 'ignore' });
+      execFileSync('sh', ['-c', `docker run --rm --platform linux/386 -v "${ROOT}/.oracle/msvc/winehi/winehi:/usr/lib/wine/winehi:ro" -v "${W}:/work" -w /work -e WINEDEBUG=-all -e WINEPREFIX=/tmp/wine -e WINELOADER=/usr/lib/wine/winehi prism-msvc-wine /usr/lib/wine/winehi msvcrt.exe > msvcrt.txt 2>/dev/null`], { cwd: W });
+    }
+    return { text: readFileSync(join(W, `${lib}.txt`), 'latin1').replace(/\r\n/g, '\n') };
+  });
+  if (got.error) throw new Error(`${lib}: ${got.error}`);
+  return got.text.split('\n').slice(0, -1).map((l) => { const [, r, ...rest] = l.split('\t'); const n = rest.pop(); return [rest.join('\t'), +r, +n]; });
+}
+
+const fromBits = (b) => { const v = new DataView(new ArrayBuffer(8)); v.setBigUint64(0, b); return v.getFloat64(0); };
+const STR_AT = 0x1000, N_AT = 0x2000;
+
+/** A case through cformat in dialect `d`: [text, length, n]. */
+function mine(c, d) {
+  const i32 = Number(BigInt.asIntN(32, c.v));
+  const long = d.sizes.long === 64 ? BigInt(i32) : i32;
+  const args = {
+    int: [i32], uint: [i32], long: [long], i64: [BigInt.asIntN(64, c.v)], dbl: [fromBits(c.v)], ptr: [Number(c.v)],
+    str: [i32 < 0 ? 0 : STR_AT + i32], chr: [i32], n: [N_AT], in: [i32, N_AT], wi: [c.w, i32], pd: [c.p, fromBits(c.v)],
+    wpd: [c.w, c.p, fromBits(c.v)], none: [],
+  }[c.k] ?? [];
+  let k = 0, n = -1;
+  const arg = {
+    next: () => args[k++],
+    str: (p, max) => STRS[p - STR_AT].slice(0, max),
+    store: (_p, _t, v) => { n = v; },
+  };
+  const t = cformat(c.f, arg, d);
+  return [t, t.length, n];
+}
+
+let bad = 0;
+const report = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(52)} ${detail}`); };
+const wrongs = (list, answers, d) => list.flatMap((c, i) => {
+  const a = answers[i], m = mine(c, d);
+  return a[0] === m[0] && a[1] === m[1] && a[2] === m[2] ? [] : [`${c.f} v=${c.v.toString(16)}: libc [${a.join('|')}] mine [${m.join('|')}]`];
+});
+
+const answers = {};
+for (const lib of Object.keys(LIBS)) {
+  if (ONLY && ONLY !== lib) continue;
+  answers[lib] = await oracle(lib);
+  const list = listOf(lib), w = wrongs(list, answers[lib], LIBS[lib]);
+  report(!w.length, `${lib}: ${list.length} cases`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : 'every one equal');
+}
+/*
+ * PRISM's own printf, in a compiled program: the glibc table, its sprintf PRISM's (runtime.js over format.js).
+ * Only the lines are compared: the program cannot tell its target's libc from the case list.
+ */
+if (!ONLY || ONLY === 'glibc') {
+  const src = cProgram(listOf('glibc'));
+  let lines;
+  try { lines = compile(src, { file: 'cases.c' }).run().stdout.split('\n').slice(0, -1); }
+  catch (e) { lines = null; report(false, 'PRISM: the table compiles and runs', e.message.split('\n')[0]); }
+  if (lines) {
+    const theirs = answers.glibc ?? await oracle('glibc'), list = listOf('glibc');
+    const w = list.flatMap((c, i) => { const [, r, ...rest] = (lines[i] ?? '').split('\t'); const n = rest.pop(), t = rest.join('\t'), a = theirs[i];
+      return a[0] === t && a[1] === +r && a[2] === +n ? [] : [`${c.f} v=${c.v.toString(16)}: glibc [${a.join('|')}] PRISM [${t}|${r}|${n}]`]; });
+    report(!w.length, `PRISM's printf: ${list.length} cases`, w.length ? `${w.length} differ from glibc\n       ${w.slice(0, SHOW).join('\n       ')}` : "every one glibc's");
+  }
+}
+if (!ONLY) {
+  const red = (what, lib, d) => { const n = wrongs(listOf(lib), answers[lib], d).length; report(n > 0, `control: ${what}`, `${n} cases differ`); };
+  red("glibc's NaN unsigned", 'glibc', { ...GLIBC, nanSign: false });
+  red("Microsoft's doubles exact", 'msvcrt', { ...MSVCRT, float: 'exact' });
+  red("Apple's %a as glibc's", 'apple', { ...APPLE, hex: 'glibc' });
+  red("Microsoft's 17th-digit ties to even", 'msvcrt', { ...MSVCRT, tieDown: false });
+  red("glibc's answers in Apple's dialect", 'glibc', APPLE);
+}
+console.log(bad ? `\ngate-libc-format: ${bad} BAD` : '\ngate-libc-format: one printf prints what glibc, Apple and Visual C++ print.');
+process.exit(bad ? 1 : 0);
