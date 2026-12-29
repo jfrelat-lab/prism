@@ -2836,6 +2836,30 @@ int main() {
 }
 `);
 
+// Arithmetic on a pointer steps by the pointee's size, so the pointee's struct must be defined even when no object of
+// the class is ever made in the unit. SuperTuxKart's race_gui.cpp only calls std::vector<RemoteKartInfo>::size(): the
+// C had `struct RemoteKartInfo;` alone, and `_M_finish - _M_start` divided by 1, not 44.
+C('pointer-step-needs-definition', `
+#include <stdio.h>
+struct K { int a[11]; };
+template <class T> struct V {
+  T *b, *e;
+  unsigned size() const { return e - b; }
+  T *at(int i) const { return b + i; }
+  T *last() const { T *p = e; --p; return p; }
+  T *skip(int i) const { T *p = b; p += i; return p; }
+  T *sub(int i) const { return &b[i]; }
+};
+struct M { V<K> v; };
+static char buf[11 * 4 * 3];
+int main() {
+  M m; m.v.b = (K *)buf; m.v.e = (K *)(buf + sizeof buf);
+  printf("%u %d %d %d %d\\n", m.v.size(), (int)((char *)m.v.at(2) - buf), (int)((char *)m.v.last() - buf),
+    (int)((char *)m.v.skip(1) - buf), (int)((char *)m.v.sub(2) - buf));
+  return 0;
+}
+`);
+
 const active = cases.filter((c) => !FILTER || c.name.includes(FILTER));
 console.log(version());
 console.log(`gate-cxx: ${active.length} cases\n`);
@@ -2861,6 +2885,7 @@ console.log(`${pass}/${active.length} C++ programs behave identically to a nativ
 if (!FILTER) {
   const CLASS = '#include <stdio.h>\nclass A { int v; public: A(int x) : v(x) {} int twice() const { return v * 2; } };\nint main() { A a(21); printf("%d\\n", a.twice()); return 0; }\n';
   const PLAIN = '#include <stdio.h>\nint main(void) { int class = 42; printf("%d\\n", class); return 0; }\n';
+  const STEP = (s) => `#include <stdio.h>\n${s}\nstatic int n(struct S *a, struct S *b) { return a - b; }\nstatic char buf[24];\nint main(void) { printf("%d\\n", n((struct S *)(buf + 24), (struct S *)buf)); return 0; }\n`;
   const out = (src, file, cxx) => { try { return compile(src, { file, cxx }).run().stdout.trim(); } catch (e) { return `refused: ${e.message.split('\n')[0]}`; } };
   const option = [
     ['a .c unit named C++ by the option runs as C++', out(CLASS, 'unit.c', { language: { '*': 'c++' } }) === '42'],
@@ -2878,6 +2903,10 @@ if (!FILTER) {
     ['...and C on a case-insensitive (DOS) tree: `class` is an identifier', out(PLAIN, 'UNIT.C', cxxForTarget(undefined, true)) === '42'],
     ['...where the target\'s own table still wins', out(CLASS, 'UNIT.C', cxxForTarget({ language: { 'UNIT.C': 'c++' } }, true)) === '42'],
     ['a compiler PRISM does not know is refused by name', /^refused: .*'borland'.*gcc, msvc/.test(out(CLASS, 'unit.cpp', { compiler: 'borland' }))],
+    // What the C++ front end must never hand on (pointer-step-needs-definition): C that steps a pointer to an
+    // incomplete struct, which gcc refuses and PRISM once compiled with a step of 1.
+    ['a pointer step over an incomplete struct is refused, as gcc does', /^refused: .*incomplete struct S/.test(out(STEP('struct S;'), 'unit.c'))],
+    ['...and the same step over the defined struct runs', out(STEP('struct S { int x[3]; };'), 'unit.c') === '2'],
   ];
   /*
    * compiler: "msvc" -- what Visual C++ 7.1 accepts and g++ refuses, as .kkrieger's player leans on it

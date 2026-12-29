@@ -238,6 +238,8 @@ function stride(t) {
   // a level of a variable-length array this function declared: the variable holding its size (emit's VLA declaration)
   if (t.k === 'array' && t.vlaSize) return t.vlaSize;
   if (t.k === 'array' && (t.vla || t.size == null)) unsup('arithmetic through a pointer to a variable-length array');
+  // gcc refuses this too: a step of 1 would be a wrong address, not an approximation.
+  if ((t.k === 'struct' || t.k === 'union') && t.size == null) throw new EmitError(`arithmetic on a pointer to incomplete ${t.k} ${t.tag ?? ''}`.trimEnd());
   return t.size ?? 1;
 }
 /** Whether some level of an array type has a run-time extent. */

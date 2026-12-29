@@ -158,6 +158,10 @@ export const exprMethods = {
       default:
     }
   },
+  /** A pointer stepped by `+`, `-`, `[]`, `++` or `+=`: C steps by the pointee's size, so its struct must be defined. */
+  stepped(t) {
+    if (t.k === 'ptr') this.needType(t.to, true);
+  },
   forward(cls) {
     if (this.fwdDone.has(cls)) return;
     this.fwdDone.add(cls);
@@ -1118,6 +1122,7 @@ export const exprMethods = {
         if (o) return o;
         const p = this.builtinOperand(a, cx, n), ix = this.builtinOperand(i, cx, n);
         if (p.t.k !== 'ptr') this.fail(`subscript of ${T.show(a.t)}`, n);
+        this.stepped(p.t);
         return { c: `${p.c}[${ix.c}]`, t: p.t.to, lv: true };
       }
       case 'unary': return this.unaryExpr(n, cx);
@@ -1126,6 +1131,7 @@ export const exprMethods = {
         const o = this.overloaded(n.op, [e], cx, n, n.k === 'post' ? [{ c: '0', t: T.INT, lv: false, zero: true }] : []);
         if (o) return o;
         if (!e.lv) this.fail(`${n.op} needs an lvalue`, n);
+        this.stepped(e.t);
         if (n.k === 'post') return { c: `(${e.c}${n.op})`, t: T.uncst(e.t), lv: false };
         // In C++ `++x` is x itself, an lvalue; in C it is a value. Where its address is wanted
         // (resource_he.cpp: `cond ? ++str : str` passed on as an lvalue) it is written as x's,
@@ -1619,6 +1625,7 @@ export const exprMethods = {
       return { c, t: T.BOOL, lv: false };
     }
     if (a.t.k === 'ptr' || b.t.k === 'ptr') {
+      this.stepped(a.t); this.stepped(b.t);
       if (n.op === '+' && a.t.k === 'ptr' && T.isInteger(b.t)) return { c, t: a.t, lv: false };
       if (n.op === '+' && b.t.k === 'ptr' && T.isInteger(a.t)) return { c, t: b.t, lv: false };
       if (n.op === '-' && a.t.k === 'ptr' && T.isInteger(b.t)) return { c, t: a.t, lv: false };
@@ -1664,6 +1671,7 @@ export const exprMethods = {
     if (a.t.k === 'ptr' ? !(T.isInteger(r.t) && (n.op === '+=' || n.op === '-=')) : !(T.isArith(a.t) && T.isArith(r.t))) {
       this.fail(`${n.op} between ${T.show(a.t)} and ${T.show(b.t)}`, n);
     }
+    this.stepped(a.t);
     return this.assigned(a, n.op, r.c, cx);
   },
   /*
