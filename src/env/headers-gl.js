@@ -994,6 +994,8 @@ void glVertexPointer(GLint size, GLenum type, GLsizei stride, const GLvoid *ptr)
 void glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
 /* GL 1.3's multitexture entry points (Mesa's gl.h declares them unconditionally). */
 void glActiveTexture(GLenum texture);
+void glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const GLvoid *data);
+void glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const GLvoid *data);
 void glClientActiveTexture(GLenum texture);
 void glMultiTexCoord1d(GLenum target, GLdouble s);
 void glMultiTexCoord1dv(GLenum target, const GLdouble *v);
@@ -1692,6 +1694,14 @@ void glUniformMatrix3fv(GLint location, GLsizei count, GLboolean transpose, cons
 void glUniformMatrix4fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value);
 void glValidateProgram(GLuint program);
 void glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer);
+void glVertexAttrib1f(GLuint index, GLfloat x);
+void glVertexAttrib2f(GLuint index, GLfloat x, GLfloat y);
+void glVertexAttrib3f(GLuint index, GLfloat x, GLfloat y, GLfloat z);
+void glVertexAttrib4f(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
+void glVertexAttrib1fv(GLuint index, const GLfloat *v);
+void glVertexAttrib2fv(GLuint index, const GLfloat *v);
+void glVertexAttrib3fv(GLuint index, const GLfloat *v);
+void glVertexAttrib4fv(GLuint index, const GLfloat *v);
 #endif
 #endif
 #endif

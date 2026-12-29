@@ -17,10 +17,11 @@
 //     belongs to its VAO, glDrawArrays and glDrawElements from them, uniforms (vec2, float, sampler2D),
 //     a framebuffer object rendering to a texture that the second pass samples, a program with no
 //     attributes at all (gl_VertexID, an empty VAO, a layout-located output), and an array of samplers
-//     given its units by one glUniform1iv (each element reads its own unit). The two pictures
+//     given its units by one glUniform1iv (each element reads its own unit), and an attribute whose array
+//     is off read from its current value (glVertexAttrib3f). The two pictures
 //     must agree within TOL on all but MAX_OFF of the pixels (two rasterisers may own an edge
 //     differently). CONTROLS: the scene with one call changed -- an attribute's offset, the FBO's bind,
-//     a uniform, a VAO bind, the first vertex, the sampler array's units -- run through gl.js, must NOT agree with Mesa's picture of the scene.
+//     a uniform, a VAO bind, the first vertex, the sampler array's units, the constant attribute -- run through gl.js, must NOT agree with Mesa's picture of the scene.
 //
 //   node tools/gate-gl-core.mjs [--png=<dir>]     the Chrome part SKIPs without a Chrome (PRISM_CHROME=<path>)
 import { createServer } from 'node:http';
@@ -186,6 +187,10 @@ const SCENE = [
   ['glVertexAttribPointer', 0, 2, 0x1406, 0, 8, { off: 0 }], ['glEnableVertexAttribArray', 0],
   ['glUseProgram', { v: 'progD' }], ['glUniform1iv', { loc: ['progD', 'ts'] }, 2, { i32: [0, 1] }],
   ['glDrawArrays', 4, 0, 6],
+  // program A on vaoD, whose attribute 1 is off: its colour is the current value glVertexAttrib3f gives (w 1)
+  ['glUseProgram', { v: 'progA' }], ['glUniform2f', { loc: ['progA', 'off'] }, -0.5, 1.75], ['glUniform1f', { loc: ['progA', 'k'] }, 1],
+  ['glDisableVertexAttribArray', 1], ['glVertexAttrib3f', 1, 0, 0.75, 1],
+  ['glDrawArrays', 4, 0, 6],
 ];
 const at = (pred) => { const i = SCENE.findLastIndex(pred); if (i < 0) throw new Error('control: no such call'); return i; };
 const swap = (i, cmd) => SCENE.map((c, k) => (k === i ? cmd : c));
@@ -193,9 +198,11 @@ const drop = (i) => SCENE.filter((_, k) => k !== i);
 const CONTROLS = {
   'attribute 1 at offset 0, not 8': swap(at((c) => c[0] === 'glVertexAttribPointer' && c[1] === 1), ['glVertexAttribPointer', 1, 3, 0x1406, 0, 20, { off: 0 }]),
   'pass 2 left drawing into the framebuffer object': drop(at((c) => c[0] === 'glBindFramebuffer' && c[2] === 0)),
-  'the last k 1 instead of 0.5': swap(at((c) => c[0] === 'glUniform1f'), ['glUniform1f', { loc: ['progA', 'k'] }, 1]),
+  'the last k 1 instead of 0.5': swap(at((c) => c[0] === 'glUniform1f' && c[2] === 0.5), ['glUniform1f', { loc: ['progA', 'k'] }, 1]),
   'program A\'s second draw without its VAO bound': drop(at((c) => c[0] === 'glBindVertexArray' && c[1]?.v === 'vaoA')),
   'the strip from vertex 0, not 1': swap(at((c) => c[0] === 'glDrawArrays' && c[1] === 5), ['glDrawArrays', 5, 0, 3]),
+  'the constant attribute 1, 0.75, 1':
+    swap(at((c) => c[0] === 'glVertexAttrib3f'), ['glVertexAttrib3f', 1, 1, 0.75, 1]),
   'the sampler array\'s units 0, 0': swap(at((c) => c[0] === 'glUniform1iv'), ['glUniform1iv', { loc: ['progD', 'ts'] }, 2, { i32: [0, 0] }]),
 };
 

@@ -31,6 +31,7 @@ import { guestOf, perSpace } from '../runtime/guest.js';
 import { GL_H } from './headers-gl.js';
 import { makeGLSL, makeGLSLWebGL, gpuSlot, WIDE_B } from './glsl.js';
 import { makeArbPrograms } from './glarb.js';
+import { ETC_FORMATS, decodeEtc, etcSize } from './etc.js';
 
 const MODELVIEW = 0x1700, PROJECTION = 0x1701, TEXTURE_MATRIX = 0x1702;
 const CAP = {
@@ -2205,6 +2206,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * to an 8-bit format -- converted first into tightly packed bytes, then read as those. GL_UNSIGNED_SHORT
    * ones likewise, 65535 being 1.
    */
+  // A compressed image's texels come decoded (glCompressedTexSubImage2D); anything else is read from the program.
+  const rgbaOf = (format, w, h, ptr, type) => (ptr instanceof Uint8Array ? ptr : toRGBA(format, w, h, ptr, type));
   function toRGBA(format, w, h, ptr, type = 0x1401) {
     const out = new Uint8Array(w * h * 4);
     const n = { [FMT.RGBA]: 4, [FMT.RGB]: 3, [FMT.LUMINANCE]: 1, [FMT.ALPHA]: 1, [FMT.LUMINANCE_ALPHA]: 2, [FMT.INTENSITY]: 1 }[format];
@@ -2997,6 +3000,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   };
   // Array arguments are read at CALL time, so a display list keeps the values (the spec's copy rule).
   const read = (p, n, size, get) => Array.from({ length: n }, (_, k) => G[READER[get]](p + size * k));
+  /** The texels of a compressed image of `size` bytes at `p`, or the GL error that refuses it. */
+  const compressed = (format, w, h, size, p) => (!ETC_FORMATS[format] ? 0x0500 : size !== etcSize(format, w, h) || w < 0 || h < 0 ? 0x0501
+    : decodeEtc(format, w, h, bytesAt(p, size)));
   const ARRAYS = {
     glLightfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
     glMaterialfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
@@ -3326,19 +3332,35 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     },
     glTexSubImage2D: (target, level, x, y, w, h, format, type, ptr) => {
       if (isCubeFace(target)) {
-        const t = cubeTexture(), L = t.faces[target - CUBE_FACE0].levels[level], src = toRGBA(format, w, h, ptr, type);
+        const t = cubeTexture(), L = t.faces[target - CUBE_FACE0].levels[level], src = rgbaOf(format, w, h, ptr, type);
         for (let j = 0; j < h; j++) L.data.set(src.subarray(j * w * 4, (j + 1) * w * 4), ((y + j) * L.w + x) * 4);
         t.dirty = true; t.gpuOwned = false;
         return;
       }
       const t = texture(), L = t.levels[level];
       if (format === 0x1902 || L?.depth) throw new Error('gl: glTexSubImage2D of a depth texture');
-      const src = toRGBA(format, w, h, ptr, type);
+      const src = rgbaOf(format, w, h, ptr, type);
       for (let j = 0; j < h; j++) L.data.set(src.subarray(j * w * 4, (j + 1) * w * 4), ((y + j) * L.w + x) * 4);
       if (webgl && t.gpuOwned) { webgl.texSubImage(s.activeUnit ? s.units[s.activeUnit].bound : s.bound, level, x, y, w, h, t.levels[level]?.float ? Float32Array.from(src, (b) => b / 255) : src); gpuCache = null; return; }
       // A dirty texture is uploaded where the draw state is worked out: so that state is worked out again.
       written(t, level);
       t.dirty = true; gpuCache = null;
+    },
+    /*
+     * An ETC1, ETC2 or EAC image (etc.js), its texels worked out from the blocks the program gave and stored as
+     * GL_RGB8 or GL_RGBA8. Another compressed format is GL_INVALID_ENUM, a size that is not the image's
+     * GL_INVALID_VALUE, as GL answers them.
+     */
+    glCompressedTexImage2D: (target, level, internal, w, h, border, size, ptr) => {
+      const texels = compressed(internal, w, h, size, ptr);
+      if (!(texels instanceof Uint8Array)) { s.error ||= texels; return; }
+      const f = ETC_FORMATS[internal];
+      exec.glTexImage2D(target, level, f.stored, w, h, border, f.alpha ? FMT.RGBA : FMT.RGB, 0x1401, texels);
+    },
+    glCompressedTexSubImage2D: (target, level, x, y, w, h, format, size, ptr) => {
+      const texels = compressed(format, w, h, size, ptr);
+      if (!(texels instanceof Uint8Array)) { s.error ||= texels; return; }
+      api.glTexSubImage2D(target, level, x, y, w, h, FMT.RGBA, 0x1401, texels);
     },
     glTexSubImage3D: (target, level, x, y, z, w, h, d, format, type, ptr) => {
       const t = texture3D(), L = t.levels[level], src = toRGBA(format, w, h * d, ptr, type);
@@ -5052,6 +5074,7 @@ export function glBuiltins(T) {
     glFogf: f(V, U, F), glFogi: f(V, U, I), glFogfv: f(V, U, P),
     glBindTexture: f(V, U, U), glTexParameterf: f(V, U, U, F), glTexEnvf: f(V, U, U, F), glTexEnvfv: f(V, U, U, P), glTexParameteri: f(V, U, U, I), glTexEnvi: f(V, U, U, I), glGetTexEnviv: f(V, U, U, P),
     glTexImage2D: f(V, U, I, I, I, I, I, U, U, P), glTexSubImage2D: f(V, U, I, I, I, I, I, U, U, P),
+    glCompressedTexImage2D: f(V, U, I, U, I, I, I, I, P), glCompressedTexSubImage2D: f(V, U, I, I, I, I, I, U, I, P),
     glTexImage3D: f(V, U, I, I, I, I, I, I, U, U, P), glTexSubImage3D: f(V, U, I, I, I, I, I, I, I, U, U, P),
     glCopyTexSubImage2D: f(V, U, I, I, I, I, I, I, I), glCopyTexImage2D: f(V, U, I, U, I, I, I, I, I),
     glReadPixels: f(V, I, I, I, I, U, U, P), glPolygonMode: f(V, U, U), glHint: f(V, U, U),
@@ -5077,6 +5100,10 @@ export function glBuiltins(T) {
     glGetProgramEnvParameterfvARB: f(V, U, U, P), glGetProgramLocalParameterfvARB: f(V, U, U, P),
     glVertexAttribPointerARB: f(V, U, I, U, U, I, P), glEnableVertexAttribArrayARB: f(V, U), glDisableVertexAttribArrayARB: f(V, U),
     glVertexAttrib4fARB: f(V, U, F, F, F, F), glVertexAttrib4fvARB: f(V, U, P),
+    glVertexAttrib1fARB: f(V, U, F), glVertexAttrib2fARB: f(V, U, F, F), glVertexAttrib3fARB: f(V, U, F, F, F),
+    glVertexAttrib1fvARB: f(V, U, P), glVertexAttrib2fvARB: f(V, U, P), glVertexAttrib3fvARB: f(V, U, P),
+    glVertexAttrib1f: f(V, U, F), glVertexAttrib2f: f(V, U, F, F), glVertexAttrib3f: f(V, U, F, F, F), glVertexAttrib4f: f(V, U, F, F, F, F),
+    glVertexAttrib1fv: f(V, U, P), glVertexAttrib2fv: f(V, U, P), glVertexAttrib3fv: f(V, U, P), glVertexAttrib4fv: f(V, U, P),
     glGenBuffersARB: f(V, I, P), glBindBufferARB: f(V, U, U), glBufferDataARB: f(V, U, I, P, U), glBufferSubDataARB: f(V, U, I, I, P),
     glDeleteBuffersARB: f(V, I, P), glIsBufferARB: f(U, U), glActiveTextureARB: f(V, U), glClientActiveTextureARB: f(V, U),
     // GL 1.5's buffers and GL 2.0's shaders by their core names, as glext.h declares them (GLEW's programs call them so).

@@ -144,7 +144,15 @@ export function makeArbPrograms(ctx) {
     glIsVertexArray: (id) => (id && vaos.has(id >>> 0) ? 1 : 0),
     glVertexAttrib4fARB: (i, x, y, z, w) => { st.attribs[i].value = [x, y, z, w]; },
     glVertexAttrib4fvARB: (i, p) => { st.attribs[i].value = four(p); },
+    // The current value of an attribute with fewer components: the rest are 0, 0, 1 (GL 2.0 2.7).
+    glVertexAttrib1fARB: (i, x) => { st.attribs[i].value = [x, 0, 0, 1]; },
+    glVertexAttrib2fARB: (i, x, y) => { st.attribs[i].value = [x, y, 0, 1]; },
+    glVertexAttrib3fARB: (i, x, y, z) => { st.attribs[i].value = [x, y, z, 1]; },
+    glVertexAttrib1fvARB: (i, p) => { st.attribs[i].value = [G.getf32(p), 0, 0, 1]; },
+    glVertexAttrib2fvARB: (i, p) => { st.attribs[i].value = [G.getf32(p), G.getf32(p + 4), 0, 1]; },
+    glVertexAttrib3fvARB: (i, p) => { st.attribs[i].value = [G.getf32(p), G.getf32(p + 4), G.getf32(p + 8), 1]; },
   };
+  for (const n of [1, 2, 3, 4]) for (const v of ['', 'v']) api[`glVertexAttrib${n}f${v}`] = api[`glVertexAttrib${n}f${v}ARB`];
   // the GL 2.0 names of the shared entry points, as a 2.0 driver exports them beside the ARB ones
   api.glVertexAttribPointer = api.glVertexAttribPointerARB;
   api.glEnableVertexAttribArray = api.glEnableVertexAttribArrayARB;
