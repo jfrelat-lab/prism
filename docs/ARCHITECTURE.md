@@ -1162,6 +1162,11 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    returns plain arrays: each host keeps its COM objects and its play cursor, gives a function that reads a
    buffer's bytes, and asks for the frames its clock has covered, at 44100 Hz. Not shared: kernel32 and wgl --
    one side compiles a program's source, the other serves a binary.
+   **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
+   src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
+   `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from
+   M.rt, MIRAGE from its own; what only ES refuses (GL_POLYGON) goes through gl.js's `setError`. ETC1 is gl.js's own
+   (src/env/etc.js). Held to Mesa's OpenGL ES by tools/gate-gles1.mjs on MIRAGE's own scenes.
    **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
    MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
    D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).

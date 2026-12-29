@@ -33,7 +33,7 @@ const MIGRATED = ['src/env/x11.js', 'src/env/x11-draw.js', 'src/env/x11-layout.j
 // threads runs them on its own (docs/ARCHITECTURE.md), so the lint lets that one through here.
 const MEMORY_ONLY = ['src/env/sdl12.js', 'src/env/sdl12-audiocvt.js', 'src/env/sdlmixer.js', 'src/env/sdl2-image.js',
   'src/env/openal-sdl12.js', 'src/env/sdl2.js', 'src/env/sdl2-surface.js', 'src/env/sdl2gl.js',
-  'src/env/gl.js', 'src/env/glu.js', 'src/env/glarb.js', 'src/env/glsl.js'];
+  'src/env/gl.js', 'src/env/glu.js', 'src/env/glarb.js', 'src/env/glsl.js', 'src/env/gles.js'];
 const DIRECT = /\bM\.u8\b|\bM\.mod\.dv\b|\bM\.mod\.cstr\b|\bM\.icall\b|(?<![\w.])dv\(\)|\bM\.mod\.u8\b/;
 
 if (process.argv[2] === '--child') {

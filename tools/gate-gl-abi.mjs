@@ -5,6 +5,7 @@
 // by a program compiled against Mesa's own header in the oracle container, and must be equal; and
 // the types PRISM declares must have the sizes Mesa's do on i386.
 import { GL_H, GLX_H } from '../src/env/headers-gl.js';
+import { GLES_H, GLES_EXT_H } from '../src/env/headers-gles.js';
 import { up, put, sh } from './oracle.mjs';
 
 const names = [...(GL_H + GLX_H).matchAll(/^#define\s+(GLX?_[A-Z0-9_]+)\s+(\S+)/gm)].map((m) => [m[1], Number(m[2])]);
@@ -33,5 +34,20 @@ const mutated = names.map(([n, v], i) => [n, i === 0 ? v + 1 : v]);
 const caught = mutated.filter(([n, v]) => mesa.get(n) !== v).length === 1;
 if (!caught) bad++;
 console.log(`${caught ? '  ok ' : ' BAD '}  control: the same comparison finds one constant off by one`);
-console.log(bad ? `\n${bad} WRONG` : "\nPRISM's <GL/gl.h> says what Mesa's says.");
+/*
+ * <GLES/gl.h> and <GLES/glext.h> (src/env/headers-gles.js): the values they add, against Mesa's OpenGL ES 1.1 headers,
+ * and GLfixed's size. A separate program: ES's headers and desktop GL's are not included together there.
+ */
+const esNames = [...(GLES_H + GLES_EXT_H).matchAll(/^#define\s+(GL_[A-Z0-9_]+)\s+(0x[0-9A-F]+|\d+)\s*$/gm)].map((m) => [m[1], Number(m[2])]);
+put('glesabi.c', `#define GL_GLEXT_PROTOTYPES\n#include <GLES/gl.h>\n#include <GLES/glext.h>\n#include <stdio.h>\nint main(void) {\n${esNames.map(([n]) => `#ifdef ${n}\n  printf("%s %lld\\n", "${n}", (long long)(${n}));\n#endif`).join('\n')}\n  printf("GLfixed %d\\nGLclampx %d\\n", (int)sizeof(GLfixed), (int)sizeof(GLclampx));\n  return 0;\n}\n`);
+const re = sh('cd /work && gcc -o glesabi glesabi.c && ./glesabi');
+if (re.code !== 0) throw new Error(re.stderr || re.stdout);
+const esMesa = new Map(re.stdout.trim().split('\n').map((l) => { const [k, v] = l.split(' '); return [k, Number(v)]; }));
+const esWrong = esNames.filter(([n, v]) => esMesa.get(n) !== v);
+if (esWrong.length) { bad++; for (const [n, v] of esWrong) console.log(` BAD  ${n}: prism ${v}  mesa ${esMesa.get(n) ?? 'not defined'}`); }
+else console.log(`  ok   ${esNames.length} of ${esNames.length} OpenGL ES constants equal Mesa's`);
+const fixedOk = esMesa.get('GLfixed') === 4 && esMesa.get('GLclampx') === 4 && /typedef int GLfixed;/.test(GLES_H) && /typedef int GLclampx;/.test(GLES_H);
+if (!fixedOk) bad++;
+console.log(`${fixedOk ? '  ok ' : ' BAD '}  GLfixed and GLclampx: an int, as Mesa's are 4 bytes`);
+console.log(bad ? `\n${bad} WRONG` : "\nPRISM's <GL/gl.h> and <GLES/gl.h> say what Mesa's says.");
 process.exit(bad ? 1 : 0);

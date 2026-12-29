@@ -3799,6 +3799,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     /** Stencil bits for the next resize: the window system's visual (glut.js on GLUT_STENCIL). */
     set stencilBits(n) { s.stencilBits = n; },
     set accumBits(n) { s.accumBits = n; },
+    /** What glGetError answers next, unless an error is already waiting: for a layer over this GL (gles.js) that refuses more. */
+    setError(e) { s.error ||= e; },
     /** What glGetString(GL_EXTENSIONS) answers (glutExtensionSupported reads it). */
     get extensions() { return extensionString; },
   };

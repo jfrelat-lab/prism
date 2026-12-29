@@ -69,6 +69,8 @@ import { GLU_C } from './glu-c.js';
 import { installGlu, gluBuiltins } from './glu.js';
 import { installZlib, zlibBuiltins, ZLIB_H } from './zlib.js';
 import { GL_HEADERS, GLX_HEADERS } from './headers-gl.js';
+import { GLES_HEADERS } from './headers-gles.js';
+import { installGles, glesBuiltins } from './gles.js';
 import { installOpenAL, openalBuiltins } from './openal-sdl12.js';
 import { installGlx, glxBuiltins } from './glx.js';
 import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
@@ -292,6 +294,8 @@ export const ENV = {
   glfw: { needs: ['gl'], install: (M, _c, o) => installGlfw(M, o), builtins: glfwBuiltins(T) },
   // OpenCL 1.1 on a CPU device: kernels compiled by PRISM itself (src/env/opencl.js). <CL/cl.h> is the program's.
   opencl: { needs: ['stdio'], install: (M, _c, o) => installOpenCL(M, o), builtins: openclBuiltins(T) },
+  // OpenGL ES 1.1 over that GL (src/env/gles.js, MIRAGE's Android layer, shared): <GLES/gl.h>, fixed point, OES names.
+  gles1: { needs: ['gl'], install: (M) => installGles(M), headers: GLES_HEADERS, builtins: glesBuiltins(T) },
   // GLU over that GL (src/env/glu.js): the projection helper, quadric spheres, mipmap building.
   /*
    * The tessellator is GLU 9's libtess as C (glu-c.js), compiled only into a program that calls it and
