@@ -24,9 +24,11 @@ const lower = (ch) => (ch >= 65 && ch <= 90 ? ch + 32 : ch);
 /**
  * `sizes`: the library's { int, long, llong, size, ptrdiff, intmax, pointer } in bits (glibc's i386 by default).
  * glibc reads %p as a long; `pointer` is what it stores, the same on every glibc and narrower in DOS's small model.
- * `strto`: scan.js's dialect for the numbers.
+ * `strto`: scan.js's dialect for the numbers. `dialect`: whose scanf ('glibc', 'watcom', 'djgpp').
  */
-export function cscanf(src, fmt, { sizes = {}, strto = 'glibc' } = {}) {
+export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc' } = {}) {
+  if (dialect === 'watcom') return watcomScanf(src, fmt, sizes);
+  if (dialect === 'djgpp') return djgppScanf(src, fmt, sizes);
   const Z = { int: 32, long: 32, llong: 64, size: 32, ptrdiff: 32, intmax: 64, pointer: 32, ...sizes };
   const needLong = Z.long !== Z.int, needLonglong = Z.llong !== Z.long;
   const stores = [];
@@ -248,4 +250,341 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc' } = {}) {
   }
   if (skipSpace) { do inchar(); while (isSpace(c)); ungetc(c); }
   return { ret: done, stores };
+}
+
+/*
+ * Open Watcom 2.0's __scnf (bld/clib/streamio/c/scnf.c, the narrow flat build) over its sscanf's source, which
+ * marks the end of input once and for all (eoinp) and never pushes back past it. Not glibc's in many ways, all
+ * kept: integers are accumulated digit by digit in a long (wrapping) or an unsigned long long, never through
+ * strtol, and %u and %x take a sign; a lone "0x" converts nothing; floats are only [sign] digits [. digits]
+ * [e [sign] digits] (no inf, nan or hex) handed to strtod, an "e" without digits failing the conversion; %[ has
+ * no ranges and ends at its first ']'; an unknown conversion (%a among them) is skipped and takes no argument;
+ * the directive that meets the end of input is the last, bar the %n right after it.
+ */
+function watcomScanf(src, fmt, sizes) {
+  const Z = { int: 32, long: 32, ...sizes };
+  const stores = [];
+  let eoinp = false, f = 0, charMatch = 0, converted = 0, assigned = 0;
+  const cget = () => { if (eoinp) return -1; const c = src.get(); if (c === -1) eoinp = true; return c; };
+  const uncget = (c) => src.unget(c);
+  const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
+  let o;                                                              // the current directive's options
+  const cgetw = () => { if (o.width-- === 0) return -1; const c = cget(); return eoinp ? -1 : c; };
+  const getOpt = () => {
+    o = { assign: true, char: false, short: false, long: false, llong: false, width: -1 };
+    if (at(f) === 42) { o.assign = false; f++; }
+    if (isDigit(at(f))) { let w = 0; while (isDigit(at(f))) w = w * 10 + at(f++) - 48; o.width = w; }
+    if (at(f) === 78 || at(f) === 87) f++;                            // N, W: near and far pointers
+    switch (String.fromCharCode(at(f))) {
+      case 'h': if (at(f + 1) === 104) { o.char = true; f += 2; } else { o.short = true; f++; } break;
+      case 'j': o.llong = true; f++; break;
+      case 'l': if (at(f + 1) === 108) { o.llong = true; f += 2; break; } o.long = true; f++; break;
+      case 'w': o.long = true; f++; break;
+      case 'L': o.ldouble = true; f++; break;
+      case 'I': if (at(f + 1) === 54 && at(f + 2) === 52) { o.llong = true; f += 3; } break;
+      case 'z': case 't': f++; break;                                 // size_t and ptrdiff_t are ints
+    }
+  };
+  const intStore = (bits, v) => stores.push({ int: bits, value: BigInt.asUintN(bits, BigInt(v)) });
+  const reportScan = () => {
+    if (!o.assign) return;
+    intStore(o.char ? 8 : o.short ? 16 : o.long ? Z.long : o.llong ? 64 : Z.int, charMatch);
+  };
+  const scanWhite = () => {
+    let len = 0, c;
+    for (;;) { c = cget(); if (!isSpace(c)) break; len++; }
+    if (!eoinp) uncget(c);
+    return len;
+  };
+  const scanChar = () => {
+    let len = 0, width = o.width === -1 ? 1 : o.width, s = '';
+    while (width > 0) { const c = cget(); if (eoinp) break; len++; width--; s += String.fromCharCode(c); }
+    if (o.assign) stores.push({ bytes: s, nul: false });
+    return len;
+  };
+  const scanString = () => {
+    if (o.long) throw new Error('scanf: %ls (wide characters) is not supported');
+    let len = 0, c, s = '';
+    for (;;) { c = cget(); if (!isSpace(c)) break; len++; }
+    if (eoinp) len = 0;
+    else if (o.width-- === 0) uncget(c);
+    else {
+      let more = true;
+      do {
+        len++; s += String.fromCharCode(c);
+        if ((c = cgetw()) === -1) { more = false; break; }
+      } while (!isSpace(c));
+      if (more) uncget(c);
+    }
+    if (o.assign) stores.push(len > 0 ? { bytes: s, nul: true } : { bytes: '', nul: false, untouched: true });
+    return len;
+  };
+  const scanArb = () => {
+    const not = at(f) === 94;
+    if (not) f++;
+    const set = new Uint8Array(256);
+    for (let c; (c = at(f)) !== 0;) { f++; if (c === 93) break; set[c] = 1; }
+    let len = 0, s = '';
+    for (let width = o.width >>> 0; width > 0; --width) {
+      const c = cget();
+      if (eoinp) break;
+      if ((set[c] === 0) !== not) { uncget(c); break; }
+      s += String.fromCharCode(c); len++;
+    }
+    if (o.assign) stores.push(len > 0 ? { bytes: s, nul: true } : { bytes: '', nul: false, untouched: true });
+    return len;
+  };
+  const scanFloat = () => {
+    if (o.short) throw new Error('scanf: %hf (Watcom fixed point) is not supported');
+    let buf = '', len = 0, pref = 0, c, digit = false;
+    const add = (ch) => { buf += String.fromCharCode(ch); };
+    body: {
+      for (;;) { c = cget(); if (!isSpace(c)) break; pref++; }
+      if (eoinp) break body;
+      if (o.width-- === 0) { uncget(c); break body; }
+      if (c === 43 || c === 45) { add(c); pref++; if ((c = cgetw()) === -1) break body; }
+      if (!isDigit(c) && c !== 46) { uncget(c); break body; }
+      if (isDigit(c)) {
+        digit = true;
+        do { add(c); len++; if ((c = cgetw()) === -1) break body; } while (isDigit(c));
+      }
+      if (c === 46) {
+        add(c); len++;
+        if ((c = cgetw()) === -1) break body;
+        if (!digit && !isDigit(c)) { uncget(c); break body; }
+        while (isDigit(c)) { add(c); len++; if ((c = cgetw()) === -1) break; }
+        if (c === -1) break body;
+      }
+      if (c === 101 || c === 69) {
+        add(c); len++;
+        if ((c = cgetw()) === -1) break body;
+        if (c === 43 || c === 45) { add(c); len++; if ((c = cgetw()) === -1) break body; }
+        if (!isDigit(c)) len = 0;
+        else do { add(c); len++; if ((c = cgetw()) === -1) break body; } while (isDigit(c));
+      }
+      uncget(c);
+    }
+    if (len > 0) {
+      len += pref;
+      if (o.assign) {
+        const kind = o.long || o.ldouble ? 'double' : 'float';         // long double is a double
+        stores.push({ float: kind, bits: strtoFloat(buf, 0, kind, 'watcom').bits });
+      }
+    }
+    return len;
+  };
+  const scanInt = (base, signed) => {
+    let len = 0, pref = 0, c, minus = false, value = 0, big = 0n;
+    body: {
+      for (;;) { c = cget(); if (!isSpace(c)) break; pref++; }
+      if (eoinp) break body;
+      if (o.width-- === 0) { uncget(c); break body; }
+      if (signed && (c === 45 || c === 43)) { minus = c === 45; pref++; if ((c = cgetw()) === -1) break body; }
+      if ((base === 0 || base === 16) && c === 48) {
+        len = 1;
+        if ((c = cgetw()) === -1) break body;
+        if (c === 120 || c === 88) { len = 0; pref += 2; base = 16; if ((c = cgetw()) === -1) break body; }
+        else if (base === 0) base = 8;
+      } else if (base === 0) base = 10;
+      const radix = (ch) => (isDigit(ch) ? ch - 48 : lower(ch) >= 97 && lower(ch) <= 102 ? lower(ch) - 87 : 16);
+      for (;;) {
+        const d = radix(c);
+        if (d >= base) break;
+        if (o.llong) big = BigInt.asUintN(64, big * BigInt(base) + BigInt(d)); else value = (Math.imul(value, base) + d) | 0;
+        len++;
+        if ((c = cgetw()) === -1) break body;
+      }
+      uncget(c);
+    }
+    if (len > 0) {
+      len += pref;
+      if (o.assign) {
+        if (o.llong) stores.push({ int: 64, value: BigInt.asUintN(64, minus ? -big : big) });
+        else intStore(o.char ? 8 : o.short ? 16 : o.long ? Z.long : Z.int, minus ? -value | 0 : value);
+      }
+    }
+    return len;
+  };
+
+  while (f < fmt.length) {
+    const fc = at(f++);
+    if (isSpace(fc)) charMatch += scanWhite();
+    else if (fc !== 37) {
+      const c = cget();
+      if (c !== fc) { if (!eoinp) uncget(c); break; }
+      charMatch++;
+    } else {
+      getOpt();
+      const conv = f < fmt.length ? String.fromCharCode(at(f++)) : '';
+      const scan = { d: () => scanInt(10, true), i: () => scanInt(0, true), o: () => scanInt(8, true), u: () => scanInt(10, true),
+        p: () => scanInt(16, true), x: () => scanInt(16, true), X: () => scanInt(16, true), s: scanString, S: () => { o.long = true; return scanString(); },
+        '[': scanArb, c: scanChar, C: scanChar }[conv] ?? ('eEfFgG'.includes(conv) && conv ? scanFloat : null);
+      if (scan) {
+        const n = scan();
+        if (n > 0) { charMatch += n; converted++; if (o.assign) assigned++; } else break;
+      } else if (conv === 'n') reportScan();
+      else if (conv === '%') {
+        const c = cget();
+        if (c !== 37) { if (!eoinp) uncget(c); break; }
+        charMatch++;
+      }
+    }
+    if (eoinp) {
+      while (at(f) === 37) {
+        f++; getOpt();
+        if (at(f) === 110) { f++; reportScan(); } else break;
+      }
+      break;
+    }
+  }
+  for (let k = stores.length - 1; k >= 0; k--) if (stores[k].untouched) stores.splice(k, 1);
+  return { ret: converted === 0 && eoinp ? -1 : assigned, stores };
+}
+
+/*
+ * DJGPP 2.05's _doscan (src/libc/ansi/stdio/doscan.c). One loop reads every number: a sign, then digits of the
+ * conversion's base, '.' (any number of them) and one e[sign] for the floating ones, a 0x prefix for %i %x %a at
+ * the second position; whatever it gathered is stored, so "0x" is a 0 and "1e" a 1. %a is read in base 16 and
+ * handed to atof, so "1e5" is 100000. Floats go through atof, a double, then to float. The width counts the
+ * sign. %[ ranges run from the character before the '-' to the one after it, both kept; upper-case conversions
+ * are lower-case ones (%D %U %I %O a long). The character count is kept as doscan.c keeps it.
+ */
+function djgppScanf(src, fmt, sizes) {
+  const Z = { int: 32, long: 32, ...sizes };
+  const stores = [];
+  const getc = () => src.get(), ungetc = (c) => src.unget(c);
+  const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
+  const DEFAULT_WIDTH = 30000, CHAR = 0, SHORT = 1, REGULAR = 2, LONG = 4, LONGDOUBLE = 8;
+  const isFmtSpace = (c) => c === 32 || (c >= 9 && c <= 13);
+  const stop = new Uint8Array(256);                                   // _sctab's STP bits; static in doscan.c
+  let nchars = 0, nmatch = 0, fileended = 0, suppressed = 0, f = 0;
+  const bitsOf = (size) => (size === CHAR ? 8 : size === SHORT ? 16 : size === LONG ? Z.long : size === LONGDOUBLE ? 64 : Z.int);
+  const getccl = () => {
+    let t = 0;
+    if (at(f) === 94) { t = 1; f++; }
+    stop.fill(t ? 0 : 1);
+    let c = at(f);
+    if (c === 93 || c === 45) { stop[c] = t; f++; }
+    for (;;) {
+      c = at(f++);
+      if (c === 93) return;
+      if (c === 0) { f--; return; }
+      if (c === 45 && at(f) !== 93 && at(f - 2) < at(f)) { for (let k = at(f - 2) + 1; k < at(f); k++) stop[k & 0xff] = t; }
+      else stop[c & 0xff] = t;
+    }
+  };
+  const instr = (assign, type, len) => {
+    fileended = 0;
+    if (type === 'c' && len === DEFAULT_WIDTH) len = 1;
+    let ch, start, matched = false, out = '';
+    do { start = nchars++; ch = getc(); } while (ch !== -1 && type === 's' && isSpace(ch));
+    const stops = (c) => (type === 'c' ? false : type === '[' ? stop[c & 0xff] === 1 : isSpace(c));
+    while (ch !== -1 && !stops(ch)) {
+      matched = true;
+      out += String.fromCharCode(ch);
+      if (--len < 1) break;
+      ch = getc(); nchars++;
+    }
+    if (ch !== -1) { if (len > 0) { ungetc(ch); nchars--; } } else { nchars--; fileended = 1; }
+    if (!matched) return false;
+    if (assign) stores.push({ bytes: out, nul: type !== 'c' });
+    return true;
+  };
+  const innum = (assign, type, len, size) => {
+    if (type === 'c' || type === 's' || type === '[') return instr(assign, type, len);
+    const float = 'aefg'.includes(type);
+    let base = type === 'o' ? 8 : type === 'x' || type === 'p' || type === 'a' ? 16 : 10;
+    let np = '', lcval = 0n, ndigit = 0, expseen = false, neg = false, c, cpos = 0;
+    do { nchars++; c = getc(); } while (c !== -1 && isSpace(c));
+    if (c === -1) nchars--;
+    if (c === 45) { neg = true; np += '-'; c = getc(); nchars++; len--; }
+    else if (c === 43) { len--; c = getc(); nchars++; }
+    const isHex = (ch) => (ch >= 97 && ch <= 102) || (ch >= 65 && ch <= 70);
+    for (;;) {
+      if (--len < 0) break;
+      cpos++;
+      if (c === 48 && cpos === 1 && type === 'i') base = 8;
+      if ((c === 120 || c === 88) && 'aix'.includes(type) && cpos === 2 && lcval === 0n) base = 16;
+      else if ((c !== -1 && isDigit(c) && c - 48 < base) || (base === 16 && isHex(c))) {
+        ndigit++;
+        lcval = BigInt.asIntN(64, lcval * BigInt(base) + BigInt(isDigit(c) ? c - 48 : lower(c) - 87));
+      } else if (c === 46) {
+        if (!float || base === 8) break;
+        ndigit++;
+      } else if ((c === 101 || c === 69) && !expseen) {
+        if (!float || base === 8 || ndigit === 0) break;
+        expseen = true;
+        np += String.fromCharCode(c);
+        c = getc(); nchars++;
+        if (c !== 43 && c !== 45 && !isDigit(c)) break;
+      } else break;
+      np += String.fromCharCode(c & 0xff);
+      c = getc(); nchars++;
+    }
+    if (neg) lcval = BigInt.asIntN(64, -lcval);
+    if (c !== -1) { ungetc(c); fileended = 0; } else fileended = 1;
+    nchars--;
+    if (np === '' || (neg && np === '-')) return false;
+    if (!assign) return true;
+    if (float) {
+      if (size === LONGDOUBLE) throw new Error('scanf: %Lf (long double) is not supported');
+      const d = strtoFloat(np, 0, 'double', 'djgpp').bits;
+      if (size === LONG) stores.push({ float: 'double', bits: d });
+      else {
+        const v = new DataView(new ArrayBuffer(8));
+        v.setBigUint64(0, d); v.setFloat32(0, v.getFloat64(0));
+        stores.push({ float: 'float', bits: BigInt(v.getUint32(0)) });
+      }
+    } else {
+      const bits = bitsOf(size);
+      stores.push({ int: bits, value: BigInt.asUintN(bits, lcval) });
+    }
+    return true;
+  };
+  for (;;) {
+    let ch = at(f++);
+    if (f > fmt.length) return { ret: nmatch, stores };
+    if (ch === 37 && at(f) !== 37) {
+      ch = at(f++);
+      const assign = ch !== 42;
+      if (!assign) ch = at(f++);
+      let n = 0;
+      while (isDigit(ch)) { n = n * 10 + ch - 48; ch = at(f++); }
+      if (ch === 36) throw new Error('scanf: positional arguments (%n$) are not supported');
+      const len = n === 0 ? DEFAULT_WIDTH : n;
+      let size = REGULAR;
+      const next = () => { ch = at(f++); };
+      if (ch === 108) { size = LONG; next(); if (ch === 108) { size = LONGDOUBLE; next(); } }
+      else if (ch === 104) { size = SHORT; next(); if (ch === 104) { size = CHAR; next(); } }
+      else if (ch === 76 || ch === 106) { size = LONGDOUBLE; next(); }
+      else if (ch === 122) { size = LONG; next(); }
+      else if (ch === 116) { size = REGULAR; next(); }
+      else if (ch === 109) throw new Error('scanf: %m (allocation) is not supported in the DJGPP dialect');
+      else if (ch === 91) getccl();
+      if (ch >= 65 && ch <= 90) {
+        ch += 32;
+        if ('diou'.includes(String.fromCharCode(ch))) size = size === LONG ? LONGDOUBLE : size !== LONGDOUBLE ? LONG : size;
+      }
+      if (ch === 0) return { ret: -1, stores };
+      const type = String.fromCharCode(ch);
+      if (type === 'n') { if (assign) stores.push({ int: bitsOf(size), value: BigInt.asUintN(bitsOf(size), BigInt(nchars)) }); continue; }
+      if (innum(assign, type, len, size)) { if (assign) nmatch++; else suppressed = 1; continue; }
+      return { ret: fileended && !nmatch && !suppressed ? -1 : nmatch, stores };
+    }
+    if (ch === 37) f++;                                               // %%: a literal '%'
+    else if (isFmtSpace(ch)) {
+      let c1;
+      while ((nchars++, c1 = getc()) !== -1 && isSpace(c1));
+      if (c1 !== -1) ungetc(c1);
+      nchars--;
+      continue;
+    }
+    const c1 = getc();
+    if (c1 !== -1) nchars++;
+    if (c1 !== ch) {
+      if (c1 === -1) return { ret: nmatch || suppressed ? nmatch : -1, stores };
+      ungetc(c1); nchars--;
+      return { ret: nmatch, stores };
+    }
+  }
 }

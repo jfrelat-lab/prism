@@ -101,7 +101,7 @@ export function scanFormat(M, getc0, ungetc0, fmtPtr, args) {
     ptrdiff: bits('int'), intmax: bits('long long'), pointer: bits('pointer') };
   let fmt = '';
   for (let a = fmtPtr | 0; mod.u8[a]; a++) fmt += String.fromCharCode(mod.u8[a]);
-  const { ret, stores } = cscanf({ get: getc0, unget: ungetc0 }, fmt, { sizes, strto: M.scanDialect ?? 'glibc' });
+  const { ret, stores } = cscanf({ get: getc0, unget: ungetc0 }, fmt, { sizes, strto: M.scanDialect ?? 'glibc', dialect: M.scanDialect ?? 'glibc' });
   const putBytes = (at, bytes, nul) => {
     const u8 = mod.u8;
     for (let k = 0; k < bytes.length; k++) u8[at + k] = bytes.charCodeAt(k);

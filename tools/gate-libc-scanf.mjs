@@ -7,15 +7,23 @@
 // Then the same program compiled by PRISM: stdio.js's sscanf, over scanf.js, must answer as glibc does.
 //
 // Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf (these
-// cases do not reach where their strtod differ); the others are not modelled yet, only counted against glibc's.
+// cases do not reach where their strtod differ); Open Watcom 2.0 and DJGPP 2.05 their own dialects of scanf.js,
+// and PRISM must answer as they do under env watcom and env go32. The others are only counted against glibc's.
 //
-// CONTROL, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long).
+// CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); Watcom and DJGPP read
+// as glibc's scanf; each environment taken away.
 //
 //   node tools/gate-libc-scanf.mjs [--show N] [--glibc-only]
 import { scanfCases, scanfProgram, SLOT } from '../tests/libc/scanf-cases.mjs';
 import { cscanf } from '../src/libc/scanf.js';
 import { libcRun, UCRT_NAME } from './libc-oracles.mjs';
 import { compile } from '../src/compile.js';
+import { buildTarget } from '../src/target.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const argv = process.argv.slice(2), SHOW = +(argv[argv.indexOf('--show') + 1] || 6);
 let bad = 0;
@@ -66,7 +74,8 @@ const LIBS = [
   ['glibc-stretch', { strto: 'glibc-2.24' }], ['glibc-jessie', { strto: 'glibc' }], ['glibc-wheezy', { strto: 'glibc' }],
   ['glibc-lenny', { strto: 'glibc' }], ['glibc-potato', null],
   ['apple', null], ['ucrt', null, { ucrt: UCRT_NAME }], ['msvcrt', null, { c99: false, ll: 'i64' }],
-  ['watcom', null], ['djgpp', null], ['borland', null, { c99: false, ll: null }],
+  ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
+  ['borland', null, { c99: false, ll: null }],
 ];
 if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) {
   let text;
@@ -80,8 +89,27 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
     continue;
   }
   const w = differing(rows, model);
-  report(!w.length, `${lib}: ${rows.length} answers, as glibc 2.36's`, w.length ? `${w.length} differ\n       ${detail(w, lib, model)}` : 'every one');
+  const as = model.dialect ? `dialect '${model.dialect}'` : "as glibc 2.36's";
+  report(!w.length, `${lib}: ${rows.length} answers, ${as}`, w.length ? `${w.length} differ\n       ${detail(w, lib, model)}` : 'every one');
+  if (model.dialect) { const n = differing(rows, {}).length; report(n > 0, `control: ${lib} read as glibc's scanf`, `${n} differ`); }
+  // and the program compiled by PRISM in the environment that stands in for that library
+  const env = { watcom: ['stdio', 'watcom'], djgpp: ['stdio', 'go32'] }[lib];
+  if (env) {
+    const under = (e) => {
+      const root = join(ROOT, '.oracle/libc-scanf', `env-${lib}`);
+      mkdirSync(root, { recursive: true }); writeFileSync(join(root, 'cases.c'), scanfProgram(opts));
+      const { program } = buildTarget({ name: `libc-scanf-${lib}`, dir: '.', units: { list: ['cases.c'] }, env: e }, { root });
+      const mine = rowsOf(program.run(['CASES.EXE']).stdout).map((a) => a.join('|'));
+      return rows.filter((t, k) => mine[k] !== t.join('|'));
+    };
+    try {
+      const w = under(env);
+      report(!w.length, `PRISM's sscanf, env ${env[1]}`, w.length ? `${w.length} differ from ${lib}\n       ${w.slice(0, SHOW).map(([i, ...t]) => `${show(+i)}: ${lib} [${brief(t)}]`).join('\n       ')}` : `every one ${lib}'s`);
+      const n = under(['stdio']).length;
+      report(n > 0, `control: the same program without env ${env[1]}`, `${n} differ`);
+    } catch (e) { report(false, `PRISM's sscanf, env ${env[1]}: the program compiles and runs`, e.message.split('\n')[0]); }
+  }
 }
 
-console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's does.");
+console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's and DJGPP's do.");
 process.exit(bad ? 1 : 0);
