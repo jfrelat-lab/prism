@@ -1176,6 +1176,11 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    runtime.js's printf family is it in glibc's dialect at the program's sizes, or in the one an environment names
    (`M.printfDialect`: watcom.js names WATCOM). FILE, the heap, errno and wide strings stay each host's. Held by
    tools/gate-libc-format.mjs against the real libraries.
+   **And the way back** (2026-12-30): `src/libc/scan.js`, strtod, strtof and the strtol family over a byte string
+   and an index, returning the value, where *endptr goes (null: not written, as for a bad base) and errno: each
+   number rounded once from its exact rational value (strtof never through a double), hex floats, `inf`,
+   `nan(n-chars)` with glibc's payload, ERANGE on overflow and on an inexact tiny result. runtime.js's strto*, atoi,
+   atol and atof are it; held by tools/gate-libc-scan.mjs against glibc. scanf is next.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from

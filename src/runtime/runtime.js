@@ -11,6 +11,7 @@ import * as T from '../sema/types.js';
 import { erf, erfc } from './erf.js';
 import { zoneAt, tzName } from './posix-tz.js';
 import { cformat, GLIBC } from '../libc/format.js';
+import { strtoFloat, strtoInt } from '../libc/scan.js';
 
 /*
  * The x87 at single precision (M.pcAdd and the rest): `s` is a double result and `e` the sign-bearing
@@ -30,38 +31,6 @@ function twoProdErr(a, b, p) {
   const split = (x) => { const c = 134217729 * x, h = c - (c - x); return [h, x - h]; };
   const [ah, al] = split(a), [bh, bl] = split(b);
   return ((ah * bh - p) + ah * bl + al * bh) + al * bl;
-}
-
-/*
- * A C99 hexadecimal floating constant ("0x1.921fb54442d18p+1", 7.20.1.3), correctly rounded. JS has
- * no parser for it: Number() refuses the '.' and the 'p', and parseInt stops at the point -- which
- * read every %a that printf writes back as its integer part. The significand is exact as a BigInt;
- * it is rounded once, to nearest-even, at the precision the result has (fewer bits when subnormal).
- */
-function parseHexFloat(text) {
-  const m = /^([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?(?:[pP]([+-]?\d+))?/.exec(text);
-  const neg = m[1] === '-';
-  const digits = (m[2] + (m[3] ?? '')).replace(/^0+/, '');
-  let e2 = (m[4] ? parseInt(m[4], 10) : 0) - 4 * (m[3] ?? '').length;
-  if (!digits) return neg ? -0 : 0;
-  let mant = BigInt('0x' + digits);
-  const bits = mant.toString(2).length;
-  const msb = bits - 1 + e2;                          // the exponent of the leading 1
-  if (msb > 1023) return neg ? -Infinity : Infinity;
-  const prec = msb >= -1022 ? 53 : 53 - (-1022 - msb);
-  if (prec < 0) return neg ? -0 : 0;                  // below half the smallest subnormal
-  const drop = bits - Math.max(prec, 0);
-  if (drop > 0) {
-    const d = BigInt(drop);
-    const kept = mant >> d, rest = mant & ((1n << d) - 1n), half = 1n << (d - 1n);
-    mant = (rest > half || (rest === half && (kept & 1n))) ? kept + 1n : kept;
-    e2 += drop;
-  }
-  let x = Number(mant);                               // exact: at most 54 bits, a power of two if 54
-  for (; e2 > 1000; e2 -= 1000) x *= 2 ** 1000;
-  for (; e2 < -1000; e2 += 1000) x *= 2 ** -1000;
-  x *= 2 ** e2;
-  return neg ? -x : x;
 }
 
 export class Trap extends Error {}
@@ -1225,7 +1194,7 @@ function makeLibc(M) {
       return prev;
     },
 
-    atoi: (p) => (parseInt(M.cstr(p), 10) | 0) || 0,
+    atoi: (p) => M.rt.strtol(p, 0, 10) | 0,
 
     /*
      * itoa, which is not ISO C but is what DJGPP and MSVC both give a program -- Jump n Bump
@@ -1252,85 +1221,24 @@ function makeLibc(M) {
      * base 0 means "guess from the prefix" -- 0x hex, leading 0 octal, otherwise decimal -- which is
      * why this cannot just be parseInt with a radix.
      */
-    strtol: (p, endp, base) => {
-      const r = M.rt.__strtoNum(p, endp, base | 0, true);
-      return Math.max(-2147483648, Math.min(2147483647, r)) | 0;
-    },
-    strtoul: (p, endp, base) => M.rt.__strtoNum(p, endp, base | 0, false) >>> 0,
-    // 64 bits need every digit: parsed as integers, not through a double (exact only to 2^53). Out of
-    // range clamps to the limit and sets ERANGE, as C says.
-    strtoll: (p, endp, base) => {
-      const r = M.rt.__strtoBig(p, endp, base | 0);
-      const lim = r.neg ? 1n << 63n : (1n << 63n) - 1n;
-      if (r.mag > lim) { M.rt.__setErrno?.(34); return r.neg ? -(1n << 63n) : lim; }
-      return r.neg ? -r.mag : r.mag;
-    },
+    strtol: (p, endp, base) => Number(BigInt.asIntN(32, M.rt.__strtoInt(p, endp, base, 32, true))),
+    strtoul: (p, endp, base) => Number(M.rt.__strtoInt(p, endp, base, 32, false)),
+    strtoll: (p, endp, base) => BigInt.asIntN(64, M.rt.__strtoInt(p, endp, base, 64, true)),
     strtoimax: (p, endp, base) => M.rt.strtoll(p, endp, base),
     strtoumax: (p, endp, base) => M.rt.strtoull(p, endp, base),
-    strtoull: (p, endp, base) => {
-      const r = M.rt.__strtoBig(p, endp, base | 0);
-      if (r.mag > (1n << 64n) - 1n) { M.rt.__setErrno?.(34); return (1n << 64n) - 1n; }
-      return BigInt.asUintN(64, r.neg ? -r.mag : r.mag);
+    strtoull: (p, endp, base) => M.rt.__strtoInt(p, endp, base, 64, false),
+    // src/libc/scan.js reads the bytes; this stores *endptr (unless it is left untouched) and errno
+    __strtoInt(p, endp, base, size, signed) {
+      const r = strtoInt(M.mod.cstr(p), 0, base | 0, size, signed);
+      if (endp && r.end !== null) M.storePtr(endp, p + r.end);
+      if (r.errno) lib.__setErrno(r.errno);
+      return r.value;
     },
     __setErrno: (v) => { const e = M.mod.symbols?.get('errno'); if (e) M.mod.dv.setInt32(e.addr, v, true); },
-    __strtoBig(p, endp, base) {
-      const s = M.cstr(p);
-      let i = 0;
-      while (i < s.length && /\s/.test(s[i])) i++;
-      let neg = false;
-      if (s[i] === '+' || s[i] === '-') { neg = s[i] === '-'; i++; }
-      if ((base === 0 || base === 16) && s[i] === '0' && /[xX]/.test(s[i + 1] ?? '') && /[0-9a-fA-F]/.test(s[i + 2] ?? '')) { i += 2; base = 16; }
-      else if (base === 0) base = s[i] === '0' ? 8 : 10;
-      const start = i;
-      let mag = 0n;
-      for (; i < s.length; i++) {
-        const c = s[i].toLowerCase(), d = c >= '0' && c <= '9' ? c.charCodeAt(0) - 48 : c >= 'a' && c <= 'z' ? c.charCodeAt(0) - 87 : 99;
-        if (d >= base) break;
-        mag = mag * BigInt(base) + BigInt(d);
-      }
-      if (endp) M.mod.dv.setInt32(endp, i === start ? p : p + i, true);
-      return { neg, mag };
-    },
  finite: (x) => +Number.isFinite(x), isnan: (x) => +Number.isNaN(x), isinf: (x) => (x === Infinity ? 1 : x === -Infinity ? -1 : 0),
     cosh: Math.cosh, modf: (x, ip) => { const i = Number.isFinite(x) ? Math.trunc(x) : x; M.mod.dv.setFloat64(ip, i, true); return Number.isFinite(x) ? x - i : (Number.isNaN(x) ? x : 0 * x); },
     sinh: Math.sinh, tanh: Math.tanh, hypot: (x, y) => Math.hypot(x, y),
-    __strtoNum(p, endp, base, signed) {
-      const s = M.cstr(p);
-      let i = 0;
-      while (i < s.length && /\s/.test(s[i])) i++;
-      let sign = 1;
-      if (s[i] === '+' || s[i] === '-') { if (s[i] === '-') sign = -1; i++; }
-      /*
-       * The base prefix, and the trap is that a lone "0" is a COMPLETE octal constant.
-       *
-       * Consuming the leading zero as a prefix and then looking for digits made strtol("0", &end, 0)
-       * report no conversion at all, leaving `end` at the start -- which is exactly the check every
-       * caller makes. Hexen's SC_GetNumber does `strtol(s, &stopper, 0); if (*stopper != 0) error`
-       * and refused its own SNDINFO script at the first zero.
-       *
-       * So the zero is never consumed as a prefix: base 8 is selected and the digit loop takes it.
-       * "0x" not followed by a hex digit is likewise the number 0 with `end` at the 'x'.
-       */
-      const isHexDigit = (c) => c !== undefined && /[0-9a-fA-F]/.test(c);
-      let b = base;
-      if ((b === 0 || b === 16) && s[i] === '0' && (s[i + 1] === 'x' || s[i + 1] === 'X')
-          && isHexDigit(s[i + 2])) { b = 16; i += 2; }
-      else if (b === 0 && s[i] === '0') b = 8;
-      else if (b === 0) b = 10;
-      const digits = '0123456789abcdefghijklmnopqrstuvwxyz'.slice(0, b);
-      const start = i;
-      let v = 0;
-      while (i < s.length) {
-        const d = digits.indexOf(s[i].toLowerCase());
-        if (d < 0) break;
-        v = v * b + d;
-        i++;
-      }
-      // No digits at all: the end pointer goes back to the ORIGINAL string, not past the sign.
-      if (endp) M.storePtr(endp, p + (i === start ? 0 : i));
-      return i === start ? 0 : sign * v;
-    },
-    atol: (p) => (parseInt(M.cstr(p), 10) | 0) || 0,
+    atol: (p) => M.rt.strtol(p, 0, 10),
     labs: (v) => Math.abs(v | 0) | 0,
     /*
      * qsort, and the reason it is not two lines: the comparator is the GUEST's, so every comparison
@@ -1525,33 +1433,19 @@ function makeLibc(M) {
     },
     /** The first character of `s` that appears in `accept`, or NULL -- not the first `accept`. */
     /*
-     * strtod, with a working endptr -- which is the whole point of it. Lua's number parser calls it
-     * and then checks how far it got, so a version that consumed the string silently would turn
-     * "10 apples" into the number ten instead of a syntax error.
-     *
-     * JavaScript's own parseFloat accepts exactly C's decimal syntax minus the hexadecimal form,
-     * which C99 added and Lua does use ("0x10" is 16). So the hex case is matched first.
+     * strtod and strtof, read by src/libc/scan.js as glibc reads them (hex, inf, nan(...), ERANGE), and
+     * with a working endptr: Lua's number parser checks how far it got, so "10 apples" stays a syntax
+     * error. strtof rounds once, from the decimal: through a double, 30 of gate-libc-scan's strings
+     * come out a float away.
      */
-    strtod: (p, endp) => {
-      let i = 0;
-      // Leading whitespace, which strtod skips: space, \t, \n, \v, \f, \r.
-      while ([32, 9, 10, 11, 12, 13].includes(u8()[p + i])) i++;
-      const text = M.cstr(p + i);
-      let m = /^[+-]?0[xX][0-9a-fA-F]*(\.[0-9a-fA-F]*)?([pP][+-]?\d+)?/.exec(text);
-      let value, used;
-      if (m && /[0-9a-fA-F]/.test(m[0].replace(/^[+-]?0[xX]/, ''))) {
-        value = parseHexFloat(m[0]);
-        used = m[0].length;
-      } else {
-        m = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(text);
-        if (!m) { if (endp) M.storePtr(endp, p); return 0; }
-        value = parseFloat(m[0]);
-        used = m[0].length;
-      }
-      if (endp) M.storePtr(endp, p + i + used);
-      return value;
+    strtod: (p, endp) => M.rt.__strtoFloat(p, endp, 'double'),
+    strtof: (p, endp) => M.rt.__strtoFloat(p, endp, 'float'),
+    __strtoFloat(p, endp, kind) {
+      const r = strtoFloat(M.mod.cstr(p), 0, kind);
+      if (endp) M.storePtr(endp, p + r.end);
+      if (r.erange) lib.__setErrno(34);
+      return r.value;
     },
-    strtof: (p, endp) => Math.fround(lib.strtod(p, endp)),
 
     /** The C locale's own lconv, in guest memory, filled once. */
     localeconv: () => {
@@ -2061,8 +1955,8 @@ function makeLibc(M) {
       return 0;
     },
 
-    atof: (p) => { const v = parseFloat(M.mod.cstr(p)); return Number.isNaN(v) ? 0 : v; },
-    atol: (p) => { const v = parseInt(M.mod.cstr(p), 10); return Number.isNaN(v) ? 0 : v | 0; },
+    atof: (p) => M.rt.strtod(p, 0),
+    atol: (p) => M.rt.strtol(p, 0, 10),
 
     /*
      * POSIX file descriptors, the three calls Quake's Con_DebugLog uses and nothing more. They ride
