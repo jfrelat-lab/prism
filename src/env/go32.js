@@ -20,6 +20,8 @@
 // What it DOES have to do is remember interrupt handlers, because a remembered handler can be
 // called — the same mechanism as src/env/watcom.js, reached from a different runtime.
 
+import { DJGPP } from '../libc/format.js';
+
 /*
  * DJGPP's __dpmi_regs, in the layout src/env/headers-djgpp.js declares: a real-mode call frame, not
  * a register file, which is why the 32-bit view runs edi..eax and the segment registers follow.
@@ -31,6 +33,7 @@ const D_FLAGS = 32;
 const S_SIZE = 0, S_PM_OFFSET = 4, S_PM_SELECTOR = 8, S_RM_OFFSET = 10, S_RM_SEGMENT = 12;
 
 export function installGo32(M, { onVideoMode = null, mouse = null } = {}) {
+  M.printfDialect = DJGPP;         // the libc Quake's DOS build links: DJGPP 2.05's _doprnt (src/libc/format.js)
   const dv = () => M.mod.dv;
   // A DJGPP program: its libc seeds random() the 4.3BSD way (src/runtime/runtime.js, randSeed).
   M.randSeeding = 'bsd43';

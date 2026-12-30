@@ -6,6 +6,8 @@
 //   import { qemuDos } from './qemu-dos.mjs';
 //   const text = await qemuDos(dir, ['FMT0', 'FMT1'], { seconds: 900 });   // what the programs printed, in order
 //
+// Each program is a command line run with its output to COM1; `setup` lines run before them, `memory` is in MB.
+//
 // The disk is MIRAGE's FreeDOS 1.4 (examples/boot/freedos.img.gz, built from the FreeDOS project's packages by
 // its tools/mkfreedos.mjs; $PRISM_FREEDOS for another), unpacked into .oracle/qemu-dos and booted with -snapshot,
 // so it is never changed. `dir` is D: (QEMU's vvfat). Each program's output goes to COM1, which QEMU writes to a
@@ -28,16 +30,16 @@ export function qemuDosMissing() {
   return null;
 }
 
-export async function qemuDos(dir, programs, { seconds = 600, boot = 12 } = {}) {
+export async function qemuDos(dir, programs, { seconds = 600, boot = 12, memory = 32, setup = [] } = {}) {
   const missing = qemuDosMissing();
   if (missing) throw new Error(`qemu-dos: ${missing}`);
   mkdirSync(WORK, { recursive: true });
   const img = join(WORK, 'freedos.img');
   if (!existsSync(img)) execFileSync('sh', ['-c', 'gunzip -c "$1" > "$2"', 'sh', GZ, img]);
-  writeFileSync(join(dir, 'RUN.BAT'), ['@ECHO OFF', ...programs.map((p) => `${p} > COM1`), 'ECHO RUN-DONE > COM1', ''].join('\r\n'));
+  writeFileSync(join(dir, 'RUN.BAT'), ['@ECHO OFF', ...setup, ...programs.map((p) => `${p} > COM1`), 'ECHO RUN-DONE > COM1', ''].join('\r\n'));
   const out = join(WORK, 'serial.txt');
   rmSync(out, { force: true });
-  const q = spawn('/bin/sh', ['-c', `ulimit -t ${seconds + 60}; exec "$@"`, 'sh', QEMU, '-m', '32',
+  const q = spawn('/bin/sh', ['-c', `ulimit -t ${seconds + 60}; exec "$@"`, 'sh', QEMU, '-m', String(memory),
     '-drive', `file=${img},format=raw,if=ide,index=0,snapshot=on`, '-drive', `file=fat:${dir},format=raw,if=ide,index=1,snapshot=on`,
     '-serial', `file:${out}`, '-display', 'none', '-monitor', 'stdio', '-no-reboot'], { stdio: ['pipe', 'ignore', 'ignore'] });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

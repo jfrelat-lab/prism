@@ -12,6 +12,8 @@
 //   watcom  Open Watcom 2.0's clib and mathlib built for Linux 386 (wcl386 in the container); every case -> WATCOM_LINUX
 //   watcom-dos  the same library built for DOS (wcl386, CauseWay), run on MIRAGE-DOS with its 80-bit x87:
 //           what Watcom's DOS/4GW programs link; skipped without MIRAGE ($PRISM_MIRAGE)          -> dialect WATCOM
+//   djgpp   DJGPP 2.05's libc: its own gcc 9.3 compiles in QEMU on FreeDOS and the program runs there (tools/qemu-dos.mjs);
+//           the archives in .oracle/djgpp/dl ($PRISM_DJGPP), skipped without them                  -> dialect DJGPP
 //   borland Borland C++ 3.1's large-model library: BCC in DOSBox-X, the programs in QEMU on FreeDOS (tools/qemu-dos.mjs,
 //           an x87 whose FBSTP is a 387's); no 64-bit or pointer cases; skipped without them      -> dialect BORLAND
 // Each output line (the text, sprintf's return value, what %n stored) must be the dialect's. The libraries'
@@ -22,14 +24,14 @@
 // Microsoft's 17-digit rounding and its ties, Apple's %a, Watcom's 80-bit digits and its DOS %F, Borland's FBSTP),
 // glibc's answers held to Apple's dialect and Borland's to glibc's.
 //
-//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt|ucrt|watcom|watcom-dos|borland] [--show N]
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
+//   node tools/gate-libc-format.mjs [--only glibc|apple|msvcrt|ucrt|watcom|watcom-dos|borland|djgpp] [--show N]
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { release } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cases, cProgram, cProgram16, STRS } from '../tests/libc/format-cases.mjs';
-import { cformat, GLIBC, APPLE, MSVCRT, UCRT, WATCOM, WATCOM_LINUX, BORLAND } from '../src/libc/format.js';
+import { cformat, GLIBC, APPLE, MSVCRT, UCRT, WATCOM, WATCOM_LINUX, BORLAND, DJGPP } from '../src/libc/format.js';
 import { bccRun, BC_DEFAULT } from './oracle-borland.mjs';
 import { qemuDos, qemuDosMissing } from './qemu-dos.mjs';
 import { up, sh, watcom } from './oracle.mjs';
@@ -42,8 +44,11 @@ const argv = process.argv.slice(2), opt = (k) => { const i = argv.indexOf(k); re
 const SHOW = +(opt('--show') ?? 6), ONLY = opt('--only');
 const ALL = cases();
 const listOf = (lib) => ALL.filter((c) => lib === 'borland' ? c.k !== 'i64' && c.k !== 'ptr'
-  : lib === 'ucrt' || lib.startsWith('watcom') || !c.only || c.only.includes(lib));
-const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: WATCOM_LINUX, 'watcom-dos': WATCOM, borland: BORLAND };
+  : lib === 'ucrt' || lib === 'djgpp' || lib.startsWith('watcom') || !c.only || c.only.includes(lib));
+// DJGPP 2.05 as delorie.com's v2/, v2gnu/ and v2misc/ ship it: the libc, gcc 9.3, binutils 2.35.1, CWSDPMI
+const DJ = resolve(process.env.PRISM_DJGPP ?? join(ROOT, '.oracle/djgpp'));
+const DJGPP_ZIPS = ['djdev205', 'gcc930b', 'bnu2351b', 'csdpmi7b'];
+const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: WATCOM_LINUX, 'watcom-dos': WATCOM, borland: BORLAND, djgpp: DJGPP };
 const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 // Microsoft's, from the Windows SDK's Universal CRT Redistributable (Visual Studio's manifest, package
 // Microsoft.Windows.UniversalCRT.Redistributable.Msi 10.0.26624), unpacked into .oracle/ucrt; never committed.
@@ -55,10 +60,25 @@ async function oracle(lib) {
   // Borland's: chunks of 2,000, a large-model module keeping its string literals in one 64 KB segment
   const chunks = [];
   if (lib === 'borland') for (let i = 0, l = listOf(lib); i < l.length; i += 2000) chunks.push(cProgram16(l.slice(i, i + 2000), { sep: '|' }));
-  const src = lib === 'borland' ? chunks.join('\f') : cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : {});
+  const src = lib === 'borland' ? chunks.join('\f') : cProgram(listOf(lib), lib === 'ucrt' ? { ucrt: 'ucrt26624.dll' } : lib === 'djgpp' ? { sep: '|' } : {});
   const got = await refCached(['gate-libc-format', lib, src, lib === 'apple' ? release() : '', lib === 'ucrt' ? readFileSync(UCRT_DLL) : '',
-    lib === 'watcom-dos' ? readFileSync(join(MIRAGE, 'src/fpu-exact.js')) : '',
+    lib === 'watcom-dos' ? readFileSync(join(MIRAGE, 'src/fpu-exact.js')) : '', lib === 'djgpp' ? DJGPP_ZIPS.map((z) => readFileSync(join(DJ, 'dl', z, `${z}.zip`))) : '',
     lib === 'borland' ? readFileSync(join(BC_DEFAULT, 'LIB', 'CL.LIB')) : ''], async () => {
+    if (lib === 'djgpp') {
+      // DJGPP's own gcc 9.3 compiles in QEMU on FreeDOS, and the program runs there (tools/qemu-dos.mjs)
+      const R = join(DJ, 'run');
+      if (!existsSync(join(R, 'bin', 'gcc.exe'))) {
+        mkdirSync(R, { recursive: true });
+        for (const z of DJGPP_ZIPS) execFileSync('python3', ['-I', '-c', 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', join(DJ, 'dl', z, `${z}.zip`), R]);
+      }
+      rmSync(join(R, 'w'), { recursive: true, force: true }); mkdirSync(join(R, 'w'));
+      writeFileSync(join(R, 'w', 'fmt.c'), src);
+      const text = await qemuDos(R, ['redir -eo gcc -x c -O1 -w W/FMT.C -o W/FMT.EXE', 'W\\FMT.EXE'], { memory: 256, seconds: 1500,
+        setup: ['SET DJGPP=D:\\DJGPP.ENV', 'SET PATH=D:\\BIN;%PATH%', 'SET TMPDIR=C:/TEMP', 'MD C:\\TEMP'] });
+      const rows = text.split('\n').filter((l) => /^\d+\|/.test(l));
+      if (!rows.length) return { error: text.slice(0, 2000) };
+      return { text: rows.map((l) => { const a = l.split('|'); return [a[0], a[1], a.slice(2, -1).join('|'), a.at(-1)].join('\t'); }).join('\n') + '\n' };
+    }
     if (lib === 'borland') {
       // Borland C++ 3.1 compiles in DOSBox-X; the programs run in QEMU on FreeDOS, whose x87 makes Borland's FBSTP
       // digits as a 387 does (tools/qemu-dos.mjs). Its fields come separated by '|': FreeDOS expands a tab on COM1.
@@ -136,6 +156,7 @@ for (const lib of Object.keys(LIBS)) {
   if (lib === 'watcom-dos' && !existsSync(join(MIRAGE, 'src/fpu-exact.js'))) { console.log(` SKIP ${lib}: no MIRAGE at ${MIRAGE} (PRISM_MIRAGE)`); continue; }
   if (lib === 'borland' && !existsSync(join(BC_DEFAULT, 'BIN', 'BCC.EXE'))) { console.log(` SKIP borland: no Borland C++ 3.1 at ${BC_DEFAULT} (PRISM_BC)`); continue; }
   if (lib === 'borland' && qemuDosMissing()) { console.log(` SKIP borland: ${qemuDosMissing()}`); continue; }
+  if (lib === 'djgpp' && (qemuDosMissing() || !DJGPP_ZIPS.every((z) => existsSync(join(DJ, 'dl', z, `${z}.zip`))))) { console.log(` SKIP djgpp: ${qemuDosMissing() ?? `no DJGPP archives in ${DJ}/dl (PRISM_DJGPP)`}`); continue; }
   answers[lib] = await oracle(lib);
   const list = listOf(lib), w = wrongs(list, answers[lib], LIBS[lib]);
   report(!w.length, `${lib}: ${list.length} cases`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : 'every one equal');
@@ -223,11 +244,15 @@ if (!ONLY) {
   if (answers.ucrt) red("the Universal CRT's ties to even", 'ucrt', { ...UCRT, away: false });
   red("Watcom's digits exact", 'watcom', { ...WATCOM_LINUX, float: 'exact' });
   if (answers['watcom-dos']) red("Watcom's DOS %F as C99's", 'watcom-dos', WATCOM_LINUX);
+  if (answers.djgpp) {
+    red("DJGPP's answers in glibc's dialect", 'djgpp', GLIBC);
+    red("DJGPP's answers in Watcom's dialect", 'djgpp', WATCOM_LINUX);
+  }
   if (answers.borland) {
     red("Borland's FBSTP through a double (MIRAGE's and DOSBox-X's x87)", 'borland', { ...BORLAND, fbstpDouble: true });
     red("Borland's answers in glibc's dialect at its sizes", 'borland', { ...GLIBC, sizes: BORLAND.sizes });
   }
   red("glibc's answers in Apple's dialect", 'glibc', APPLE);
 }
-console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1, the Universal CRT, Open Watcom and Borland C++ print.");
+console.log(bad ? `\ngate-libc-format: ${bad} BAD` : "\ngate-libc-format: one printf prints what glibc, Apple, Visual C++ 7.1, the Universal CRT, Open Watcom, Borland C++ and DJGPP print.");
 process.exit(bad ? 1 : 0);

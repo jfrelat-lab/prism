@@ -143,7 +143,7 @@ int main(void) {
 `;
 }
 
-export function cProgram(list, { ucrt = null, ucrtOptions = 1 } = {}) {
+export function cProgram(list, { ucrt = null, ucrtOptions = 1, sep = '\\t' } = {}) {
   return `#include <stdio.h>
 #include <stdlib.h>
 ${ucrt ? UCRT(ucrt, ucrtOptions) : ''}
@@ -182,7 +182,7 @@ ${ucrt ? '  ucrt();\n' : ''}  for (i = 0; i < (int)(sizeof cases / sizeof *cases
       case 11: r = sprintf(b, c->f, c->p, dbl_of(c->v)); break;
       case 12: r = sprintf(b, c->f, c->w, c->p, dbl_of(c->v)); break;
     }
-    printf("%d\\t%d\\t%s\\t%d\\n", i, r, b, n);
+    printf("%d${sep}%d${sep}%s${sep}%d\\n", i, r, b, n);
   }
   return 0;
 }

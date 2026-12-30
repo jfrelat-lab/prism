@@ -1170,7 +1170,9 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    modifier in the DOS library, WATCOM_LINUX where it is C99's), BORLAND (Borland C++ 3.1's large-model __VPRINTER,
    __turboCvt and __XCVT disassembled from CL.LIB and MATHL.LIB and transcribed step for step: digits by FRNDINT and
    FBSTP, 18 of them, the rest zeros up to 40; `+` on %u, `0x` eating the precision, an unknown conversion printing
-   the rest of the format and ending printf) -- and its type sizes.
+   the rest of the format and ending printf), DJGPP (djlsr205's doprnt.c transcribed: digits by long double
+   multiplications, each one x87 rounding; `hh` ignored, `%p` without 0x, `%#.0o` of 0 empty; env go32 sets it)
+   -- and its type sizes.
    runtime.js's printf family is it in glibc's dialect at the program's sizes, or in the one an environment names
    (`M.printfDialect`: watcom.js names WATCOM). FILE, the heap, errno and wide strings stay each host's. Held by
    tools/gate-libc-format.mjs against the real libraries.

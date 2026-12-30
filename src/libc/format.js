@@ -15,6 +15,8 @@
 //   MSVCRT  Visual C++ 7.1's C library (its static libc.lib, the msvcrt.dll family), ILP32
 //   UCRT    Microsoft's Universal CRT, ucrtbase.dll 10.0.26624 (Visual C++ 2015 and later, Windows 10 and 11), ILP32
 //   WATCOM  Open Watcom 2.0's C library for DOS/4GW (WATCOM_LINUX: built for Linux, where %F is C99's), ILP32
+//   BORLAND Borland C++ 3.1's large-model library, 16-bit
+//   DJGPP   DJGPP 2.05's libc, ILP32
 // Conversions a library does not know (%a in MSVCRT, I64 in glibc) are not held, nor are wide strings.
 
 /** Sizes in bits, i386's by default. */
@@ -74,6 +76,9 @@ export const WATCOM_LINUX = { ...WATCOM, name: 'watcom-linux', farF: false };
  * Borland C++ 3.1's library, large model (CL.LIB, MATHL.LIB): a 16-bit int and size_t, a 32-bit long and far
  * pointer, no 64-bit type. Its printf is its own machine (borlandFormat, transcribed): it shares nothing with C's.
  */
+/** DJGPP 2.05's libc (djdev205), its printf transcribed from djlsr205's doprnt.c. */
+export const DJGPP = { name: 'djgpp', sizes: ILP32, engine: 'djgpp' };
+
 export const BORLAND = {
   name: 'borland', sizes: { int: 16, long: 32, llong: 32, size: 16, ptrdiff: 16, intmax: 32, ptr: 32 },
   engine: 'borland',
@@ -83,6 +88,7 @@ const SIZE_OF_LEN = { hh: 'int', h: 'int', l: 'long', ll: 'llong', q: 'llong', j
 
 export function cformat(fmt, arg, d = GLIBC) {
   if (d.engine === 'borland') return borlandFormat(fmt, arg, d);
+  if (d.engine === 'djgpp') return djgppFormat(fmt, arg, d);
   const S = d.sizes;
   let out = '';
   for (let i = 0; i < fmt.length; i++) {
@@ -845,4 +851,369 @@ function xRoundInt(a) {
   if (S > 65n) return 0n;
   const q = a.m >> S, rem = a.m & ((1n << S) - 1n), half = 1n << (S - 1n);
   return rem > half || (rem === half && (q & 1n)) ? q + 1n : q;
+}
+
+// ---------------------------------------------------------------- DJGPP 2.05's printf
+
+/*
+ * src/libc/ansi/stdio/doprnt.c of djlsr205, transcribed: _doprnt's switch, then doprnt_cvtl, which makes its
+ * digits by long double arithmetic -- each operation one x87 rounding at 64 bits, as libc.a computes them.
+ * The buffer is modelled as doprnt.c's char array, its pointers as indices, so the rounding carry and the
+ * "negative zero" walk read and write exactly the cells the C does.
+ */
+const DJ_BUF = 4952 + 39 + 1, DJ_MAXFRACT = 39;
+const DJ_LONGINT = 1, DJ_LONGDBL = 2, DJ_SHORTINT = 4, DJ_CHARINT = 8, DJ_FLOAT = 0x10, DJ_FINITE = 0x20, DJ_ALT = 0x40,
+  DJ_LADJUST = 0x80, DJ_ZEROPAD = 0x100, DJ_HEXPREFIX = 0x200, DJ_UPPER = 0x800;
+const xTen = xOf(10);
+const xPow2 = (k) => ({ m: X63, e: k - 63 });
+const DJ_PREC = xPow2(-65), DJ_INVPREC = xPow2(65);
+const bitLen = (n) => n.toString(2).length;
+/** 10^n as gcc reads the literal 1eNL: rounded once to 64 bits. */
+function xPow10Literal(n) {
+  if (n >= 0) return xRound(10n ** BigInt(n), 0);
+  const den = 10n ** BigInt(-n), K = bitLen(den) + 70, num = 1n << BigInt(K);
+  return xRound(num / den, -K, num % den !== 0n);
+}
+const DJ_POWTEN = [], DJ_POWTENNEG = [];
+for (let k = 0; k <= 12; k++) { DJ_POWTEN.push(xPow10Literal(2 ** k)); DJ_POWTENNEG.push(xPow10Literal(-(2 ** k))); }
+const xZero = { m: 0n, e: 0 };
+const xIsZero = (a) => a.m === 0n;
+const xEq = (a, b) => a.m === b.m && (a.m === 0n || a.e === b.e);
+const xLe = (a, b) => xEq(a, b) || (a.m === 0n ? b.m !== 0n : b.m !== 0n && xLess(a, b));
+const xLt = (a, b) => !xLe(b, a);
+const xOfDouble = (v) => (v === 0 ? xZero : (() => { const { m, e } = bitsOf(v); return xRound(m, e); })());
+/** modfl: the integer part (chopped) and the fraction, both exact. */
+function xModf(a) {
+  if (a.m === 0n || a.e >= 0) return [a, xZero];
+  if (a.e <= -64) return [xZero, a];
+  const S = BigInt(-a.e), ip = (a.m >> S) << S;
+  return [ip === 0n ? xZero : xRound(ip, a.e), a.m === ip ? xZero : xRound(a.m - ip, a.e)];
+}
+/** (int)(a - b), a and b integral: the difference may be negative, which tochar makes '0'. */
+function xIntDiff(a, b) {
+  const e = Math.min(a.e, b.e);
+  const d = (a.m << BigInt(a.e - e)) - (b.m << BigInt(b.e - e));
+  if (d === 0n) return 0;
+  const r = xRound(d < 0n ? -d : d, e), n = xInt(r);
+  return d < 0n ? -n : n;
+}
+const djToChar = (n) => (n > 9 ? '9' : n < 0 ? '0' : String.fromCharCode(48 + n));
+const djToDigit = (c) => (c < '0' ? 0 : c > '9' ? 9 : c.charCodeAt(0) - 48);
+
+function djgppFormat(fmt, arg, d) {
+  let out = '', cnt = 0;
+  for (let i = 0; ; i++) {
+    while (i < fmt.length && fmt[i] !== '%') { out += fmt[i++]; cnt++; }
+    if (i >= fmt.length) return out;
+    let flags = 0, dprec = 0, fpprec = 0, width = 0, prec = -1, sign = '', size = 0, text = '', base = 0, value = 0n, conv = '';
+    const at = () => fmt[i] ?? '\0';
+    rflag: for (;;) {
+      const c = fmt[++i] ?? '\0';
+      switch (c) {
+        case "'": continue rflag;                       // "C" locale: no separator, a no-op
+        case ' ': if (!sign) sign = ' '; continue rflag;
+        case '#': flags |= DJ_ALT; continue rflag;
+        case '*':
+          if ((width = Number(arg.next('int')) | 0) >= 0) continue rflag;
+          width = -width;
+          flags |= DJ_LADJUST; continue rflag;
+        case '-': flags |= DJ_LADJUST; continue rflag;
+        case '+': sign = '+'; continue rflag;
+        case '.': {
+          let n = 0;
+          if (fmt[++i] === '*') n = Number(arg.next('int')) | 0;
+          else { while (at() >= '0' && at() <= '9') n = 10 * n + djToDigit(fmt[i++]); --i; }
+          prec = n < 0 ? -1 : n;
+          continue rflag;
+        }
+        case '0': flags |= DJ_ZEROPAD; continue rflag;
+        case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
+          let n = 0;
+          do n = 10 * n + djToDigit(fmt[i]); while (fmt[++i] >= '0' && fmt[i] <= '9');
+          if (fmt[i] === '$') throw new Error('format.js: DJGPP numbered arguments are not modelled');
+          width = n; --i;
+          continue rflag;
+        }
+        case 'L': flags |= DJ_LONGDBL; continue rflag;
+        case 'h': if (flags & DJ_SHORTINT) { flags |= DJ_CHARINT; flags &= ~DJ_SHORTINT; } else flags |= DJ_SHORTINT; continue rflag;
+        case 'l': flags |= flags & DJ_LONGINT ? DJ_LONGDBL : DJ_LONGINT; continue rflag;
+        case 'j': flags |= DJ_LONGDBL; continue rflag;
+        case 'z': flags |= DJ_LONGINT; continue rflag;
+        case 't': continue rflag;
+        default: conv = c; break rflag;
+      }
+    }
+    // ARG(basetype): long long, long, (short), or int -- hh reads an int and keeps it whole
+    const argInt = (signed) => {
+      if (flags & DJ_LONGDBL) return BigInt.asUintN(64, BigInt(arg.next('llong')));
+      const v = Number(arg.next(flags & DJ_LONGINT ? 'long' : 'int'));
+      const w = flags & DJ_SHORTINT && !(flags & DJ_LONGINT) ? (signed ? (v << 16) >> 16 : v & 0xffff) : signed ? v | 0 : v >>> 0;
+      return BigInt.asUintN(64, BigInt(w));
+    };
+    let kind = 'number', upper = false;
+    switch (conv) {
+      case 'c': text = String.fromCharCode(Number(arg.next('int')) & 0xff); size = 1; sign = ''; kind = 'forw'; break;
+      case 'D': flags |= DJ_LONGINT; // fallthrough
+      case 'd': case 'i':
+        value = argInt(true);
+        if (BigInt.asIntN(64, value) < 0n) { value = BigInt.asUintN(64, -value); sign = '-'; }
+        base = 10; flags |= DJ_FINITE; kind = 'signed'; break;
+      case 'A': case 'E': case 'F': case 'G': flags |= DJ_UPPER; // fallthrough
+      case 'a': case 'e': case 'f': case 'g': {
+        flags |= DJ_FLOAT;
+        if (conv === 'A' || conv === 'a') { flags |= DJ_HEXPREFIX; flags &= ~DJ_LONGINT; }
+        if (flags & DJ_LONGDBL) throw new Error('format.js: DJGPP long double arguments are not modelled');
+        let v = Number(arg.next('double'));
+        f64.setFloat64(0, v);
+        const signBit = f64.getUint8(0) >= 0x80;
+        if (Number.isFinite(v)) flags |= DJ_FINITE;
+        else if (flags & DJ_ZEROPAD) flags &= ~DJ_ZEROPAD;
+        if (prec > DJ_MAXFRACT) {
+          if (conv !== 'g' && (conv !== 'G' || flags & DJ_ALT)) fpprec = prec - DJ_MAXFRACT;
+          prec = DJ_MAXFRACT;
+        } else if (prec === -1) prec = flags & DJ_LONGINT ? 6 : flags & DJ_HEXPREFIX ? -1 : 6;
+        const soft = { sign: '' };
+        let neg;
+        if (v < 0 || (Number.isNaN(v) && signBit)) { soft.sign = '-'; v = -v; neg = true; }
+        else { neg = signBit; if (signBit && v === 0) soft.sign = '-'; }
+        text = djgppCvtl(Math.abs(v), prec === -1 ? -1 : prec + fpprec, flags, soft, conv);
+        size = text.length; fpprec = 0;
+        if (soft.sign || (sign === '+' && neg)) sign = '-';
+        base = flags & DJ_HEXPREFIX ? 16 : 10;
+        kind = 'forw'; break;
+      }
+      case 'n': {
+        const p = arg.next('ptr');
+        arg.store(p, flags & DJ_LONGDBL ? 'llong' : flags & DJ_LONGINT ? 'long' : flags & DJ_SHORTINT ? 'short' : flags & DJ_CHARINT ? 'char' : 'int', cnt);
+        kind = 'none'; break;
+      }
+      case 'O': flags |= DJ_LONGINT; // fallthrough
+      case 'o': value = argInt(false); base = 8; flags |= DJ_FINITE; kind = 'nosign'; break;
+      case 'p': value = BigInt(Number(arg.next('ptr')) >>> 0); base = 16; kind = 'nosign'; break;
+      case 's': {
+        const p = Number(arg.next('ptr'));
+        text = p === 0 ? '(null)' : arg.str(p, prec >= 0 ? prec : undefined);
+        if (prec >= 0 && text.length > prec) text = text.slice(0, prec);
+        size = text.length; sign = ''; kind = 'forw'; break;
+      }
+      case 'U': flags |= DJ_LONGINT; // fallthrough
+      case 'u': value = argInt(false); base = 10; flags |= DJ_FINITE; kind = 'nosign'; break;
+      case 'X': flags |= DJ_UPPER; // fallthrough
+      case 'x':
+        value = argInt(false); base = 16; flags |= DJ_FINITE;
+        if (flags & DJ_ALT && value !== 0n) flags |= DJ_HEXPREFIX;
+        kind = 'nosign'; break;
+      case '\0': return out;
+      default: out += conv; cnt++; kind = 'none';
+    }
+    if (kind === 'none') continue;
+    if (kind === 'nosign' || kind === 'signed') {
+      if (kind === 'nosign') sign = '';
+      if ((dprec = prec) >= 0) flags &= ~DJ_ZEROPAD;
+      text = '';
+      if (value !== 0n || prec !== 0) {
+        // CONVERT: unsigned long unless long long
+        const v = flags & DJ_LONGDBL ? value : value & 0xffffffffn;
+        text = v.toString(base);
+        if (flags & DJ_UPPER) text = text.toUpperCase();
+        if (flags & DJ_ALT && base === 8 && text[0] !== '0') text = '0' + text;
+      }
+      size = text.length;
+    }
+    upper = conv;
+    const fieldsz = size + fpprec;
+    let realsz = dprec > fieldsz ? dprec : fieldsz;
+    if (sign) realsz++;
+    const hexPrefix = flags & DJ_HEXPREFIX && flags & DJ_FINITE;
+    if (hexPrefix) realsz += 2;
+    if ((flags & (DJ_LADJUST | DJ_ZEROPAD)) === 0 && width) out += ' '.repeat(Math.max(0, width - realsz));
+    if (sign) out += sign;
+    if (hexPrefix) out += '0' + (upper === 'A' ? 'X' : upper === 'a' ? 'x' : upper);
+    if ((flags & (DJ_LADJUST | DJ_ZEROPAD)) === DJ_ZEROPAD) out += '0'.repeat(Math.max(0, width - realsz));
+    out += '0'.repeat(Math.max(0, dprec - fieldsz));
+    out += text;
+    out += '0'.repeat(Math.max(0, fpprec));
+    if (flags & DJ_LADJUST) out += ' '.repeat(Math.max(0, width - realsz));
+    cnt += width > realsz ? width : realsz;
+  }
+}
+
+/** doprnt_cvtl for a double's magnitude: the text it leaves between doprnt's sign and padding. */
+function djgppCvtl(v, prec, flags, soft, fmtch) {
+  const upper = flags & DJ_UPPER ? 1 : 0;
+  if (Number.isNaN(v)) return ['nan', 'NAN'][upper];
+  if (v === Infinity) return ['inf', 'INF'][upper];
+  let number = xOfDouble(v);
+  if (fmtch === 'a' || fmtch === 'A') return djgppHex(number, prec, flags, fmtch);
+
+  const b = new Array(DJ_BUF).fill('\0'), endp = DJ_BUF;
+  let dotrim = false, expcnt = 0, gformat = false, doextradps = false, doingzero = false;
+  let integer = number, fract = xZero, tmp;
+  let startp = 1, t = startp, p = endp - 1;
+  if (!xIsZero(integer)) {
+    let lp = 12, pt = 4096;
+    const oint = integer;
+    let dd = X_ONE;
+    if (xLt(DJ_INVPREC, integer)) {
+      integer = xMul(integer, DJ_PREC);
+      while (lp >= 0) {
+        if (xLe(DJ_POWTEN[lp], integer)) { expcnt += pt; integer = xMul(integer, DJ_POWTENNEG[lp]); dd = xMul(dd, DJ_POWTEN[lp]); }
+        pt >>= 1; lp--;
+      }
+      integer = xDiv(oint, dd);
+    }
+    for (let k = 0; k < expcnt; k++) b[p--] = '0';
+  }
+  number = integer;
+  [integer, fract] = xModf(number);
+  if (xIsZero(integer)) { if (xIsZero(fract)) doingzero = true; else doextradps = true; }
+  for (; !xIsZero(integer) && p >= startp; ++expcnt) {
+    let q;
+    [tmp, q] = xModf(xDiv(integer, xTen));
+    b[p--] = xIsZero(q) ? '0' : djToChar(xIntDiff(integer, xMul(tmp, xTen)));
+    integer = tmp;
+  }
+  const exp = { v: expcnt };
+  const round = (f, ev, ch) => { startp = djgppRoundl(b, f, ev, startp, t - 1, ch, soft); };
+  const fractDigit = () => { [tmp, fract] = (() => { const [ip, fp] = xModf(xMul(fract, xTen)); return [ip, fp]; })(); return djToChar(xInt(tmp)); };
+  let c = fmtch;
+  const eformat = () => {
+    if (exp.v) {
+      b[t++] = b[++p];
+      if (prec || flags & DJ_ALT) b[t++] = '.';
+      for (; prec && ++p < endp; --prec) b[t++] = b[p];
+      if (!prec && ++p < endp) { fract = xZero; round(xZero, exp, b[p]); }
+      --exp.v;
+    } else if (!xIsZero(fract)) {
+      let lp = 12, pt = 4096;
+      const ofract = fract;
+      let dd = X_ONE;
+      exp.v = -1;
+      if (xLt(fract, DJ_PREC)) {
+        fract = xMul(fract, DJ_INVPREC);
+        while (lp >= 0) {
+          if (xLe(fract, DJ_POWTENNEG[lp])) { exp.v -= pt; fract = xMul(fract, DJ_POWTEN[lp]); dd = xMul(dd, DJ_POWTEN[lp]); }
+          pt >>= 1; lp--;
+        }
+        fract = xMul(ofract, dd);
+      }
+      for (;; --exp.v) { const ch = fractDigit(); if (!xIsZero(tmp)) { b[t++] = ch; break; } }
+      if (prec || flags & DJ_ALT) b[t++] = '.';
+    } else {
+      b[t++] = '0';
+      if (prec || flags & DJ_ALT) b[t++] = '.';
+    }
+    if (!xIsZero(fract)) {
+      if (prec) do b[t++] = fractDigit(); while (--prec && !xIsZero(fract));
+      if (!xIsZero(fract)) round(fract, exp, '\0');
+    }
+    for (; prec-- > 0;) b[t++] = '0';
+    if (gformat && !(flags & DJ_ALT)) {
+      while (t > startp && b[--t] === '0');
+      if (b[t] === '.') --t;
+      ++t;
+    }
+    // doprnt_exponentl
+    let e = exp.v, s = c;
+    if (e < 0) { e = -e; s += '-'; } else s += '+';
+    s += e > 9 ? String(e) : '0' + e;
+    for (const ch of s) b[t++] = ch;
+  };
+  switch (c) {
+    case 'f': case 'F':
+      if (expcnt) for (; ++p < endp;) b[t++] = b[p];
+      else b[t++] = '0';
+      if (prec || flags & DJ_ALT) b[t++] = '.';
+      if (!xIsZero(fract)) {
+        if (prec) do b[t++] = fractDigit(); while (--prec && !xIsZero(fract));
+        if (!xIsZero(fract)) round(fract, null, '\0');
+      }
+      for (; prec-- > 0;) b[t++] = '0';
+      break;
+    case 'e': case 'E':
+      eformat(); break;
+    case 'g': case 'G': {
+      if (prec) { if (doingzero) --prec; } else if (!doingzero) ++prec;
+      if (expcnt > prec || (!expcnt && !xIsZero(fract) && xLt(fract, DJ_TEN_THOUSANDTH))) {
+        --prec; c = String.fromCharCode(c.charCodeAt(0) - 2); gformat = true;
+        eformat(); break;
+      }
+      if (expcnt) for (; ++p < endp; --prec) b[t++] = b[p];
+      else b[t++] = '0';
+      if (prec || flags & DJ_ALT) { dotrim = true; b[t++] = '.'; } else dotrim = false;
+      while (prec && !xIsZero(fract)) {
+        const ch = fractDigit();
+        b[t++] = ch;
+        if (doextradps !== true || xInt(tmp) !== 0) { doextradps = false; prec--; }
+      }
+      if (!xIsZero(fract)) round(fract, null, '\0');
+      if (flags & DJ_ALT) for (; prec-- > 0;) b[t++] = '0';
+      else if (dotrim) {
+        while (t > startp && b[--t] === '0');
+        if (b[t] !== '.') ++t;
+      }
+    }
+  }
+  return b.slice(startp, t).join('');
+}
+const DJ_HALF = xOfDouble(0.5), DJ_TEN_THOUSANDTH = xOfDouble(0.0001);
+
+/** doprnt_roundl: returns the new start; `exp` is { v } for e (null for f), soft.sign the softsign. */
+function djgppRoundl(b, fract, exp, start, end, ch, soft) {
+  let tmp;
+  let skip = false;
+  if (!xIsZero(fract)) {
+    if (xEq(fract, DJ_HALF)) {
+      let e = end;
+      if (b[e] === '.') e--;
+      if ('02468'.includes(b[e]) && b[e] !== '') { tmp = 3; skip = true; }
+    }
+    if (!skip) tmp = xInt(xModf(xMul(fract, xTen))[0]);
+  } else tmp = djToDigit(ch);
+  if (tmp > 4) {
+    for (;; --end) {
+      if (b[end] === '.') --end;
+      const nc = b[end].charCodeAt(0) + 1;
+      if (nc <= 57) { b[end] = String.fromCharCode(nc); break; }
+      b[end] = '0';
+      if (end === start) {
+        if (exp) { b[end] = '1'; ++exp.v; }
+        else { b[--end] = '1'; --start; }
+        break;
+      }
+    }
+  } else if (soft.sign === '-') {
+    for (;; --end) {
+      if (b[end] === '.') --end;
+      if (b[end] !== '0') break;
+      if (end === start) soft.sign = '';
+    }
+  }
+  return start;
+}
+
+/** doprnt_cvtl's %a: the 64-bit mantissa in nibbles, its first one before the point. */
+function djgppHex(x, prec, flags, fmtch) {
+  const biased = xExp(x);
+  let mantissa = x.m, leftShifts = 0;
+  const given = prec !== -1;
+  if (mantissa) leftShifts = 3;           // a double is never an 80-bit denormal
+  if (given && prec < 15) {
+    let n = 15 - prec - 1;
+    mantissa >>= BigInt(n * 4);
+    if ((mantissa & 0xfn) > 8n || ((mantissa & 0xfn) === 8n && ((mantissa & 0xf0n) >> 4n) % 2n)) mantissa += 0x10n;
+    mantissa >>= 4n;
+    n = 15 - n;
+    if ((mantissa >> BigInt(n * 4)) & 1n) { mantissa >>= 4n; leftShifts -= 4; }
+  }
+  let digits = mantissa.toString(16);
+  if (fmtch === 'A') digits = digits.toUpperCase();
+  let s = digits[0] + '.', frac = digits.slice(1);
+  if (!given) frac = frac.replace(/0+$/, '');
+  else while (frac.length < prec) frac += '0';
+  s += frac;
+  if (s.endsWith('.') && !(flags & DJ_ALT)) s = s.slice(0, -1);
+  let exponent = biased === 0 ? 0 : biased - 0x3fff;
+  exponent -= leftShifts;
+  return s + (flags & DJ_UPPER ? 'P' : 'p') + (exponent < 0 ? '-' : '+') + Math.abs(exponent);
 }
