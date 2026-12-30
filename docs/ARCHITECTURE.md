@@ -1180,7 +1180,11 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    and an index, returning the value, where *endptr goes (null: not written, as for a bad base) and errno: each
    number rounded once from its exact rational value (strtof never through a double), hex floats, `inf`,
    `nan(n-chars)` with glibc's payload, ERANGE on overflow and on an inexact tiny result. runtime.js's strto*, atoi,
-   atol and atof are it; held by tools/gate-libc-scan.mjs against glibc. scanf is next.
+   atol and atof are it; held by tools/gate-libc-scan.mjs against glibc. Dialects, as format.js has: `glibc-2.24`,
+   `apple`, `ucrt` (768 significant digits kept), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
+   exact in the x87's 80 bits, scaled by _LDScale10x, stored once) and `djgpp` (its strtod.c: digit by digit in
+   long double, one *10 or *0.1L an exponent unit); `M.scanDialect` names one, set by env watcom and env go32.
+   Not modelled yet: glibc before 2.24, Visual C++ 7.1, Borland C++ 3.1 (to disassemble). scanf is next.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from

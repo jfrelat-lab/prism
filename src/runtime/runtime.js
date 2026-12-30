@@ -1229,7 +1229,7 @@ function makeLibc(M) {
     strtoull: (p, endp, base) => M.rt.__strtoInt(p, endp, base, 64, false),
     // src/libc/scan.js reads the bytes; this stores *endptr (unless it is left untouched) and errno
     __strtoInt(p, endp, base, size, signed) {
-      const r = strtoInt(M.mod.cstr(p), 0, base | 0, size, signed);
+      const r = strtoInt(M.mod.cstr(p), 0, base | 0, size, signed, M.scanDialect);
       if (endp && r.end !== null) M.storePtr(endp, p + r.end);
       if (r.errno) lib.__setErrno(r.errno);
       return r.value;
@@ -1441,7 +1441,7 @@ function makeLibc(M) {
     strtod: (p, endp) => M.rt.__strtoFloat(p, endp, 'double'),
     strtof: (p, endp) => M.rt.__strtoFloat(p, endp, 'float'),
     __strtoFloat(p, endp, kind) {
-      const r = strtoFloat(M.mod.cstr(p), 0, kind);
+      const r = strtoFloat(M.mod.cstr(p), 0, kind, M.scanDialect);      // an environment's own libc: scan.js's dialect
       if (endp) M.storePtr(endp, p + r.end);
       if (r.erange) lib.__setErrno(34);
       return r.value;

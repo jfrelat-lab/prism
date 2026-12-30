@@ -475,13 +475,15 @@ const xExp = (a) => (a.m === 0n ? 0 : a.e + 63 + 0x3fff);
 const xConst = (low, high, exp) => ({ m: (BigInt(high) << 32n) | BigInt(low), e: exp - 0x3fff - 63 });
 const LD_POW = [[0x00000000, 0xA0000000, 0x4002], [0x00000000, 0xC8000000, 0x4005], [0x00000000, 0x9C400000, 0x400C], [0x00000000, 0xBEBC2000, 0x4019],
   [0x04000000, 0x8E1BC9BF, 0x4034], [0x2B70B59E, 0x9DC5ADA8, 0x4069], [0xFFCFA6D5, 0xC2781F49, 0x40D3], [0x80E98CE0, 0x93BA47C9, 0x41A8],
-  [0x9DF9DE8E, 0xAA7EEBFB, 0x4351], [0xA60E91C7, 0xE319A0AE, 0x46A3]].map((t) => xConst(...t));
+  [0x9DF9DE8E, 0xAA7EEBFB, 0x4351], [0xA60E91C7, 0xE319A0AE, 0x46A3],
+  [0x81750C17, 0xC9767586, 0x4D48], [0xC53D5DE5, 0x9E8B3B5D, 0x5A92], [0x8A20979B, 0xC4605202, 0x7525]].map((t) => xConst(...t));
 const X_E8 = xConst(0, 0xBEBC2000, 0x4019), X_E16 = xConst(0x04000000, 0x8E1BC9BF, 0x4034), X_ONE = xConst(0, 0x80000000, 0x3fff);
 const xLess = (a, b) => xExp(a) < xExp(b) || (xExp(a) === xExp(b) && a.m < b.m);
 /** _LDScale10x: times 10^scale, the factor a product of the table's powers, low ones first (CalcScaleFactor). */
 function xScale10(a, scale) {
   if (scale === 0) return a;
   let n = Math.abs(scale), f = X_ONE;
+  if (n >= 8192) return scale < 0 ? { m: 0n, e: 0 } : { m: X63, e: 0x7fff - 0x3fff - 63 };   // CalcScaleFactor's infinity
   for (let k = 0; n > 0; n >>= 1, k++) if (n & 1) f = xMul(f, LD_POW[k]);
   return scale < 0 ? xDiv(a, f) : xMul(a, f);
 }
@@ -1217,3 +1219,6 @@ function djgppHex(x, prec, flags, fmtch) {
   exponent -= leftShifts;
   return s + (flags & DJ_UPPER ? 'P' : 'p') + (exponent < 0 ? '-' : '+') + Math.abs(exponent);
 }
+
+// The x87 extended arithmetic of Watcom's ldcvt.c, for scan.js's Watcom strtod.
+export { xRound, xScale10, xMul };

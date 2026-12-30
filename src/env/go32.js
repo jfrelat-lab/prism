@@ -34,6 +34,7 @@ const S_SIZE = 0, S_PM_OFFSET = 4, S_PM_SELECTOR = 8, S_RM_OFFSET = 10, S_RM_SEG
 
 export function installGo32(M, { onVideoMode = null, mouse = null } = {}) {
   M.printfDialect = DJGPP;         // the libc Quake's DOS build links: DJGPP 2.05's _doprnt (src/libc/format.js)
+  M.scanDialect = 'djgpp';         // and its strtod, strtol... (src/libc/scan.js)
   const dv = () => M.mod.dv;
   // A DJGPP program: its libc seeds random() the 4.3BSD way (src/runtime/runtime.js, randSeed).
   M.randSeeding = 'bsd43';

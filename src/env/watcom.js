@@ -59,6 +59,7 @@ export function installWatcom(M, {
 } = {}) {
   M.clockOf = watcomClock;
   M.printfDialect = WATCOM;        // Watcom's clib prints its own way (x87 digits, %F a modifier...)
+  M.scanDialect = 'watcom';        // and reads numbers its own way (strtod's 19 digits, scan.js)
   const mod = M.mod;
   const dv = () => mod.dv;
 
