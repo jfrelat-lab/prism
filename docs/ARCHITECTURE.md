@@ -1184,7 +1184,13 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    `apple`, `ucrt` (768 significant digits kept), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
    exact in the x87's 80 bits, scaled by _LDScale10x, stored once) and `djgpp` (its strtod.c: digit by digit in
    long double, one *10 or *0.1L an exponent unit); `M.scanDialect` names one, set by env watcom and env go32.
-   Not modelled yet: glibc before 2.24, Visual C++ 7.1, Borland C++ 3.1 (to disassemble). scanf is next.
+   Not modelled yet: glibc before 2.24, Visual C++ 7.1, Borland C++ 3.1 (to disassemble).
+   **scanf** (2026-12-30): `src/libc/scanf.js`, `cscanf(source, format, {sizes, strto})`, transcribed from glibc
+   2.36's __vfscanf_internal (narrow characters, C locale): it collects each number's characters as glibc does
+   (%i's `0x` eaten with no digit after it, `1e+` given to strtod whole, inf/infinity/nan letter by letter) and
+   converts them with scan.js; it returns what to store and how wide, and stdio.js's `scanFormat` writes it at the
+   program's model's sizes (dos16 included). Held by tools/gate-libc-scanf.mjs, glibc 2.7 to 2.36 alike. Not
+   modelled yet: Apple, the UCRT, VC 7.1, Watcom (scnf.c), DJGPP (doscan.c), Borland, glibc 2.1.3; %l[cs[] and %L.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from

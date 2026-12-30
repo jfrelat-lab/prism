@@ -16,6 +16,8 @@
 // references, ranked by frequency, never by anticipation.
 
 import { format, vaReader, bytesOf } from '../runtime/runtime.js';
+import { cscanf } from '../libc/scanf.js';
+import { MODELS } from '../sema/abi.js';
 
 const SEEK_SET = 0, SEEK_CUR = 1, SEEK_END = 2;
 // nl_langinfo in the C locale: glibc 2.36's answers, item by item (the items are <langinfo.h>'s).
@@ -87,187 +89,41 @@ const SIGNAL_NAMES = { 1: 'Hangup', 2: 'Interrupt', 3: 'Quit', 4: 'Illegal instr
   21: 'Stopped (tty input)', 22: 'Stopped (tty output)' };
 
 /*
- * scanf's engine over any source of bytes: getc0() a byte or -1, ungetc0(c) one pushed back. Shared by
- * this file's in-memory streams and src/env/kernel.js's descriptor-backed ones, so the two C libraries
- * cannot drift in how they read a number.
+ * scanf over any source of bytes: getc0() a byte or -1, ungetc0(c) one pushed back. Shared by this
+ * file's in-memory streams and src/env/kernel.js's descriptor-backed ones. The reading is
+ * src/libc/scanf.js (glibc's); this only stores what it hands back, at the sizes of the program's model.
  */
 export function scanFormat(M, getc0, ungetc0, fmtPtr, args) {
-  const u8 = () => M.u8, enc = new TextEncoder();
-  const flatShapeOnly = (what) => { const m = M.mod.model ?? 'i386'; if (m !== 'i386') throw new Error(`${what}: its fields are laid out for i386 and this is ${m}`); };
-  // What has been consumed so far, for %n: a character read and pushed back does not count.
-  let consumed = 0;
-  const getc = () => { const c = getc0(); if (c >= 0) consumed++; return c; };
-  const ungetc = (c) => { consumed--; ungetc0(c); };
-  const fmt = M.mod.cstr(fmtPtr);
-  const dv = M.mod.dv;
-  let ai = 0, assigned = 0;
-
-  const skipSpace = () => {
-    for (;;) {
-      const c = getc();
-      if (c < 0) return -1;
-      if (!/\s/.test(String.fromCharCode(c))) { ungetc(c); return c; }
-    }
+  const mod = M.mod, model = MODELS[mod.model ?? 'i386'];
+  if (!model) throw new Error(`scanf: no scalar sizes for model ${mod.model}`);
+  const bits = (n) => model[n].size * 8;
+  const sizes = { int: bits('int'), long: bits('long'), llong: bits('long long'), size: bits('unsigned int'),
+    ptrdiff: bits('int'), intmax: bits('long long'), pointer: bits('pointer') };
+  let fmt = '';
+  for (let a = fmtPtr | 0; mod.u8[a]; a++) fmt += String.fromCharCode(mod.u8[a]);
+  const { ret, stores } = cscanf({ get: getc0, unget: ungetc0 }, fmt, { sizes, strto: M.scanDialect ?? 'glibc' });
+  const putBytes = (at, bytes, nul) => {
+    const u8 = mod.u8;
+    for (let k = 0; k < bytes.length; k++) u8[at + k] = bytes.charCodeAt(k);
+    if (nul) u8[at + bytes.length] = 0;
   };
-
-  for (let i = 0; i < fmt.length; i++) {
-    const f = fmt[i];
-    // White space in the format matches any amount of it, none included, and running into the end
-    // of input while doing so is not a failure: it is the NEXT directive that finds nothing.
-    if (/\s/.test(f)) { skipSpace(); continue; }
-    if (f !== '%') {
-      const c = getc();
-      if (c < 0) return assigned || -1;
-      if (String.fromCharCode(c) !== f) { ungetc(c); return assigned; }
-      continue;
-    }
-    i++;
-    let suppress = false;
-    if (fmt[i] === '*') { suppress = true; i++; }
-    let width = '';
-    while (/[0-9]/.test(fmt[i])) width += fmt[i++];
-    /*
-     * The length modifier says how wide the object is (C99 7.19.6.2p11), and it was skipped: %lf stored
-     * a float into the double (Dear ImGui's InputDouble read 999999.00000001 back as 999999.14346421,
-     * its low half a float's bits), %hd four bytes into a short, %lld four into eight.
-     */
-    let len = '';
-    while ('hlLjzt'.includes(fmt[i])) len += fmt[i++];
-    const conv = fmt[i];
-
-    /*
-     * `%[...]` -- a SCANSET. The delimiters are part of the conversion, so the format cursor has
-     * to move past them here rather than in the loop's `i++`.
-     *
-     * Three rules that are easy to get wrong and all of which real formats use: a leading `^`
-     * negates, a `]` in the FIRST position is a literal `]` rather than the end, and `a-z` is a
-     * range unless the `-` is first or last. Hexen's SC_MAN.C reads its scripts with these.
-     */
-    let scanset = null;
-    if (conv === '[') {
-      let j = i + 1;
-      const negate = fmt[j] === '^';
-      if (negate) j++;
-      let body = '';
-      if (fmt[j] === ']') { body += ']'; j++; }        // a leading ] is a literal
-      while (j < fmt.length && fmt[j] !== ']') body += fmt[j++];
-      i = j;                                          // the loop's i++ steps past the ]
-      const set = new Set();
-      for (let k = 0; k < body.length; k++) {
-        if (body[k] === '-' && k > 0 && k < body.length - 1) {
-          for (let c = body.charCodeAt(k - 1) + 1; c <= body.charCodeAt(k + 1); c++) {
-            set.add(String.fromCharCode(c));
-          }
-          k++;
-        } else set.add(body[k]);
-      }
-      scanset = { negate, set };
-    }
-
-    /*
-     * `%n`: the characters consumed so far, into an int. It reads nothing, skips no white space and
-     * is not counted in the return value (C99 7.19.6.2p12). mapc reads its .map lines with it.
-     */
-    if (conv === 'n') {
-      if (!suppress) dv.setInt32(args[ai++] | 0, consumed, true);
-      continue;
-    }
-
-    const max = width ? +width : (conv === 'c' ? 1 : Infinity);
-
-    /*
-     * `%c` and `%[` do NOT skip leading whitespace -- they are the two conversions that can match
-     * it. Skipping first made `%c` read the character after a space and `%[^\n]` read an empty
-     * string at the start of every line.
-     */
-    if (conv !== 'c' && conv !== '[') {
-      if (skipSpace() < 0) return assigned || -1;
-    }
-    let tok = '', ended = false;
-    if (conv === 'c') {
-      for (let k = 0; k < max; k++) {
-        const c = getc();
-        if (c < 0) break;
-        tok += String.fromCharCode(c);
-      }
-      /*
-       * Nothing at all is end of input. A SHORT read is not a failure: C99 calls it a matching
-       * failure, but glibc assigns what it got and glibc is the reference here -- `sscanf("abc",
-       * "%2s%2c", a, c)` returns 2 with one character in c, and PRISM returned 1 until this was
-       * checked against gcc rather than against the standard.
-       */
-      if (!tok.length) return assigned || -1;
-    } else if (scanset) {
-      for (;;) {
-        const c = getc();
-        if (c < 0) { ended = true; break; }
-        const ch = String.fromCharCode(c);
-        if (scanset.set.has(ch) === scanset.negate) { ungetc(c); break; }
-        tok += ch;
-        if (tok.length >= max) break;
-      }
-    } else if (conv === 's') {
-      for (;;) {
-        const c = getc();
-        if (c < 0) { ended = true; break; }
-        if (/\s/.test(String.fromCharCode(c))) { ungetc(c); break; }
-        tok += String.fromCharCode(c);
-        if (tok.length >= max) break;
-      }
-    } else if ('diouxX'.includes(conv) || 'efgEG'.includes(conv)) {
-      /*
-       * The characters each conversion may consume, per conversion rather than one set for all.
-       * A single permissive set let `%d` swallow hex digits, so `sscanf("abc123def", "%[^0-9]%d%[a-z]")`
-       * read "123def" as its integer and the third conversion found nothing left to match.
-       */
-      const numeric =
-        'efgEG'.includes(conv) ? /[-+0-9.eE]/ :
-        'xX'.includes(conv) ? /[-+0-9a-fA-FxX]/ :
-        conv === 'o' ? /[-+0-7]/ :
-        conv === 'i' ? /[-+0-9a-fA-FxX]/ :          // %i takes a 0x prefix, so it needs the hex set
-        /[-+0-9]/;
-      for (;;) {
-        const c = getc();
-        if (c < 0) { ended = true; break; }
-        const ch = String.fromCharCode(c);
-        if (!numeric.test(ch)) { ungetc(c); break; }
-        tok += ch;
-        if (tok.length >= max) break;
-      }
-    } else {
-      throw new Error(`scanf: %${conv} is not supported`);
-    }
-    // Nothing matched. If that is because the input ENDED, it is an input failure, which is EOF
-    // when nothing has been assigned yet; a character that did not match is only a mismatch.
-    if (!tok.length) return ended ? assigned || -1 : assigned;
-    if (suppress) continue;
-
-    const dst = args[ai++] | 0;
-    if (conv === 'c') {
-      // Exactly the bytes read, and NO terminator: %c fills a char array, not a string.
-      u8().set(enc.encode(tok), dst);
-    } else if (conv === 's' || scanset) {
-      const bytes = enc.encode(tok);
-      u8().set(bytes, dst); u8()[dst + bytes.length] = 0;
-    } else if ('efgEaAG'.includes(conv)) {
-      if (len === 'L') throw new Error('scanf: %L' + conv + ' (long double) is not supported');
-      if (len === 'l') dv.setFloat64(dst, parseFloat(tok), true);
-      else dv.setFloat32(dst, Math.fround(parseFloat(tok)), true);
-    } else if (len === 'hh' || len === 'h' || len === 'll' || len === 'j') {
-      const radix = 'xX'.includes(conv) ? 16 : conv === 'o' ? 8 : conv === 'i' ? 0 : 10;
-      const neg = tok.startsWith('-'), body = tok.replace(/^[-+]/, '');
-      const big = BigInt.asIntN(64, (neg ? -1n : 1n) * (radix === 0 ? BigInt(/^0[xX]/.test(body) ? body : /^0[0-7]/.test(body) ? '0o' + body.slice(1) : body) : radix === 10 ? BigInt(body) : BigInt((radix === 16 ? '0x' : '0o') + body.replace(/^0[xX]/, ''))));
-      if (len === 'hh') dv.setInt8(dst, Number(BigInt.asIntN(8, big)));
-      else if (len === 'h') dv.setInt16(dst, Number(BigInt.asIntN(16, big)), true);
-      else dv.setBigInt64(dst, big, true);
-    } else {
-      const radix = 'xX'.includes(conv) ? 16 : conv === 'o' ? 8 : conv === 'i' ? 0 : 10;
-      flatShapeOnly('scanf into an int');            // %d is an int, and an int is not always four
-      dv.setInt32(dst, (radix === 0 ? Number(tok) : parseInt(tok, radix)) | 0, true);
-    }
-    assigned++;
-  }
-  return assigned;
+  stores.forEach((st, k) => {
+    const at = args[k] | 0, dv = mod.dv;
+    if (st.int) {
+      if (st.int === 8) dv.setUint8(at, Number(st.value));
+      else if (st.int === 16) dv.setUint16(at, Number(st.value), true);
+      else if (st.int === 32) dv.setUint32(at, Number(st.value), true);
+      else dv.setBigUint64(at, st.value, true);
+    } else if (st.float) {
+      if (st.float === 'float') dv.setUint32(at, Number(st.bits), true);
+      else dv.setBigUint64(at, st.bits, true);
+    } else if (st.alloc !== undefined) {
+      const p = M.rt.malloc(st.alloc.length);
+      if (p) putBytes(p, st.alloc, false);
+      if (sizes.pointer === 16) dv.setUint16(at, p, true); else dv.setUint32(at, p >>> 0, true);
+    } else putBytes(at, st.bytes, st.nul);
+  });
+  return ret;
 }
 
 /*
