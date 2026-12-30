@@ -9,40 +9,30 @@
 // on the longest decimal prefix (what runtime.js did before scan.js).
 //
 //   node tools/gate-libc-scan.mjs [--show N]
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { strtodCases, strtolCases, scanProgram } from '../tests/libc/scan-cases.mjs';
 import { strtoFloat, strtoInt } from '../src/libc/scan.js';
-import { up, sh } from './oracle.mjs';
-import { refCached } from './ref-cache.mjs';
+import { libcRun } from './libc-oracles.mjs';
 import { compile } from '../src/compile.js';
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url))), W = join(ROOT, '.oracle/libc-scan');
 const argv = process.argv.slice(2), SHOW = +(argv[argv.indexOf('--show') + 1] || 6);
 let bad = 0;
 const report = (ok, what, detail) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(52)} ${detail}`); };
 
 const src = scanProgram();
-const got = await refCached(['gate-libc-scan', 'glibc', src], () => {
-  mkdirSync(W, { recursive: true });
-  writeFileSync(join(W, 'glibc.c'), src);
-  up();
-  const r = sh('cd /work/libc-scan && gcc -O0 -w -o glibc glibc.c && ./glibc > glibc.txt && cat glibc.txt');
-  return r.code ? { error: r.stderr || r.stdout } : { text: r.stdout };
-});
-if (got.error) throw new Error(got.error);
-const theirs = got.text.split('\n').filter(Boolean).map((l) => l.split('\t'));
+const got = await libcRun('glibc', src, { dir: '.oracle/libc-scan', name: 'scan', tag: 'gate-libc-scan' });
+const rowsOf = (text) => text.split('\n').filter((l) => /^[a-z]+\|\d+\|/.test(l)).map((l) => l.split('|'));
+const theirs = rowsOf(got);
 
 const D = strtodCases(), L = strtolCases();
+const ERR = (n) => (n === 34 ? 1 : n === 22 ? 2 : n ? 3 : 0);       // the program's own code for errno
 const hex = (v, w) => BigInt.asUintN(w * 4, v).toString(16).padStart(w, '0');
 const KINDS = {
   d: (i, f = strtoFloat) => { const r = f(D[i], 0, 'double'); return [hex(r.bits, 16), r.end, +r.erange]; },
   f: (i, f = strtoFloat) => { const r = f(D[i], 0, 'float'); return [hex(r.bits, 8), r.end, +r.erange]; },
-  l: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 32, true); return [hex(r.value, 8), r.end, r.errno]; },
-  ul: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 32, false); return [hex(r.value, 8), r.end, r.errno]; },
-  ll: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 64, true); return [hex(r.value, 16), r.end, r.errno]; },
-  ull: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 64, false); return [hex(r.value, 16), r.end, r.errno]; },
+  l: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 32, true); return [hex(r.value, 8), r.end, ERR(r.errno)]; },
+  ul: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 32, false); return [hex(r.value, 8), r.end, ERR(r.errno)]; },
+  ll: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 64, true); return [hex(r.value, 16), r.end, ERR(r.errno)]; },
+  ull: (i) => { const [s, b] = L[i], r = strtoInt(s, 0, b, 64, false); return [hex(r.value, 16), r.end, ERR(r.errno)]; },
 };
 const show = (k, i) => JSON.stringify(k.startsWith('d') || k === 'f' ? D[i] : L[i]).slice(0, 60);
 const wrongs = (kinds, mine) => theirs.filter(([k]) => kinds.includes(k)).flatMap(([k, i, v, e, r]) => {
@@ -56,8 +46,8 @@ for (const [what, kinds] of [['strtod', ['d']], ['strtof', ['f']], ['strtol, str
 
 // The same program compiled by PRISM (Linux target): its strtod, strtof, strtol... are runtime.js's over scan.js
 try {
-  const mine = compile(src, { file: 'cases.c' }).run().stdout.split('\n').filter(Boolean);
-  const w = theirs.flatMap((t, k) => (mine[k] === t.join('\t') ? [] : [`${t[0]} ${show(t[0], +t[1])}: glibc [${t.slice(2).join(' ')}] PRISM [${(mine[k] ?? '').split('\t').slice(2).join(' ')}]`]));
+  const mine = rowsOf(compile(src, { file: 'cases.c' }).run().stdout).map((a) => a.join('|'));
+  const w = theirs.flatMap((t, k) => (mine[k] === t.join('|') ? [] : [`${t[0]} ${show(t[0], +t[1])}: glibc [${t.slice(2).join(' ')}] PRISM [${(mine[k] ?? '').split('|').slice(2).join(' ')}]`]));
   report(!w.length, `PRISM's strto*: ${theirs.length} answers`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).join('\n       ')}` : "every one glibc's");
 } catch (e) { report(false, 'PRISM: the program compiles and runs', e.message.split('\n')[0]); }
 

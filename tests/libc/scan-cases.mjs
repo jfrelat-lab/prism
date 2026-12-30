@@ -71,29 +71,70 @@ export const cbytes = (s) => '"' + [...s].map((c) => {
   return c === '"' || c === '\\' || c === '?' || n < 32 || n > 126 ? `\\${n.toString(8).padStart(3, '0')}` : c;
 }).join('') + '"';
 
-/** The program: one line per answer, `kind i value end erange`, fields separated by `sep`; end -1: *endptr untouched. */
-export function scanProgram({ sep = '\\t' } = {}) {
+/*
+ * The program: one line per answer, `kind|i|value|end|err` (end -1: *endptr untouched; err 1 ERANGE, 2 EINVAL, 3
+ * another errno, 0 none: each library numbers them its own way). Options for
+ * the libraries that lack a part: `float` false without strtof; `ll` 'll', 'i64' (Visual C++'s _strtoi64 and
+ * _strtoui64, or the UCRT's strtoll through __int64 and %I64x) or null; `noLL` a 16-bit library with no 64-bit type (a double's bits as two unsigned longs);
+ * `ucrt` the file name of a ucrtbase.dll whose functions (and errno) to call instead of the program's own.
+ */
+export function scanProgram({ sep = '|', float = true, ll = 'll', noLL = false, ucrt = null } = {}) {
   const D = strtodCases(), L = strtolCases();
-  return `#include <stdio.h>
+  const dbits = noLL
+    ? `union { double d; unsigned long w[2]; } x; e = (char *)ds[i] - 1; errno = 0; x.d = strtod(ds[i], &e);
+    printf("d${sep}%d${sep}%08lx%08lx${sep}%d${sep}%d\\n", i, x.w[1], x.w[0], (int)(e - ds[i]), errno == ERANGE);`
+    : `union { double d; ${ll === 'i64' ? 'unsigned __int64' : 'unsigned long long'} u; } x; e = (char *)ds[i] - 1; errno = 0; x.d = strtod(ds[i], &e);
+    printf("d${sep}%d${sep}%016${ll === 'i64' ? 'I64x' : 'llx'}${sep}%d${sep}%d\\n", i, x.u, (int)(e - ds[i]), errno == ERANGE);`;
+  const fbits = float ? `{ union { float f; unsigned int u; } y; e = (char *)ds[i] - 1; errno = 0; y.f = strtof(ds[i], &e);
+    printf("f${sep}%d${sep}%08lx${sep}%d${sep}%d\\n", i, (unsigned long)y.u, (int)(e - ds[i]), errno == ERANGE); }` : '';
+  const LL = ll === 'i64' ? ['__int64', 'unsigned __int64', ucrt ? 'strtoll' : '_strtoi64', ucrt ? 'strtoull' : '_strtoui64', 'I64x']
+    : ['long long', 'unsigned long long', 'strtoll', 'strtoull', 'llx'];
+  const lls = ll ? `e = (char *)s - 1; errno = 0; { ${LL[0]} v = ${LL[2]}(s, &e, b); printf("ll${sep}%d${sep}%016${LL[4]}${sep}%d${sep}%d\\n", i, (${LL[1]})v, (int)(e - s), ERR); }
+    e = (char *)s - 1; errno = 0; { ${LL[1]} v = ${LL[3]}(s, &e, b); printf("ull${sep}%d${sep}%016${LL[4]}${sep}%d${sep}%d\\n", i, v, (int)(e - s), ERR); }` : '';
+  const pre = ucrt ? `#include <windows.h>
+static double (__cdecl *u_strtod)(const char *, char **); static float (__cdecl *u_strtof)(const char *, char **);
+static long (__cdecl *u_strtol)(const char *, char **, int); static unsigned long (__cdecl *u_strtoul)(const char *, char **, int);
+static __int64 (__cdecl *u_strtoll)(const char *, char **, int); static unsigned __int64 (__cdecl *u_strtoull)(const char *, char **, int);
+static int *(__cdecl *u_errno)(void);
+static void __cdecl quiet(const void *e, const void *f, const void *g, unsigned l, unsigned p) { }
+static FARPROC need(HMODULE m, const char *n) { FARPROC p = GetProcAddress(m, n); if (!p) { printf("%s lacks %s\\n", "${ucrt}", n); exit(2); } return p; }
+static void ucrt(void) {
+  HMODULE m = LoadLibraryA("${ucrt}");
+  if (!m) { printf("no ${ucrt}\\n"); exit(2); }
+  u_strtod = (void *)need(m, "strtod"); u_strtof = (void *)need(m, "strtof"); u_strtol = (void *)need(m, "strtol");
+  u_strtoul = (void *)need(m, "strtoul"); u_strtoll = (void *)need(m, "strtoll"); u_strtoull = (void *)need(m, "strtoull");
+  u_errno = (void *)need(m, "_errno");
+  /* a bad base calls the invalid-parameter handler, whose default ends the program: one that returns lets strtol answer */
+  ((void *(__cdecl *)(void *))need(m, "_set_invalid_parameter_handler"))((void *)quiet);
+}
+#undef errno
+#define errno (*u_errno())
+#define strtod u_strtod
+#define strtof u_strtof
+#define strtol u_strtol
+#define strtoul u_strtoul
+#define strtoll u_strtoll
+#define strtoull u_strtoull
+` : '';
+  return `#define _GNU_SOURCE 1
+#include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+${pre}#define ERR (errno == ERANGE ? 1 : errno == EINVAL ? 2 : errno ? 3 : 0)
 static const char *ds[] = { ${D.map(cbytes).join(',\n  ')} };
 static const struct { const char *s; int b; } ls[] = { ${L.map(([s, b]) => `{ ${cbytes(s)}, ${b} }`).join(',\n  ')} };
 int main(void) {
   int i;
-  for (i = 0; i < (int)(sizeof ds / sizeof *ds); i++) {
-    char *e; union { double d; unsigned long long u; } x; union { float f; unsigned int u; } y;
-    e = (char *)ds[i] - 1; errno = 0; x.d = strtod(ds[i], &e);
-    printf("d${sep}%d${sep}%016llx${sep}%d${sep}%d\\n", i, x.u, (int)(e - ds[i]), errno == ERANGE);
-    e = (char *)ds[i] - 1; errno = 0; y.f = strtof(ds[i], &e);
-    printf("f${sep}%d${sep}%08x${sep}%d${sep}%d\\n", i, y.u, (int)(e - ds[i]), errno == ERANGE);
+${ucrt ? '  ucrt();\n  setvbuf(stdout, 0, _IONBF, 0);\n' : ''}  for (i = 0; i < (int)(sizeof ds / sizeof *ds); i++) {
+    char *e;
+    { ${dbits} }
+    ${fbits}
   }
   for (i = 0; i < (int)(sizeof ls / sizeof *ls); i++) {
     char *e; const char *s = ls[i].s; int b = ls[i].b;
-    e = (char *)s - 1; errno = 0; { long v = strtol(s, &e, b); printf("l${sep}%d${sep}%08lx${sep}%d${sep}%d\\n", i, (unsigned long)v, (int)(e - s), errno); }
-    e = (char *)s - 1; errno = 0; { unsigned long v = strtoul(s, &e, b); printf("ul${sep}%d${sep}%08lx${sep}%d${sep}%d\\n", i, v, (int)(e - s), errno); }
-    e = (char *)s - 1; errno = 0; { long long v = strtoll(s, &e, b); printf("ll${sep}%d${sep}%016llx${sep}%d${sep}%d\\n", i, (unsigned long long)v, (int)(e - s), errno); }
-    e = (char *)s - 1; errno = 0; { unsigned long long v = strtoull(s, &e, b); printf("ull${sep}%d${sep}%016llx${sep}%d${sep}%d\\n", i, v, (int)(e - s), errno); }
+    e = (char *)s - 1; errno = 0; { long v = strtol(s, &e, b); printf("l${sep}%d${sep}%08lx${sep}%d${sep}%d\\n", i, (unsigned long)v, (int)(e - s), ERR); }
+    e = (char *)s - 1; errno = 0; { unsigned long v = strtoul(s, &e, b); printf("ul${sep}%d${sep}%08lx${sep}%d${sep}%d\\n", i, v, (int)(e - s), ERR); }
+    ${lls}
   }
   return 0;
 }
