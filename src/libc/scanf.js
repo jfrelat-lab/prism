@@ -33,6 +33,7 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
   if (dialect === 'borland') return borlandScanf(src, fmt, sizes);
   if (dialect === 'msvcrt') return msvcScanf(src, fmt, sizes);
   if (dialect === 'ucrt') return ucrtScanf(src, fmt);
+  if (dialect === 'apple') return appleScanf(src, fmt, sizes);
   const Z = { int: 32, long: 32, llong: 64, size: 32, ptrdiff: 32, intmax: 64, pointer: 32, ...sizes };
   const needLong = Z.long !== Z.int, needLonglong = Z.llong !== Z.long;
   const stores = [];
@@ -1430,5 +1431,288 @@ function ucrtScanf(src, fmt) {                         // ILP32: x86's ucrtbase
     }
     if (!ok) return finish();
     conversions++;
+  }
+}
+
+/*
+ * Apple's scanf (Libc-1698.140.3, macOS 15's libsystem_c: stdio/FreeBSD/vfscanf.c's __svfscanf_l and
+ * parsefloat, over vsscanf.c's string FILE, refill.c's __srefill, ungetc.c's __ungetc, fread.c's __fread),
+ * transcribed from its source. The FILE is modelled as it is: _p and _r over the string, __srefill at its end
+ * setting __SEOF and moving _p back to the start, so a character pushed back there goes to the ungetc buffer.
+ * It models sscanf: the whole input is read first. Its ways, against glibc's:
+ *   - integers are collected like FreeBSD's (one sign, 0x only as the second character, a trailing x given
+ *     back), so "0xg" leaves "xg" and "%p" takes no "(nil)"; strtoimax/strtoumax convert them;
+ *   - parsefloat commits the longest prefix that is a number and gives the rest back: "infinit" is inf,
+ *     "1e+x" leaves "e+x", "0x" is 0 leaving "x", "nan(123)" keeps its payload (strtod's);
+ *   - a format ending in '%' returns EOF; input failure returns EOF only with nothing assigned.
+ */
+function appleScanf(src, fmt, sizes) {
+  const Z = { int: 32, long: 64, llong: 64, size: 64, ptrdiff: 64, intmax: 64, pointer: 64, ...sizes };
+  const stores = [];
+  const m = [];
+  for (let c; (c = src.get()) !== -1;) m.push(c);
+  // the string FILE: _p in the string (or in the ungetc buffer `ub`), _r what is left there
+  let p = 0, r = m.length, seof = false, ub = null, ur = 0, up = 0;
+  const cur = () => (ub ? ub[p] : (m[p] ?? 0));
+  const refill = () => {                                             // __srefill: 0, or -1 (EOF)
+    r = 0;
+    if (seof) return -1;
+    if (ub) { ub = null; r = ur; if (r !== 0) { p = up; return 0; } }
+    p = 0; r = 0; seof = true;                                       // __srefill1: _p = _bf._base, eofread
+    return -1;
+  };
+  const ungetc = (c) => {
+    if (c === -1) return;
+    if (ub) { if (p === 0) ub.unshift(c); else ub[--p] = c; r++; return; }
+    seof = false;
+    if (p > 0 && m[p - 1] === c) { p--; r++; return; }
+    ur = r; up = p; ub = [c]; p = 0; r = 1;
+  };
+  const step = () => { if (--r > 0) { p++; return true; } return !refill(); };   // false at EOF
+  const space = (c) => c === 32 || (c >= 9 && c <= 13);
+  const digit = (c) => c >= 48 && c <= 57;
+  const xdigit = (c) => digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+  const alnum = (c) => digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
+  const LONG = 1, LONGDBL = 2, SHORT = 4, SUPPRESS = 8, POINTER = 0x10, NOSKIP = 0x20, LONGLONG = 0x400,
+    INTMAXT = 0x800, PTRDIFFT = 0x1000, SIZET = 0x2000, SHORTSHORT = 0x4000, UNSIGNED = 0x8000;
+  const SIGNOK = 0x40, NDIGITS = 0x80, PFXOK = 0x100, NZDIGITS = 0x200, HAVESIGN = 0x10000;
+  const basefix = [10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+  let nassigned = 0, nread = 0, f = 0;
+  const inputFailure = () => ({ ret: nassigned ? nassigned : -1, stores });
+  const matchFailure = () => ({ ret: nassigned, stores });
+  const intBits = (flags) => (flags & SHORTSHORT ? 8 : flags & SHORT ? 16 : flags & LONG ? Z.long : flags & LONGLONG ? Z.llong
+    : flags & INTMAXT ? Z.intmax : flags & SIZET ? Z.size : flags & PTRDIFFT ? Z.ptrdiff : Z.int);
+  const parsefloat = (width) => {
+    const b = [];
+    let commit = -1, state = 'start', infnanpos = 0, decptpos = 0, gotmantdig = false, ishex = false;
+    let q = 0;
+    parse: for (; width === 0 || q < width;) {
+      const c = cur();
+      for (;;) {                                                     // reswitch
+        if (state === 'start') { state = 'gotsign'; if (c === 45 || c === 43) break; continue; }
+        if (state === 'gotsign') {
+          if (c === 48) { state = 'maybehex'; commit = q; }
+          else if (c === 73 || c === 105) state = 'inf';
+          else if (c === 78 || c === 110) state = 'nan';
+          else { state = 'digits'; continue; }
+          break;
+        }
+        if (state === 'inf') {
+          if (infnanpos > 6 || (c !== 'nfinity'.charCodeAt(infnanpos) && c !== 'NFINITY'.charCodeAt(infnanpos))) break parse;
+          if (infnanpos === 1 || infnanpos === 6) commit = q;
+          infnanpos++; break;
+        }
+        if (state === 'nan') {
+          if (infnanpos === 0) { if (c !== 65 && c !== 97) break parse; }
+          else if (infnanpos === 1) { if (c !== 78 && c !== 110) break parse; commit = q; }
+          else if (infnanpos === 2) { if (c !== 40) break parse; }
+          else if (c === 41) { commit = q; state = 'done'; }
+          else if (!alnum(c) && c !== 95) break parse;
+          infnanpos++; break;
+        }
+        if (state === 'done') break parse;
+        if (state === 'maybehex') {
+          state = 'digits';
+          if (c === 88 || c === 120) { ishex = true; break; }
+          gotmantdig = true; continue;
+        }
+        if (state === 'digits') {
+          if ((ishex && xdigit(c)) || digit(c)) { gotmantdig = true; commit = q; break; }
+          state = 'decpt'; continue;
+        }
+        if (state === 'decpt') {
+          if (c === 46 && decptpos === 0) { decptpos = 1; state = 'frac'; if (gotmantdig) commit = q; break; }
+          if (!decptpos) { state = 'frac'; continue; }
+          break parse;
+        }
+        if (state === 'frac') {
+          if (((c === 69 || c === 101) && !ishex) || ((c === 80 || c === 112) && ishex)) {
+            if (!gotmantdig) break parse;
+            state = 'exp';
+          } else if ((ishex && xdigit(c)) || digit(c)) { commit = q; gotmantdig = true; }
+          else break parse;
+          break;
+        }
+        if (state === 'exp') { state = 'expdigits'; if (c === 45 || c === 43) break; continue; }
+        if (digit(c)) { commit = q; break; }                         // expdigits
+        break parse;
+      }
+      b[q++] = c;
+      if (!step()) break;
+    }
+    while (commit < --q) ungetc(b[q]);
+    return String.fromCharCode(...b.slice(0, commit + 1));
+  };
+  for (;;) {
+    let c = at(f++);
+    if (c === 0) return { ret: nassigned, stores };
+    if (space(c)) {
+      while ((r > 0 || refill() === 0) && space(cur())) { nread++; r--; p++; }
+      continue;
+    }
+    let flags = 0, width = 0, base = 0, ct;
+    if (c !== 37) {
+      if (r <= 0 && refill()) return inputFailure();
+    } else {
+      for (;;) {
+        c = at(f++);
+        if (c === 37) {
+          for (;;) {
+            if (r <= 0 && refill()) return inputFailure();
+            if (!space(cur())) break;
+            nread++; r--; p++;
+          }
+          break;
+        }
+        if (c === 42) { flags |= SUPPRESS; continue; }
+        if (c === 106) { flags |= INTMAXT; continue; }
+        if (c === 108) { if (flags & LONG) { flags &= ~LONG; flags |= LONGLONG; } else flags |= LONG; continue; }
+        if (c === 113) { flags |= LONGLONG; continue; }
+        if (c === 116) { flags |= PTRDIFFT; continue; }
+        if (c === 122) { flags |= SIZET; continue; }
+        if (c === 76) { flags |= LONGDBL; continue; }
+        if (c === 104) { if (flags & SHORT) { flags &= ~SHORT; flags |= SHORTSHORT; } else flags |= SHORT; continue; }
+        if (digit(c)) { width = width * 10 + c - 48; continue; }
+        if (c === 36) throw new Error('scanf: %n$ is not supported');
+        break;
+      }
+      if (c !== 37) {
+        const ch = String.fromCharCode(c);
+        if (ch === 'd') { ct = 'int'; base = 10; }
+        else if (ch === 'i') { ct = 'int'; base = 0; }
+        else if (ch === 'o') { ct = 'int'; flags |= UNSIGNED; base = 8; }
+        else if (ch === 'u') { ct = 'int'; flags |= UNSIGNED; base = 10; }
+        else if (ch === 'x' || ch === 'X') { flags |= PFXOK | UNSIGNED; ct = 'int'; base = 16; }
+        else if ('AEFGaefg'.includes(ch) && c) ct = 'float';
+        else if (ch === 's' || ch === 'S') { if (ch === 'S') flags |= LONG; ct = 'string'; }
+        else if (ch === 'c' || ch === 'C') { if (ch === 'C') flags |= LONG; flags |= NOSKIP; ct = 'char'; }
+        else if (ch === 'p') { flags |= POINTER | PFXOK | UNSIGNED; ct = 'int'; base = 16; }
+        else if (ch === '[') {
+          // __sccl, the C locale's collation (byte order)
+          ct = 'ccl'; flags |= NOSKIP;
+          var tab = new Uint8Array(256);
+          let cc = at(f++), v = 0;
+          if (cc === 94) { v = 1; cc = at(f++); }
+          tab.fill(v);
+          if (cc === 0) f--;
+          else {
+            v = 1 - v;
+            sccl: for (;;) {
+              tab[cc] = v;
+              for (;;) {                                             // doswitch
+                const n = at(f++);
+                if (n === 0) { f--; break sccl; }
+                if (n === 93) break sccl;
+                if (n === 45) {
+                  const n2 = at(f);
+                  if (n2 === 93 || n2 < cc) { cc = 45; break; }
+                  f++;
+                  do tab[++cc] = v; while (cc < n2);
+                  cc = n2; continue;
+                }
+                cc = n; break;
+              }
+            }
+          }
+        } else if (ch === 'n') {
+          if (flags & SUPPRESS) continue;
+          const bits = flags & SHORTSHORT ? 8 : flags & SHORT ? 16 : flags & LONG ? Z.long : flags & LONGLONG ? Z.llong
+            : flags & INTMAXT ? Z.intmax : flags & SIZET ? Z.size : flags & PTRDIFFT ? Z.ptrdiff : Z.int;
+          stores.push({ int: bits, value: BigInt.asUintN(bits, BigInt(nread)) });
+          continue;
+        } else if (c === 0) return { ret: -1, stores };              // "Disgusting backwards compatibility hack"
+        else return matchFailure();
+      }
+    }
+    if (c === 37 || !ct) {                                           // literal
+      if (cur() !== c) return matchFailure();
+      r--; p++; nread++;
+      continue;
+    }
+    if (flags & LONG && (ct === 'char' || ct === 'string' || ct === 'ccl')) throw new Error('scanf: wide %c %s %[ are not supported');
+    if (r <= 0 && refill()) return inputFailure();
+    if (!(flags & NOSKIP)) {
+      while (space(cur())) { nread++; if (--r > 0) p++; else if (refill()) return inputFailure(); }
+    }
+    const rd = (k) => (ub ? ub[k] : m[k]);
+    if (ct === 'char') {
+      if (width === 0) width = 1;
+      let resid = width, out = '';
+      for (;;) {                                                     // __fread, and the suppressed copy
+        const take = Math.min(resid, r);
+        for (let k = 0; k < take; k++) out += String.fromCharCode(rd(p + k));
+        p += take; r -= take; resid -= take;
+        if (resid === 0 || refill()) break;
+      }
+      if (!out.length) return inputFailure();
+      nread += out.length;
+      if (!(flags & SUPPRESS)) { stores.push({ bytes: out, nul: false }); nassigned++; }
+    } else if (ct === 'ccl') {
+      if (width === 0) width = Infinity;
+      let out = '';
+      while (tab[cur()]) {
+        out += String.fromCharCode(cur()); r--; p++;
+        if (--width === 0) break;
+        if (r <= 0 && refill()) { if (!out.length) return inputFailure(); break; }
+      }
+      if (!out.length) return matchFailure();
+      if (!(flags & SUPPRESS)) { stores.push({ bytes: out, nul: true }); nassigned++; }
+      nread += out.length;
+    } else if (ct === 'string') {
+      if (width === 0) width = Infinity;
+      let out = '';
+      while (!space(cur())) {
+        out += String.fromCharCode(cur()); r--; p++;
+        if (--width === 0) break;
+        if (r <= 0 && refill()) break;
+      }
+      nread += out.length;
+      if (!(flags & SUPPRESS)) { stores.push({ bytes: out, nul: true }); nassigned++; }
+    } else if (ct === 'int') {
+      width = width === 0 || width > 512 ? 512 : width;               // --width > sizeof(buf) - 2, in size_t
+      flags |= SIGNOK | NDIGITS | NZDIGITS;
+      let buf = '';
+      for (; width; width--) {
+        const ch = cur();
+        let ok = false;
+        if (ch === 48) {
+          if (base === 0) { base = 8; flags |= PFXOK; }
+          if (flags & NZDIGITS) flags &= ~(SIGNOK | NZDIGITS | NDIGITS); else flags &= ~(SIGNOK | PFXOK | NDIGITS);
+          ok = true;
+        } else if (ch >= 49 && ch <= 55) { base = basefix[base]; flags &= ~(SIGNOK | PFXOK | NDIGITS); ok = true; }
+        else if (ch === 56 || ch === 57) { base = basefix[base]; if (base > 8) { flags &= ~(SIGNOK | PFXOK | NDIGITS); ok = true; } }
+        else if ((ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) { if (base > 10) { flags &= ~(SIGNOK | PFXOK | NDIGITS); ok = true; } }
+        else if (ch === 43 || ch === 45) { if (flags & SIGNOK) { flags &= ~SIGNOK; flags |= HAVESIGN; ok = true; } }
+        else if (ch === 120 || ch === 88) {
+          if (flags & PFXOK && buf.length === 1 + (flags & HAVESIGN ? 1 : 0)) { base = 16; flags &= ~PFXOK; ok = true; }
+        }
+        if (!ok) break;
+        buf += String.fromCharCode(ch);
+        if (!step()) break;
+      }
+      if (flags & NDIGITS) {
+        if (buf.length) ungetc(buf.charCodeAt(buf.length - 1));
+        return matchFailure();
+      }
+      const last = buf.charCodeAt(buf.length - 1);
+      if (last === 120 || last === 88) { buf = buf.slice(0, -1); ungetc(last); }
+      if (!(flags & SUPPRESS)) {
+        const res = strtoInt(buf, 0, base, 64, !(flags & UNSIGNED), 'apple').value;
+        const bits = flags & POINTER ? Z.pointer : intBits(flags);
+        stores.push({ int: bits, value: BigInt.asUintN(bits, BigInt(res)) });
+        nassigned++;
+      }
+      nread += buf.length;
+    } else {
+      const text = parsefloat(width);
+      if (!text.length) return matchFailure();
+      if (!(flags & SUPPRESS)) {
+        const kind = flags & (LONGDBL | LONG) ? 'double' : 'float';      // arm64: long double is double
+        stores.push({ float: kind, bits: strtoFloat(text, 0, kind, 'apple').bits });
+        nassigned++;
+      }
+      nread += text.length;
+    }
   }
 }

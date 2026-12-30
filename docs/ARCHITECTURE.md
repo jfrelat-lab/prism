@@ -1202,7 +1202,9 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    And `ucrt` (ucrtbase 10.0.26624, from the Windows SDK's UCRT sources: a rejected format ends the scan, "%%"
    skips no white space, numbers read through a width-bounded source that cannot step back more than one
    character, so "0x", "1e", "infin" fail; integers saturate in 64 bits, the low bits stored; %c short fails).
-   Not modelled yet: Apple, glibc 2.1.3;
+   And `apple` (Libc-1698.140.3's FreeBSD vfscanf.c over its string FILE, from source: FreeBSD's integer
+   collector, parsefloat committing the longest numeric prefix, "infinit" inf and "1e+x" leaving "e+x").
+   Not modelled yet: glibc 2.1.3;
    %l[cs[] and %L.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table

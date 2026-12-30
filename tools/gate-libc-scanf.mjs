@@ -7,10 +7,10 @@
 // Then the same program compiled by PRISM: stdio.js's sscanf, over scanf.js, must answer as glibc does.
 //
 // Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf (these
-// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05, Borland C++ 3.1, Visual C++ 7.1 and
-// the UCRT their own dialects of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland
+// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05, Borland C++ 3.1, Visual C++ 7.1, the
+// UCRT and Apple's Libc their own dialects of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland
 // (large and medium models; %p left out there, its segment being the oracle program's DS); no environment stands
-// in for VC 7.1's library or the UCRT yet. The others are only counted.
+// in for VC 7.1's library, the UCRT or Apple's yet. glibc 2.1.3 is only counted.
 //
 // CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); each modelled dialect read
 // as glibc's scanf; each environment taken away.
@@ -77,7 +77,7 @@ const LIBS = [
   ['glibc-buster', { strto: 'glibc' }], ['glibc-bullseye', { strto: 'glibc' }], ['glibc-bookworm', { strto: 'glibc' }],
   ['glibc-stretch', { strto: 'glibc-2.24' }], ['glibc-jessie', { strto: 'glibc' }], ['glibc-wheezy', { strto: 'glibc' }],
   ['glibc-lenny', { strto: 'glibc' }], ['glibc-potato', null],
-  ['apple', null], ['ucrt', { dialect: 'ucrt' }, { ucrt: UCRT_NAME }], ['msvcrt', { dialect: 'msvcrt', ll: 'i64' }, { c99: false, ll: 'i64' }],
+  ['apple', { dialect: 'apple' }], ['ucrt', { dialect: 'ucrt' }, { ucrt: UCRT_NAME }], ['msvcrt', { dialect: 'msvcrt', ll: 'i64' }, { c99: false, ll: 'i64' }],
   ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
   ['borland', { dialect: 'borland', sizes: { ds: BORLAND_DS } }, { c99: false, ll: null }],
 ];
@@ -95,7 +95,7 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   const w = differing(rows, model);
   const as = model.dialect ? `dialect '${model.dialect}'` : "as glibc 2.36's";
   report(!w.length, `${lib}: ${rows.length} answers, ${as}`, w.length ? `${w.length} differ\n       ${detail(w, lib, model)}` : 'every one');
-  if (model.dialect) { const n = differing(rows, {}).length; report(n > 0, `control: ${lib} read as glibc's scanf`, `${n} differ`); }
+  if (model.dialect) { const n = differing(rows, lib === 'apple' ? APPLE : {}).length; report(n > 0, `control: ${lib} read as glibc's scanf`, `${n} differ`); }
   // and the program compiled by PRISM in the environment that stands in for that library
   const env = { watcom: ['stdio', 'watcom'], djgpp: ['stdio', 'go32'] }[lib];
   if (lib === 'borland') {
@@ -136,5 +136,5 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   }
 }
 
-console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's, DJGPP's, Borland's, VC 7.1's and the UCRT's do.");
+console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's, DJGPP's, Borland's, VC 7.1's, the UCRT's and Apple's do.");
 process.exit(bad ? 1 : 0);
