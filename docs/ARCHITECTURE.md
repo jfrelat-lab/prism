@@ -1196,7 +1196,10 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    env borland; disassembled from CL.LIB's SCANNER and SCANTOL and MATHL.LIB's SCANTOD and LDTRUNC: integers
    saturate at 32 bits, floats are 18 digits in a 64-bit integer times one x87 10^n, a double past DBL_MAX is
    DBL_MAX, only "+INF"/"-NAN"; CM.LIB's starts with near pointers). Under a 16-bit model the variadic tail is a
-   reader of what the caller pushed, not an array. Not modelled yet: Apple, the UCRT, VC 7.1, glibc 2.1.3;
+   reader of what the caller pushed, not an array. And `msvcrt` (Visual C++ 7.1's libc.lib, from input.obj's
+   _input: prefixes in a loop so %ll is long twice and %I64 the 64-bit one, the conversion letter lowered, an
+   unknown one a literal, %c meeting the end a success, no inf/nan/hex floats; no environment selects it yet).
+   Not modelled yet: Apple, the UCRT, glibc 2.1.3;
    %l[cs[] and %L.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table

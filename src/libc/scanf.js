@@ -31,6 +31,7 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
   if (dialect === 'watcom') return watcomScanf(src, fmt, sizes);
   if (dialect === 'djgpp') return djgppScanf(src, fmt, sizes);
   if (dialect === 'borland') return borlandScanf(src, fmt, sizes);
+  if (dialect === 'msvcrt') return msvcScanf(src, fmt, sizes);
   const Z = { int: 32, long: 32, llong: 64, size: 32, ptrdiff: 32, intmax: 64, pointer: 32, ...sizes };
   const needLong = Z.long !== Z.int, needLonglong = Z.llong !== Z.long;
   const stores = [];
@@ -952,4 +953,199 @@ function x87Store(x, F, chop) {
   if (q >= top << 1n) { q >>= 1n; field++; }
   if (field >= 2 * F.bias + 1) return BigInt(2 * F.bias + 1) << BigInt(F.p - 1);
   return (BigInt(field) << BigInt(F.p - 1)) | (q - top);
+}
+
+/*
+ * Visual C++ 7.1's scanf (libc.lib, the msvcrt.dll family), transcribed from input.obj's _input, _inc, _whiteout
+ * and _hextodec, and sscanf.obj (a string FILE: _cnt = strlen, every read past it EOF). Its ways:
+ *   - the prefixes are a loop: digits, '*', h l L w N F I64 I32 (I alone before d i o x X), anything else ends
+ *     it -- so "%ll" is long twice (still 32 bits), "hh" lands on 32 bits, "%Iu" is %i then the literal 'u';
+ *   - the conversion letter is lowered: %D %X %E %G %S %C are d x e g s c (S and C wide); one it does not know,
+ *     after white space is skipped, is a literal: "%%" and "%a" alike;
+ *   - integers wrap in 32 bits (64 with I64); %i's and %x's "0x" with no digit after is a failure; %p is
+ *     hexadecimal with a sign and no "0x";
+ *   - floats: [sign] digits [. digits] [e [sign] digits], at most 349 characters, no inf, nan or hex; h stores
+ *     a double (_fassign's flag is longone - 1). The characters are converted correctly rounded: _atodbl's
+ *     __strgtold12 and _ld12tod are not transcribed, and no case of the gate's tells them apart;
+ *   - %c that meets the end succeeds with what it read; %n stores without being counted;
+ *   - a directive done, scanning goes on only while the last character read was not EOF, but for a %n;
+ *   - -1 only when EOF was read and neither an assignment nor a directive (even a suppressed one) was done.
+ */
+function msvcScanf(src, fmt, sizes) {
+  const Z = { int: 32, long: 32, ...sizes };
+  const stores = [];
+  const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
+  const space = (c) => c === 32 || (c >= 9 && c <= 13);            // _pctype's _SPACE in the C locale
+  const digit = (c) => c >= 48 && c <= 57;
+  const xdigit = (c) => c >= 0 && isXDigit(c);
+  const inc = () => src.get();
+  const unInc = (c) => { if (c !== -1) src.unget(c); };
+  const s8 = (v) => (v << 24) >> 24;
+  let charcount = 0, ch = 0, match = 0, count = 0, f = 0, num64 = 0n;
+  const end = () => ({ ret: ch === -1 && count === 0 && match === 0 ? -1 : count, stores });
+  for (;;) {
+    if (!at(f)) return end();
+    if (space(at(f))) {                                              // UN_INC(EAT_WHITE()): its own ch, not `ch`
+      charcount--;
+      let w;
+      do { charcount++; w = inc(); } while (space(w));
+      unInc(w);
+      do f++; while (space(at(f)));
+      continue;
+    }
+    if (at(f) !== 37) {
+      charcount++; ch = inc();
+      if (at(f++) !== ch) { unInc(ch); return end(); }
+    } else {
+      let number = 0, started = 0, widthset = 0, width = 0, reject = 0, negative = 0, suppress = 0, done = 0;
+      let widechar = 0, longone = 1, i64 = 0, w = 0;
+      for (;;) {
+        const b = at(++f);
+        if (digit(b)) { widthset++; w = (Math.imul(w, 10) + b - 48) | 0; }
+        else if (b === 78 || b === 70) { /* N, F */ }
+        else if (b === 42) suppress = s8(suppress + 1);
+        else if (b === 73) {
+          const c1 = at(f + 1);
+          if (c1 === 54 && at(f + 2) === 52) { f += 2; i64++; num64 = 0n; }
+          else if (c1 === 51 && at(f + 2) === 50) f += 2;
+          else if (![100, 105, 111, 120, 88].includes(c1)) done++;
+        } else if (b === 76) longone = s8(longone + 1);
+        else if (b === 104) { longone = s8(longone - 1); widechar = s8(widechar - 1); }
+        else if (b === 108) { longone = s8(longone + 1); widechar = s8(widechar + 1); }
+        else if (b === 119) widechar = s8(widechar + 1);
+        else done++;
+        if (done) break;
+      }
+      width = w;
+      done = 0;
+      if (widechar === 0) widechar = at(f) === 83 || at(f) === 67 ? 1 : -1;
+      let kind = at(f) | 0x20;
+      const wide = () => { throw new Error(`scanf: %${String.fromCharCode(at(f))} with a wide store is not supported`); };
+      if (kind !== 110) {
+        if (kind === 99 || kind === 123) { charcount++; ch = inc(); }
+        else do { charcount++; ch = inc(); } while (space(ch));
+      }
+      if (widthset && width === 0) { unInc(ch); return end(); }
+      const assign = (v) => {
+        if (i64) stores.push({ int: 64, value: BigInt.asUintN(64, num64) });
+        else if (longone) stores.push({ int: 32, value: BigInt.asUintN(32, BigInt(v)) });
+        else stores.push({ int: 16, value: BigInt.asUintN(16, BigInt(v)) });
+      };
+      const getnum = () => {
+        if (!done) {
+          do {
+            if (kind === 120 || kind === 112) {
+              if (xdigit(ch)) { number <<= 4; num64 = BigInt.asIntN(64, num64 << 4n); ch = digit(ch) ? ch : (ch & ~0x20) - 7; }
+              else done++;
+            } else if (digit(ch)) {
+              if (kind === 111) { if (ch >= 56) done++; else { number <<= 3; num64 = BigInt.asIntN(64, num64 << 3n); } }
+              else { number = Math.imul(number, 10); num64 = BigInt.asIntN(64, num64 * 10n); }
+            } else done++;
+            if (!done) {
+              started++;
+              number = (number + ch - 48) | 0; num64 = BigInt.asIntN(64, num64 + BigInt(ch - 48));
+              if (widthset && --width === 0) done = 1;
+              else { charcount++; ch = inc(); }
+            } else { charcount--; unInc(ch); }
+          } while (!done);
+        }
+        if (negative) { number = -number | 0; num64 = BigInt.asIntN(64, -num64); }
+        if (!started) return false;
+        if (!suppress) { count++; assign(number); }
+        return true;
+      };
+      const signInc = () => { if (--width === 0 && widthset) done = 1; else { charcount++; ch = inc(); } };
+      let ok = true;
+      if (kind === 110) { if (!suppress) assign(charcount); }
+      else if (kind === 105 || kind === 120) {                        // %i and %x: a sign, then 0 or 0x
+        if (kind === 105) kind = 100;
+        if (ch === 45) { negative = 1; signInc(); } else if (ch === 43) signInc();
+        if (ch === 48) {
+          charcount++; ch = inc();
+          if ((ch & 0xff) === 120 || (ch & 0xff) === 88) {
+            charcount++; ch = inc();
+            if (widthset) { width -= 2; if (width < 1) done++; }
+            kind = 120;
+          } else {
+            started = 1;
+            if (kind !== 120) { if (widthset && --width === 0) done++; kind = 111; }
+            else { charcount--; unInc(ch); ch = 48; }
+          }
+        }
+        ok = getnum();
+      } else if (kind === 100 || kind === 111 || kind === 117 || kind === 112) {
+        if (kind === 112) longone = 1;
+        if (ch === 45) { negative = 1; signInc(); } else if (ch === 43) signInc();
+        ok = getnum();
+      } else if (kind >= 101 && kind <= 103) {
+        let buf = '';
+        const take = () => { buf += String.fromCharCode(ch); charcount++; ch = inc(); };
+        if (ch === 45 || ch === 43) { if (ch === 45) buf += '-'; width--; charcount++; ch = inc(); }
+        if (!widthset || width > 349) width = 349;
+        while (digit(ch) && width-- !== 0) { started++; take(); }
+        if (ch === 46 && width-- !== 0) {
+          charcount++; ch = inc(); buf += '.';
+          while (digit(ch) && width-- !== 0) { started++; take(); }
+        }
+        if (started && (ch === 101 || ch === 69) && width-- !== 0) {
+          buf += 'e'; charcount++; ch = inc();
+          if (ch === 45 || ch === 43) {
+            if (ch === 45) buf += '-';
+            if (width-- === 0) width = 0; else { charcount++; ch = inc(); }
+          }
+          while (digit(ch) && width-- !== 0) { started++; take(); }
+        }
+        charcount--; unInc(ch);
+        if (!started) return end();
+        if (!suppress) {
+          count++;
+          const kindF = longone - 1 ? 'double' : 'float';
+          stores.push({ float: kindF, bits: strtoFloat(buf, 0, kindF).bits });   // not _atodbl's own rounding
+        }
+      } else if (kind === 99 || kind === 115 || kind === 123) {
+        const table = new Uint8Array(32);
+        if (kind === 99 && !widthset) { widthset = 1; width++; }
+        if (widechar > 0) wide();
+        if (kind === 123) {
+          let sp = f + 1;
+          if (at(sp) === 94) { sp++; reject = 0xff; }
+          const set = (c) => { table[c >> 3] |= 1 << (c & 7); };
+          let prev = 0, dl;
+          if (at(sp) === 93) { dl = 93; sp++; set(93); } else dl = prev;
+          let al;
+          while ((al = at(sp)) !== 93) {
+            if (sp >= fmt.length) throw new Error('scanf: an unterminated %[ reads past the format');
+            sp++;
+            const cl = at(sp);
+            if (al === 45 && dl !== 0 && cl !== 93) {
+              sp++;
+              const lo = Math.min(dl, cl), hi = Math.max(dl, cl);
+              for (let c = lo; c <= hi; c++) set(c);
+              dl = 0;
+            } else { prev = al; set(al); dl = prev; }
+          }
+          f = sp;
+        }
+        let n = 0, out = '';
+        charcount--; unInc(ch);
+        for (;;) {
+          if (widthset && width-- === 0) break;
+          charcount++; ch = inc();
+          const take = ch !== -1 && (kind === 99 || (kind === 115 ? !space(ch) : ((table[ch >> 3] ^ reject) & (1 << (ch & 7))) !== 0));
+          if (!take) { charcount--; unInc(ch); break; }
+          n++;
+          if (!suppress) out += String.fromCharCode(ch);
+        }
+        if (!n) return end();
+        if (!suppress) { count++; stores.push({ bytes: out, nul: kind !== 99 }); }
+      } else {                                                         // a letter it does not know: a literal
+        if (at(f) === ch) match = s8(match - 1);
+        else { unInc(ch); return end(); }
+      }
+      if (!ok) return end();
+      match = s8(match + 1);
+      f++;
+    }
+    if (ch === -1 && !(at(f) === 37 && at(f + 1) === 110)) return end();
+  }
 }

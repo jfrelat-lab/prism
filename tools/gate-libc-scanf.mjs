@@ -7,11 +7,12 @@
 // Then the same program compiled by PRISM: stdio.js's sscanf, over scanf.js, must answer as glibc does.
 //
 // Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf (these
-// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05 and Borland C++ 3.1 their own dialects
-// of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland (large and medium
-// models; %p left out there, its segment being the oracle program's DS). The others are only counted.
+// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05, Borland C++ 3.1 and Visual C++ 7.1
+// their own dialects of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland
+// (large and medium models; %p left out there, its segment being the oracle program's DS); no environment stands
+// in for VC 7.1's library yet. The others are only counted.
 //
-// CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); Watcom and DJGPP read
+// CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); each modelled dialect read
 // as glibc's scanf; each environment taken away.
 //
 //   node tools/gate-libc-scanf.mjs [--show N] [--glibc-only]
@@ -36,7 +37,7 @@ const C = scanfCases();
 const byte2 = (n) => n.toString(16).padStart(2, '0');
 /** scanf.js's row for case i: [ret, slot...], the slots as the program prints them. */
 const answer = (i, nSlots, opts = {}) => {
-  const [s, f] = C[i];
+  const [s, f0] = C[i], f = opts.ll === 'i64' ? f0.replace(/ll/g, 'I64') : f0;   // as scanfProgram wrote it
   let p = 0;
   const { ret, stores } = cscanf({ get: () => (p < s.length ? s.charCodeAt(p++) : -1), unget: () => { p--; } }, f, opts);
   const slots = Array.from({ length: nSlots }, (_, k) => {
@@ -76,7 +77,7 @@ const LIBS = [
   ['glibc-buster', { strto: 'glibc' }], ['glibc-bullseye', { strto: 'glibc' }], ['glibc-bookworm', { strto: 'glibc' }],
   ['glibc-stretch', { strto: 'glibc-2.24' }], ['glibc-jessie', { strto: 'glibc' }], ['glibc-wheezy', { strto: 'glibc' }],
   ['glibc-lenny', { strto: 'glibc' }], ['glibc-potato', null],
-  ['apple', null], ['ucrt', null, { ucrt: UCRT_NAME }], ['msvcrt', null, { c99: false, ll: 'i64' }],
+  ['apple', null], ['ucrt', null, { ucrt: UCRT_NAME }], ['msvcrt', { dialect: 'msvcrt', ll: 'i64' }, { c99: false, ll: 'i64' }],
   ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
   ['borland', { dialect: 'borland', sizes: { ds: BORLAND_DS } }, { c99: false, ll: null }],
 ];
@@ -135,5 +136,5 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   }
 }
 
-console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's, DJGPP's and Borland's do.");
+console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's, DJGPP's, Borland's and VC 7.1's do.");
 process.exit(bad ? 1 : 0);
