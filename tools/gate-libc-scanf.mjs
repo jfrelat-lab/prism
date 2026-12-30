@@ -7,8 +7,9 @@
 // Then the same program compiled by PRISM: stdio.js's sscanf, over scanf.js, must answer as glibc does.
 //
 // Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf (these
-// cases do not reach where their strtod differ); Open Watcom 2.0 and DJGPP 2.05 their own dialects of scanf.js,
-// and PRISM must answer as they do under env watcom and env go32. The others are only counted against glibc's.
+// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05 and Borland C++ 3.1 their own dialects
+// of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland (large and medium
+// models; %p left out there, its segment being the oracle program's DS). The others are only counted.
 //
 // CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); Watcom and DJGPP read
 // as glibc's scanf; each environment taken away.
@@ -64,6 +65,8 @@ try {
   report(!w.length, `PRISM's sscanf: ${theirs.length} answers`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).map(([i, ...t]) => `${show(+i)}: glibc [${brief(t)}] PRISM [${brief((mine[theirs.indexOf(w[0])] ?? '').split('|').slice(1))}]`).join('\n       ')}` : "every one glibc's");
 } catch (e) { report(false, 'PRISM: the program compiles and runs', e.message.split('\n')[0]); }
 
+// The data segment of the Borland program the oracle ran: %p without a segment stores it (its 3 cases)
+const BORLAND_DS = 0x11c3;
 const APPLE = { sizes: { long: 64, size: 64, ptrdiff: 64, pointer: 64 }, strto: 'apple' };
 const n0 = differing(theirs, APPLE).length;
 report(n0 > 0, "control: glibc's answers under Apple's sizes", `${n0} differ`);
@@ -75,7 +78,7 @@ const LIBS = [
   ['glibc-lenny', { strto: 'glibc' }], ['glibc-potato', null],
   ['apple', null], ['ucrt', null, { ucrt: UCRT_NAME }], ['msvcrt', null, { c99: false, ll: 'i64' }],
   ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
-  ['borland', null, { c99: false, ll: null }],
+  ['borland', { dialect: 'borland', sizes: { ds: BORLAND_DS } }, { c99: false, ll: null }],
 ];
 if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) {
   let text;
@@ -94,6 +97,27 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   if (model.dialect) { const n = differing(rows, {}).length; report(n > 0, `control: ${lib} read as glibc's scanf`, `${n} differ`); }
   // and the program compiled by PRISM in the environment that stands in for that library
   const env = { watcom: ['stdio', 'watcom'], djgpp: ['stdio', 'go32'] }[lib];
+  if (lib === 'borland') {
+    // PRISM's DS is not the oracle program's, so the %p cases are left out, and said so
+    const isP = ([i]) => /%p/.test(C[+i][1]);
+    const under = (env, model) => {
+      const root = join(ROOT, '.oracle/libc-scanf', 'env-borland');
+      mkdirSync(root, { recursive: true }); writeFileSync(join(root, 'cases.c'), scanfProgram({ ...opts, chunk: 50 }));
+      const { program } = buildTarget({ name: 'libc-scanf-borland', dir: '.', units: { list: ['cases.c'] }, env,
+        compile: { memory: 16, c89: true, model } }, { root });
+      const mine = new Map(rowsOf(program.run(['CASES.EXE']).stdout).map((a) => [a[0], a.join('|')]));
+      return rows.filter((t) => !isP(t) && mine.get(t[0]) !== t.join('|'));
+    };
+    const nP = rows.filter(isP).length;
+    for (const model of ['dos16l', 'dos16m']) {
+      try {
+        const w = under({ stdio: {}, borland: {} }, model);
+        report(!w.length, `PRISM's sscanf, env borland, ${model}`, w.length ? `${w.length} differ from borland\n       ${w.slice(0, SHOW).map(([i, ...t]) => `${show(+i)}: borland [${brief(t)}]`).join('\n       ')}` : `every one borland's but the ${nP} with %p`);
+      } catch (e) { report(false, `PRISM's sscanf, env borland, ${model}: the program compiles and runs`, e.message.split('\n')[0]); }
+    }
+    try { const n = under({ stdio: {} }, 'dos16l').length; report(n > 0, 'control: the same program without env borland', `${n} differ`); }
+    catch (e) { report(false, 'control: without env borland, the program compiles and runs', e.message.split('\n')[0]); }
+  }
   if (env) {
     const under = (e) => {
       const root = join(ROOT, '.oracle/libc-scanf', `env-${lib}`);
@@ -111,5 +135,5 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   }
 }
 
-console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's and DJGPP's do.");
+console.log(bad ? `\ngate-libc-scanf: ${bad} BAD` : "\ngate-libc-scanf: sscanf reads, stores and returns what glibc's, Watcom's, DJGPP's and Borland's do.");
 process.exit(bad ? 1 : 0);

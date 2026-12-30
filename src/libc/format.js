@@ -1221,4 +1221,4 @@ function djgppHex(x, prec, flags, fmtch) {
 }
 
 // The x87 extended arithmetic of Watcom's ldcvt.c, for scan.js's Watcom strtod.
-export { xRound, xScale10, xMul };
+export { xRound, xScale10, xMul, xDiv, xOf, xExp, borlandPow10 };

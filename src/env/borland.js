@@ -160,6 +160,7 @@ export function installBorland(M, { services = {} } = {}) {
   // pointers far in the large model, near in the medium one. Read when printf first runs, M.abi set by then.
   let dialect = null;
   Object.defineProperty(M, 'printfDialect', { configurable: true, get: () => dialect ??= { ...BORLAND, sizes: { ...BORLAND.sizes, ptr: (M.abi?.ptr ?? 4) * 8 } } });
+  M.scanfDialect = 'borland';       // and its scanf (src/libc/scanf.js, from SCANNER, SCANTOL, SCANTOD); strto* stay glibc's
   const dv = () => M.mod.dv;
   const state = { installed: new Set(), harderr: 0, calls: [] };
   const tableFits = () => {

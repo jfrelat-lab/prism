@@ -96,19 +96,21 @@ const SIGNAL_NAMES = { 1: 'Hangup', 2: 'Interrupt', 3: 'Quit', 4: 'Illegal instr
 export function scanFormat(M, getc0, ungetc0, fmtPtr, args) {
   const mod = M.mod, model = MODELS[mod.model ?? 'i386'];
   if (!model) throw new Error(`scanf: no scalar sizes for model ${mod.model}`);
-  const bits = (n) => model[n].size * 8;
-  const sizes = { int: bits('int'), long: bits('long'), llong: bits('long long'), size: bits('unsigned int'),
-    ptrdiff: bits('int'), intmax: bits('long long'), pointer: bits('pointer') };
+  const bits = (n, dflt) => (model[n] ? model[n].size * 8 : dflt);   // 16-bit DOS has no long long
+  const sizes = { int: bits('int'), long: bits('long'), llong: bits('long long', 64), size: bits('unsigned int'),
+    ptrdiff: bits('int'), intmax: bits('long long', 64), pointer: bits('pointer') };
   let fmt = '';
   for (let a = fmtPtr | 0; mod.u8[a]; a++) fmt += String.fromCharCode(mod.u8[a]);
-  const { ret, stores } = cscanf({ get: getc0, unget: ungetc0 }, fmt, { sizes, strto: M.scanDialect ?? 'glibc', dialect: M.scanDialect ?? 'glibc' });
+  const { ret, stores } = cscanf({ get: getc0, unget: ungetc0 }, fmt, { sizes, strto: M.scanDialect ?? 'glibc', dialect: M.scanfDialect ?? M.scanDialect ?? 'glibc' });
   const putBytes = (at, bytes, nul) => {
     const u8 = mod.u8;
     for (let k = 0; k < bytes.length; k++) u8[at + k] = bytes.charCodeAt(k);
     if (nul) u8[at + bytes.length] = 0;
   };
+  // the arguments: a JS array (i386), or under a 16-bit model a reader of the packed tail the caller pushed
+  const got = [], ptrAt = Array.isArray(args) ? (k) => args[k] : (k) => { while (got.length <= k) got.push(args.ptr()); return got[k]; };
   stores.forEach((st, k) => {
-    const at = args[k] | 0, dv = mod.dv;
+    const at = ptrAt(k) | 0, dv = mod.dv;
     if (st.int) {
       if (st.int === 8) dv.setUint8(at, Number(st.value));
       else if (st.int === 16) dv.setUint16(at, Number(st.value), true);

@@ -69,16 +69,20 @@ export const SLOT = 24;
 /*
  * The program: one line a case, `i|ret|bytes|bytes...`, each object's 24 bytes in hex. Options: `c99` false leaves
  * out what C89 libraries lack; `ll` 'i64' writes %ll as %I64 (Visual C++); `ucrt` a ucrtbase.dll to call
- * __stdio_common_vsscanf from instead of the program's own sscanf; `sep` the field separator.
+ * __stdio_common_vsscanf from instead of the program's own sscanf; `sep` the field separator; `chunk` n puts the
+ * cases n to a function (a 16-bit stack holds no frame for 700 calls).
  */
-export function scanfProgram({ sep = '|', c99 = true, ll = 'll', ucrt = null } = {}) {
+export function scanfProgram({ sep = '|', c99 = true, ll = 'll', ucrt = null, chunk = 0 } = {}) {
   const cases = scanfCases().map((c, i) => [i, ...c]).filter(([, s, f]) => c99 || !needs([s, f]).c99);
   const fix = (f) => (ll === 'i64' ? f.replace(/ll/g, 'I64') : f);
-  const body = cases.map(([i, s, f]) => {
+  const lines = cases.map(([i, s, f]) => {
     const n = conversions(f).length;
     const args = Array.from({ length: n }, (_, k) => `o[${k}].b`).join(', ');
     return `  fill(); r = SSCANF(${cbytes(s)}, ${cbytes(fix(f))}${n ? ', ' + args : ''}); show(${i}, r, ${n});`;
-  }).join('\n');
+  });
+  const parts = [];
+  if (chunk) for (let k = 0; k < lines.length; k += chunk) parts.push(lines.slice(k, k + chunk).join('\n'));
+  const body = lines.join('\n');
   const pre = ucrt ? `#include <windows.h>
 #include <stdarg.h>
 static int (__cdecl *u_vsscanf)(unsigned __int64, const char *, size_t, const char *, void *, va_list);
@@ -103,11 +107,11 @@ static void show(int i, int r, int n) {
   for (k = 0; k < n; k++) { printf("${sep}"); for (j = 0; j < ${SLOT}; j++) printf("%02x", o[k].b[j]); }
   printf("\\n");
 }
-int main(void) {
+${parts.map((p, k) => `static void part${k}(void) {\n  int r;\n${p}\n}\n`).join('')}int main(void) {
   int r;
   volatile double used = 0.5;      /* Watcom and Borland link scanf's floating point only for a program */
   if (used > 3) printf("%g\\n", used);   /* that prints some */
-${ucrt ? '  ucrt();\n' : ''}${body}
+${ucrt ? '  ucrt();\n' : ''}${chunk ? parts.map((_, k) => `  part${k}();`).join('\n') : body}
   return 0;
 }
 `;

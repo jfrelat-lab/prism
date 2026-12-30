@@ -1192,8 +1192,12 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    program's model's sizes (dos16 included). Held by tools/gate-libc-scanf.mjs, glibc 2.7 to 2.36 alike. Dialects,
    named by the same `M.scanDialect`: `watcom` (Open Watcom 2.0's scnf.c: integers accumulated in a wrapping long,
    no %a, inf or nan, %[ without ranges, an unknown conversion skipped) and `djgpp` (DJGPP 2.05's doscan.c: one
-   number loop for every base, "0x" a 0, %a read in base 16 and given to atof). Not modelled yet: Apple, the
-   UCRT, VC 7.1, Borland, glibc 2.1.3; %l[cs[] and %L.
+   number loop for every base, "0x" a 0, %a read in base 16 and given to atof) and `borland` (`M.scanfDialect`,
+   env borland; disassembled from CL.LIB's SCANNER and SCANTOL and MATHL.LIB's SCANTOD and LDTRUNC: integers
+   saturate at 32 bits, floats are 18 digits in a 64-bit integer times one x87 10^n, a double past DBL_MAX is
+   DBL_MAX, only "+INF"/"-NAN"; CM.LIB's starts with near pointers). Under a 16-bit model the variadic tail is a
+   reader of what the caller pushed, not an array. Not modelled yet: Apple, the UCRT, VC 7.1, glibc 2.1.3;
+   %l[cs[] and %L.
    **OpenGL ES 1.1 is shared too** (2026-12-29, on the guest interface): `src/env/gles.js`, moved from MIRAGE's
    src/android/gles1.js (2bf21c1): ES's names, fixed point, paletted textures, glDrawTex, point sizes, over a table
    `{ name: [signature, fn] }` of OpenGL's entries -- PRISM's `installGles` (the `gles1` environment) builds it from
