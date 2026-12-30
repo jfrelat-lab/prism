@@ -32,6 +32,7 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
   if (dialect === 'djgpp') return djgppScanf(src, fmt, sizes);
   if (dialect === 'borland') return borlandScanf(src, fmt, sizes);
   if (dialect === 'msvcrt') return msvcScanf(src, fmt, sizes);
+  if (dialect === 'ucrt') return ucrtScanf(src, fmt);
   const Z = { int: 32, long: 32, llong: 64, size: 32, ptrdiff: 32, intmax: 64, pointer: 32, ...sizes };
   const needLong = Z.long !== Z.int, needLonglong = Z.llong !== Z.long;
   const stores = [];
@@ -1147,5 +1148,287 @@ function msvcScanf(src, fmt, sizes) {
       f++;
     }
     if (ch === -1 && !(at(f) === 37 && at(f + 1) === 110)) return end();
+  }
+}
+
+/*
+ * The UCRT's scanf (ucrtbase.dll 10.0.26624, __stdio_common_vsscanf with no option bits), transcribed from its
+ * source (Windows SDK "Universal CRT Headers Libraries and Sources": corecrt_internal_stdio_input.h's
+ * format_string_parser and input_processor, corecrt_internal_strtox.h's parse_integer,
+ * parse_floating_point_from_source and input_adapter_character_source). Its ways:
+ *   - a format it rejects (an unknown letter, a width of 0, a length the conversion does not take, %[ without
+ *     its ']') ends the scan there, the directives before it done;
+ *   - "%%" is a literal '%' with no white space skipped; %c and %[ skip none either;
+ *   - numbers are read through a source bounded by the width that cannot step back more than one character: a
+ *     parse that must give back what it read fails instead ("0x", "1e", "-", "infin", "nan(" unclosed);
+ *   - integers are parsed in 64 bits (saturating there, signed ones at INT64_MIN/MAX) and the low bits stored;
+ *   - floats: inf, infinity, nan, nan(...), nan(snan), nan(ind), hex with p; 768 significant digits kept;
+ *   - %c short of its width fails, what it read stored; %n stores, uncounted but a conversion done;
+ *   - -1 when no conversion was done and the next character is the end.
+ */
+const UCRT_LENGTHS = ['', 'hh', 'h', 'l', 'll', 'j', 'z', 't', 'L', 'I32', 'I64', 'T'];
+const UCRT_VALID = {                                  // is_length_valid's table, by mode, in UCRT_LENGTHS' order
+  character: '101110001001', string: '101110001001', integer: '111111110110', float: '100100001000',
+  scanset: '100100000001', count: '111111110110',
+};
+const UCRT_INT_BYTES = { '': 4, hh: 1, h: 2, l: 4, ll: 8, j: 8, z: 4, t: 4, I32: 4, I64: 8 };
+
+function ucrtScanf(src, fmt) {                         // ILP32: x86's ucrtbase
+  const stores = [];
+  const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
+  const space = (c) => c === 32 || (c >= 9 && c <= 13);
+  const digitOf = (c) => (c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : c >= 65 && c <= 90 ? c - 55 : -1);
+  // string_input_adapter: _it runs from _first to _last (the NUL)
+  let pos = 0, len = Infinity;
+  const aget = () => { if (pos >= len) return -1; const c = src.get(); if (c === -1) { len = pos; return -1; } pos++; return c; };
+  const aunget = (c) => { if (pos === 0) return; if (pos === len && c === -1) return; pos--; src.unget(c); };
+  const skipWhite = () => { let c; do { c = aget(); if (c === -1) break; } while (space(c)); aunget(c); };
+  // input_adapter_character_source: get() is '\0' at the end and past the width; a char of 0xFF ungets as EOF
+  const source = (width) => {
+    let count = 0, ok = true;
+    return {
+      get() { count++; if (width !== 0 && count > width) return 0; const c = aget(); return c === -1 ? 0 : c; },
+      unget(c) { count--; if (width !== 0 && count > width) return; if (c === 0 || c === 0xff) return; aunget(c); },
+      save: () => count,
+      restore(n) { if (n !== count) { ok = false; return false; } return true; },
+      succeeded: () => ok && count !== 0,
+    };
+  };
+  const parseInteger = (s, base, signed) => {
+    const initial = s.save();
+    let c = s.get();
+    while (space(c)) c = s.get();
+    let neg = false, readDigit = false, over = false, number = 0n;
+    if (c === 45) neg = true;
+    if (c === 45 || c === 43) c = s.get();
+    if (base === 0 || base === 16) {
+      if (digitOf(c) !== 0) { if (base === 0) base = 10; }
+      else {
+        const next = s.get();
+        if (next === 120 || next === 88) { if (base === 0) base = 16; c = s.get(); }
+        else { if (base === 0) base = 8; s.unget(next); }
+      }
+    }
+    const B = BigInt(base), M = (1n << 64n) - 1n, maxMul = M / B, maxAdd = M % B;
+    for (;;) {
+      const d = digitOf(c);
+      if (d === -1 || d >= base) break;
+      readDigit = true;
+      const D = BigInt(d);
+      if (number < maxMul || (number === maxMul && D <= maxAdd)) number = number * B + D; else over = true;
+      c = s.get();
+    }
+    s.unget(c);
+    if (!readDigit) { s.restore(initial); return 0n; }
+    if (over || (signed && (neg ? number > 1n << 63n : number > (1n << 63n) - 1n))) {
+      if (!signed) return M;
+      return neg ? 1n << 63n : (1n << 63n) - 1n;
+    }
+    return neg ? BigInt.asUintN(64, -number) : number;
+  };
+  // parse_floating_point_from_source: { kind, neg, digits, exponent, hex }
+  const parseFloat_ = (s) => {
+    let stored = s.save();
+    let c = s.get();
+    const restore = () => { s.unget(c); c = 0; return s.restore(stored); };
+    const nextChars = (word) => {
+      for (const w of word) { if (c !== w.charCodeAt(0) && c !== w.toLowerCase().charCodeAt(0)) return false; c = s.get(); }
+      return true;
+    };
+    while (space(c)) c = s.get();
+    const neg = c === 45;
+    if (c === 45 || c === 43) c = s.get();
+    if (c === 73 || c === 105) {
+      if (!nextChars('INF')) return (restore(), { kind: 'none' });
+      s.unget(c); stored = s.save(); c = s.get();
+      if (!nextChars('INITY')) return { kind: restore() ? 'inf' : 'none', neg };
+      s.unget(c); return { kind: 'inf', neg };
+    }
+    if (c === 78 || c === 110) {
+      if (!nextChars('NAN')) return (restore(), { kind: 'none' });
+      s.unget(c); stored = s.save(); c = s.get();
+      if (c !== 40) return { kind: restore() ? 'qnan' : 'none', neg };
+      c = s.get();
+      if (nextChars('SNAN)')) { s.unget(c); return { kind: 'snan', neg }; }
+      if (nextChars('IND)')) { s.unget(c); return { kind: 'ind', neg }; }
+      while (c !== 41 && c !== 0) {
+        if (!(digitOf(c) >= 0 || c === 95)) return { kind: restore() ? 'qnan' : 'none', neg };
+        c = s.get();
+      }
+      if (c !== 41) return { kind: restore() ? 'qnan' : 'none', neg };
+      return { kind: 'qnan', neg };
+    }
+    let hex = false;
+    if (c === 48) {
+      const nextStored = s.save(), next = s.get();
+      if (next === 120 || next === 88) { hex = true; c = s.get(); stored = nextStored; }
+      else s.unget(next);
+    }
+    const max = hex ? 15 : 9;
+    let digits = '', adjust = 0, found = false;
+    const dig = (c1) => { const d = digitOf(c1); return d >= 0 && d <= max ? d : -1; };
+    while (c === 48) { found = true; c = s.get(); }
+    for (; ; c = s.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits += d.toString(16); adjust++; }
+    if (c === 46) {
+      c = s.get();
+      if (!digits.length) while (c === 48) { found = true; adjust--; c = s.get(); }
+      for (; ; c = s.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits += d.toString(16); }
+    }
+    if (!found) { if (!restore()) return { kind: 'none' }; return { kind: hex ? 'zero' : 'none', neg }; }
+    s.unget(c); stored = s.save(); c = s.get();
+    const hasExp = (c === 101 || c === 69) ? !hex : (c === 112 || c === 80) ? hex : false;
+    let exponent = 0;
+    if (hasExp) {
+      c = s.get();
+      const eneg = c === 45;
+      if (c === 43 || c === 45) c = s.get();
+      let expDigits = false;
+      while (c === 48) { expDigits = true; c = s.get(); }
+      for (; ; c = s.get()) {
+        const d = digitOf(c);
+        if (d < 0 || d >= 10) break;
+        expDigits = true;
+        exponent = exponent * 10 + d;
+        if (exponent > 5200) { exponent = 5201; break; }
+      }
+      while (digitOf(c) >= 0 && digitOf(c) < 10) c = s.get();
+      if (eneg) exponent = -exponent;
+      if (!expDigits) { if (restore()) c = s.get(); else return { kind: 'none' }; }
+    }
+    s.unget(c);
+    digits = digits.replace(/0+$/, '');
+    if (!digits.length) return { kind: 'zero', neg };
+    if (exponent > 5200) return { kind: 'inf', neg };
+    if (exponent < -5200) return { kind: 'zero', neg };
+    exponent += adjust * (hex ? 4 : 1);
+    if (exponent > 5200) return { kind: 'inf', neg };
+    if (exponent < -5200) return { kind: 'zero', neg };
+    return { kind: hex ? 'hex' : 'dec', neg, digits, exponent };
+  };
+  const floatBits = (r, kind) => {
+    const F = kind === 'float' ? { e: 8, m: 23 } : { e: 11, m: 52 };
+    const sign = 1n << BigInt(F.e + F.m), expMask = ((1n << BigInt(F.e)) - 1n) << BigInt(F.m), mMask = (1n << BigInt(F.m)) - 1n;
+    const sg = r.neg ? sign : 0n;
+    switch (r.kind) {
+      case 'zero': return sg;
+      case 'inf': return sg | expMask;
+      case 'qnan': return sg | expMask | mMask;
+      case 'snan': return sg | expMask | 1n;
+      case 'ind': return sign | expMask | (1n << BigInt(F.m - 1));
+    }
+    const text = r.kind === 'hex' ? `0x0.${r.digits}p${r.exponent}` : `0.${r.digits}e${r.exponent}`;
+    return sg | strtoFloat(text, 0, kind, 'ucrt').bits;
+  };
+
+  let assignments = 0, conversions = 0, f = 0;
+  const finish = () => {
+    let ret = assignments;
+    if (conversions === 0) { const c = aget(); if (c === -1) ret = -1; aunget(c); }
+    return { ret, stores };
+  };
+  for (;;) {
+    // format_string_parser::advance
+    if (!at(f)) return finish();
+    if (space(at(f))) { while (space(at(f))) f++; skipWhite(); continue; }
+    if (at(f) !== 37 || at(f + 1) === 37) {
+      const lead = at(f);
+      f += lead !== 37 ? 1 : 2;
+      const c = aget();
+      if (c === -1) return finish();
+      if (c !== lead) { aunget(c); return finish(); }
+      continue;
+    }
+    f++;
+    let suppress = false, width = 0, length = '', wide = false, mode;
+    if (at(f) === 42) { suppress = true; f++; }
+    if (digitOf(at(f)) >= 0 && digitOf(at(f)) <= 9) {
+      let w = 0n;
+      while (at(f) >= 48 && at(f) <= 57) { w = w * 10n + BigInt(at(f) - 48); f++; }
+      if (w === 0n) return finish();
+      width = w > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(w);
+    }
+    const c0 = at(f), c1 = at(f + 1), c2 = at(f + 2);
+    if (c0 === 104) { if (c1 === 104) { f += 2; length = 'hh'; } else { f++; length = 'h'; } }
+    else if (c0 === 73) {
+      if (c1 === 51 && c2 === 50) { f += 3; length = 'I32'; }
+      else if (c1 === 54 && c2 === 52) { f += 3; length = 'I64'; }
+      else if ([100, 105, 111, 117, 120, 88].includes(c1)) { f++; length = 'I32'; }
+    } else if (c0 === 108) { if (c1 === 108) { f += 2; length = 'll'; } else { f++; length = 'l'; } }
+    else if (c0 === 76 || c0 === 106 || c0 === 116 || c0 === 122 || c0 === 84) { f++; length = String.fromCharCode(c0); }
+    if (at(f) === 119) { f++; wide = true; } else if (at(f) === 67 || at(f) === 83) wide = true;
+    const wideFor = () => { if (length === 'h') wide = false; if (length === 'l' || length === 'll' || length === 'L') wide = true; };
+    const conv = at(f);
+    let base = 0, signed = false, table = null;
+    switch (String.fromCharCode(conv)) {
+      case 'C': case 'c': if (width === 0) width = 1; wideFor(); mode = 'character'; break;
+      case 'S': case 's': wideFor(); mode = 'string'; break;
+      case 'i': case 'I': mode = 'integer'; base = 0; signed = true; break;
+      case 'd': mode = 'integer'; base = 10; signed = true; break;
+      case 'u': mode = 'integer'; base = 10; break;
+      case 'X': case 'x': mode = 'integer'; base = 16; break;
+      case 'p': length = 'I32'; mode = 'integer'; base = 16; break;
+      case 'o': mode = 'integer'; base = 8; break;
+      case 'A': case 'a': case 'E': case 'e': case 'F': case 'f': case 'G': case 'g': mode = 'float'; break;
+      case '[': {
+        wideFor(); mode = 'scanset';
+        table = new Uint8Array(256);
+        let k = f + 1;
+        const reject = at(k) === 94;
+        if (reject) k++;
+        if (at(k) === 93) { k++; table[93] = 1; }
+        const first = k;
+        for (; at(k) !== 93 && at(k) !== 0; k++) {
+          if (at(k) !== 45 || k === first || at(k + 1) === 93) table[at(k)] = 1;
+          else {
+            let lo = at(k - 1), hi = at(k + 1);
+            if (lo > hi) [lo, hi] = [hi, lo];
+            hi = (hi + 1) & 0xff;
+            for (let c = lo; c !== hi; c = (c + 1) & 0xff) table[c] = 1;
+          }
+        }
+        if (at(k) === 0) return finish();
+        if (reject) for (let c = 0; c < 256; c++) table[c] ^= 1;
+        f = k;
+        break;
+      }
+      case 'n': mode = 'count'; break;
+      default: return finish();
+    }
+    f++;
+    if (UCRT_VALID[mode][UCRT_LENGTHS.indexOf(length)] !== '1') return finish();
+    // input_processor::process_conversion_specifier
+    let ok = true;
+    if (mode === 'character' || mode === 'string' || mode === 'scanset') {
+      if (mode === 'string') skipWhite();
+      if (wide) throw new Error(`scanf: %${String.fromCharCode(conv)} with a wide store is not supported`);
+      let consumed = 0, out = '';
+      for (; width === 0 || consumed !== width; consumed++) {
+        const c = aget();
+        const allowed = c !== -1 && (mode === 'character' || (mode === 'string' ? !(space(c)) : table[c] === 1));
+        if (!allowed) { aunget(c); break; }
+        if (!suppress) out += String.fromCharCode(c);
+      }
+      if (consumed === 0) ok = false;
+      else if (mode === 'character' && consumed !== width) { if (!suppress) stores.push({ bytes: out, nul: false }); ok = false; }
+      else if (!suppress) { stores.push({ bytes: out, nul: mode !== 'character' }); assignments++; }
+    } else if (mode === 'integer') {
+      skipWhite();
+      const s = source(width);
+      const v = parseInteger(s, base, signed);
+      if (!s.succeeded()) ok = false;
+      else if (!suppress) { const n = UCRT_INT_BYTES[length] * 8; stores.push({ int: n, value: BigInt.asUintN(n, v) }); assignments++; }
+    } else if (mode === 'float') {
+      skipWhite();
+      const kind = length === '' ? 'float' : 'double';
+      const s = source(width);
+      const r = parseFloat_(s);
+      if (!s.succeeded() || r.kind === 'none') ok = false;
+      else if (!suppress) { stores.push({ float: kind, bits: floatBits(r, kind) }); assignments++; }
+    } else if (!suppress) {
+      const n = UCRT_INT_BYTES[length] * 8;
+      stores.push({ int: n, value: BigInt.asUintN(n, BigInt(pos)) });
+    }
+    if (!ok) return finish();
+    conversions++;
   }
 }
