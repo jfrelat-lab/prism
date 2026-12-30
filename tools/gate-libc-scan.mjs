@@ -6,9 +6,9 @@
 // Then the same program compiled by PRISM: runtime.js's strtod... must answer as glibc does.
 //
 // Then the other C libraries (tools/libc-oracles.mjs), each against its own dialect of scan.js: glibc 2.28 to
-// 2.36 as glibc, 2.24 as 'glibc-2.24', Debian's 2.19, eglibc 2.13 and 2.7 in theirs (scan-glibc-old.js),
+// 2.36 as glibc, 2.24 as 'glibc-2.24', Debian's 2.19, eglibc 2.13, 2.7 and 2.1.3 in theirs (scan-glibc-old.js),
 // Apple's libSystem, the UCRT, Open Watcom 2.0, DJGPP 2.05, Visual C++ 7.1's libc.lib and Borland C++ 3.1. A
-// library this machine cannot run is skipped and said so. Not modelled yet, so only counted: glibc 2.1.3.
+// library this machine cannot run is skipped and said so.
 //
 // An i386 library's strtod value is read after its return through the x87's st(0), which quiets a signaling NaN
 // (the UCRT's nan(snan)); scan.js gives the library's own bits.
@@ -81,7 +81,7 @@ try {
 const LIBS = [
   ['glibc-buster', 'glibc'], ['glibc-bullseye', 'glibc'], ['glibc-bookworm', 'glibc'], ['glibc-stretch', 'glibc-2.24'],
   ['apple', 'apple', {}, 64], ['ucrt', 'ucrt', { ucrt: UCRT_NAME, ll: 'i64' }], ['watcom', 'watcom'], ['djgpp', 'djgpp'],
-  ['glibc-jessie', 'glibc-2.19'], ['glibc-wheezy', 'glibc-2.13'], ['glibc-lenny', 'glibc-2.7'], ['glibc-potato', null],
+  ['glibc-jessie', 'glibc-2.19'], ['glibc-wheezy', 'glibc-2.13'], ['glibc-lenny', 'glibc-2.7'], ['glibc-potato', 'glibc-2.1.3'],
   ['msvcrt', 'msvcrt', { float: false, ll: 'i64' }], ['borland', 'borland', { noLL: true, float: false, ll: null }],
 ];
 const z = (v) => v.replace(/^0+(?=.)/, '');
@@ -102,7 +102,7 @@ if (!argv.includes('--glibc-only')) for (const [lib, dialect, opts = {}, long = 
   if (dialect !== 'glibc') { const n = differing(rows, 'glibc', long).length; report(n > 0, `control: ${lib} read in glibc's dialect`, `${n} differ`); }
   if (lib === 'ucrt') { const n = differing(rows, dialect, long, false).length; report(n > 0, 'control: ucrt without the return through st(0)', `${n} differ`); }
   // the glibc versions before 2.24, each read as its neighbour computes
-  const near = { 'glibc-2.19': 'glibc-2.13', 'glibc-2.13': 'glibc-2.19', 'glibc-2.7': 'glibc-2.13' }[dialect];
+  const near = { 'glibc-2.19': 'glibc-2.13', 'glibc-2.13': 'glibc-2.19', 'glibc-2.7': 'glibc-2.13', 'glibc-2.1.3': 'glibc-2.7' }[dialect];
   if (near) { const n = differing(rows, near, long).length; report(n > 0, `control: ${lib} read in dialect '${near}'`, `${n} differ`); }
   // and the program compiled by PRISM in the environment that stands in for that library
   const env = { watcom: ['stdio', 'watcom'], djgpp: ['stdio', 'go32'] }[lib];
@@ -139,5 +139,5 @@ const parseFloatStrtod = (s, i) => {
 const np = wrongs(['d'], (k, i) => KINDS.d(i, parseFloatStrtod)).length;
 report(np > 0, "control: strtod as parseFloat (runtime.js's before)", `${np} cases differ`);
 
-console.log(bad ? `\ngate-libc-scan: ${bad} BAD` : "\ngate-libc-scan: strtod, strtof and the strtol family read what glibc, Apple, the UCRT, Watcom, DJGPP, Visual C++ 7.1, Borland C++ 3.1 and glibc 2.7 to 2.36 read.");
+console.log(bad ? `\ngate-libc-scan: ${bad} BAD` : "\ngate-libc-scan: strtod, strtof and the strtol family read what glibc, Apple, the UCRT, Watcom, DJGPP, Visual C++ 7.1, Borland C++ 3.1 and glibc 2.1.3 to 2.36 read.");
 process.exit(bad ? 1 : 0);

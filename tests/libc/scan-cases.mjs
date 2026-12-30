@@ -49,6 +49,8 @@ export function strtodCases() {
     // a product that underflows on the way giving 0 without ERANGE, and exponents past its 5200
     '1d5', '1D-2', '-1d', '9007199254740995', '755e19', '9126082166954167', '1733259107980126871925229590e172',
     '12862035678084492279687345e-287', '1133367955888714767400960e-1', '1e-310', '1e-4000', '1e-5000', '1e5200', '1e5201', '-1e5201',
+    // glibc before 2.7: a tie whose zeros the exponent moves into the fraction, an underflow the exponent limit lets through
+    '90071992547409930e-1', '167772170e-1', '-1e-330', '-1e-50',
   ];
   // Halfway points and their neighbours, where a library rounding through too few digits shows
   const near = [1, 0.1, 1 / 3, 2 / 3, 1e22, 1e23, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 123.456, 8.5, 3e-310, 1e-100,

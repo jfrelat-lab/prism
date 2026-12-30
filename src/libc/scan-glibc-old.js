@@ -1,6 +1,7 @@
 // scan-glibc-old.js -- strtod and strtof as glibc's stdlib/strtod_l.c computed them before 2.24, on i386:
-// Debian lenny's glibc 2.7 (2.7-18lenny7), wheezy's eglibc 2.13 (2.13-38+deb7u12) and jessie's glibc 2.19
-// (2.19-18+deb8u10), each with its Debian patches. Transcribed from those sources, the multi-precision
+// Debian potato's glibc 2.1.3 (2.1.3-20; stdlib/strtod.c then, which no Debian patch touches), lenny's glibc
+// 2.7 (2.7-18lenny7), wheezy's eglibc 2.13 (2.13-38+deb7u12) and jessie's glibc 2.19 (2.19-18+deb8u10), each
+// with its Debian patches. Transcribed from those sources, the multi-precision
 // arithmetic on 32-bit limbs (BigInt here) step for step, because their answers depend on it:
 //   - 2.7 and 2.13 keep only (MANT_DIG - bits + 2) / 3 + 2 fraction digits, the rest a sticky bit;
 //   - 2.7 and 2.13's long division leaves the remainder's low limb in num[0] when it shifts (2.19 clears it;
@@ -11,7 +12,11 @@
 //     2.7 sets no ERANGE there, 2.13 always does, 2.19 when tiny after rounding and inexact (x86);
 //   - 2.7 and 2.13's hex reader calls every digit read past the mantissa a following non-zero bit;
 //   - rounding up to 2^MAX_EXP is infinity without ERANGE in all three (the test is exponent > MAX_EXP).
-// A shift past MANT_DIG in 2.7 is EDOM and +0.
+// A shift past MANT_DIG in 2.1.3 and 2.7 is EDOM and +0. 2.1.3 rounds as 2.7 does, with one fraction digit
+// fewer kept, and reads differently: at most NDIG (HEXNDIG) integer digits, then infinity; the exponent's limit
+// tested before each digit is added; a hex mantissa placed without its exponent; its "no digits" test can never
+// be true (it asks for base 16 and not 16 at once), so "0x" is read whole; "infinity" stops after "inf";
+// nan(...) leaves its ')' unread.
 
 const B = 32n, M32 = (1n << 32n) - 1n;
 const FMT = {
@@ -41,7 +46,7 @@ function roundAndReturn(ver, F, R, exponent, negative, roundLimb, roundBit, more
   const topMask = 1n << BigInt(32 * (L - 1) + ((F.MANT_DIG - 1) % 32));
   let errno = 0;
   if (exponent < F.MIN_EXP - 1) {
-    if (ver === '2.7') {
+    if (ver === '2.7' || ver === '2.1.3') {
       if (F.MIN_EXP - 1 - exponent > F.MANT_DIG) return out(F, false, 0n, EDOM);
     } else if (exponent < F.MIN_EXP - 1 - F.MANT_DIG) return out(F, negative, 0n, ERANGE);
     const shift = F.MIN_EXP - 1 - exponent;
@@ -73,7 +78,7 @@ function roundAndReturn(ver, F, R, exponent, negative, roundLimb, roundBit, more
     if (ver === '2.13') errno = ERANGE;
     if (ver === '2.19' && isTiny && (bit(roundLimb, roundBit) || moreBits || below(roundLimb, roundBit))) errno = ERANGE;
   }
-  if (ver !== '2.7' && exponent > F.MAX_EXP) return out(F, negative, INF(F), ver === '2.19' ? ERANGE : errno);
+  if (ver !== '2.7' && ver !== '2.1.3' && exponent > F.MAX_EXP) return out(F, negative, INF(F), ver === '2.19' ? ERANGE : errno);
   if (bit(roundLimb, roundBit) && (moreBits || (R & 1n) || below(roundLimb, roundBit))) {
     let n = R + 1n;
     const cy = n >> W;
@@ -94,8 +99,8 @@ function roundAndReturn(ver, F, R, exponent, negative, roundLimb, roundBit, more
 const lshift1 = (F, R, count, limb) => (((R << BigInt(count)) | (limb >> BigInt(32 - count))) & ((1n << BigInt(32 * F.RLS)) - 1n));
 
 /**
- * ____STRTOF_INTERNAL for one of '2.7', '2.13', '2.19', from s[i0]; the C locale, no grouping. Infinity and NaN
- * are left to the caller (`special` true): these versions read them as 2.24 does.
+ * ____STRTOF_INTERNAL for one of '2.1.3', '2.7', '2.13', '2.19', from s[i0]; the C locale, no grouping. Infinity
+ * and NaN are left to the caller (`special` true, `at` where they start): read as 2.24 does, but for their end.
  */
 export function oldGlibcStrtod(s, i0, kind, ver) {
   const F = FMT[kind];
@@ -108,7 +113,7 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
   const done = (r, end) => ({ ...r, end });
   if (!(c === '.' && isDigit(at(cp + 1))) && !isDigit(c)) {
     const lw = lowerOf(c);
-    if (lw === 'i' || lw === 'n') return { special: true };
+    if (lw === 'i' || lw === 'n') return { special: true, at: cp };
     return done(out(F, false, 0n), i0);
   }
   let base = 10;
@@ -117,7 +122,7 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
   const startOfDigits = cp;
   while (c === '0') c = at(++cp);
   let lowc = lowerOf(c);
-  if (!(hexd(c)
+  if (ver !== '2.1.3' && !(hexd(c)
     || (c === '.' && (base !== 16 || cp !== startOfDigits || isXDigit(at(cp + 1))))
     || (base === 16 && cp !== startOfDigits && lowc === 'p')
     || (base !== 16 && lowc === 'e'))) {
@@ -125,8 +130,11 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
   }
   // the significant digits: those of the integer part, then those after the point
   const digits = [];
-  let digNo = 0;
-  while (hexd(c)) { digits.push(c); digNo++; c = at(++cp); }
+  let digNo = 0, exponent = 0;
+  const cap = ver !== '2.1.3' ? Infinity
+    : base === 16 ? Math.trunc((F.MAX_EXP - F.MIN_EXP + 7) / 8) + 2 * F.MANT_DIG : F.MAX_10_EXP - F.MIN_10_EXP + 2 * F.MANT_DIG;
+  while (digNo < cap && hexd(c)) { digits.push(c); digNo++; c = at(++cp); }
+  if (digNo >= cap) exponent = F.MAX_10_EXP;                           // 2.1.3: too many digits, infinity later
   let intNo = digNo, leadZero = intNo === 0 ? -1 : 0;
   const parsedInt = digNo, point = c === '.';
   if (c === '.') {
@@ -136,7 +144,7 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
       digits.push(c); digNo++; c = at(++cp);
     }
   }
-  let expp = cp, exponent = 0;
+  let expp = cp;
   lowc = lowerOf(c);
   if ((base === 16 && lowc === 'p') || (base !== 16 && lowc === 'e')) {
     let expNeg = false;
@@ -146,17 +154,18 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
       let limit;
       const [MIN, MAX, unit] = base === 16 ? [F.MIN_EXP, F.MAX_EXP, 4] : [F.MIN_10_EXP, F.MAX_10_EXP, 1];
       const slack = base === 16 ? 3 : 1;
-      if (expNeg) limit = -MIN + F.MANT_DIG + unit * intNo;
+      if (ver === '2.1.3') limit = expNeg ? -MIN + F.MANT_DIG - unit * intNo : MAX - unit * intNo + leadZero;
+      else if (expNeg) limit = -MIN + F.MANT_DIG + unit * intNo;
       else if (ver === '2.7') limit = MAX - unit * intNo + unit * leadZero + slack;
       else limit = intNo ? MAX - unit * intNo + slack : leadZero === -1 ? MAX + slack : MAX + unit * leadZero + slack;
-      if (ver !== '2.7' && limit < 0) limit = 0;
+      if (ver !== '2.7' && ver !== '2.1.3' && limit < 0) limit = 0;
       for (;;) {
         const d = c.charCodeAt(0) - 48;
-        const over = ver === '2.7' ? exponent * 10 + d > limit : exponent > Math.floor(limit / 10) || (exponent === Math.floor(limit / 10) && d > limit % 10);
+        const over = ver === '2.1.3' ? exponent * 10 > limit : ver === '2.7' ? exponent * 10 + d > limit : exponent > Math.floor(limit / 10) || (exponent === Math.floor(limit / 10) && d > limit % 10);
         if (over) {
           let r;
           if (leadZero === -1) r = out(F, negative, 0n);
-          else r = expNeg ? out(F, negative, 0n, ERANGE) : out(F, negative, INF(F), ERANGE);
+          else r = expNeg ? out(F, ver === '2.1.3' ? false : negative, 0n, ERANGE) : out(F, negative, INF(F), ERANGE);
           do cp++; while (isDigit(at(cp)));
           return done(r, cp);
         }
@@ -169,7 +178,7 @@ export function oldGlibcStrtod(s, i0, kind, ver) {
   }
   // trailing zeros of the fraction, then of an integer with a negative exponent
   if (digNo > intNo) while (digits[digNo - 1] === '0') { digits.pop(); digNo--; }
-  if (digNo === intNo && digNo > 0 && exponent < 0) {
+  if (ver !== '2.1.3' && digNo === intNo && digNo > 0 && exponent < 0) {
     do {
       if (digits[digNo - 1] !== '0') break;
       digits.pop(); digNo--; intNo--; exponent += base === 16 ? 4 : 1;
@@ -200,7 +209,7 @@ function hexMantissa(ver, F, raw, digNo, intNo, exponent, negative) {
     retval[idx] = (val << BigInt(32 - (bits - pos - 1))) & M32;
     pos = 31 - (bits - pos - 1);
   }
-  exponent += bits - 1 + (intNo - 1) * 4;
+  if (ver !== '2.1.3') exponent += bits - 1 + (intNo - 1) * 4;     // 2.1.3 places the mantissa without it
   while (--digNo > 0 && idx >= 0) {
     val = next();
     if (pos + 1 >= 4) { retval[idx] |= (val << BigInt(pos - 4 + 1)) & M32; pos -= 4; }
@@ -229,7 +238,7 @@ function decimal(ver, F, sig, digNo, intNo, exponent, negative) {
   intNo += incr;
   exponent -= incr;
   if (intNo + exponent > F.MAX_10_EXP + 1) return ovf();
-  if (exponent < F.MIN_10_EXP - (F.DIG + 1)) return out(F, ver === '2.7' ? false : negative, 0n, ERANGE);
+  if (exponent < F.MIN_10_EXP - (F.DIG + 1)) return out(F, ver === '2.7' || ver === '2.1.3' ? false : negative, 0n, ERANGE);
   const value = (from, n) => { let v = 0n; for (let k = from; k < from + n; k++) v = v * 10n + BigInt(sig[k].charCodeAt(0) - 48); return v; };
   let bits = 0, R = 0n;
   if (intNo > 0) {
@@ -264,7 +273,7 @@ function decimal(ver, F, sig, digNo, intNo, exponent, negative) {
     moreBits = digNo > intNo + need;
     if (moreBits) digNo = intNo + need;
   } else {
-    const keep = Math.trunc((F.MANT_DIG - bits + 2) / 3) + 2;
+    const keep = Math.trunc((F.MANT_DIG - bits + 2) / 3) + (ver === '2.1.3' ? 1 : 2);
     moreBits = digNo - intNo > keep;
     if (moreBits) digNo = intNo + keep;
   }
@@ -356,6 +365,9 @@ function divide(ver, F, R, bits, num0, numsize, den, densize, moreBits, negative
   if (cmp() > 0) num[numsize++] = 0n;
   if (numsize < densize) {
     const empty = densize - numsize;
+    // 2.1.3 neither shifts num there nor keeps retval[1]; with an integer part it keeps at most 19 fraction
+    // digits, so the denominator never has three limbs and this is never reached
+    if (ver === '2.1.3' && bits > 0) throw new Error('scan-glibc-old: 2.1.3 three-limb division after an integer part');
     if (bits <= 0) exponent -= empty * 32;
     else {
       if (bits + empty * 32 <= MANT) R = lshift1(F, R, 32, 0n);

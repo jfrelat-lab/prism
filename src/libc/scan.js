@@ -60,7 +60,7 @@ const toNumber = (bits, kind) => {
 };
 
 /** glibc before 2.24 (scan-glibc-old.js): Debian lenny's 2.7, wheezy's eglibc 2.13, jessie's 2.19. */
-const OLD_GLIBC = { 'glibc-2.7': '2.7', 'glibc-2.13': '2.13', 'glibc-2.19': '2.19' };
+const OLD_GLIBC = { 'glibc-2.1.3': '2.1.3', 'glibc-2.7': '2.7', 'glibc-2.13': '2.13', 'glibc-2.19': '2.19' };
 
 export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStrtod(s, i0, kind);
@@ -72,7 +72,11 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (old) {
     const r = oldGlibcStrtod(s, i0, kind, old);
     if (!r.special) return { bits: r.bits, value: toNumber(r.bits, kind), end: r.end, erange: r.errno === ERANGE };
-    dialect = 'glibc-2.24';                                            // inf and nan: read as 2.24 reads them
+    const later = strtoFloat(s, i0, kind, 'glibc-2.24');               // inf and nan: read as 2.24 reads them,
+    if (old !== '2.1.3' || later.end === i0) return later;
+    // but 2.1.3 stops "infinity" after its "inf" and leaves nan(...)'s ')' unread
+    const end = lower(s[r.at]) === 'i' ? r.at + 3 : later.end > r.at + 3 ? later.end - 1 : later.end;
+    return { ...later, end };
   }
   const F = FORMATS[kind], total = 1 + F.ebits + F.p - 1, signBit = 1n << BigInt(total - 1);
   let i = i0;

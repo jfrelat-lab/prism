@@ -1194,12 +1194,14 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    subnormal is 0 with ERANGE, a product underflowing on the way is 0 without it; no strtof) and `borland`
    (Borland C++ 3.1's STRTOD, STRTOL, STRTOUL, disassembled: scanf's own __scantod and __scantol, shared in
    `src/libc/borland-scan.js`, then __LDTRUNC with DBL_MAX as its _huge_dble; strtol calls any result whose
-   sign is not the text's ERANGE, so "-0" is LONG_MIN), and `glibc-2.19`, `glibc-2.13`, `glibc-2.7` (Debian
-   jessie's glibc, wheezy's eglibc, lenny's glibc, each with its Debian patches: `src/libc/scan-glibc-old.js`
-   transcribes their strtod_l.c on 32-bit limbs -- 2.7 and 2.13 cut the fraction to (MANT_DIG - bits + 2)/3 + 2
-   digits and round a subnormal shifted out whole up; their round_and_return's ERANGE rules differ; 2^MAX_EXP
-   reached by rounding is infinity without ERANGE); `M.scanDialect` names one, set by env watcom and env go32.
-   Not modelled yet: glibc 2.1.3 (potato).
+   sign is not the text's ERANGE, so "-0" is LONG_MIN), and `glibc-2.19`, `glibc-2.13`, `glibc-2.7`,
+   `glibc-2.1.3` (Debian jessie's glibc, wheezy's eglibc, lenny's and potato's glibc, each with its Debian
+   patches: `src/libc/scan-glibc-old.js` transcribes their strtod_l.c / strtod.c on 32-bit limbs -- 2.7 and
+   2.13 cut the fraction to (MANT_DIG - bits + 2)/3 + 2 digits, 2.1.3 to one fewer, and round a subnormal
+   shifted out whole up; their round_and_return's ERANGE rules differ; 2^MAX_EXP reached by rounding is
+   infinity without ERANGE; 2.1.3 also reads at most NDIG digits, tests its exponent limit before each digit,
+   places a hex mantissa without its exponent, reads "0x" whole and "infinity" as "inf"); `M.scanDialect`
+   names one, set by env watcom and env go32.
    **scanf** (2026-12-30): `src/libc/scanf.js`, `cscanf(source, format, {sizes, strto})`, transcribed from glibc
    2.36's __vfscanf_internal (narrow characters, C locale): it collects each number's characters as glibc does
    (%i's `0x` eaten with no digit after it, `1e+` given to strtod whole, inf/infinity/nan letter by letter) and
