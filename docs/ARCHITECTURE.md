@@ -1179,9 +1179,12 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    **And the way back** (2026-12-30): `src/libc/scan.js`, strtod, strtof and the strtol family over a byte string
    and an index, returning the value, where *endptr goes (null: not written, as for a bad base) and errno: each
    number rounded once from its exact rational value (strtof never through a double), hex floats, `inf`,
-   `nan(n-chars)` with glibc's payload, ERANGE on overflow and on an inexact tiny result. runtime.js's strto*, atoi,
+   `nan(n-chars)` with glibc's payload (and the ERANGE its strtoull leaves on a payload that overflows), ERANGE on
+   overflow and on an inexact tiny result. runtime.js's strto*, atoi,
    atol and atof are it; held by tools/gate-libc-scan.mjs against glibc. Dialects, as format.js has: `glibc-2.24`,
-   `apple`, `ucrt` (transcribed from the Windows SDK's UCRT sources: 768 significant digits kept, the integer part and the
+   `apple` (Libc-1698.140.3's stdlib/strtofp.c, which replaced gdtoa: correctly rounded, ERANGE on any decimal
+   subnormal; its parseNan transcribed: an octal, hex or decimal payload kept modulo 2^128, anything else up to
+   the ')' skipped; strtol is FreeBSD's, EINVAL when nothing converts), `ucrt` (transcribed from the Windows SDK's UCRT sources: 768 significant digits kept, the integer part and the
    fraction converted apart over a fixed 115-element big_integer and rounded once, nan(snan) with mantissa 1,
    nan(ind) the negative quiet NaN; its parser is scanf.js's too), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
    exact in the x87's 80 bits, scaled by _LDScale10x, stored once) and `djgpp` (its strtod.c: digit by digit in

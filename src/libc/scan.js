@@ -76,20 +76,23 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
     return done(inf, word('infinity') ? i + 8 : i + 3);
   }
   if (word('nan')) {
-    // nan(n-char-sequence): glibc reads the sequence as strtoull(.., 0) and keeps it when it is all a number
+    // nan(n-char-sequence): glibc reads the sequence as strtoull(.., 0) and keeps it when it is all a number;
+    // strtoull's ERANGE stays in errno (strtod_nan_main.c)
     const quiet = (BigInt((1 << F.ebits) - 1) << BigInt(F.p - 1)) | (1n << BigInt(F.p - 2));
-    let end = i + 3, payload = 0n;
-    if (s[end] === '(') {
+    let end = i + 3, payload = 0n, erange = false;
+    if (dialect === 'apple') ({ payload, end } = appleNan(s, end));
+    else if (s[end] === '(') {
       let j = end + 1;
-      while ((dialect === 'apple' ? /[0-9A-Za-z_ ]/ : /[0-9A-Za-z_]/).test(s[j] ?? '')) j++;     // Apple's takes a blank
+      while (/[0-9A-Za-z_]/.test(s[j] ?? '')) j++;
       if (s[j] === ')') {
         const seq = s.slice(end + 1, j), r = strtoInt(seq, 0, 0, 64, false);
         if (r.end === seq.length && seq.length) payload = BigInt.asUintN(64, r.value) & ((1n << BigInt(F.p - 2)) - 1n);
+        erange = r.errno === ERANGE;
         end = j + 1;
       }
     }
     if (dialect === 'glibc-2.24') neg = false;                        // "-nan" is a positive NaN before 2.25
-    return done(quiet | payload, end);
+    return done(quiet | (payload & ((1n << BigInt(F.p - 2)) - 1n)), end, erange);
   }
   let num = 0n, exp = 0, any = false, end = i0;
   const hex = s[i] === '0' && lower(s[i + 1]) === 'x' && (digitOf(s[i + 2]) < 16 || (s[i + 2] === '.' && digitOf(s[i + 3]) < 16));
@@ -130,6 +133,23 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   // Apple's flags any subnormal a decimal string gives, exact or not (a hex one only when inexact, as glibc)
   const tiny = Boolean(r.tiny && (r.inexact || (dialect === 'apple' && !hex && r.bits !== 0n)));
   return done(r.bits, end, over || tiny);
+}
+
+/*
+ * Apple's parseNan (Libc's stdlib/strtofp.c, which replaced gdtoa's strtod): the payload is octal after "(0",
+ * hex after "(0x" (a small x only), decimal otherwise, kept modulo 2^128; anything else before a ')' is skipped
+ * with the payload 0, and with no ')' at all only "nan" is read.
+ */
+function appleNan(s, p) {
+  const endNan = p;
+  if (s[p] !== '(') return { payload: 0n, end: p };
+  let base = 10;
+  if (s[++p] === '0') { p++; if (s[p] === 'x') { base = 16; p++; } else base = 8; }
+  let v = 0n;
+  for (; digitOf(s[p]) < base; p++) v = BigInt.asUintN(128, v * BigInt(base) + BigInt(digitOf(s[p])));
+  if (s[p] === ')') return { payload: v, end: p + 1 };
+  while (p < s.length && s[p] !== ')' && s[p] !== '\0') p++;
+  return { payload: 0n, end: s[p] === ')' ? p + 1 : endNan };
 }
 
 /** strtol, strtoul, strtoll, strtoull: `size` 32 or 64 bits. */
