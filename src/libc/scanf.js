@@ -14,7 +14,7 @@
 // decimal point, a sign only after the exponent letter), and %n uncounted. Held by tools/gate-libc-scanf.mjs.
 
 import { strtoFloat, strtoInt, ucrtParseFloat, ucrtFloatBits } from './scan.js';
-import { xMul, xDiv, xOf, xExp, borlandPow10 } from './format.js';
+import { BORLAND_CLASS, bSpace, s16, borlandReader, borlandFloatBits } from './borland-scan.js';
 
 const SUPPRESS = 1, SHORT = 2, CHAR = 4, LONG = 8, LONGDBL = 16, MALLOC = 32, SIGNED = 64, POINTER = 128, HEX = 256;
 const isSpace = (ch) => ch === 32 || (ch >= 9 && ch <= 13);
@@ -610,171 +610,23 @@ function djgppScanf(src, fmt, sizes) {
  *     %p reads at most four hex digits, seg:off, the segment otherwise DS (`sizes.ds`).
  *   CM.LIB's SCANNER (the medium model, `sizes.pointer` 16) differs only in starting with near pointers.
  */
-const BORLAND_CLASS = [
-  0, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-  1, 2, 2, 2, 2, 3, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 2, 2, 2, 2, 2, 2,
-  2, 2, 2, 2, 7, 10, 21, 10, 12, 9, 2, 2, 11, 2, 20, 14, 2, 2, 2, 2, 2, 8, 2, 2, 18, 2, 2, 16, 2, 16, 2, 2,
-  2, 2, 2, 6, 7, 10, 10, 10, 12, 9, 2, 2, 13, 2, 17, 14, 19, 2, 2, 15, 2, 8, 2, 2, 18, 2, 2, 2, 2, 2, 2, 2,
-];
-const bSpace = (c) => c >= 0 && c < 0x80 && BORLAND_CLASS[c] === 1;      // _ctype's _IS_SP: the same six
-const s16 = (v) => ((v & 0xffff) ^ 0x8000) - 0x8000;
-
 function borlandScanf(src, fmt, sizes) {
   const Z = { int: 16, long: 32, pointer: 32, ds: 0, ...sizes };
   const stores = [];
-  let past = 0, count = 0, nchars = 0, f = 0;
-  const get = () => { if (past) { past++; return -1; } const c = src.get(); if (c === -1) past++; return c; };
-  const unget = () => { if (past) past--; else src.unget(); };
+  let count = 0, f = 0;
+  const R = borlandReader(src), { get, unget, scantol, scantod } = R;
+  const scanrslt = (r, kind) => stores.push({ float: kind, bits: borlandFloatBits(r, kind).bits });
   const at = (k) => (k < fmt.length ? fmt.charCodeAt(k) : 0);
   const eofExit = () => ({ ret: count === 0 ? -1 : count, stores });
   const done = () => ({ ret: count, stores });
   const int = (bits, v) => stores.push({ int: bits, value: BigInt.asUintN(bits, BigInt(v)) });
 
-  // __scantol: { value (32 bits), status: -1 end of input, 0 no number, 1, 2 overflow }
-  const scantol = (base, width) => {
-    let c, neg = false;
-    const fail = (status) => { unget(c); nchars--; return { value: 0, status }; };
-    for (;;) { nchars++; c = get(); if (c < 0) return fail(-1); if (!bSpace(c)) break; }
-    if (--width < 0) return fail(0);
-    if (c === 43 || c === 45) {
-      neg = c === 45;
-      if (--width < 0) return fail(0);
-      nchars++; c = get();
-      if (c < 0) return fail(-1);
-    }
-    const digit = (ch) => {
-      let b = (ch & 0xff) - 0x30;
-      if (b < 0) return -1;
-      if (b > 9) { b = b <= 0x2a ? b - 7 : b - 0x27; if (b <= 9) return -1; }
-      return b < base ? b : -1;
-    };
-    let v = 0;
-    const finish = () => ({ value: neg ? -v | 0 : v | 0, status: 1 });
-    let next;                                                         // 'read' a new character, or 'have' one
-    if (base === 0) {
-      base = 10;
-      if ((c & 0xff) !== 48) next = 'first';
-      else {
-        if (--width < 0) return finish();
-        nchars++; c = get(); base = 8;
-        if ((c & 0xff) === 120 || (c & 0xff) === 88) { base = 16; next = 'read'; } else next = 'have';
-      }
-    } else {
-      if (base > 36 || base < 2) return fail(0);
-      if ((c & 0xff) !== 48) next = 'first';
-      else if (base !== 16) next = 'read';
-      else {
-        if (--width < 0) return finish();
-        nchars++; c = get();
-        next = (c & 0xff) === 120 || (c & 0xff) === 88 ? 'read' : 'have';
-      }
-    }
-    if (next === 'first') { const d = digit(c); if (d < 0) return fail(0); v = d; next = 'read'; }
-    for (;;) {
-      if (next === 'read') { if (--width < 0) return finish(); nchars++; c = get(); }
-      next = 'read';
-      const d = digit(c);
-      if (d < 0) { unget(c); nchars--; return finish(); }
-      const w = v * base + d;
-      if (w > 0xffffffff) return { value: neg ? 0x80000000 | 0 : 0x7fffffff, status: 2 };
-      v = w >>> 0;
-    }
-  };
-
-  // __scantod: { x (an 80-bit {m, e}, 'inf' or 'nan', null for zero), neg, status }
-  const scantod = (width) => {
-    let c, neg = false, first = true, signseen = false, expneg = false, expover = 0, status = 1;
-    let mant = 0n, si = null, di = -2;
-    const fail = (st) => { if (width >= 0) { unget(c); nchars--; } return { x: null, neg, status: st }; };
-    for (;;) { nchars++; c = get(); if (c < 0) return fail(-1); if (!bSpace(c)) break; }
-    // the mantissa, as SCANTOD jumps: 'start' (the first character), 'read' (one more), 'digit' (look at it)
-    let al = c & 0xff, fakeE = false, step = 'start';
-    const word = (letters, value) => {
-      for (const L of letters) {
-        nchars++; c = get();
-        if (--width < 0 || (c & 0xff) !== L) return fail(0);
-      }
-      return { x: value, neg, status: 1 };
-    };
-    for (;;) {
-      if (step === 'start' || step === 'read') {
-        if (--width < 0) { fakeE = true; break; }              // as if an 'e': nothing is pushed back
-        if (step === 'read') {
-          nchars++; c = get(); al = c & 0xff;
-          if (first && signseen) { if (al === 73) return word([78, 70], 'inf'); if (al === 78) return word([65, 78], 'nan'); }
-        } else if (al === 43 || al === 45) { neg = al === 45; signseen = true; step = 'read'; continue; }
-        step = 'digit';
-        continue;
-      }
-      first = false;
-      step = 'read';
-      if (al === 46) { if (si !== null) break; si = di > 0 ? di : 0; continue; }
-      if (al < 48 || al > 57) break;
-      const d = al - 48;
-      if (++di > 0) { if (di <= 18) mant = mant * 10n + BigInt(d); continue; }
-      mant = BigInt(d); di = 1;
-      if (d === 0) { di = -1; if (si !== null) si--; }
-    }
-    if (di === -2) return fail(0);
-    if (si === null) si = di;
-    const ndig = di, point = si;
-    let e10 = 0;
-    if (fakeE || al === 101 || al === 69) {
-      exp: {
-        if (--width < 0) break exp;
-        nchars++; c = get();
-        let ch = c & 0xff;
-        if (ch === 43 || ch === 45) {
-          if (ch === 45) expneg = true;
-          if (--width < 0) break exp;
-          nchars++; c = get(); ch = c & 0xff;
-        }
-        for (;;) {
-          if (ch > 57 || ch < 48) { unget(c); nchars--; break exp; }
-          e10 = (e10 * 10 + ch - 48) & 0xffff;
-          if (s16(e10) > 0x1344) { e10 = 0; expover = 1; }
-          if (--width < 0) break exp;
-          nchars++; c = get(); ch = c & 0xff;
-        }
-      }
-    } else { unget(c); nchars--; }
-    if (expneg) { e10 = -e10; expover = -expover; }
-    if (ndig < 0) return { x: null, neg, status };
-    if (expover === 1) return { x: 'max', neg, status: 2 };
-    if (expover === -1) return { x: null, neg, status: 2 };
-    const bx = Math.min(ndig, 18);
-    const k = s16(s16(e10) + s16(point - bx));
-    let x = xOf(mant);
-    if (k !== 0) {
-      const n = Math.abs(k);
-      if (n > 4932) x = k < 0 ? null : 'inf';
-      else { const p = borlandPow10(n); x = k < 0 ? xDiv(x, p) : xMul(x, p); if (xExp(x) > 0x7ffe) x = 'inf'; }
-    }
-    return { x, neg, status };
-  };
-  // __scanrslt through __LDTRUNC, into a float or a double
-  const scanrslt = (r, kind) => {
-    const F = kind === 'double' ? { p: 53, bias: 1023, top: 0x43fe, low: 0x3bcd, max: 0x7fefffffffffffffn, inf: 0x7ff0000000000000n, nan: 0x7ff8000000000000n, w: 64n }
-      : { p: 24, bias: 127, top: 0x407e, low: 0x3f6a, max: 0x7f800000n, inf: 0x7f800000n, nan: 0x7fc00000n, w: 32n };
-    const sign = r.neg ? 1n << (F.w - 1n) : 0n;
-    let bits;
-    if (r.x === null) bits = 0n;
-    else if (r.x === 'inf') bits = F.inf;
-    else if (r.x === 'nan') bits = F.nan;
-    else {
-      const x = r.x === 'max' ? { m: (1n << 64n) - 1n, e: 0x7ffe - 0x3fff - 63 } : r.x, dx = xExp(x);
-      if (dx > F.top) bits = F.max;
-      else if (dx < F.low) bits = 0n;
-      else bits = x87Store(x, F, dx === F.top);
-    }
-    stores.push({ float: kind, bits: bits | sign });
-  };
   const hex4 = (width) => {
     let dx = 0, cl = 4, c;
     for (;;) {
       width.w = s16(width.w - 1);
       if (width.w < 0) { c = 0; break; }
-      nchars++; c = get();
+      R.nchars++; c = get();
       if (c <= 0) break;
       if (--cl < 0) break;
       let ch = (c & 0xff) - 0x30;
@@ -785,23 +637,23 @@ function borlandScanf(src, fmt, sizes) {
     return { dx, c, none: cl === 4 };
   };
   const skipws = () => {
-    for (;;) { nchars++; const c = get(); if (c <= 0) return c; if (!bSpace(c)) return c; }
+    for (;;) { R.nchars++; const c = get(); if (c <= 0) return c; if (!bSpace(c)) return c; }
   };
 
   for (;;) {
     let ch = at(f++);
     if (f > fmt.length || ch === 0) return done();
     if (ch !== 37) {
-      nchars++;
+      R.nchars++;
       let c = get();
       if (c < 0) return eofExit();
       if (bSpace(ch)) {
-        while (bSpace(c)) { nchars++; c = get(); if (c <= 0) return eofExit(); }
-        unget(c); nchars--;
+        while (bSpace(c)) { R.nchars++; c = get(); if (c <= 0) return eofExit(); }
+        unget(c); R.nchars--;
         continue;
       }
       if ((c & 0xff) === ch) continue;
-      unget(c); nchars--;
+      unget(c); R.nchars--;
       return done();
     }
     let width = 0xffff, flags = Z.pointer === 16 ? 0 : 0x20, fin = false;   // CL.LIB's far, CM.LIB's near
@@ -814,9 +666,9 @@ function borlandScanf(src, fmt, sizes) {
       switch (cls) {
         case 0: case 1: case 2: return done();
         case 3: {
-          nchars++; const c = get();
+          R.nchars++; const c = get();
           if (c < 0) return eofExit();
-          if ((c & 0xff) !== 37) { unget(c); nchars--; return done(); }
+          if ((c & 0xff) !== 37) { unget(c); R.nchars--; return done(); }
           fin = true; break;
         }
         case 4: flags |= SUP; break;
@@ -828,7 +680,7 @@ function borlandScanf(src, fmt, sizes) {
         case 21: flags |= FAR; break;
         case 17:
           if (sup()) break;
-          int(flags & LONG ? 32 : 16, nchars);
+          int(flags & LONG ? 32 : 16, R.nchars);
           fin = true; break;
         case 7: case 8: case 9: case 14: case 18: {
           const base = { 7: 10, 8: 10, 9: 0, 14: 8, 18: 16 }[cls];
@@ -840,7 +692,7 @@ function borlandScanf(src, fmt, sizes) {
         case 19: {
           let c = skipws();
           if (c < 0) return eofExit();
-          unget(c); nchars--;
+          unget(c); R.nchars--;
           const w = { w: width & 0x7fff };
           const a = hex4(w);
           if (a.none) return eofExit();
@@ -849,8 +701,8 @@ function borlandScanf(src, fmt, sizes) {
             const b = hex4(w);
             if (b.none) return eofExit();
             seg = a.dx; off = b.dx;
-            if (b.c > 0) { unget(b.c); nchars--; }
-          } else if (a.c > 0) { unget(a.c); nchars--; }
+            if (b.c > 0) { unget(b.c); R.nchars--; }
+          } else if (a.c > 0) { unget(a.c); R.nchars--; }
           if (!sup()) { count++; int(flags & FAR ? 32 : 16, flags & FAR ? (seg << 16 | off) >>> 0 : off); }
           fin = true; break;
         }
@@ -871,7 +723,7 @@ function borlandScanf(src, fmt, sizes) {
           let n = s16(width) < 0 ? 1 : s16(width), out = '';
           const put = () => { if (!sup()) stores.push({ bytes: out, nul: false }); };
           while (n > 0) {
-            nchars++; const c = get();
+            R.nchars++; const c = get();
             if (c < 0) { put(); return eofExit(); }
             out += String.fromCharCode(c); n--;
           }
@@ -887,13 +739,13 @@ function borlandScanf(src, fmt, sizes) {
           if (w) {
             for (;;) {
               out += String.fromCharCode(c);
-              nchars++; c = get();
+              R.nchars++; c = get();
               if (c <= 0) break;
               if (!(c & 0x80) && BORLAND_CLASS[c] <= 1) break;
               if (--w <= 0) break;
             }
           }
-          unget(c); nchars--;
+          unget(c); R.nchars--;
           if (!sup()) stores.push({ bytes: out, nul: true });
           fin = true; break;
         }
@@ -920,14 +772,14 @@ function borlandScanf(src, fmt, sizes) {
           const put = () => { if (!sup()) stores.push({ bytes: out, nul: true }); };
           for (;;) {
             if (--si < 0) { if (!sup()) count++; put(); break; }
-            nchars++; const c = get();
+            R.nchars++; const c = get();
             if (c < 0) {
               if (si + 1 >= width0) return eofExit();
               if (!sup()) { put(); count++; }
               return eofExit();
             }
             if (Boolean(set[c & 0xff]) !== Boolean(flags & NEG)) { out += String.fromCharCode(c); continue; }
-            unget(c); nchars--;
+            unget(c); R.nchars--;
             if (si + 1 >= width0) { put(); break; }
             if (!sup()) count++;
             put(); break;
@@ -940,22 +792,6 @@ function borlandScanf(src, fmt, sizes) {
   }
 }
 
-/** An 80-bit value into a float or a double: to nearest, ties to even, or toward zero (__LDTRUNC at the top). */
-function x87Store(x, F, chop) {
-  // x = m * 2^e with m's top bit set; its unbiased exponent is e + 63
-  const E = x.e + 63, top = 1n << BigInt(F.p - 1);
-  const minE = 1 - F.bias;
-  let shift = 64 - F.p + Math.max(0, minE - E);                       // subnormals keep fewer bits
-  if (shift > 64) return 0n;
-  const S = BigInt(shift), keep = x.m >> S, rem = x.m & ((1n << S) - 1n), half = 1n << (S - 1n);
-  let q = keep;
-  if (!chop && (rem > half || (rem === half && (q & 1n)))) q++;
-  let field = E < minE ? 0 : E + F.bias;
-  if (E < minE) { if (q >= top) field = 1, q -= top; return (BigInt(field) << BigInt(F.p - 1)) | q; }
-  if (q >= top << 1n) { q >>= 1n; field++; }
-  if (field >= 2 * F.bias + 1) return BigInt(2 * F.bias + 1) << BigInt(F.p - 1);
-  return (BigInt(field) << BigInt(F.p - 1)) | (q - top);
-}
 
 /*
  * Visual C++ 7.1's scanf (libc.lib, the msvcrt.dll family), transcribed from input.obj's _input, _inc, _whiteout

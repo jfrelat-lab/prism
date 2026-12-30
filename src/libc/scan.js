@@ -10,6 +10,7 @@
 // by tools/gate-libc-scan.mjs on tests/libc/scan-cases.mjs.
 
 import { xRound, xScale10, xMul } from './format.js';
+import { borlandReader, borlandFloatBits, bSpace } from './borland-scan.js';
 
 const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\v' || c === '\f' || c === '\r';
 const lower = (c) => (c >= 'A' && c <= 'Z' ? String.fromCharCode(c.charCodeAt(0) + 32) : c);
@@ -62,6 +63,7 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (dialect === 'djgpp') return djgppStrtod(s, i0, kind);
   if (dialect === 'ucrt') return ucrtStrtod(s, i0, kind);
   if (dialect === 'msvcrt') return msvcStrtod(s, i0, kind);
+  if (dialect === 'borland') return borlandStrtod(s, i0, kind);
   const F = FORMATS[kind], total = 1 + F.ebits + F.p - 1, signBit = 1n << BigInt(total - 1);
   let i = i0;
   while (isSpace(s[i])) i++;
@@ -159,6 +161,7 @@ export function strtoInt(s, i0, base, size, signed, dialect = 'glibc') {
   if (dialect === 'djgpp') return djgppStol(s, i0, base, size, signed);
   if (dialect === 'ucrt') return ucrtStol(s, i0, base, size, signed);
   if (dialect === 'msvcrt') return msvcStol(s, i0, base, size, signed);
+  if (dialect === 'borland') return borlandStol(s, i0, base, size, signed);
   if (base < 0 || base === 1 || base > 36) return { value: 0n, end: dialect === 'apple' ? i0 : null, errno: EINVAL };   // glibc: *endptr untouched
   let i = i0;
   while (isSpace(s[i])) i++;
@@ -1003,4 +1006,43 @@ function msvcStol(s, i0, base, size, signed) {
   let errno = 0;
   if (over || (signed && (neg ? number > min : number > min - 1n))) { errno = ERANGE; number = !signed ? M : neg ? min : min - 1n; }
   return { value: neg ? BigInt.asUintN(size, -number) : number, end: p, errno };
+}
+
+// ---------------------------------------------------------------- Borland C++ 3.1 (CL.LIB, MATHL.LIB)
+/*
+ * Disassembled from MATHL.LIB's STRTOD (_strtod over __strtold) and CL.LIB's STRTOL and STRTOUL: each hands its
+ * pointer to the scanner scanf uses (borland-scan.js) with a getter that moves it on every read, the NUL
+ * included, and a count; a status of 0 or less moves it back by the count, to the start.
+ */
+function borlandSource(s, i0) {
+  let p = i0;
+  const src = { get: () => (p < s.length && s.charCodeAt(p) ? s.charCodeAt(p++) : -1), unget: () => { p--; } };
+  return { R: borlandReader(src), pos: () => p };
+}
+
+/* _strtod: __strtold's long double through __LDTRUNC(_huge_dble, x, 1); ERANGE on __scantod's status 2 and on __LDTRUNC's own. */
+function borlandStrtod(s, i0, kind) {
+  if (kind !== 'double') throw new Error(`libc: Borland C++ 3.1 has no strto${kind === 'float' ? 'f' : 'ld'} here`);
+  const { R, pos } = borlandSource(s, i0), r = R.scantod(0x7fff), c = borlandFloatBits(r, 'double');
+  const end = pos() + R.past() - (r.status <= 0 ? R.nchars : 0);
+  return { bits: c.bits, value: toNumber(c.bits, 'double'), end, erange: r.status === 2 || c.erange };
+}
+
+/*
+ * _strtol, _strtoul: _IS_SP blanks skipped into the count, then __scantol (width 0x7fff). strtoul takes an
+ * overflow (status 2) to 0xffffffff; strtol keeps __scantol's saturated value, and calls a result whose sign
+ * is not the one the text began with ERANGE, as LONG_MIN or LONG_MAX -- a "-0" included.
+ */
+function borlandStol(s, i0, base, size, signed) {
+  if (size !== 32) throw new Error('libc: Borland C++ 3.1 has no 64-bit strtol');
+  let i = i0;
+  while (i < s.length && bSpace(s.charCodeAt(i))) i++;
+  const neg = s[i] === '-', { R, pos } = borlandSource(s, i);
+  R.nchars = i - i0;
+  const r = R.scantol(base, 0x7fff);
+  const end = pos() + R.past() - (r.status <= 0 ? R.nchars : 0);
+  let v = r.value | 0, errno = 0;
+  if (r.status === 2) { errno = ERANGE; if (!signed) v = -1; }
+  else if (r.status === 1 && signed && (v >= 0) === neg) { errno = ERANGE; v = neg ? 0x80000000 | 0 : 0x7fffffff; }
+  return { value: BigInt.asUintN(32, BigInt(v)), end, errno };
 }

@@ -1191,9 +1191,11 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    long double, one *10 or *0.1L an exponent unit) and `msvcrt` (Visual C++ 7.1's libc.lib, disassembled: 24
    digits kept, the 24th raised when it is 5 or more, 'd' an exponent letter, scaled in its own 80-bit long
    double by 10^(j 8^k) with truncated partial products, then rounded to 53 bits with an exact half cut; every
-   subnormal is 0 with ERANGE, a product underflowing on the way is 0 without it; no strtof);
-   `M.scanDialect` names one, set by env watcom and env go32.
-   Not modelled yet: glibc before 2.24, Borland C++ 3.1 (to disassemble).
+   subnormal is 0 with ERANGE, a product underflowing on the way is 0 without it; no strtof) and `borland`
+   (Borland C++ 3.1's STRTOD, STRTOL, STRTOUL, disassembled: scanf's own __scantod and __scantol, shared in
+   `src/libc/borland-scan.js`, then __LDTRUNC with DBL_MAX as its _huge_dble; strtol calls any result whose
+   sign is not the text's ERANGE, so "-0" is LONG_MIN); `M.scanDialect` names one, set by env watcom and env go32.
+   Not modelled yet: glibc before 2.24.
    **scanf** (2026-12-30): `src/libc/scanf.js`, `cscanf(source, format, {sizes, strto})`, transcribed from glibc
    2.36's __vfscanf_internal (narrow characters, C locale): it collects each number's characters as glibc does
    (%i's `0x` eaten with no digit after it, `1e+` given to strtod whole, inf/infinity/nan letter by letter) and
