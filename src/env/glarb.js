@@ -153,6 +153,27 @@ export function makeArbPrograms(ctx) {
     glVertexAttrib3fvARB: (i, p) => { st.attribs[i].value = [G.getf32(p), G.getf32(p + 4), G.getf32(p + 8), 1]; },
   };
   for (const n of [1, 2, 3, 4]) for (const v of ['', 'v']) api[`glVertexAttrib${n}f${v}`] = api[`glVertexAttrib${n}f${v}ARB`];
+  /*
+   * A generic attribute's array state and current value (GL 2.0, 6.1.14, table 6.7): ENABLED, SIZE,
+   * STRIDE as given, TYPE, NORMALIZED, BUFFER_BINDING, CURRENT_VERTEX_ATTRIB; and its pointer, the
+   * offset into the buffer bound when it was set, else the program's own address.
+   */
+  const attribute = (i, pname) => {
+    const a = st.attribs[i];
+    if (!a) { s.error ||= 0x0501; return null; }
+    const v = { 0x8622: [+a.on], 0x8623: [a.size], 0x8624: [a.stride], 0x8625: [a.type], 0x886a: [+a.norm], 0x889f: [a.buffer], 0x8626: a.value, 0x88fe: [a.divisor ?? 0], 0x88fd: [0] }[pname];
+    if (!v) s.error ||= 0x0500;
+    return v;
+  };
+  api.glGetVertexAttribfvARB = (i, pname, out) => attribute(i, pname)?.forEach((v, k) => G.setf32(out + 4 * k, v));
+  api.glGetVertexAttribivARB = (i, pname, out) => attribute(i, pname)?.forEach((v, k) => G.set32(out + 4 * k, pname === 0x8626 ? Math.round(v) : v));
+  api.glGetVertexAttribPointervARB = (i, pname, out) => {
+    const a = st.attribs[i];
+    if (!a) { s.error ||= 0x0501; return; }
+    if (pname !== 0x8645) { s.error ||= 0x0500; return; }   // VERTEX_ATTRIB_ARRAY_POINTER
+    G.set32(out, a.buffer ? a.offset : a.ptr);
+  };
+  for (const n of ['fv', 'iv', 'Pointerv']) api[`glGetVertexAttrib${n}`] = api[`glGetVertexAttrib${n}ARB`];
   // the GL 2.0 names of the shared entry points, as a 2.0 driver exports them beside the ARB ones
   api.glVertexAttribPointer = api.glVertexAttribPointerARB;
   api.glEnableVertexAttribArray = api.glEnableVertexAttribArrayARB;

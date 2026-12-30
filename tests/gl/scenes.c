@@ -91,6 +91,10 @@
  *   push-attrib   glPushAttrib/glPopAttrib: one lit, fogged, culled, scissored, stencilled strip drawn
  *                 between pushes of each group in turn (and of all of them, nested), each push followed
  *                 by changes to its group and each pop by the same strip, which shows any state left over
+ *   stencil-separate  glStencil{Func,Op,Mask}Separate (GL 2.0): a front-facing quad and a back-facing one that
+ *                 overlaps it write different values through different write masks, a front-facing strip whose
+ *                 test fails counts up, then each value is painted its colour by quads of either facing, the
+ *                 back faces' test through its own value mask
  *   immediate-forms  the immediate-mode spellings: a row of quads per glColor type (b, s, i, ub, us, ui,
  *                 d, scalar and v, 3 and 4 components, negative and full-scale values), glVertex in s, i,
  *                 d and 4 components with w = 2, glNormal in b, s, i under lighting, glTexCoord in 1, 3
@@ -1746,6 +1750,33 @@ static void display(void) {
     glEnable(GL_DEPTH_TEST);
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
+  } else if (!strcmp(scene, "stencil-separate")) {
+    /* x0, y0, x1, y1 counter-clockwise (front-facing) or clockwise */
+    #define SQUAD(x0, y0, x1, y1, ccw) do { glBegin(GL_QUADS); if (ccw) { glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1); } \
+      else { glVertex2f(x0, y0); glVertex2f(x0, y1); glVertex2f(x1, y1); glVertex2f(x1, y0); } glEnd(); } while (0)
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D);
+    glClearStencil(0); glClearColor(0.1f, 0.1f, 0.1f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    /* front: 1 where drawn; back: 6 through the mask 0x06, so 7 over the front's 1 */
+    glStencilFuncSeparate(GL_FRONT, GL_ALWAYS, 1, 0xff); glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_REPLACE);
+    glStencilFuncSeparate(GL_BACK, GL_ALWAYS, 6, 0xff); glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_REPLACE); glStencilMaskSeparate(GL_BACK, 0x06);
+    SQUAD(-0.9f, -0.8f, 0.1f, 0.8f, 1);
+    SQUAD(-0.1f, -0.5f, 0.9f, 0.5f, 0);
+    /* a front-facing strip whose test never passes: its fail operation, the front's, counts up twice */
+    glStencilFuncSeparate(GL_FRONT, GL_NEVER, 0, 0xff); glStencilOpSeparate(GL_FRONT, GL_INCR, GL_KEEP, GL_KEEP);
+    SQUAD(-0.5f, 0.85f, 0.9f, 0.95f, 1); SQUAD(0.2f, 0.85f, 0.9f, 0.95f, 1);
+    /* each value its colour: 1 red (front quad), 6 and 7 green (back quad, value mask 0x06), 7 blue, 2 white */
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glStencilMask(0xff); glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glStencilFunc(GL_EQUAL, 1, 0xff); glColor3f(1, 0, 0); SQUAD(-1, -1, 1, 1, 1);
+    glStencilFuncSeparate(GL_BACK, GL_EQUAL, 0x16, 0x06); glColor3f(0, 1, 0); SQUAD(-1, -1, 1, 1, 0);
+    glStencilFuncSeparate(GL_FRONT, GL_EQUAL, 7, 0xff); glColor3f(0, 0, 1); SQUAD(-1, -1, 1, 1, 1);
+    glStencilFunc(GL_EQUAL, 2, 0xff); glColor3f(1, 1, 1); SQUAD(-1, -1, 1, 1, 0);
+    #undef SQUAD
+    glDisable(GL_STENCIL_TEST);
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
   } else if (!strcmp(scene, "push-attrib")) {
     static const GLfloat amb[4] = { 0.1f, 0.1f, 0.2f, 1 }, dif[4] = { 0.9f, 0.6f, 0.3f, 1 }, pos[4] = { 0.3f, 0.5f, 1, 0 };
     static const GLfloat red[4] = { 1, 0, 0, 1 }, fogc[4] = { 0.2f, 0.3f, 0.6f, 1 }, plane[4] = { 1, 0, 0, 0.6f };
@@ -2597,7 +2628,7 @@ int main(int argc, char **argv) {
   glutInitWindowSize(320, 240);
   /* The accumulation scene alone asks for an accumulation buffer: its reference is built on OSMesa
      (tools/oracle/glut-egl.c), every other scene's on EGL. */
-  glutInitDisplayMode(GLUT_RGB | GLUT_DEPTH | GLUT_DOUBLE | (!strcmp(scene, "accum") ? GLUT_ACCUM : 0));
+  glutInitDisplayMode(GLUT_RGB | GLUT_DEPTH | GLUT_DOUBLE | (!strcmp(scene, "accum") ? GLUT_ACCUM : 0) | (!strcmp(scene, "stencil-separate") ? GLUT_STENCIL : 0));
   glutCreateWindow("scenes");
   glutReshapeFunc(reshape);
   glutDisplayFunc(display);

@@ -87,7 +87,7 @@ const ATTRIB_GROUPS = [
   [0x80, { fields: ['fog'], caps: [0x0b60] }],                                                    // FOG
   [0x100, { fields: ['depthFunc', 'depthMask', 'clearDepth'], caps: [0x0b71] }],                  // DEPTH_BUFFER
   [0x200, { fields: ['clearAccum'], caps: [] }],                                                  // ACCUM_BUFFER
-  [0x400, { fields: ['stencilFunc', 'stencilOp', 'stencilWriteMask', 'clearStencil'], caps: [0x0b90] }],   // STENCIL_BUFFER
+  [0x400, { fields: ['stencilFunc', 'stencilOp', 'stencilWriteMask', 'clearStencil', 'stencilFuncBack', 'stencilOpBack', 'stencilWriteMaskBack'], caps: [0x0b90] }],   // STENCIL_BUFFER
   [0x800, { fields: ['viewport', 'depthRange'], caps: [] }],                                      // VIEWPORT
   [0x1000, { fields: ['mode', 'clipPlanes'], caps: [0x0ba1, 0x803a, 0x3000, 0x3001, 0x3002, 0x3003, 0x3004, 0x3005] }],   // TRANSFORM
   [0x4000, { fields: ['alphaFunc', 'alphaRef', 'blend', 'colorMask', 'clear', 'logicOp', 'drawBuffer'], caps: [0x0bc0, 0x0be2, 0x0bd0, 0x0bf2] }],   // COLOR_BUFFER
@@ -449,7 +449,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     stencilBits: 0, stencil: null,
     // The accumulation buffer, when the window asked for one (glut.js: GLUT_ACCUM): the window's own.
     accumBits: 0, clearAccum: [0, 0, 0, 0],
-    stencilFunc: [0x207, 0, 0xffffffff], stencilOp: [0x1e00, 0x1e00, 0x1e00], stencilWriteMask: 0xffffffff, clearStencil: 0,
+    // The masks start at Mesa's 0xff: all of the 8 bits there can be (GL 2.0 table 6.21 says all ones).
+    stencilFunc: [0x207, 0, 0xff], stencilOp: [0x1e00, 0x1e00, 0x1e00], stencilWriteMask: 0xff, clearStencil: 0,
+    // The back faces' (GL 2.0, 4.1.5): the front's but where glStencil*Separate set them apart.
+    stencilFuncBack: [0x207, 0, 0xff], stencilOpBack: [0x1e00, 0x1e00, 0x1e00], stencilWriteMaskBack: 0xff,
     colourMaterial: { face: 0x0408, mode: 0x1602 },    // GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE
     unknownCaps: new Set(),
     scissor: [0, 0, 0, 0], pointSize: 1, lineWidth: 1,
@@ -664,6 +667,17 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       attach(target, attachment, tex ? { tex, level } : null);
     },
     glFramebufferRenderbuffer: (target, attachment, _rbTarget, rb) => attach(target, attachment, rb ? { rb } : null),
+    // What is attached where (GL 3.0, 6.1.19; ES 2.0, 6.1.14): its type and name, a texture's level and cube face.
+    glGetFramebufferAttachmentParameteriv: (target, attachment, pname, out) => {
+      const id = target === FB.READ ? s.readFbo : s.drawFbo, fb = s.fbos.get(id);
+      if (!id) { if (pname === 0x8cd0) G.set32(out, 0x8218); else s.error ||= 0x0502; return; }   // FRAMEBUFFER_DEFAULT; its other answers are not kept
+      const a = attachment === FB.COLOR0 ? fb.color : attachment === FB.DEPTH || attachment === FB.DEPTH_STENCIL ? fb.depth : attachment === FB.STENCIL ? fb.stencil : undefined;
+      if (a === undefined) { s.error ||= 0x0500; return; }
+      const v = pname === 0x8cd0 ? (!a ? 0 : a.tex ? 0x1702 : 0x8d41) : !a ? undefined
+        : pname === 0x8cd1 ? a.tex ?? a.rb : pname === 0x8cd2 && a.tex ? a.level : pname === 0x8cd3 && a.tex ? 0 : undefined;
+      if (v === undefined) { s.error ||= 0x0500; return; }
+      G.set32(out, v);
+    },
     glCheckFramebufferStatus: (target) => { const id = target === FB.READ ? s.readFbo : s.drawFbo; return !id || fboBuffers(id) ? FB.COMPLETE : FB.INCOMPLETE; },
     glGenRenderbuffers: (n, ids) => genIds(n, ids, () => { const id = s.nextRb++; s.rbs.set(id, { w: 0, h: 0 }); return id; }),
     glDeleteRenderbuffers: (n, ids) => eachId(n, ids, (id) => { s.rbs.delete(id); if (s.boundRb === id) s.boundRb = 0; }),
@@ -1615,6 +1629,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    * One fragment: fog, the alpha and depth tests, blending, the write. Scalars where it was arrays,
    * and the same expressions: the per-pixel arrays were most of the garbage the rasteriser made.
    */
+  // Whether the triangle rasterised now faces back: its fragments take the back stencil state. Points, lines and pixels face front (GL 2.0, 4.1.5).
+  let facingBack = false;
   function fragment(i, z, col, eyeZ) {
     let c0 = col[0], c1 = col[1], c2 = col[2];
     const c3 = col[3];
@@ -1626,16 +1642,16 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       c0 = f * c0 + (1 - f) * F.colour[0]; c1 = f * c1 + (1 - f) * F.colour[1]; c2 = f * c2 + (1 - f) * F.colour[2];
     }
     if (s.caps.has(CAP.ALPHA_TEST) && !compare(s.alphaFunc, c3, s.alphaRef)) return;
-    const stencil = s.stencil && s.caps.has(CAP.STENCIL_TEST);
+    const stencil = s.stencil && s.caps.has(CAP.STENCIL_TEST), ops = facingBack ? s.stencilOpBack : s.stencilOp;
     if (stencil) {
-      const [fn, ref, mask] = s.stencilFunc, m = mask & 0xff;
-      if (!compare(fn, (ref < 0 ? 0 : ref > 255 ? 255 : ref) & m, s.stencil[i] & m)) { stencilUpdate(i, s.stencilOp[0]); return; }
+      const [fn, ref, mask] = facingBack ? s.stencilFuncBack : s.stencilFunc, m = mask & 0xff;
+      if (!compare(fn, (ref < 0 ? 0 : ref > 255 ? 255 : ref) & m, s.stencil[i] & m)) { stencilUpdate(i, ops[0]); return; }
     }
     if (s.depth && s.caps.has(CAP.DEPTH_TEST)) {
-      if (!compare(s.depthFunc, z, s.depth[i])) { if (stencil) stencilUpdate(i, s.stencilOp[1]); return; }
+      if (!compare(s.depthFunc, z, s.depth[i])) { if (stencil) stencilUpdate(i, ops[1]); return; }
       if (s.depthMask) s.depth[i] = z;
     }
-    if (stencil) stencilUpdate(i, s.stencilOp[2]);
+    if (stencil) stencilUpdate(i, ops[2]);
     const o = i * 4;
     let o0 = clamp01(c0), o1 = clamp01(c1), o2 = clamp01(c2), o3 = clamp01(c3);
     if (s.caps.has(0x0bf2)) {
@@ -1670,20 +1686,27 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     if (m[3]) s.color[o + 3] = Math.round(o3 * 255);
     s.stats.fragments++;
   }
-  /** A stencil operation (GL 1.1 4.1.4) on one pixel, through the write mask. */
+  // The reference as asked: clamped to what the bound buffer's bits hold (GL 2.0, 4.1.5), 0 with none, as Mesa answers.
+  const stencilRef = (f) => Math.min(Math.max(f[1], 0), s.stencil ? 255 : 0);
+  function stencilFaces(face, field, v) {
+    if (face !== 0x0404 && face !== 0x0405 && face !== 0x0408) { s.error ||= 0x0500; return; }
+    if (face !== 0x0405) s[field] = v;
+    if (face !== 0x0404) s[`${field}Back`] = Array.isArray(v) ? [...v] : v;
+  }
+  /** A stencil operation (GL 1.1 4.1.4) on one pixel, through the write mask (the back faces' for a back-facing triangle's). */
   function stencilUpdate(i, op) {
     const old = s.stencil[i];
     let v;
     switch (op) {
       case 0x1e00: return;                                                     // KEEP
       case 0: v = 0; break;                                                    // ZERO
-      case 0x1e01: { const r = s.stencilFunc[1]; v = r < 0 ? 0 : r > 255 ? 255 : r; break; }   // REPLACE
+      case 0x1e01: { const r = (facingBack ? s.stencilFuncBack : s.stencilFunc)[1]; v = r < 0 ? 0 : r > 255 ? 255 : r; break; }   // REPLACE
       case 0x1e02: v = old === 255 ? 255 : old + 1; break;                     // INCR, saturating
       case 0x1e03: v = old === 0 ? 0 : old - 1; break;                         // DECR, saturating
       case 0x150a: v = ~old & 0xff; break;                                     // INVERT
       default: throw new Error(`gl: stencil operation 0x${op.toString(16)}`);
     }
-    const wm = s.stencilWriteMask & 0xff;
+    const wm = (facingBack ? s.stencilWriteMaskBack : s.stencilWriteMask) & 0xff;
     s.stencil[i] = (old & ~wm) | (v & wm);
   }
   /** A perspective-correct attribute from its value at the three vertices: attribute/w over 1/w. */
@@ -1929,7 +1952,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       const flatColour = provoking ? (back ? provoking.back : provoking.colour) : null;
       if (webgl) webgl.tri(p0, p1, p2, flatColour, notPolygon ? noStipple(gpuState()) : gpuState());
       else if (glsl.current()) throw new Error('gl: GLSL programs are drawn by the WebGL rasteriser only');
-      else rasterTriangle(A, B, C, flatColour);
+      else { facingBack = !front; rasterTriangle(A, B, C, flatColour); facingBack = false; }
     }
   }
   /*
@@ -2142,6 +2165,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     const f = s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',');
     return s.blendEq[0] === 0x8006 && s.blendEq[1] === 0x8006 ? f : `${f}|${s.blendEq.join(',')}`;
   };
+  const stencilKey = () => {
+    const front = `${s.stencilFunc.join(',')},${s.stencilOp.join(',')},${s.stencilWriteMask}`, back = `${s.stencilFuncBack.join(',')},${s.stencilOpBack.join(',')},${s.stencilWriteMaskBack}`;
+    return back === front ? front : `${front},${back}`;
+  };
   function rasterState() {
     if (gpuCache) return gpuCache;
     if (s.caps.has(0x0bf2) && s.logicOp !== 0x1503) throw new Error(`gl: glLogicOp 0x${s.logicOp.toString(16)} on the WebGL backend`);
@@ -2151,7 +2178,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
       scissor: s.caps.has(CAP.SCISSOR_TEST) ? s.scissor.join(',') : '',
       mask: s.colorMask.join(','),
-      stencil: s.stencil && s.caps.has(CAP.STENCIL_TEST) ? `${s.stencilFunc.join(',')},${s.stencilOp.join(',')},${s.stencilWriteMask}` : '',
+      stencil: s.stencil && s.caps.has(CAP.STENCIL_TEST) ? stencilKey() : '',
       offset: s.caps.has(CAP.POLYGON_OFFSET_FILL) ? s.polygonOffset.join(',') : '',
     };
   }
@@ -2188,7 +2215,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       range: `${s.depthRange[0]},${s.depthRange[1]}`,
       scissor: s.caps.has(CAP.SCISSOR_TEST) ? s.scissor.join(',') : '',
       mask: s.colorMask.join(','),
-      stencil: s.stencil && s.caps.has(CAP.STENCIL_TEST) ? `${s.stencilFunc.join(',')},${s.stencilOp.join(',')},${s.stencilWriteMask}` : '',
+      stencil: s.stencil && s.caps.has(CAP.STENCIL_TEST) ? stencilKey() : '',
       offset: s.caps.has(CAP.POLYGON_OFFSET_FILL) ? s.polygonOffset.join(',') : '',
       stipple: s.caps.has(0x0b42) ? s.polyStipple.join(',') : '',
       fog: s.caps.has(CAP.FOG) ? `${s.fog.mode},${s.fog.density},${s.fog.start},${s.fog.end},${s.fog.colour.join(',')}` : '',
@@ -2927,9 +2954,13 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glPolygonStipple: (rows) => { s.polyStipple = rows; },
     glPixelZoom: (x, y) => { s.pixelZoom = [x, y]; },
     // The stencil state is kept whether or not there are stencil bits; without them it changes no pixel.
-    glStencilFunc: (fn, ref, mask) => { s.stencilFunc = [fn, ref, mask >>> 0]; },
-    glStencilOp: (fail, zfail, zpass) => { s.stencilOp = [fail, zfail, zpass]; },
-    glStencilMask: (m) => { s.stencilWriteMask = m >>> 0; },
+    glStencilFunc: (fn, ref, mask) => exec.glStencilFuncSeparate(0x0408, fn, ref, mask),
+    glStencilOp: (fail, zfail, zpass) => exec.glStencilOpSeparate(0x0408, fail, zfail, zpass),
+    glStencilMask: (m) => exec.glStencilMaskSeparate(0x0408, m),
+    // GL_FRONT, GL_BACK or GL_FRONT_AND_BACK; another face is GL_INVALID_ENUM and changes nothing.
+    glStencilFuncSeparate: (face, fn, ref, mask) => stencilFaces(face, 'stencilFunc', [fn, ref, mask >>> 0]),
+    glStencilOpSeparate: (face, fail, zfail, zpass) => stencilFaces(face, 'stencilOp', [fail, zfail, zpass]),
+    glStencilMaskSeparate: (face, m) => stencilFaces(face, 'stencilWriteMask', m >>> 0),
     glClearStencil: (v) => { s.clearStencil = v; },
     glTexParameterfv: (target, p, v) => {
       if (p === 0x1004) { targetTexture(target).border = v; return; }   // GL_TEXTURE_BORDER_COLOR, kept with the texture
@@ -3301,6 +3332,11 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       // RED/GREEN/BLUE/ALPHA_BITS and DEPTH_BITS: the window glXChooseVisual answers -- 8-bit TrueColor with no
       // alpha (the WebGL canvas is opaque; an off-screen drawable has some), and the 24-bit depth a WebGL context has
       : p >= 0x0d52 && p <= 0x0d54 ? [8] : p === 0x0d55 ? [s.win?.alpha ? 8 : 0] : p === 0x0d56 ? [24]
+      // The stencil state (GL 2.0, table 6.21): FUNC, VALUE_MASK, CLEAR_VALUE, FAIL, PASS_DEPTH_FAIL and _PASS, REF, WRITEMASK; then the back faces'
+      : p === 0x0b92 ? [s.stencilFunc[0]] : p === 0x0b93 ? [s.stencilFunc[2] | 0] : p === 0x0b91 ? [s.clearStencil] : p >= 0x0b94 && p <= 0x0b96 ? [s.stencilOp[p - 0x0b94]]
+      : p === 0x0b97 ? [stencilRef(s.stencilFunc)] : p === 0x0b98 ? [s.stencilWriteMask | 0]
+      : p === 0x8800 ? [s.stencilFuncBack[0]] : p >= 0x8801 && p <= 0x8803 ? [s.stencilOpBack[p - 0x8801]] : p === 0x8ca3 ? [stencilRef(s.stencilFuncBack)]
+      : p === 0x8ca4 ? [s.stencilFuncBack[2] | 0] : p === 0x8ca5 ? [s.stencilWriteMaskBack | 0]
       // MATRIX_MODE, LOGIC_OP_MODE, DEPTH_FUNC, ALPHA_TEST_FUNC, CULL_FACE_MODE and FRONT_FACE
       : p === 0x0b74 ? [s.depthFunc] : p === 0x0bc1 ? [s.alphaFunc] : p === 0x0b45 ? [s.cullFace] : p === 0x0b46 ? [s.frontFace]
       // LIST_INDEX and LIST_MODE: the list being compiled, 0 outside glNewList
@@ -4377,8 +4413,9 @@ void main() {
     if (st.stencil === (applied.stencil ?? '')) return;
     applied.stencil = st.stencil;
     if (st.stencil) {
-      const [fn, ref, mask, f0, f1, f2, wm] = st.stencil.split(',').map(Number);
+      const [fn, ref, mask, f0, f1, f2, wm, ...back] = st.stencil.split(',').map(Number);
       g.enable(g.STENCIL_TEST); g.stencilFunc(fn, ref, mask); g.stencilOp(f0, f1, f2); g.stencilMask(wm);
+      if (back.length) { g.stencilFuncSeparate(g.BACK, back[0], back[1], back[2]); g.stencilOpSeparate(g.BACK, back[3], back[4], back[5]); g.stencilMaskSeparate(g.BACK, back[6]); }
     } else g.disable(g.STENCIL_TEST);
   }
   const sendOffset = (st) => put('offset', st.offset, () => { if (st.offset) { const [f, u] = st.offset.split(',').map(Number); g.enable(g.POLYGON_OFFSET_FILL); g.polygonOffset(f, u); } else g.disable(g.POLYGON_OFFSET_FILL); });
@@ -5138,6 +5175,9 @@ export function glBuiltins(T) {
     glFrustum: f(V, D, D, D, D, D, D), glOrtho: f(V, D, D, D, D, D, D), glGetFloatv: f(V, U, P),
     glColorMask: f(V, U, U, U, U), glPolygonOffset: f(V, F, F), glClipPlane: f(V, U, P), glLineWidth: f(V, F),
     glStencilFunc: f(V, U, I, U), glStencilOp: f(V, U, U, U), glStencilMask: f(V, U), glClearStencil: f(V, I),
+    glStencilFuncSeparate: f(V, U, U, I, U), glStencilOpSeparate: f(V, U, U, U, U), glStencilMaskSeparate: f(V, U, U),
+    glGetUniformfv: f(V, U, I, P), glGetUniformiv: f(V, U, I, P),
+    glGetVertexAttribfv: f(V, U, U, P), glGetVertexAttribiv: f(V, U, U, P), glGetVertexAttribPointerv: f(V, U, U, P),
     glTexParameterfv: f(V, U, U, P), glGetIntegerv: f(V, U, P), glDrawElements: f(V, U, I, U, P),
     glBegin: f(V, U), glEnd: f(V), glVertex3f: f(V, F, F, F), glVertex3fv: f(V, P), glVertex2f: f(V, F, F),
     glNormal3f: f(V, F, F, F), glColor3f: f(V, F, F, F), glColor4f: f(V, F, F, F, F), glColor4fv: f(V, P), glColor3ubv: f(V, P),
@@ -5169,7 +5209,7 @@ export function glBuiltins(T) {
     glDrawBuffer: f(V, U), glReadBuffer: f(V, U),
     ...Object.fromEntries(['', 'EXT'].flatMap((x) => [
       [`glGenFramebuffers${x}`, f(V, I, P)], [`glDeleteFramebuffers${x}`, f(V, I, P)], [`glIsFramebuffer${x}`, f(U, U)], [`glBindFramebuffer${x}`, f(V, U, U)],
-      [`glFramebufferTexture2D${x}`, f(V, U, U, U, U, I)], [`glFramebufferRenderbuffer${x}`, f(V, U, U, U, U)], [`glCheckFramebufferStatus${x}`, f(U, U)],
+      [`glFramebufferTexture2D${x}`, f(V, U, U, U, U, I)], [`glFramebufferRenderbuffer${x}`, f(V, U, U, U, U)], [`glCheckFramebufferStatus${x}`, f(U, U)], [`glGetFramebufferAttachmentParameteriv${x}`, f(V, U, U, U, P)],
       [`glGenRenderbuffers${x}`, f(V, I, P)], [`glDeleteRenderbuffers${x}`, f(V, I, P)], [`glIsRenderbuffer${x}`, f(U, U)], [`glBindRenderbuffer${x}`, f(V, U, U)],
       [`glRenderbufferStorage${x}`, f(V, U, U, I, I)], [`glGenerateMipmap${x}`, f(V, U)], [`glBlitFramebuffer${x}`, f(V, I, I, I, I, I, I, I, I, U, U)],
     ])),
@@ -5207,7 +5247,7 @@ export function glBuiltins(T) {
     glUniform1i: f(V, I, I), glUniform2i: f(V, I, I, I), glUniform3i: f(V, I, I, I, I), glUniform4i: f(V, I, I, I, I, I),
     glUniform1fv: f(V, I, I, P), glUniform2fv: f(V, I, I, P), glUniform3fv: f(V, I, I, P), glUniform4fv: f(V, I, I, P),
     glUniform1iv: f(V, I, I, P), glUniform2iv: f(V, I, I, P), glUniform3iv: f(V, I, I, P), glUniform4iv: f(V, I, I, P),
-    glUniformMatrix3fv: f(V, I, I, U, P), glUniformMatrix4fv: f(V, I, I, U, P),
+    glUniformMatrix2fv: f(V, I, I, U, P), glUniformMatrix3fv: f(V, I, I, U, P), glUniformMatrix4fv: f(V, I, I, U, P),
     glVertexAttribPointer: f(V, U, I, U, U, I, P),
     glPointParameterfARB: f(V, U, F), glPointParameterfvARB: f(V, U, P),
     glDeleteTextures: f(V, I, P), glGenTextures: f(V, I, P), glGetError: f(U),

@@ -13,7 +13,8 @@
 // CONTROLS, red: the same run with glLightiv taking its integers unconverted, with
 // glInterleavedArrays' packed elements 8 bytes apart, with 16-bit
 // texels read as bytes, and with the stencil
-// bits gl.js answers made 1 -- each must be seen.
+// bits gl.js answers made 1 -- each must be seen; and stencil-separate drawn with GL_FRONT and GL_BACK swapped in
+// its glStencil*Separate calls must not be Mesa's picture.
 //
 //   node tools/gate-gl-scenes.mjs [scene ...] [--png=<dir>]   # dir: <scene>.png, PRISM | Mesa | diff
 import { mkdirSync } from 'node:fs';
@@ -26,7 +27,7 @@ import { writeRgbPng } from './png.mjs';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ALL = ['tex-nearest', 'tex-linear', 'mip-nn', 'mip-ln', 'mip-ll', 'lightmap', 'alpha', 'blend', 'fog', 'clip', 'depth',
   'texgen-object', 'texgen-sphere', 'arrays-normal', 'colour-material', 'matrix-rect',
-  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'level-range', 'rect-forms', 'multitex-shadow', 'multitex-four', 'env-add-blend', 'large-primitive', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'unpack-rows', 'client-state', 'list-arrays', 'lists-kept', 'plib-track', 'wrap-blend-eq', 'gets'];
+  'vbo', 'vbo-roads', 'quad-cut', 'depth-texture', 'tex-generic', 'points', 'point-sprite', 'array-types', 'copytex', 'copy-readback', 'far', 'generate-mipmap', 'level-range', 'rect-forms', 'multitex-shadow', 'multitex-four', 'env-add-blend', 'large-primitive', 'combine', 'lights', 'fbo', 'polygon-mode', 'push-attrib', 'stencil-separate', 'immediate-forms', 'glut-shapes', 'raster-text', 'evaluators', 'gl11-gaps', 'accum', 'float-texture', 'local-viewer', 'spotlight', 'dot3', 'unpack-rows', 'client-state', 'list-arrays', 'lists-kept', 'plib-track', 'wrap-blend-eq', 'gets'];
 const args = process.argv.slice(2);
 const pngDir = args.find((a) => a.startsWith('--png='))?.slice(6);
 const SCENES = args.filter((a) => !a.startsWith('--')).length ? args.filter((a) => !a.startsWith('--')) : ALL;
@@ -76,10 +77,12 @@ for (const scene of SCENES.filter((s) => s === 'gets')) {
   const stencil = getsWrong(prismGets((m) => { Object.defineProperty(m.gl.state, 'stencilBits', { get: () => 1, set() {} }); }), mesa, M);
   report(stencil.length > 0, 'control: stencil bits 1', `${stencil.length} lines seen`);
 }
-for (const scene of SCENES.filter((s) => s !== 'gets')) {
+/** PRISM's picture of `scene` against Mesa's; `mutate(M)` breaks something first, for a control. */
+function drawn(scene, mutate = null) {
   const mesa = ref[scene];
   let mine = null;
   const { program } = buildTarget(target, { root: ROOT, envExtra: { glut: { frames: [0], onFrame: (_n, rgba, w, h) => { mine = { rgba, w, h }; } } } });
+  mutate?.(program.M);
   program.run(['scenes', scene]);
   let off = 0, max = 0;
   const N = mesa.w * mesa.h, diff = new Uint8Array(N);
@@ -89,7 +92,13 @@ for (const scene of SCENES.filter((s) => s !== 'gets')) {
     if (d > TOL) { off++; diff[i] = 1; }
     if (d > max) max = d;
   }
+  return { mesa, mine, off, max, N, diff };
+}
+const SWAP_FACES = (M) => { for (const n of ['glStencilFuncSeparate', 'glStencilOpSeparate', 'glStencilMaskSeparate']) { const f = M.rt[n]; M.rt[n] = (face, ...a) => f(face === 0x404 ? 0x405 : face === 0x405 ? 0x404 : face, ...a); } };
+for (const scene of SCENES.filter((s) => s !== 'gets')) {
+  const { mesa, mine, off, max, N, diff } = drawn(scene);
   report(off / N <= MAX_OFF, scene, `${off} of ${N} pixels off by more than ${TOL} (max ${max})`);
+  if (scene === 'stencil-separate') { const c = drawn(scene, SWAP_FACES); report(c.off / c.N > MAX_OFF, 'control: front and back swapped', `${c.off} pixels off`); }
   if (pngDir) {
     const W = mesa.w, H = mesa.h, out = new Uint8Array(W * 3 * H * 4);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {

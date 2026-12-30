@@ -1,9 +1,10 @@
 // gate-gles2.mjs — OpenGL ES 2.0 on PRISM (src/env/gles.js's gles2 over gl.js) answers what an ES 2.0 program asks
-// before it draws as Mesa's OpenGL ES 2.0 does.
+// before it draws, and reads back of what it set, as Mesa's OpenGL ES 2.0 does.
 //
 // tests/gles2/queries.c asks the strings, the limits, the state ES 2.0 starts in, the float forms, each stage's
 // precisions, the errors of a name no glGet knows and of a binary shader, and the 16-bit packed texels (each type's
-// 2 x 2 image read back through a framebuffer, and the format it does not pack refused): in Mesa's ES 2.0 context in the oracle
+// 2 x 2 image read back through a framebuffer, and the format it does not pack refused), and the state read back (each
+// face's stencil state, a uniform, a generic attribute, a framebuffer's attachments): in Mesa's ES 2.0 context in the oracle
 // container (tests/gles2/oracle.c, EGL with no window) and in a PRISM GLUT window (tests/gles2/main.c). Each answer
 // is held one of three ways:
 //   same    Mesa's, to the character (limits glsl.js does not have, state, errors);
@@ -13,7 +14,8 @@
 //           every kind in 32 bits, so lowp and mediump answer highp's (Mesa's own are half floats).
 //
 // CONTROLS, red: a name no glGet knows thrown as gl.js does on the desktop (unknown), the ints' precision answered as
-// the floats' (precision), GL_VERSION answering ES 1.1's text (version), and 4_4_4_4 texels read as 5_5_5_1 (packed).
+// the floats' (precision), GL_VERSION answering ES 1.1's text (version), 4_4_4_4 texels read as 5_5_5_1 (packed), the back
+// faces' glStencilFuncSeparate setting the front's too (faces), and an attribute's pointer 4 bytes off (offset).
 //
 //   node tools/gate-gles2.mjs
 import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -91,6 +93,8 @@ const CONTROLS = {
   precision: (M) => wrap(M, 'glGetShaderPrecisionFormat', (g, stage, kind, r, b) => g(stage, kind >= 0x8df3 ? kind - 3 : kind, r, b)),
   version: (M) => wrap(M, 'glGetString', (g, n) => g(n === 0x1f02 ? 0x8b8c : n)),
   packed: (M) => { for (const n of ['glTexImage2D', 'glTexSubImage2D']) wrap(M, n, (g, ...a) => g(...a.map((v, i) => (i === 7 && v === 0x8033 ? 0x8034 : v)))); },
+  faces: (M) => wrap(M, 'glStencilFuncSeparate', (g, face, ...a) => g(face === 0x405 ? 0x408 : face, ...a)),
+  offset: (M) => wrap(M, 'glVertexAttribPointer', (g, i, size, type, norm, stride, ptr) => g(i, size, type, norm, stride, ptr + 4)),
 };
 for (const [name, mutate] of Object.entries(CONTROLS)) {
   const r = answers(mutate), bad = r.error ? [r.error] : wrong(r.text);

@@ -649,7 +649,28 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     api[`glUniform${n}iv`] = (loc, count, p) => setUniform(loc, `i${n}`, ivec(p, n * count));
   }
   api.glUniformMatrix4fv = (loc, count, transpose, p) => setUniform(loc, transpose ? 'm4t' : 'm4', vec(p, 16 * count));
+  /*
+   * A uniform's value as glUniform* last set it in the program (GL 2.0, 6.1.14): the element at the
+   * location, a matrix in column order; one never set is zero, in as many components as its type has.
+   */
+  const COMPONENTS = { vec2: 2, vec3: 3, vec4: 4, ivec2: 2, ivec3: 3, ivec4: 4, bvec2: 2, bvec3: 3, bvec4: 4, mat2: 4, mat3: 9, mat4: 16 };
+  const uniformValue = (p, loc) => {
+    const o = programOf(p), name = o.locations[loc];
+    if (name === undefined) return [];
+    const set = o.values.get(name);
+    if (!set) {
+      const base = name.replace(/\[\d+\]$/, ''), type = [o.fragment, o.vertex].map((x) => x?.es?.uniforms?.[base]).find(Boolean);
+      return new Array(COMPONENTS[type] ?? 1).fill(0);
+    }
+    const n = set.kind[0] === 'm' ? set.kind[1] ** 2 : +set.kind[1], v = set.values.slice(0, n);
+    if (!set.kind.endsWith('t')) return v;
+    const d = Math.sqrt(n);
+    return v.map((_, k) => v[(k % d) * d + Math.floor(k / d)]);
+  };
+  api.glGetUniformfv = (p, loc, out) => uniformValue(p, loc).forEach((v, k) => G.setf32(out + 4 * k, v));
+  api.glGetUniformiv = (p, loc, out) => uniformValue(p, loc).forEach((v, k) => G.set32(out + 4 * k, Math.round(v)));
   api.glUniformMatrix3fv = (loc, count, transpose, p) => setUniform(loc, transpose ? 'm3t' : 'm3', vec(p, 9 * count));
+  api.glUniformMatrix2fv = (loc, count, transpose, p) => setUniform(loc, transpose ? 'm2t' : 'm2', vec(p, 4 * count));
   // ARB_shader_objects: the same objects under their earlier names, one handle space for both kinds
   Object.assign(api, {
     glCreateShaderObjectARB: api.glCreateShader, glShaderSourceARB: api.glShaderSource, glCompileShaderARB: api.glCompileShader,
@@ -677,6 +698,7 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
   };
   for (const n of [1, 2, 3, 4]) for (const t of ['f', 'i', 'fv', 'iv']) api[`glUniform${n}${t}ARB`] = api[`glUniform${n}${t}`];
   api.glUniformMatrix4fvARB = api.glUniformMatrix4fv;
+  api.glGetUniformfvARB = api.glGetUniformfv; api.glGetUniformivARB = api.glGetUniformiv;
   return {
     api,
     /** The program in use, or null: what a draw is made with. */
@@ -743,6 +765,7 @@ export function makeGLSLWebGL(g, layout, shader) {
     i1: (l, v) => g.uniform1iv(l, v), i2: (l, v) => g.uniform2iv(l, v), i3: (l, v) => g.uniform3iv(l, v), i4: (l, v) => g.uniform4iv(l, v),
     m4: (l, v) => g.uniformMatrix4fv(l, false, v), m3: (l, v) => g.uniformMatrix3fv(l, false, v),
     m4t: (l, v) => g.uniformMatrix4fv(l, false, transpose(v, 4)), m3t: (l, v) => g.uniformMatrix3fv(l, false, transpose(v, 3)),
+    m2: (l, v) => g.uniformMatrix2fv(l, false, v), m2t: (l, v) => g.uniformMatrix2fv(l, false, transpose(v, 2)),
   };
   return {
     /*
