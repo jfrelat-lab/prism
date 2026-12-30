@@ -85,7 +85,7 @@ export function gles1(gl, guest, at = () => [0, 0], { error = () => {}, vendor =
       const [size, type, stride, p] = normal ? [3, ...a] : a, k = key(cap);
       if (type !== 0x140c) { arrays.delete(k); return call(n, ...a); }
       if (int(0x8894)) throw new Error('gles: fixed-point numbers in a buffer object');
-      arrays.set(k, { n, normal, size, stride: stride || 4 * size, p, unit: k >> 16, room: 0, at: 0 }); return call(n, ...(normal ? [] : [size]), 0x1406, 0, p);
+      arrays.set(k, { n, normal, size, stride: stride || 4 * size, p, unit: cap === 0x8078 ? int(0x84e1) : 0, room: 0, at: 0 }); return call(n, ...(normal ? [] : [size]), 0x1406, 0, p);
     }];
   }
   const converted = (first, count) => {

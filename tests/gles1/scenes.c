@@ -29,6 +29,15 @@ static void fixed(void) {
   glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY); glVertexPointer(2, GL_FIXED, 0, v); glColorPointer(4, GL_FIXED, 0, c); glDrawArrays(GL_TRIANGLES, 0, 3);
   glDisableClientState(GL_COLOR_ARRAY); glLoadIdentity(); glColor4x(X(1), X(.5), 0, X(1)); glTranslatex(X(-40), X(-40), 0); glDrawArrays(GL_TRIANGLES, 0, 3); err();
 }
+static void fixedtex(void) {                            /* GL_FIXED coordinates, on unit 0 and on unit 1 */
+  static const GLubyte t[] = { 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0 };
+  static const GLfixed c[] = { 0, X(1), X(1), X(1), 0, 0, X(1), 0 }, h[] = { X(.5), X(.5), X(.5), X(.5), X(.5), X(.5), X(.5), X(.5) };
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1); bound(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, t); glEnable(GL_TEXTURE_2D);
+  glEnableClientState(GL_TEXTURE_COORD_ARRAY); glTexCoordPointer(2, GL_FIXED, 0, c); rect(-.9f, -.9f, 0, .9f, 0);
+  glClientActiveTexture(GL_TEXTURE1); glActiveTexture(GL_TEXTURE1); bound(); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, t); glEnable(GL_TEXTURE_2D);
+  glTexEnvx(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD); glEnableClientState(GL_TEXTURE_COORD_ARRAY); glTexCoordPointer(2, GL_FIXED, 0, h);
+  glClientActiveTexture(GL_TEXTURE0); glActiveTexture(GL_TEXTURE0); rect(.1f, -.9f, .9f, .9f, 0); get("client", GL_CLIENT_ACTIVE_TEXTURE, 1); err();
+}
 static void small(void) {                               /* bytes and shorts, with a stride */
   static const struct { GLbyte x, y; GLshort pad; GLubyte c[4]; } b[] = { { -90, -90, 0, { 255, 0, 0, 255 } }, { 0, -90, 0, { 255, 255, 0, 255 } }, { -90, 0, 0, { 0, 0, 255, 255 } } };
   static const GLshort s[] = { 0, 0, 90, 0, 90, 90 };
@@ -126,8 +135,8 @@ static void errors(void) {
   int i; glEnable(0x1234); err(); glBindTexture(GL_TEXTURE_2D, 7); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 5); err(); glMatrixMode(GL_MODELVIEW); glPopMatrix(); err(); glLineWidth(-1); err(); glDrawArrays(9, 0, 3); err(); glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &i); num(i); err();
 }
 
-static void (*const scenes[])(void) = { arrays, fixed, small, formats, mipmap, paletted, etc1, lighting, fog, alpha, blend, depth, stencil, combine, points, sprites, drawtex, buffers, lines, clip, fbo, units, masks, culling, subimage, wrap, queries, errors };
-const char names[] = "arrays fixed small formats mipmap paletted etc1 lighting fog alpha blend depth stencil combine points sprites drawtex buffers lines clip fbo units masks culling subimage wrap queries errors";
+static void (*const scenes[])(void) = { arrays, fixed, fixedtex, small, formats, mipmap, paletted, etc1, lighting, fog, alpha, blend, depth, stencil, combine, points, sprites, drawtex, buffers, lines, clip, fbo, units, masks, culling, subimage, wrap, queries, errors };
+const char names[] = "arrays fixed fixedtex small formats mipmap paletted etc1 lighting fog alpha blend depth stencil combine points sprites drawtex buffers lines clip fbo units masks culling subimage wrap queries errors";
 
 int next(void) {
   if (current >= (int)(sizeof scenes / sizeof *scenes)) return 0;
