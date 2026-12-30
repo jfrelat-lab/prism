@@ -11,6 +11,7 @@
 
 import { xRound, xScale10, xMul } from './format.js';
 import { borlandReader, borlandFloatBits, bSpace } from './borland-scan.js';
+import { oldGlibcStrtod } from './scan-glibc-old.js';
 
 const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\v' || c === '\f' || c === '\r';
 const lower = (c) => (c >= 'A' && c <= 'Z' ? String.fromCharCode(c.charCodeAt(0) + 32) : c);
@@ -58,12 +59,21 @@ const toNumber = (bits, kind) => {
   v.setBigUint64(0, bits); return v.getFloat64(0);
 };
 
+/** glibc before 2.24 (scan-glibc-old.js): Debian lenny's 2.7, wheezy's eglibc 2.13, jessie's 2.19. */
+const OLD_GLIBC = { 'glibc-2.7': '2.7', 'glibc-2.13': '2.13', 'glibc-2.19': '2.19' };
+
 export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStrtod(s, i0, kind);
   if (dialect === 'djgpp') return djgppStrtod(s, i0, kind);
   if (dialect === 'ucrt') return ucrtStrtod(s, i0, kind);
   if (dialect === 'msvcrt') return msvcStrtod(s, i0, kind);
   if (dialect === 'borland') return borlandStrtod(s, i0, kind);
+  const old = OLD_GLIBC[dialect];
+  if (old) {
+    const r = oldGlibcStrtod(s, i0, kind, old);
+    if (!r.special) return { bits: r.bits, value: toNumber(r.bits, kind), end: r.end, erange: r.errno === ERANGE };
+    dialect = 'glibc-2.24';                                            // inf and nan: read as 2.24 reads them
+  }
   const F = FORMATS[kind], total = 1 + F.ebits + F.p - 1, signBit = 1n << BigInt(total - 1);
   let i = i0;
   while (isSpace(s[i])) i++;
