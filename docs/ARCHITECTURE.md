@@ -1181,7 +1181,9 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    number rounded once from its exact rational value (strtof never through a double), hex floats, `inf`,
    `nan(n-chars)` with glibc's payload, ERANGE on overflow and on an inexact tiny result. runtime.js's strto*, atoi,
    atol and atof are it; held by tools/gate-libc-scan.mjs against glibc. Dialects, as format.js has: `glibc-2.24`,
-   `apple`, `ucrt` (768 significant digits kept), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
+   `apple`, `ucrt` (transcribed from the Windows SDK's UCRT sources: 768 significant digits kept, the integer part and the
+   fraction converted apart over a fixed 115-element big_integer and rounded once, nan(snan) with mantissa 1,
+   nan(ind) the negative quiet NaN; its parser is scanf.js's too), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
    exact in the x87's 80 bits, scaled by _LDScale10x, stored once) and `djgpp` (its strtod.c: digit by digit in
    long double, one *10 or *0.1L an exponent unit); `M.scanDialect` names one, set by env watcom and env go32.
    Not modelled yet: glibc before 2.24, Visual C++ 7.1, Borland C++ 3.1 (to disassemble).

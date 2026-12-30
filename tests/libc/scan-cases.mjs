@@ -31,6 +31,7 @@ export function strtodCases() {
     '1e+05', '1e-5', '-1.25e-3x', '12abc', '1.2.3', '1e2e3', '00012', '0.000', '1_000', '1,5', '+-1', '-+1', '1 2',
     'inf', 'INF', 'Inf', '-inf', '+inf', 'infinity', 'INFINITY', 'infinit', 'infinityx', 'in', 'i', '-infinity',
     'nan', 'NAN', 'NaN', '-nan', '+nan', 'nanx', 'nan(', 'nan()', 'nan(abc)', 'nan(123)', 'nan(0x7)', 'nan(_a1)', 'nan(a b)', 'na',
+    'nan(snan)', 'NAN(SNAN)', '-nan(snan)', 'nan(ind)', '-nan(IND)', 'nan(snan', 'nan(indx)', 'nan(sna)',
     '0x', '0X', '0x1', '0x1p0', '0x1P0', '0x1p', '0x1p+', '0x.8', '0x.', '0x.p1', '0xg', '-0x1.8p1', '0x1.fffffffffffffp1023',
     '0x1.fffffffffffff8p1023', '0x1p1024', '0x1p-1022', '0x1p-1074', '0x1p-1075', '0x1.8p-1075', '0x1p-1076', '0x0.0000000000001p-1022',
     '0x1.0000000000000800000000000000p0', '0x1.0000000000000800000000000001p0', '0x1.0000000000001800p0', '0x123456789abcdef0123p0',

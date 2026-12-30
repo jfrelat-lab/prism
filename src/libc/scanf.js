@@ -13,7 +13,7 @@
 // %i's 0x consumed even when no hex digit follows, the floating-point collector (inf, infinity, nan, hex, one
 // decimal point, a sign only after the exponent letter), and %n uncounted. Held by tools/gate-libc-scanf.mjs.
 
-import { strtoFloat, strtoInt } from './scan.js';
+import { strtoFloat, strtoInt, ucrtParseFloat, ucrtFloatBits } from './scan.js';
 import { xMul, xDiv, xOf, xExp, borlandPow10 } from './format.js';
 
 const SUPPRESS = 1, SHORT = 2, CHAR = 4, LONG = 8, LONGDBL = 16, MALLOC = 32, SIGNED = 64, POINTER = 128, HEX = 256;
@@ -1227,99 +1227,8 @@ function ucrtScanf(src, fmt) {                         // ILP32: x86's ucrtbase
     }
     return neg ? BigInt.asUintN(64, -number) : number;
   };
-  // parse_floating_point_from_source: { kind, neg, digits, exponent, hex }
-  const parseFloat_ = (s) => {
-    let stored = s.save();
-    let c = s.get();
-    const restore = () => { s.unget(c); c = 0; return s.restore(stored); };
-    const nextChars = (word) => {
-      for (const w of word) { if (c !== w.charCodeAt(0) && c !== w.toLowerCase().charCodeAt(0)) return false; c = s.get(); }
-      return true;
-    };
-    while (space(c)) c = s.get();
-    const neg = c === 45;
-    if (c === 45 || c === 43) c = s.get();
-    if (c === 73 || c === 105) {
-      if (!nextChars('INF')) return (restore(), { kind: 'none' });
-      s.unget(c); stored = s.save(); c = s.get();
-      if (!nextChars('INITY')) return { kind: restore() ? 'inf' : 'none', neg };
-      s.unget(c); return { kind: 'inf', neg };
-    }
-    if (c === 78 || c === 110) {
-      if (!nextChars('NAN')) return (restore(), { kind: 'none' });
-      s.unget(c); stored = s.save(); c = s.get();
-      if (c !== 40) return { kind: restore() ? 'qnan' : 'none', neg };
-      c = s.get();
-      if (nextChars('SNAN)')) { s.unget(c); return { kind: 'snan', neg }; }
-      if (nextChars('IND)')) { s.unget(c); return { kind: 'ind', neg }; }
-      while (c !== 41 && c !== 0) {
-        if (!(digitOf(c) >= 0 || c === 95)) return { kind: restore() ? 'qnan' : 'none', neg };
-        c = s.get();
-      }
-      if (c !== 41) return { kind: restore() ? 'qnan' : 'none', neg };
-      return { kind: 'qnan', neg };
-    }
-    let hex = false;
-    if (c === 48) {
-      const nextStored = s.save(), next = s.get();
-      if (next === 120 || next === 88) { hex = true; c = s.get(); stored = nextStored; }
-      else s.unget(next);
-    }
-    const max = hex ? 15 : 9;
-    let digits = '', adjust = 0, found = false;
-    const dig = (c1) => { const d = digitOf(c1); return d >= 0 && d <= max ? d : -1; };
-    while (c === 48) { found = true; c = s.get(); }
-    for (; ; c = s.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits += d.toString(16); adjust++; }
-    if (c === 46) {
-      c = s.get();
-      if (!digits.length) while (c === 48) { found = true; adjust--; c = s.get(); }
-      for (; ; c = s.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits += d.toString(16); }
-    }
-    if (!found) { if (!restore()) return { kind: 'none' }; return { kind: hex ? 'zero' : 'none', neg }; }
-    s.unget(c); stored = s.save(); c = s.get();
-    const hasExp = (c === 101 || c === 69) ? !hex : (c === 112 || c === 80) ? hex : false;
-    let exponent = 0;
-    if (hasExp) {
-      c = s.get();
-      const eneg = c === 45;
-      if (c === 43 || c === 45) c = s.get();
-      let expDigits = false;
-      while (c === 48) { expDigits = true; c = s.get(); }
-      for (; ; c = s.get()) {
-        const d = digitOf(c);
-        if (d < 0 || d >= 10) break;
-        expDigits = true;
-        exponent = exponent * 10 + d;
-        if (exponent > 5200) { exponent = 5201; break; }
-      }
-      while (digitOf(c) >= 0 && digitOf(c) < 10) c = s.get();
-      if (eneg) exponent = -exponent;
-      if (!expDigits) { if (restore()) c = s.get(); else return { kind: 'none' }; }
-    }
-    s.unget(c);
-    digits = digits.replace(/0+$/, '');
-    if (!digits.length) return { kind: 'zero', neg };
-    if (exponent > 5200) return { kind: 'inf', neg };
-    if (exponent < -5200) return { kind: 'zero', neg };
-    exponent += adjust * (hex ? 4 : 1);
-    if (exponent > 5200) return { kind: 'inf', neg };
-    if (exponent < -5200) return { kind: 'zero', neg };
-    return { kind: hex ? 'hex' : 'dec', neg, digits, exponent };
-  };
-  const floatBits = (r, kind) => {
-    const F = kind === 'float' ? { e: 8, m: 23 } : { e: 11, m: 52 };
-    const sign = 1n << BigInt(F.e + F.m), expMask = ((1n << BigInt(F.e)) - 1n) << BigInt(F.m), mMask = (1n << BigInt(F.m)) - 1n;
-    const sg = r.neg ? sign : 0n;
-    switch (r.kind) {
-      case 'zero': return sg;
-      case 'inf': return sg | expMask;
-      case 'qnan': return sg | expMask | mMask;
-      case 'snan': return sg | expMask | 1n;
-      case 'ind': return sign | expMask | (1n << BigInt(F.m - 1));
-    }
-    const text = r.kind === 'hex' ? `0x0.${r.digits}p${r.exponent}` : `0.${r.digits}e${r.exponent}`;
-    return sg | strtoFloat(text, 0, kind, 'ucrt').bits;
-  };
+  // parse_floating_point_from_source and its conversion, shared with the UCRT's strtod
+  const parseFloat_ = ucrtParseFloat, floatBits = (r, kind) => ucrtFloatBits(r, kind).bits;
 
   let assignments = 0, conversions = 0, f = 0;
   const finish = () => {

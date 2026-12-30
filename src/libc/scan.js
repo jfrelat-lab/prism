@@ -60,6 +60,7 @@ const toNumber = (bits, kind) => {
 export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStrtod(s, i0, kind);
   if (dialect === 'djgpp') return djgppStrtod(s, i0, kind);
+  if (dialect === 'ucrt') return ucrtStrtod(s, i0, kind);
   const F = FORMATS[kind], total = 1 + F.ebits + F.p - 1, signBit = 1n << BigInt(total - 1);
   let i = i0;
   while (isSpace(s[i])) i++;
@@ -88,20 +89,13 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
       }
     }
     if (dialect === 'glibc-2.24') neg = false;                        // "-nan" is a positive NaN before 2.25
-    if (dialect === 'ucrt') return done(BigInt.asUintN(total - 1, -1n), end);   // the UCRT's: every bit set, no payload
     return done(quiet | payload, end);
   }
   let num = 0n, exp = 0, any = false, end = i0;
   const hex = s[i] === '0' && lower(s[i + 1]) === 'x' && (digitOf(s[i + 2]) < 16 || (s[i + 2] === '.' && digitOf(s[i + 3]) < 16));
   const radix = hex ? 16 : 10, R = BigInt(radix);
   if (hex) i += 2;
-  // the UCRT keeps CAP significant digits and drops the rest unseen
-  const CAP = dialect === 'ucrt' && !hex ? 768 : Infinity;
-  let kept = 0;
-  const take = (c, frac) => {
-    if (kept >= CAP) { if (!frac) exp++; return; }
-    num = num * R + BigInt(digitOf(c)); if (frac) exp--; if (num) kept++;
-  };
+  const take = (c, frac) => { num = num * R + BigInt(digitOf(c)); if (frac) exp--; };
   for (; digitOf(s[i]) < radix; i++) { take(s[i], false); any = true; }
   if (s[i] === '.') {
     let j = i + 1;
@@ -134,9 +128,7 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
     over = exp >= 0 ? num * base ** BigInt(exp) >= lim : num >= lim * base ** BigInt(-exp);
   }
   // Apple's flags any subnormal a decimal string gives, exact or not (a hex one only when inexact, as glibc)
-  // Apple's flags any subnormal a decimal string gives, exact or not (a hex one only when inexact, as glibc);
-  // the UCRT's flags none, only a result that rounds to zero
-  const tiny = dialect === 'ucrt' ? r.bits === 0n : Boolean(r.tiny && (r.inexact || (dialect === 'apple' && !hex && r.bits !== 0n)));
+  const tiny = Boolean(r.tiny && (r.inexact || (dialect === 'apple' && !hex && r.bits !== 0n)));
   return done(r.bits, end, over || tiny);
 }
 
@@ -144,13 +136,13 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
 export function strtoInt(s, i0, base, size, signed, dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStol(s, i0, base, size, signed);
   if (dialect === 'djgpp') return djgppStol(s, i0, base, size, signed);
-  if (base < 0 || base === 1 || base > 36) return { value: 0n, end: dialect === 'apple' || dialect === 'ucrt' ? i0 : null, errno: EINVAL };   // glibc: *endptr untouched
+  if (dialect === 'ucrt') return ucrtStol(s, i0, base, size, signed);
+  if (base < 0 || base === 1 || base > 36) return { value: 0n, end: dialect === 'apple' ? i0 : null, errno: EINVAL };   // glibc: *endptr untouched
   let i = i0;
   while (isSpace(s[i])) i++;
   let neg = false;
   if (s[i] === '+' || s[i] === '-') { neg = s[i] === '-'; i++; }
-  // the UCRT takes a "0x" with no digit after it, and so converts nothing
-  if ((base === 0 || base === 16) && s[i] === '0' && lower(s[i + 1]) === 'x' && (digitOf(s[i + 2]) < 16 || dialect === 'ucrt')) { i += 2; base = 16; }
+  if ((base === 0 || base === 16) && s[i] === '0' && lower(s[i + 1]) === 'x' && digitOf(s[i + 2]) < 16) { i += 2; base = 16; }
   else if (base === 0) base = s[i] === '0' ? 8 : 10;
   const start = i, B = BigInt(base);
   let mag = 0n;
@@ -451,4 +443,294 @@ function djgppStol(s, i0, base, size, signed) {
   const end = any ? i : i0;
   if (any < 0) return { value: !signed ? umax : neg ? 1n << (N - 1n) : lim, end, errno: ERANGE };
   return { value: BigInt.asUintN(size, neg ? -v : v), end, errno: 0 };
+}
+
+/*
+ * The UCRT's (ucrtbase.dll 10.0.26624), transcribed from the Windows SDK's sources: corecrt_internal_strtox.h's
+ * parse_floating_point_from_source, convert_decimal_string_to_floating_type_common and
+ * assemble_floating_point_value, over corecrt_internal_big_integer.h's fixed-size big_integer; strtod.cpp,
+ * strtox.cpp. ucrtParseFloat and ucrtFloatBits are scanf.js's too, over its width-bounded source.
+ *   - 768 significant digits are kept and the rest only counted; zeros after the last kept digit are dropped;
+ *   - the integer part and the fraction are converted apart, the fraction by one long division to the bits
+ *     still wanted, then rounded once with a "tail" flag; a big_integer that would pass 115 32-bit elements
+ *     is overflow (integer part) or underflow (fraction's denominator), and an exponent past +-5200 too;
+ *   - ERANGE only when the result is infinity or zero from a non-zero string: a subnormal is no error;
+ *   - nan(snan) has mantissa 1, nan(ind) is the negative quiet NaN, any other NaN every mantissa bit;
+ *   - strtol: a "0x" with no digit after it still sets base 16, and converts nothing.
+ */
+const U_ELEMENTS = 115;                                   // big_integer::element_count: (1074 + 2552 + 32) / 32
+const uLimbs = (v) => (v === 0n ? 0 : Math.ceil(bitLen(v) / 32));
+const uBig = (v) => ({ v, used: uLimbs(v) });
+const uFail = (x) => { x.v = 0n; x.used = 0; return false; };
+const uSet = (x, v, cap) => (uLimbs(v) > cap ? uFail(x) : ((x.v = v), (x.used = uLimbs(v)), true));
+const uMulSmall = (x, m) => uSet(x, x.v * BigInt(m), U_ELEMENTS);
+// multiply(big_integer&, big_integer const&): the product may not reach element_count elements
+const uMulBig = (x, y) => {
+  if (y.used <= 1) return uMulSmall(x, y.v);
+  if (x.used <= 1) { const k = x.v; x.v = y.v; x.used = y.used; return uMulSmall(x, k); }
+  return uSet(x, x.v * y.v, U_ELEMENTS - 1);
+};
+// multiply_by_power_of_ten: by 10^(10k) from its table, at most 10^380 at a time, then by 10^(power % 10)
+const uMulPow10 = (x, power) => {
+  for (let large = Math.floor(power / 10); large !== 0;) {
+    const cur = Math.min(large, 38);
+    if (!uMulBig(x, uBig(10n ** BigInt(10 * cur)))) return uFail(x);
+    large -= cur;
+  }
+  return power % 10 === 0 || uMulSmall(x, 10 ** (power % 10));
+};
+const uAdd = (x, a) => a === 0 || uSet(x, x.v + BigInt(a), U_ELEMENTS);
+const uBsr = (x) => bitLen(x.v);
+// shift_left: at element_count it drops the top element rather than fail when no bit spills past it
+const uShiftLeft = (x, n) => {
+  if (x.used === 0) return true;
+  const unit = Math.floor(n / 32), bit = n % 32;
+  const top = Number(x.v >> BigInt((x.used - 1) * 32));
+  const spills = bit > Math.clz32(top);
+  if (x.used + unit > U_ELEMENTS || (x.used + unit === U_ELEMENTS && spills)) return uFail(x);
+  const maxDest = Math.min(x.used + unit, U_ELEMENTS - 1), used = spills ? maxDest + 1 : maxDest;
+  x.v = BigInt.asUintN(32 * used, x.v << BigInt(n));
+  x.used = uLimbs(x.v);
+  return true;
+};
+// accumulate_decimal_digits_into_big_integer: nine digits at a time
+const uAccumulate = (digits, x) => {
+  let acc = 0, n = 0;
+  for (const d of digits) {
+    if (n === 9) { uMulSmall(x, 1e9); uAdd(x, acc); acc = 0; n = 0; }
+    acc = acc * 10 + d; n++;
+  }
+  if (n) { uMulPow10(x, n); uAdd(x, acc); }
+};
+const UFT = {
+  double: { mbits: 53, maxE: 1023, minE: -1022, bias: 1023, ebits: 11 },
+  float: { mbits: 24, maxE: 127, minE: -126, bias: 127, ebits: 8 },
+};
+const uSign = (F, neg) => (neg ? 1n << BigInt(F.ebits + F.mbits - 1) : 0n);
+const uExpMask = (F) => ((1n << BigInt(F.ebits)) - 1n) << BigInt(F.mbits - 1);
+const U_INF = (F, neg) => ({ bits: uSign(F, neg) | uExpMask(F), erange: true });
+const U_ZERO = (F, neg) => ({ bits: uSign(F, neg), erange: true });
+// right_shift_with_rounding, to nearest
+const uShiftRound = (value, shift, zeroTail) => {
+  if (shift >= 64) return 0n;
+  const S = BigInt(shift), lsb = (value >> S) & 1n, round = (value >> (S - 1n)) & 1n;
+  const tail = !zeroTail || (value & ((1n << (S - 1n)) - 1n)) !== 0n;
+  return (value >> S) + (round && (tail || lsb) ? 1n : 0n);
+};
+// assemble_floating_point_value: [sign] mantissa * 2^(exponent - its bit count + 1)
+function uAssemble(F, m0, e0, neg, zeroTail) {
+  const shift = F.mbits - bitLen(m0), ne = e0 - shift;
+  let m = m0, e = ne;
+  if (ne > F.maxE) return U_INF(F, neg);
+  if (ne < F.minE) {
+    const dshift = shift + ne + F.bias - 1;
+    e = -F.bias;
+    if (dshift < 0) {
+      m = uShiftRound(m, -dshift, zeroTail);
+      if (m === 0n) return U_ZERO(F, neg);
+      if (m > (1n << BigInt(F.mbits - 1)) - 1n) e = e0 - (dshift + 1) - shift;
+    } else m = BigInt.asUintN(64, m << BigInt(dshift));
+  } else if (shift < 0) {
+    m = uShiftRound(m, -shift, zeroTail);
+    if (m > (1n << BigInt(F.mbits)) - 1n) { m >>= 1n; e++; if (e > F.maxE) return U_INF(F, neg); }
+  } else if (shift > 0) m = BigInt.asUintN(64, m << BigInt(shift));
+  const field = BigInt.asUintN(F.ebits, BigInt(e + F.bias)) << BigInt(F.mbits - 1);
+  return { bits: uSign(F, neg) | field | (m & ((1n << BigInt(F.mbits - 1)) - 1n)), erange: false };
+}
+// assemble_floating_point_value_from_big_integer: its top 64 bits, the rest folded into the tail flag
+function uFromBig(F, iv, ibits, neg, frac) {
+  const base = F.mbits - 1, limb = (k) => (iv.v >> BigInt(32 * k)) & 0xffffffffn;
+  if (ibits <= 64) return uAssemble(F, BigInt.asUintN(64, iv.v), base, neg, !frac);
+  const topBits = ibits % 32, topIdx = Math.floor(ibits / 32), bottom = topIdx - 2;
+  let zeroTail = !frac, m;
+  if (topBits === 0) m = limb(bottom) + (limb(bottom + 1) << 32n);
+  else {
+    const tmask = (1n << BigInt(topBits)) - 1n;
+    m = ((limb(topIdx) & tmask) << BigInt(64 - topBits)) + (limb(topIdx - 1) << BigInt(32 - topBits))
+      + ((limb(bottom) & (0xffffffffn & ~tmask)) >> BigInt(topBits));
+    zeroTail = zeroTail && (limb(bottom) & tmask) === 0n;
+  }
+  for (let i = 0; i !== bottom; i++) zeroTail = zeroTail && limb(i) === 0n;
+  return uAssemble(F, BigInt.asUintN(64, m), base + bottom * 32 + topBits, neg, zeroTail);
+}
+function uDecimal(F, digits, exponent, neg) {
+  const req = F.mbits + 1;
+  const pos = Math.max(0, exponent), present = Math.min(pos, digits.length), missing = pos - present;
+  const intD = digits.slice(0, present), fracD = digits.slice(present);
+  const iv = uBig(0n);
+  uAccumulate(intD, iv);
+  if (missing > 0 && !uMulPow10(iv, missing)) return U_INF(F, neg);
+  const ibits = uBsr(iv);
+  if (ibits >= req || fracD.length === 0) return uFromBig(F, iv, ibits, neg, fracD.length !== 0);
+  const num = uBig(0n), den = uBig(1n);
+  uAccumulate(fracD, num);
+  if (!uMulPow10(den, fracD.length + (exponent < 0 ? -exponent : 0))) return U_ZERO(F, neg);
+  const nb = uBsr(num), db = uBsr(den), fshift = db > nb ? db - nb : 0;
+  if (fshift > 0) uShiftLeft(num, fshift);
+  const reqFrac = req - ibits;
+  let remaining = reqFrac;
+  if (ibits > 0) {
+    if (fshift > remaining) return uFromBig(F, iv, ibits, neg, true);
+    remaining -= fshift;
+  }
+  const fexp = num.v < den.v ? fshift + 1 : fshift;
+  uShiftLeft(num, remaining);
+  let fm = BigInt.asUintN(64, den.v ? num.v / den.v : 0n), zeroTail = den.v ? num.v % den.v === 0n : true;
+  const fmb = bitLen(fm);
+  if (fmb > reqFrac) {
+    const sh = BigInt(fmb - reqFrac);
+    zeroTail = zeroTail && (fm & ((1n << sh) - 1n)) === 0n;
+    fm >>= sh;
+  }
+  const complete = BigInt.asUintN(64, (BigInt.asUintN(64, iv.v) << BigInt(reqFrac)) + fm);
+  return uAssemble(F, complete, ibits > 0 ? ibits - 2 : -fexp - 1, neg, zeroTail);
+}
+function uHex(F, digits, exponent, neg) {
+  let m = 0n, e = exponent + F.mbits - 1, k = 0;
+  const nmask = (1n << BigInt(F.mbits)) - 1n;
+  while (k < digits.length && m <= nmask) { m = m * 16n + BigInt(digits[k++]); e -= 4; }
+  let zeroTail = true;
+  while (k < digits.length && zeroTail) zeroTail = digits[k++] === 0;
+  return uAssemble(F, m, e, neg, zeroTail);
+}
+
+const uSpace = (c) => c === 32 || (c >= 9 && c <= 13);
+const uDigit = (c) => (c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : c >= 65 && c <= 90 ? c - 55 : -1);
+
+/**
+ * parse_floating_point_from_source over `src` { get() -> char code (0 at the end), unget(c), save(), restore(state)
+ * -> false when it cannot step back }: { kind: dec|hex|zero|inf|qnan|snan|ind|none|overflow|underflow, neg,
+ * digits (values, 768 at most, trailing zeros dropped), exponent }.
+ */
+export function ucrtParseFloat(src) {
+  let stored = src.save(), c = src.get();
+  const restore = () => { src.unget(c); c = 0; return src.restore(stored); };
+  const nextChars = (word) => {
+    for (const w of word) { if (c !== w.charCodeAt(0) && c !== w.toLowerCase().charCodeAt(0)) return false; c = src.get(); }
+    return true;
+  };
+  while (uSpace(c)) c = src.get();
+  const neg = c === 45;
+  if (c === 45 || c === 43) c = src.get();
+  if (c === 73 || c === 105) {
+    if (!nextChars('INF')) return (restore(), { kind: 'none' });
+    src.unget(c); stored = src.save(); c = src.get();
+    if (!nextChars('INITY')) return { kind: restore() ? 'inf' : 'none', neg };
+    src.unget(c); return { kind: 'inf', neg };
+  }
+  if (c === 78 || c === 110) {
+    if (!nextChars('NAN')) return (restore(), { kind: 'none' });
+    src.unget(c); stored = src.save(); c = src.get();
+    if (c !== 40) return { kind: restore() ? 'qnan' : 'none', neg };
+    c = src.get();
+    if (nextChars('SNAN)')) { src.unget(c); return { kind: 'snan', neg }; }
+    if (nextChars('IND)')) { src.unget(c); return { kind: 'ind', neg }; }
+    while (c !== 41 && c !== 0) {
+      if (!(uDigit(c) >= 0 || c === 95)) return { kind: restore() ? 'qnan' : 'none', neg };
+      c = src.get();
+    }
+    if (c !== 41) return { kind: restore() ? 'qnan' : 'none', neg };
+    return { kind: 'qnan', neg };
+  }
+  let hex = false;
+  if (c === 48) {
+    const nextStored = src.save(), next = src.get();
+    if (next === 120 || next === 88) { hex = true; c = src.get(); stored = nextStored; } else src.unget(next);
+  }
+  const max = hex ? 15 : 9, digits = [];
+  const dig = (c1) => { const d = uDigit(c1); return d >= 0 && d <= max ? d : -1; };
+  let adjust = 0, found = false;
+  while (c === 48) { found = true; c = src.get(); }
+  for (; ; c = src.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits.push(d); adjust++; }
+  if (c === 46) {
+    c = src.get();
+    if (!digits.length) while (c === 48) { found = true; adjust--; c = src.get(); }
+    for (; ; c = src.get()) { const d = dig(c); if (d < 0) break; found = true; if (digits.length < 768) digits.push(d); }
+  }
+  if (!found) { if (!restore()) return { kind: 'none' }; return { kind: hex ? 'zero' : 'none', neg }; }
+  src.unget(c); stored = src.save(); c = src.get();
+  let exponent = 0;
+  if ((c === 101 || c === 69) ? !hex : (c === 112 || c === 80) ? hex : false) {
+    c = src.get();
+    const eneg = c === 45;
+    if (c === 43 || c === 45) c = src.get();
+    let expDigits = false;
+    while (c === 48) { expDigits = true; c = src.get(); }
+    for (; ; c = src.get()) {
+      const d = uDigit(c);
+      if (d < 0 || d >= 10) break;
+      expDigits = true;
+      exponent = exponent * 10 + d;
+      if (exponent > 5200) { exponent = 5201; break; }
+    }
+    while (uDigit(c) >= 0 && uDigit(c) < 10) c = src.get();
+    if (eneg) exponent = -exponent;
+    if (!expDigits) { if (restore()) c = src.get(); else return { kind: 'none' }; }
+  }
+  src.unget(c);
+  while (digits.length && digits[digits.length - 1] === 0) digits.pop();
+  if (!digits.length) return { kind: 'zero', neg };
+  exponent += exponent > 5200 || exponent < -5200 ? 0 : adjust * (hex ? 4 : 1);
+  if (exponent > 5200) return { kind: 'overflow', neg };
+  if (exponent < -5200) return { kind: 'underflow', neg };
+  return { kind: hex ? 'hex' : 'dec', neg, digits, exponent };
+}
+
+/** parse_floating_point's result made a float or double: { bits, erange }. */
+export function ucrtFloatBits(r, kind) {
+  const F = UFT[kind], sg = uSign(F, r.neg), inf = uExpMask(F), mAll = (1n << BigInt(F.mbits - 1)) - 1n;
+  switch (r.kind) {
+    case 'dec': return uDecimal(F, r.digits, r.exponent, r.neg);
+    case 'hex': return uHex(F, r.digits, r.exponent, r.neg);
+    case 'inf': return { bits: sg | inf, erange: false };
+    case 'qnan': return { bits: sg | inf | mAll, erange: false };
+    case 'snan': return { bits: sg | inf | 1n, erange: false };
+    case 'ind': return { bits: uSign(F, true) | inf | (1n << BigInt(F.mbits - 2)), erange: false };
+    case 'overflow': return U_INF(F, r.neg);
+    case 'underflow': return U_ZERO(F, r.neg);
+    default: return { bits: r.kind === 'zero' ? sg : 0n, erange: false };
+  }
+}
+
+/** c_string_character_source: *end follows the reads; it can always step back. */
+const uString = (s, i0) => {
+  let p = i0;
+  return { get: () => (p++ < s.length ? s.charCodeAt(p - 1) : 0), unget: () => { p--; }, save: () => p, restore: (n) => { p = n; return true; }, end: () => p };
+};
+
+function ucrtStrtod(s, i0, kind) {
+  const src = uString(s, i0), r = ucrtFloatBits(ucrtParseFloat(src), kind);
+  return { bits: r.bits, value: toNumber(r.bits, kind), end: src.end(), erange: r.erange };
+}
+
+/** parse_integer<unsigned long or unsigned __int64>: an invalid base is EINVAL with *end at the start. */
+function ucrtStol(s, i0, base, size, signed) {
+  if (!(base === 0 || (base >= 2 && base <= 36))) return { value: 0n, end: i0, errno: EINVAL };
+  const src = uString(s, i0);
+  let c = src.get();
+  while (uSpace(c)) c = src.get();
+  const neg = c === 45;
+  if (c === 45 || c === 43) c = src.get();
+  if (base === 0 || base === 16) {
+    if (uDigit(c) !== 0) { if (base === 0) base = 10; }
+    else {
+      const next = src.get();
+      if (next === 120 || next === 88) { if (base === 0) base = 16; c = src.get(); }
+      else { if (base === 0) base = 8; src.unget(next); }
+    }
+  }
+  const N = BigInt(size), M = (1n << N) - 1n, B = BigInt(base), maxMul = M / B, maxAdd = M % B;
+  let number = 0n, read = false, over = false;
+  for (let d = uDigit(c); d !== -1 && d < base; c = src.get(), d = uDigit(c)) {
+    read = true;
+    const D = BigInt(d);
+    if (number < maxMul || (number === maxMul && D <= maxAdd)) number = number * B + D; else over = true;
+  }
+  src.unget(c);
+  if (!read) return { value: 0n, end: i0, errno: 0 };
+  const min = 1n << (N - 1n);
+  if (over || (signed && (neg ? number > min : number > min - 1n))) {
+    return { value: !signed ? M : neg ? min : min - 1n, end: src.end(), errno: ERANGE };
+  }
+  return { value: neg ? BigInt.asUintN(size, -number) : number, end: src.end(), errno: 0 };
 }

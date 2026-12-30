@@ -10,9 +10,12 @@
 // this machine cannot run is skipped and said so. Not modelled yet, so only counted: glibc before 2.24, Visual
 // C++ 7.1's libc.lib and Borland C++ 3.1 (their conversions are to be disassembled, as format.js's were).
 //
+// An i386 library's strtod value is read after its return through the x87's st(0), which quiets a signaling NaN
+// (the UCRT's nan(snan)); scan.js gives the library's own bits.
+//
 // CONTROLS, red: strtof as a double rounded to float (twice rounded), strtod as JavaScript's parseFloat
-// on the longest decimal prefix (what runtime.js did before scan.js), and each library above read in glibc's
-// dialect.
+// on the longest decimal prefix (what runtime.js did before scan.js), each library above read in glibc's
+// dialect, and the UCRT's without the st(0) return.
 //
 //   node tools/gate-libc-scan.mjs [--show N] [--glibc-only]
 import { strtodCases, strtolCases, scanProgram } from '../tests/libc/scan-cases.mjs';
@@ -38,10 +41,18 @@ const theirs = rowsOf(got);
 const D = strtodCases(), L = strtolCases();
 const ERR = (n) => (n === 34 ? 1 : n === 22 ? 2 : n ? 3 : 0);       // the program's own code for errno
 const hex = (v, w) => BigInt.asUintN(w * 4, v).toString(16).padStart(w, '0');
-/** scan.js's answer to row (k, i) in `dialect`, `long` the width of the library's long. */
-const answer = (k, i, dialect = 'glibc', long = 32) => {
+// An i386 program gets strtod's value through the x87's st(0), whose load quiets a signaling NaN
+const viaSt0 = (bits, k) => {
+  const [m, q] = k === 'd' ? [52n, 0x7ffn] : [23n, 0xffn];
+  return ((bits >> m) & q) === q && (bits & ((1n << m) - 1n)) !== 0n ? bits | (1n << (m - 1n)) : bits;
+};
+/** scan.js's answer to row (k, i) in `dialect`, `long` the width of the library's long; `x87`: an i386 library. */
+const answer = (k, i, dialect = 'glibc', long = 32, x87 = true) => {
   const int = (size, signed) => { const [s, b] = L[i], r = strtoInt(s, 0, b, size, signed, dialect); return [hex(r.value, size / 4), r.end, ERR(r.errno)]; };
-  if (k === 'd' || k === 'f') { const r = strtoFloat(D[i], 0, k === 'd' ? 'double' : 'float', dialect); return [hex(r.bits, k === 'd' ? 16 : 8), r.end, +r.erange]; }
+  if (k === 'd' || k === 'f') {
+    const r = strtoFloat(D[i], 0, k === 'd' ? 'double' : 'float', dialect);
+    return [hex(x87 ? viaSt0(r.bits, k) : r.bits, k === 'd' ? 16 : 8), r.end, +r.erange];
+  }
   return k === 'l' ? int(long, true) : k === 'ul' ? int(long, false) : int(64, k === 'll');
 };
 const KINDS = {
@@ -74,8 +85,9 @@ const LIBS = [
   ['msvcrt', null, { float: false, ll: 'i64' }], ['borland', null, { noLL: true, float: false, ll: null }],
 ];
 const z = (v) => v.replace(/^0+(?=.)/, '');
-const differing = (rows, dialect, long) => rows.filter(([k, i, ...t]) => {
-  const m = answer(k, +i, dialect, long);
+// every library with a 32-bit long here is an i386 one; Apple's (arm64) returns in a register
+const differing = (rows, dialect, long, x87 = long === 32) => rows.filter(([k, i, ...t]) => {
+  const m = answer(k, +i, dialect, long, x87);
   return z(m[0]) !== z(t[0]) || String(m[1] ?? -1) !== t[1] || String(m[2]) !== t[2];
 });
 if (!argv.includes('--glibc-only')) for (const [lib, dialect, opts = {}, long = 32] of LIBS) {
@@ -86,8 +98,9 @@ if (!argv.includes('--glibc-only')) for (const [lib, dialect, opts = {}, long = 
   const rows = rowsOf(text);
   if (!dialect) { console.log(`  --  ${`${lib}: ${rows.length} answers`.padEnd(52)} not modelled: ${differing(rows, 'glibc', long).length} differ from glibc's dialect`); continue; }
   const w = differing(rows, dialect, long);
-  report(!w.length, `${lib}: ${rows.length} answers, dialect '${dialect}'`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).map(([k, i, ...t]) => `${k} ${show(k, +i)}: ${lib} [${t.join(' ')}] mine [${answer(k, +i, dialect, long).join(' ')}]`).join('\n       ')}` : 'every one');
+  report(!w.length, `${lib}: ${rows.length} answers, dialect '${dialect}'`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).map(([k, i, ...t]) => `${k} ${show(k, +i)}: ${lib} [${t.join(' ')}] mine [${answer(k, +i, dialect, long, long === 32).join(' ')}]`).join('\n       ')}` : 'every one');
   if (dialect !== 'glibc') { const n = differing(rows, 'glibc', long).length; report(n > 0, `control: ${lib} read in glibc's dialect`, `${n} differ`); }
+  if (lib === 'ucrt') { const n = differing(rows, dialect, long, false).length; report(n > 0, 'control: ucrt without the return through st(0)', `${n} differ`); }
   // and the program compiled by PRISM in the environment that stands in for that library
   const env = { watcom: ['stdio', 'watcom'], djgpp: ['stdio', 'go32'] }[lib];
   if (env) {
