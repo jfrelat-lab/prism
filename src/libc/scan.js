@@ -61,6 +61,7 @@ export function strtoFloat(s, i0, kind = 'double', dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStrtod(s, i0, kind);
   if (dialect === 'djgpp') return djgppStrtod(s, i0, kind);
   if (dialect === 'ucrt') return ucrtStrtod(s, i0, kind);
+  if (dialect === 'msvcrt') return msvcStrtod(s, i0, kind);
   const F = FORMATS[kind], total = 1 + F.ebits + F.p - 1, signBit = 1n << BigInt(total - 1);
   let i = i0;
   while (isSpace(s[i])) i++;
@@ -157,6 +158,7 @@ export function strtoInt(s, i0, base, size, signed, dialect = 'glibc') {
   if (dialect === 'watcom') return watcomStol(s, i0, base, size, signed);
   if (dialect === 'djgpp') return djgppStol(s, i0, base, size, signed);
   if (dialect === 'ucrt') return ucrtStol(s, i0, base, size, signed);
+  if (dialect === 'msvcrt') return msvcStol(s, i0, base, size, signed);
   if (base < 0 || base === 1 || base > 36) return { value: 0n, end: dialect === 'apple' ? i0 : null, errno: EINVAL };   // glibc: *endptr untouched
   let i = i0;
   while (isSpace(s[i])) i++;
@@ -753,4 +755,252 @@ function ucrtStol(s, i0, base, size, signed) {
     return { value: !signed ? M : neg ? min : min - 1n, end: src.end(), errno: ERANGE };
   }
   return { value: neg ? BigInt.asUintN(size, -number) : number, end: src.end(), errno: 0 };
+}
+
+// ---------------------------------------------------------------- Visual C++ 7.1 (libc.lib, the msvcrt.dll family)
+/*
+ * Transcribed from libc.lib's strtod.obj, cfin.obj (_fltin), strgtold.obj (__strgtold12), mantold.obj
+ * (__mtold12), tenpow.obj (__multtenpow12, __ld12mul), intrncvt.obj (_ld12cvt) and strtol.obj / strtoq.obj
+ * (strtoxl, strtoxq), disassembled. The number goes through a 12-byte long double of its own, kept here as
+ * six 16-bit words, w[5] the sign and exponent, w[4]..w[0] an 80-bit mantissa whose top bit is explicit.
+ */
+const V_SPACE = (c) => c === 32 || (c >= 9 && c <= 13);                 // _pctype's _SPACE in the C locale
+const vAt = (s, p) => (p < s.length ? s.charCodeAt(p) : 0);
+const vMan = (w) => (BigInt(w[4]) << 64n) | (BigInt(w[3]) << 48n) | (BigInt(w[2]) << 32n) | (BigInt(w[1]) << 16n) | BigInt(w[0]);
+const vWords = (m, e) => [0, 1, 2, 3, 4].map((k) => Number((m >> BigInt(16 * k)) & 0xffffn)).concat(e & 0xffff);
+
+/* __mtold12: the digits (values, one may be 10) times ten and plus, on 96 bits, then shifted left until the top bit is bit 79. */
+function vMtold(man) {
+  let n = 0n;
+  for (const d of man) n = BigInt.asUintN(96, n * 10n + BigInt(d));
+  let e = 0x404e;
+  if (!(n >> 64n)) do { n <<= 16n; e -= 16; } while (!(n >> 64n));     // 16 bits at a time while the top dword is empty...
+  while (!(n & (1n << 79n))) { n <<= 1n; e--; }                          // ...then one at a time
+  return vWords(n, e);
+}
+
+/*
+ * __ld12mul: x times y, the 80-bit mantissas as five 16-bit words each, only the partial products whose word
+ * indices sum to 4 or more, each added into a 32-bit pair whose carry bumps the next word alone (a 16-bit
+ * increment that wraps). The exponent is a 16-bit sum; the result is rounded to nearest even on the 80 bits.
+ */
+function vLd12mul(x, y) {
+  const ex = x[5], ey = y[5], sign = (ex ^ ey) & 0x8000, a = ex & 0x7fff, b = ey & 0x7fff;
+  let sum = a + b;
+  const inf = () => [0, 0, 0, 0, 0x8000, 0x7fff | sign], zero = () => [0, 0, 0, 0, 0, 0];
+  if (a >= 0x7fff || b >= 0x7fff || (sum & 0xffff) > 0xbffd) return inf();
+  if ((sum & 0xffff) <= 0x3fbf) return zero();
+  if (a === 0) { sum++; if (!x[4] && !x[3] && !x[2] && !x[1] && !x[0]) return [0, 0, 0, 0, 0, 0]; }
+  if (b === 0) { sum++; if (!y[4] && !y[3] && !y[2] && !y[1] && !y[0]) return zero(); }
+  const r = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 5; i++) for (let k = 0; k < 5 - i; k++) {
+    const t = (r[i] | (r[i + 1] << 16)) >>> 0, v = t + x[i + k] * y[4 - k];
+    r[i] = v & 0xffff; r[i + 1] = Math.floor(v / 0x10000) & 0xffff;
+    if (v > 0xffffffff && i + 2 < 6) r[i + 2] = (r[i + 2] + 1) & 0xffff;
+  }
+  let m = (BigInt(r[5]) << 80n) | (BigInt(r[4]) << 64n) | (BigInt(r[3]) << 48n) | (BigInt(r[2]) << 32n) | (BigInt(r[1]) << 16n) | BigInt(r[0]);
+  const s16 = (v) => ((v & 0xffff) << 16) >> 16;
+  sum = (sum + 0xc002) & 0xffff;
+  let normal = false;
+  if (s16(sum) > 0) {
+    while (!(m & (1n << 95n))) { m = BigInt.asUintN(96, m << 1n); sum = (sum + 0xffff) & 0xffff; if (!(s16(sum) > 0)) break; }
+    normal = s16(sum) > 0;
+  }
+  if (!normal) {
+    sum = (sum + 0xffff) & 0xffff;
+    if (s16(sum) < 0) {
+      const n = -s16(sum);
+      sum = 0;
+      let sticky = false;
+      for (let k = 0; k < n; k++) { if (m & 1n) sticky = true; m >>= 1n; }
+      if (sticky) m |= 1n;
+    }
+  }
+  // round on the low word: above half, or half with the kept part odd; a carry out of the top word renormalises
+  const low = Number(m & 0xffffn);
+  if (low > 0x8000 || Number(m & 0x1ffffn) === 0x18000) {
+    let top = m >> 16n;
+    if (top === (1n << 80n) - 1n) { top = 1n << 79n; sum++; } else top++;
+    m = (top << 16n) | BigInt(low);
+  }
+  if ((sum & 0xffff) >= 0x7fff) return inf();
+  return vWords(m >> 16n, sum | sign);
+}
+
+/*
+ * __multtenpow12: x times 10^e, e taken three bits at a time, each non-zero group j at round k a multiplication
+ * by 10^(j 8^k) from constpow.obj's tables. An entry whose low word is 0x8000 or more has its top 64 bits rounded
+ * up, and __multtenpow12 takes one off them first: what it multiplies by is then 10^(j 8^k) rounded to nearest on
+ * 80 bits, for each of the 58 entries -- computed here. The low word of x is cleared first (mult12 is 0).
+ */
+const V_POW = new Map();
+function vPow10(n) {
+  if (V_POW.has(n)) return V_POW.get(n);
+  const num = n > 0 ? 10n ** BigInt(n) : 1n, den = n > 0 ? 1n : 10n ** BigInt(-n);
+  let sh = 79 - (bitLen(num) - bitLen(den)), q, r;
+  for (;;) {
+    const N = sh >= 0 ? num << BigInt(sh) : num, D = sh >= 0 ? den : den << BigInt(-sh);
+    q = N / D; r = N % D;
+    if (q >= 1n << 80n) sh--; else if (q < 1n << 79n) sh++;
+    else { if (2n * r > D || (2n * r === D && (q & 1n))) q++; if (q === 1n << 80n) { q >>= 1n; sh--; } break; }
+  }
+  const w = vWords(q, 0x3fff + 79 - sh);
+  V_POW.set(n, w);
+  return w;
+}
+function vMulTenPow(x, e) {
+  if (!e) return x;
+  const neg = e < 0;
+  e = Math.abs(e);
+  x = [0, ...x.slice(1)];
+  for (let k = 0; e; k++) { const j = e & 7; e >>= 3; if (j) x = vLd12mul(x, vPow10((neg ? -1 : 1) * j * 8 ** k)); }
+  return x;
+}
+
+/*
+ * __strgtold12's automaton (states 0 to 11, the jump table's order). Leading blanks are ' ' \t \n \r; 'D' and 'd'
+ * mark an exponent as 'E' and 'e' do; at most 25 digits are kept, then 24, the 24th raised by one if it is 5 or
+ * more (it may become 10); the exponent's digits stop counting above 5200. Returns { w, flags, end }: flags 1
+ * underflow, 2 overflow, 4 no digits.
+ */
+function vStrgtold(s, i0) {
+  let p = i0, state = 0, sign = 0, expsign = 1, gotdigit = false, exp = 0, expn = 0, saved = i0;
+  const man = [], isDigit = (c) => c >= 48 && c <= 57, nz = (c) => c >= 49 && c <= 57;
+  while ([32, 9, 10, 13].includes(vAt(s, p))) p++;
+  const expLetter = (c) => c === 68 || c === 69 || c === 100 || c === 101;
+  // what states 1, 3 and 4 do with the character after their digits
+  const after = (c) => { if (c === 43 || c === 45) { p--; return 11; } if (expLetter(c)) return 6; p--; return -1; };
+  run: for (;;) {
+    let c = vAt(s, p++);
+    switch (state) {
+      case 0:
+        if (nz(c)) { state = 3; p--; } else if (c === 46) state = 5; else if (c === 43) { sign = 0; state = 2; } else if (c === 45) { sign = 0x8000; state = 2; }
+        else if (c === 48) state = 1; else { p--; break run; }
+        break;
+      case 1:
+        gotdigit = true;
+        if (nz(c)) { state = 3; p--; } else if (c === 46) state = 4; else if (c === 48) state = 1;
+        else if ((state = after(c)) < 0) break run;
+        break;
+      case 2:
+        if (nz(c)) { state = 3; p--; } else if (c === 46) state = 5; else if (c === 48) state = 1; else { p = saved; break run; }
+        break;
+      case 3:
+        gotdigit = true;
+        for (; isDigit(c); c = vAt(s, p++)) { if (man.length < 25) man.push(c - 48); else exp++; }
+        if (c === 46) state = 4; else if ((state = after(c)) < 0) break run;
+        break;
+      case 4:
+        gotdigit = true;
+        if (!man.length) for (; c === 48; c = vAt(s, p++)) exp--;
+        for (; isDigit(c); c = vAt(s, p++)) if (man.length < 25) { man.push(c - 48); exp--; }
+        if ((state = after(c)) < 0) break run;
+        break;
+      case 5:
+        if (isDigit(c)) { state = 4; p--; } else { p = saved; break run; }
+        break;
+      case 6:
+        saved = p - 2;
+        if (nz(c)) { state = 9; p--; } else if (c === 43) state = 7; else if (c === 45) { expsign = -1; state = 7; } else if (c === 48) state = 8; else { p = saved; break run; }
+        break;
+      case 7:
+        if (nz(c)) { state = 9; p--; } else if (c === 48) state = 8; else { p = saved; break run; }
+        break;
+      case 8:
+        for (; c === 48; c = vAt(s, p++));
+        if (nz(c)) { state = 9; p--; } else { p--; break run; }
+        break;
+      case 9:
+        for (; isDigit(c); c = vAt(s, p++)) { expn = expn * 10 + c - 48; if (expn > 5200) { expn = 5201; for (; isDigit(c); c = vAt(s, p++)); break; } }
+        p--; break run;
+      case 11:                                                           // a sign after the digits, with no implicit 'E': it ends there
+        p--; break run;
+    }
+  }
+  const zero = (flags) => ({ w: [0, 0, 0, 0, 0, sign], flags, end: p });
+  if (!gotdigit) return zero(4);
+  if (man.length > 24) { if (man[23] >= 5) man[23]++; man.length = 24; exp++; }
+  if (!man.length) return zero(0);
+  while (man[man.length - 1] === 0) { man.pop(); exp++; }
+  const e = expsign * expn + exp;
+  if (e > 5200) return { w: [0, 0, 0, 0, 0x8000, 0x7fff | sign], flags: 2, end: p };
+  if (e < -5200) return zero(1);
+  const w = vMulTenPow(vMtold(man), e);
+  w[5] |= sign;
+  return { w, flags: 0, end: p };
+}
+
+/*
+ * _ld12cvt to a double: rounded to 53 bits by _RoundMan, which raises the last bit only when the bit after it is
+ * set and some bit after that one is too -- an exact half is cut, not taken to even. Anything below DBL_MIN is
+ * shifted into a subnormal and called an underflow (2); 2^1024 and above is infinity and an overflow (1).
+ */
+function vLd12tod(w) {
+  const sign = w[5] & 0x8000 ? 1n << 63n : 0n;
+  let exp = (w[5] & 0x7fff) - 0x3fff;
+  const M = BigInt.asUintN(96, vMan(w) << 16n), saved = M;              // man[0..2], the top bit at 95
+  const round53 = (m) => {
+    let carry = false;
+    if ((m >> 42n) & 1n && (m & ((1n << 42n) - 1n))) { m += 1n << 43n; if (m >> 96n) { carry = true; m = BigInt.asUintN(96, m); } }
+    return { m: m & ~((1n << 42n) - 1n), carry };
+  };
+  if (exp === -16383) return { bits: sign, ret: M ? 2 : 0 };
+  let { m, carry } = round53(M);
+  if (carry) exp++;
+  if (exp < -1023 - 53) return { bits: sign, ret: 2 };
+  if (exp <= -1023) {
+    m = round53(saved >> BigInt(-1023 - exp)).m >> 12n;
+    return { bits: sign | (m >> 32n), ret: 2 };
+  }
+  if (exp >= 1024) return { bits: sign | 0x7ff0000000000000n, ret: 1 };
+  m = (m & ~(1n << 95n)) >> 11n;
+  return { bits: sign | (BigInt(exp + 1023) << 52n) | (m >> 32n), ret: 0 };
+}
+
+/*
+ * strtod over _fltin: no digits is 0 with the end at the start; an overflow (either step's) is +-_HUGE, its sign
+ * the first character's after the blanks, and ERANGE; an underflow -- every subnormal result -- is +0 and ERANGE.
+ * A product __ld12mul takes to zero on the way is a plain 0, with no ERANGE. There is no strtof.
+ */
+function msvcStrtod(s, i0, kind) {
+  if (kind !== 'double') throw new Error(`libc: Visual C++ 7.1 has no strto${kind === 'float' ? 'f' : 'ld'} of its own`);
+  let i = i0;
+  while (V_SPACE(vAt(s, i))) i++;
+  const g = vStrgtold(s, i);
+  const done = (bits, end, erange) => ({ bits, value: toNumber(bits, 'double'), end, erange });
+  if (g.flags & 4) return done(0n, i0, false);
+  const c = vLd12tod(g.w);
+  if (g.flags & 2 || c.ret === 1) return done((vAt(s, i) === 45 ? 1n << 63n : 0n) | 0x7ff0000000000000n, g.end, true);
+  if (g.flags & 1 || c.ret === 2) return done(0n, g.end, true);
+  return done(c.bits, g.end, false);
+}
+
+/*
+ * strtoxl and strtoxq: blanks, a sign, base 0 or 16 taking "0x" (after which no digit leaves the end at the start),
+ * digits until one is not below the base; an overflow, or a signed result out of range, is ERANGE with the
+ * limit -- and the sign then applied to it, so an unsigned overflow after '-' is 1. A bad base: 0, the end at the start.
+ */
+function msvcStol(s, i0, base, size, signed) {
+  let p = i0;
+  while (V_SPACE(vAt(s, p))) p++;
+  let c = vAt(s, p++);
+  const neg = c === 45;
+  if (c === 45 || c === 43) c = vAt(s, p++);
+  if (base < 0 || base === 1 || base > 36) return { value: 0n, end: i0, errno: 0 };
+  if (base === 0) base = c !== 48 ? 10 : vAt(s, p) === 120 || vAt(s, p) === 88 ? 16 : 8;
+  if (base === 16 && c === 48 && (vAt(s, p) === 120 || vAt(s, p) === 88)) { p++; c = vAt(s, p++); }
+  const N = BigInt(size), M = (1n << N) - 1n, B = BigInt(base), maxval = M / B, maxrem = M % B;
+  let number = 0n, read = false, over = false;
+  for (;; c = vAt(s, p++)) {
+    const d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : c >= 65 && c <= 90 ? c - 55 : 99;
+    if (d >= base) break;
+    read = true;
+    if (number < maxval || (number === maxval && BigInt(d) <= maxrem)) number = number * B + BigInt(d); else over = true;
+  }
+  p--;
+  if (!read) return { value: 0n, end: i0, errno: 0 };
+  const min = 1n << (N - 1n);
+  let errno = 0;
+  if (over || (signed && (neg ? number > min : number > min - 1n))) { errno = ERANGE; number = !signed ? M : neg ? min : min - 1n; }
+  return { value: neg ? BigInt.asUintN(size, -number) : number, end: p, errno };
 }

@@ -1188,8 +1188,12 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    fraction converted apart over a fixed 115-element big_integer and rounded once, nan(snan) with mantissa 1,
    nan(ind) the negative quiet NaN; its parser is scanf.js's too), `watcom` (transcribed from Open Watcom 2.0's strtod.c: 19 digits
    exact in the x87's 80 bits, scaled by _LDScale10x, stored once) and `djgpp` (its strtod.c: digit by digit in
-   long double, one *10 or *0.1L an exponent unit); `M.scanDialect` names one, set by env watcom and env go32.
-   Not modelled yet: glibc before 2.24, Visual C++ 7.1, Borland C++ 3.1 (to disassemble).
+   long double, one *10 or *0.1L an exponent unit) and `msvcrt` (Visual C++ 7.1's libc.lib, disassembled: 24
+   digits kept, the 24th raised when it is 5 or more, 'd' an exponent letter, scaled in its own 80-bit long
+   double by 10^(j 8^k) with truncated partial products, then rounded to 53 bits with an exact half cut; every
+   subnormal is 0 with ERANGE, a product underflowing on the way is 0 without it; no strtof);
+   `M.scanDialect` names one, set by env watcom and env go32.
+   Not modelled yet: glibc before 2.24, Borland C++ 3.1 (to disassemble).
    **scanf** (2026-12-30): `src/libc/scanf.js`, `cscanf(source, format, {sizes, strto})`, transcribed from glibc
    2.36's __vfscanf_internal (narrow characters, C locale): it collects each number's characters as glibc does
    (%i's `0x` eaten with no digit after it, `1e+` given to strtod whole, inf/infinity/nan letter by letter) and

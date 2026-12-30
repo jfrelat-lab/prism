@@ -82,7 +82,7 @@ const LIBS = [
   ['glibc-buster', 'glibc'], ['glibc-bullseye', 'glibc'], ['glibc-bookworm', 'glibc'], ['glibc-stretch', 'glibc-2.24'],
   ['apple', 'apple', {}, 64], ['ucrt', 'ucrt', { ucrt: UCRT_NAME, ll: 'i64' }], ['watcom', 'watcom'], ['djgpp', 'djgpp'],
   ['glibc-jessie', null], ['glibc-wheezy', null], ['glibc-lenny', null], ['glibc-potato', null],
-  ['msvcrt', null, { float: false, ll: 'i64' }], ['borland', null, { noLL: true, float: false, ll: null }],
+  ['msvcrt', 'msvcrt', { float: false, ll: 'i64' }], ['borland', null, { noLL: true, float: false, ll: null }],
 ];
 const z = (v) => v.replace(/^0+(?=.)/, '');
 // every library with a 32-bit long here is an i386 one; Apple's (arm64) returns in a register
@@ -136,5 +136,5 @@ const parseFloatStrtod = (s, i) => {
 const np = wrongs(['d'], (k, i) => KINDS.d(i, parseFloatStrtod)).length;
 report(np > 0, "control: strtod as parseFloat (runtime.js's before)", `${np} cases differ`);
 
-console.log(bad ? `\ngate-libc-scan: ${bad} BAD` : "\ngate-libc-scan: strtod, strtof and the strtol family read what glibc, Apple, the UCRT, Watcom and DJGPP read.");
+console.log(bad ? `\ngate-libc-scan: ${bad} BAD` : "\ngate-libc-scan: strtod, strtof and the strtol family read what glibc, Apple, the UCRT, Watcom, DJGPP and Visual C++ 7.1 read.");
 process.exit(bad ? 1 : 0);

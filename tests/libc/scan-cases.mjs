@@ -45,6 +45,10 @@ export function strtodCases() {
     '9007199254740993', '9007199254740993.0000000001', '1e23', '8.589973e9', '0.' + '0'.repeat(400) + '1', '1' + '0'.repeat(320),
     '0.' + '9'.repeat(30), '1.' + '0'.repeat(50) + '1', '00000000000000000000000000000000000001e-37', '1e-2147483649', '1e2147483648',
     '1e00000000000000000000000000000000000000000000001', '-0e5', '-0x0p0', '1e+-1',
+    // Visual C++ 7.1: 'd' as an exponent, a half cut rather than taken to even, its 24th digit raised when it is 5 or more,
+    // a product that underflows on the way giving 0 without ERANGE, and exponents past its 5200
+    '1d5', '1D-2', '-1d', '9007199254740995', '755e19', '9126082166954167', '1733259107980126871925229590e172',
+    '12862035678084492279687345e-287', '1133367955888714767400960e-1', '1e-310', '1e-4000', '1e-5000', '1e5200', '1e5201', '-1e5201',
   ];
   // Halfway points and their neighbours, where a library rounding through too few digits shows
   const near = [1, 0.1, 1 / 3, 2 / 3, 1e22, 1e23, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 123.456, 8.5, 3e-310, 1e-100,
