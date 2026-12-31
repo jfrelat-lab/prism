@@ -1,0 +1,33 @@
+{
+  "name": "anarch",
+  "title": "Anarch RE 4 (2025): drummyfish's suckless raycasting shooter in C99, as F-Droid builds its Android package over SDL 3",
+  "dir": "corpus",
+  "fetch": "curl -sL -o corpus/dl-anarch/dev.serwin.AnarchRE_4_src.tar.gz https://f-droid.org/repo/dev.serwin.AnarchRE_4_src.tar.gz, untarred to corpus/anarch/ with its top directory renamed src; then node tools/anarch-assets.mjs writes corpus/anarch-generated/",
+  "_build": "app/jni/src/Android.mk: one unit, main_sdl3.c, with -DSFG_VERSION_STRING and -DSFG_IDENTIFIER_STRING from config.mk (FULL_VERSION z4, APP_ID dev.serwin.AnarchRE), against SDL 3.4.8's own headers (app/jni/SDL/include, the submodule the archive carries). Its assets are what `make assets` writes, made by the game's own tools (tools/anarch-assets.mjs, byte-identical to gcc's). Everything is CC0 except SDL's headers (zlib).",
+  "units": {
+    "list": [
+      "anarch/src/app/jni/src/anarch-re/main_sdl3.c"
+    ]
+  },
+  "include": [
+    "anarch-generated",
+    "anarch/src/app/jni/src/anarch-re",
+    "anarch/src/app/jni/SDL/include"
+  ],
+  "defines": {
+    "SFG_VERSION_STRING": "\"z4\"",
+    "SFG_IDENTIFIER_STRING": "\"dev.serwin.AnarchRE\"",
+    "__ANDROID__": "1"
+  },
+  "compile": {
+    "std": "c99",
+    "memory": 64,
+    "collect": true
+  },
+  "env": [
+    "stdio",
+    "tz",
+    "environ",
+    "sdl3"
+  ]
+}

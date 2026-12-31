@@ -1250,6 +1250,13 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    invoke/get/set), so the same library can sit in MIRAGE-ANDROID in place of the APK's x86 .so. A library has no main:
    `M.jni.load(program)` runs its C++ initialisers and JNI_OnLoad, `M.jni.call(name, self, ...args)` a registered native.
    First: Tux Rider 1.5.0 (targets/tuxrider.json), F-Droid's source, its menus and a race drawn headless.
+   **SDL 3** (2026-12-31, the `sdl3` environment): `src/env/sdl3.js`, and NO headers of PRISM's -- a program compiles
+   against SDL 3's own (Anarch RE's archive carries 3.4.8's), and the offsets it reads are held to gcc on them
+   (`gate-sdl3`). A software renderer into one RGBA frame (nearest sampling, colour modulation, SDL's blend modes,
+   rotation), audio streams mixed when the host pulls, user storage over a { path: bytes } object. SDL_MAIN_USE_CALLBACKS
+   is the host's loop: SDL_EnterAppMainCallbacks runs SDL_AppInit and returns, `M.sdl3.iterate()` gives queued events to
+   SDL_AppEvent then calls SDL_AppIterate, as SDL's own loop orders them. First: Anarch RE 4 (targets/anarch.json), its
+   data made by its own asset tools compiled by PRISM (tools/anarch-assets.mjs, gcc's bytes).
    **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
    MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
    D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).
