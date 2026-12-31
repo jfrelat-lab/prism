@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { compileProgram } from '../src/compile.js';
 import { HEADERS } from '../src/env/headers.js';
 import * as oracle from '../tools/oracle.mjs';
+import { refCached } from './ref-cache.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const INC = join(oracle.SCRATCH, 'csmith-inc');
@@ -90,12 +91,15 @@ const t0 = performance.now();
 
 for (let i = 0; i < count; i++) {
   const seed = start + i;
-  const source = oracle.csmith(seed);
+  // The oracle's three answers are the container's alone, and an emulated i686 takes some 20 s for them (csmith,
+  // then gcc -O0 and -O2, each run): kept, keyed by the container, so a seed asked again costs only PRISM's run.
+  const { source } = await refCached(['csmith-diff', 'source', String(seed)], () => ({ source: oracle.csmith(seed) }));
 
   // Step 1: does gcc agree with itself? -O0 against -O2 is the cheapest possible UB detector, and
   // it costs the same two runs the differential needs anyway.
-  const o0 = oracle.csmithRun(source, '-O0');
-  const o2 = oracle.csmithRun(source, '-O2');
+  const run = (opt) => refCached(['csmith-diff', 'run', opt, source], () => { const { code, stdout, checksum } = oracle.csmithRun(source, opt); return { code, stdout, checksum }; });
+  const o0 = await run('-O0');
+  const o2 = await run('-O2');
   if (o0.code !== 0 || !o0.checksum) {
     results.noRef++;
     console.log(`seed ${seed}: gcc produced no checksum (exit ${o0.code}) — skipped, no reference`);
