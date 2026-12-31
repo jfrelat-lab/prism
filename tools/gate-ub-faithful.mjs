@@ -45,7 +45,11 @@ if (red) {
 
 let bad = 0;
 const check = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? '  ok ' : ' BAD '} ${what.padEnd(46)} ${detail}`); };
-const RUNS = { 'no pass': [], 'every pass': DEFAULT, ...Object.fromEntries(DEFAULT.map((p) => [`${p} alone`, [p]])) };
+// Passes not on by default are held to the museum too: alone, and with the default ones before them.
+const OPTIONAL = { stores: 'reuse' };
+const RUNS = { 'no pass': [], 'every pass': DEFAULT, ...Object.fromEntries(DEFAULT.map((p) => [`${p} alone`, [p]])),
+  ...Object.fromEntries(Object.entries(OPTIONAL).flatMap(([p, after]) => [[`${p} alone`, [p]],
+    [`every pass + ${p}`, DEFAULT.flatMap((q) => (q === after ? [q, p] : [q]))]])) };
 for (const c of CASES) {
   const want = native(c), wrong = [];
   for (const [run, passes] of Object.entries(RUNS)) { const got = prism(c, passes); if (got !== want) wrong.push(`${run}: ${firstDiff(want, got)}`); }

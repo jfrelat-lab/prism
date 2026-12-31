@@ -71,6 +71,8 @@ const CASES = {
   halves: { passes: ['halves'], fn: 'nest', what: /BigInt/g, without: 37, with: 0, also: crossings },
   // a record assigned, memcpy, memset, strcpy of a literal, a float read as its bits: no call is left
   blocks: { passes: ['blocks'], fn: 'step', what: /M\.copy|M\.zero|M\.rt\.\w+/g, without: 5, with: 0 },
+  // fields set twice, a global stored twice, a byte under the word stored next: those stores are not made
+  stores: { passes: ['stores'], fn: 'fill', what: /D\.set\w+\(/g, without: 5, with: 3 },
   // a digit, a letter, a capital: one comparison each instead of two
   ranges: { passes: ['ranges'], fn: 'step', what: /[<>]=?\(/g, without: 6, with: 3 },
   // a switch of four constants, four equalities, three together: no case is left, and one comparison for each
@@ -103,6 +105,14 @@ const RED = {
     'facts kept at a case': ["fresh(s.items); return;\n      case 'labelled'", "for (const x of s.items) if (x.k !== 'case') stmt(x); return;\n      case 'labelled'"],
     'facts kept over a block copy': ['      default: forget();\n    }\n  };\n  const fresh', '      default:\n    }\n  };\n  const fresh'],
     'a 64-bit store that is not seen': ['if (is64(n.ty)) { if (acts(n)) forget(); return n; }', 'if (is64(n.ty)) return n;'],
+  },
+  stores: {
+    'a load at an address not known taken to read nothing': ['!at || (at.b === p.at.b', 'false && (at.b === p.at.b'],
+    'a call taken to read nothing': ["if (!PURE.has(n.op)) { all(); return; }", "if (!PURE.has(n.op)) { for (const a of n.a ?? []) scan(a); return; }"],
+    'a place of another base taken apart': [": !((at.b === '' && p.at.b === '_fp')", ": false && !((at.b === '' && p.at.b === '_fp')"],
+    'a cover one byte short': ['p.at.n + p.size <= w.n + size', 'p.at.n + p.size <= w.n + size + 1'],
+    'an address kept when its variable changes': ['const changed = (v) => { pending', 'const changed = (v) => { return; pending'],
+    'a store inside an expression (a way of ?:) taken to cover': ["else if (s.s === 'drop') scan(s.x); else all(); scan(n.v); return; }", "else if (s.s === 'drop') scan(s.x); else if (s.s === 'store') steps([s]); else all(); scan(n.v); return; }"],
   },
   loops: {
     'an entry fact kept whatever the loop does': ['if (!x) live[i].dead = lost = true;', 'if (!x) facts.set(h.k, h.head);'],

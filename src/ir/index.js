@@ -9,6 +9,7 @@ import { JsPrinter } from './print-js.js';
 import { verify } from './verify.js';
 import { conversions } from './conversions.js';
 import { reuse } from './reuse.js';
+import { stores } from './stores.js';
 import { unroll } from './unroll.js';
 import { inline, template } from './inline.js';
 import { scalars } from './scalars.js';
@@ -27,7 +28,7 @@ import { EmitError } from '../backend/emit.js';
  * `print(printer)` may alter the printer (tools/gate-ir.mjs's red controls).
  * `passes`: the names of those to run, DEFAULT unless said (PRISM_IR_PASSES=conversions,... or empty for none).
  */
-export const PASSES = { unroll, inline, blocks, scalars, 'scalars-check': (f, o) => scalars(f, o, true), conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true), ranges, tables, sse: (f, o) => sse(f, o), 'sse-check': (f, o) => sse(f, o, true), registers: (f, o) => registers(f, o), 'registers-check': (f, o) => registers(f, o, true), halves: (f, o) => halves(f, o) };
+export const PASSES = { unroll, inline, blocks, scalars, 'scalars-check': (f, o) => scalars(f, o, true), conversions: (f) => conversions(f), 'conversions-check': (f) => conversions(f, true), reuse: (f, o) => reuse(f, o), 'reuse-check': (f, o) => reuse(f, o, true), stores: (f, o) => stores(f, o), 'stores-check': (f, o) => stores(f, o, true), ranges, tables, sse: (f, o) => sse(f, o), 'sse-check': (f, o) => sse(f, o, true), registers: (f, o) => registers(f, o), 'registers-check': (f, o) => registers(f, o, true), halves: (f, o) => halves(f, o) };
 export const DEFAULT = ['unroll', 'inline', 'blocks', 'scalars', 'conversions', 'reuse', 'ranges', 'tables', 'sse', 'registers', 'halves'];
 export function irPipeline(ir, { paged = false, window = false, keep = [] } = {}) {
   const env = globalThis.process?.env?.PRISM_IR;
