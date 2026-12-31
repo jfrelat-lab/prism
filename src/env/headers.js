@@ -463,6 +463,9 @@ char *strtok(char *s, const char *delim);
 char *strtok_r(char *s, const char *delim, char **save);
 void explicit_bzero(void *s, size_t n);
 void bzero(void *s, size_t n);
+/* <strings.h>'s, which glibc's <string.h> includes by default and bionic's too: 4.2BSD's copy (overlap allowed) and compare */
+void bcopy(const void *src, void *dst, size_t n);
+int bcmp(const void *a, const void *b, size_t n);
 char *strerror_r(int errnum, char *buf, size_t n);   /* the GNU one, which returns the text */
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstring> names them) */
 void *memchr(const void *s, int c, size_t n);
