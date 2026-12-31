@@ -118,6 +118,42 @@ export class Preprocessor {
     // A stack entry: {taken: has any branch been taken?, active: are we emitting?, seenElse}
     const conds = [];
     const active = () => conds.every(c => c.active);
+    /** A conditional directive, `line` after its `#`: processed even in a skipped region -- that is how nesting works. */
+    const conditional = (name, line, loc) => {
+      if (name === 'if' || name === 'ifdef' || name === 'ifndef') {
+        if (!active()) { conds.push({ taken: true, active: false, seenElse: false }); return true; }
+        const v = this.#evalIf(name, line.slice(1), loc, ctx.emit);
+        conds.push({ taken: v, active: v, seenElse: false });
+        return true;
+      }
+      if (name === 'elif') {
+        const c = conds[conds.length - 1];
+        if (!c) throw new CppError('#elif without #if', loc);
+        if (c.seenElse) throw new CppError('#elif after #else', loc);
+        // Only evaluate if an enclosing level is active AND no branch has been taken here.
+        const enclosing = conds.slice(0, -1).every(x => x.active);
+        if (!enclosing || c.taken) { c.active = false; return true; }
+        const v = this.#evalIf('if', line.slice(1), loc, ctx.emit);
+        c.active = v; c.taken = c.taken || v;
+        return true;
+      }
+      if (name === 'else') {
+        const c = conds[conds.length - 1];
+        if (!c) throw new CppError('#else without #if', loc);
+        if (c.seenElse) throw new CppError('#else after #else', loc);
+        c.seenElse = true;
+        const enclosing = conds.slice(0, -1).every(x => x.active);
+        c.active = enclosing && !c.taken;
+        c.taken = true;
+        return true;
+      }
+      if (name === 'endif') {
+        if (!conds.length) throw new CppError('#endif without #if', loc);
+        conds.pop();
+        return true;
+      }
+      return false;
+    };
     let i = 0;
 
     while (i < tokens.length && tokens[i].k !== EOF) {
@@ -131,39 +167,7 @@ export class Preprocessor {
         i = j;
         const name = line.length && line[0].k === ID ? line[0].v : null;
 
-        // Conditionals are processed even in a skipped region — that is how nesting works.
-        if (name === 'if' || name === 'ifdef' || name === 'ifndef') {
-          if (!active()) { conds.push({ taken: true, active: false, seenElse: false }); continue; }
-          const v = this.#evalIf(name, line.slice(1), t.loc, ctx.emit);
-          conds.push({ taken: v, active: v, seenElse: false });
-          continue;
-        }
-        if (name === 'elif') {
-          const c = conds[conds.length - 1];
-          if (!c) throw new CppError('#elif without #if', t.loc);
-          if (c.seenElse) throw new CppError('#elif after #else', t.loc);
-          // Only evaluate if an enclosing level is active AND no branch has been taken here.
-          const enclosing = conds.slice(0, -1).every(x => x.active);
-          if (!enclosing || c.taken) { c.active = false; continue; }
-          const v = this.#evalIf('if', line.slice(1), t.loc, ctx.emit);
-          c.active = v; c.taken = c.taken || v;
-          continue;
-        }
-        if (name === 'else') {
-          const c = conds[conds.length - 1];
-          if (!c) throw new CppError('#else without #if', t.loc);
-          if (c.seenElse) throw new CppError('#else after #else', t.loc);
-          c.seenElse = true;
-          const enclosing = conds.slice(0, -1).every(x => x.active);
-          c.active = enclosing && !c.taken;
-          c.taken = true;
-          continue;
-        }
-        if (name === 'endif') {
-          if (!conds.length) throw new CppError('#endif without #if', t.loc);
-          conds.pop();
-          continue;
-        }
+        if (conditional(name, line, t.loc)) continue;
 
         if (!active()) continue;                       // every other directive is skipped
 
@@ -186,17 +190,28 @@ export class Preprocessor {
       // relies on (`& mm\n    (ff)`). The unit is therefore a run of tokens delimited by
       // DIRECTIVES, not by newlines. Activity cannot change inside a run, since only a directive
       // changes it.
+      //
+      // A conditional directive inside the arguments of a function-like macro is undefined by the standard (6.10.3p11),
+      // and gcc and clang obey it there: `F(a,\n#ifdef X\n b\n#else\n c\n#endif\n)` passes b or c. The run then goes on
+      // past it, with what the directive leaves active (Tux Rider's game_config.c, its INIT_PARAM_BOOL).
       const start = i;
       let j = i;
-      while (j < tokens.length && tokens[j].k !== EOF) {
-        if (tokens[j].bol && tokens[j].k === PUNCT && tokens[j].v === '#') break;
-        j++;
+      const kept = [];
+      const directive = (k) => tokens[k].bol && tokens[k].k === PUNCT && tokens[k].v === '#';
+      for (;;) {
+        while (j < tokens.length && tokens[j].k !== EOF && !directive(j)) { if (active()) kept.push(tokens[j]); j++; }
+        if (j >= tokens.length || tokens[j].k === EOF || !this.#openCall(kept)) break;
+        let e = j + 1;
+        while (e < tokens.length && tokens[e].k !== EOF && !tokens[e].bol) e++;
+        const line = tokens.slice(j + 1, e);
+        if (!conditional(line.length && line[0].k === ID ? line[0].v : null, line, tokens[j].loc)) break;
+        j = e;
       }
       // #process must always advance. It cannot fail to here — a run never starts on a directive —
       // but a hang is the worst way to learn otherwise, as a mis-aimed perturbation of this very
       // line demonstrated by spinning silently instead of reporting anything.
       if (j === start) throw new CppError('internal: preprocessor made no progress', t.loc);
-      const run = this.#expand(tokens.slice(start, j));
+      const run = this.#expand(kept);
       for (let k = 0; k < run.length; k++) {
         if (run[k].k === ID && run[k].v === '_Pragma' && run[k + 1]?.v === '(' && run[k + 2]?.k === STR && run[k + 3]?.v === ')') {
           k = this.#pragmaOperator(run, k, ctx);
@@ -453,6 +468,17 @@ export class Preprocessor {
   // ------------------------------------------------------------------ expansion
 
   /** Fully expand a token slice. Rewrites a copy in place and rescans — see the header comment. */
+  /** Whether `ts` ends inside the parentheses of a function-like macro's call. */
+  #openCall(ts) {
+    const open = [];
+    for (let k = 0; k < ts.length; k++) {
+      const x = ts[k];
+      if (x.k !== PUNCT) continue;
+      if (x.v === '(') { const p = ts[k - 1]; open.push(!!(p && p.k === ID && this.macros.get(p.v)?.fn)); } else if (x.v === ')') open.pop();
+    }
+    return open.includes(true);
+  }
+
   #expand(input, depth = 0) {
     // The budget is GLOBAL to one top-level expansion, not per call. Argument expansion recurses
     // into #expand, so a per-call guard bounds each level but leaves the total work exponential —

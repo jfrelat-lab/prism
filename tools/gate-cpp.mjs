@@ -419,6 +419,30 @@ int z = Y;
 `);
 
 // #include_next: the same header name in two directories; the first chains to the second.
+// Undefined by C (6.10.3p11) and obeyed by gcc and clang: Tux Rider's game_config.c passes an argument from #ifdef.
+C('conditional-in-macro-arguments', `
+#define FFF(a, b, c) [a|b|c]
+#define XXX 1
+FFF(1,
+#ifdef XXX
+ two,
+#else
+ zwei,
+#endif
+ 3)
+FFF(1,
+#ifdef YYY
+ two,
+#elif 1
+ deux,
+#endif
+ 3) after
+(GGG
+#if 1
+)
+#endif
+`);
+
 C('include-next', `
 #include <n.h>
 FIRST SECOND
