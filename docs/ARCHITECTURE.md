@@ -1237,6 +1237,12 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    programs, shaders and buffers as they are; gl.js answers OpenGL 4.1's ES 2.0 names (the vec4 limits, the browser's
    under WebGL; glGetShaderPrecisionFormat; glClearDepthf...), gles2 what ES 2.0 says it is, and both ES layers set
    GL_INVALID_ENUM for a name no glGet knows, where desktop gl.js throws. Held by tools/gate-gles2.mjs.
+   **EGL 1.4** (2026-12-31, the `egl` environment, `<EGL/egl.h>`): `src/env/egl.js`, written for both hosts on the
+   guest interface -- MIRAGE's Android native code calls libEGL.so, PRISM's programs the same header. One display, 12
+   configurations (8888, 888 and 565, each with no depth, 16, 24 and 24+8; their native visual Android's pixel format),
+   window and pbuffer surfaces, ES 1 and 2 contexts, EGL_KHR_surfaceless_context; every context draws into gl.js's one
+   state. The screen is the host's: `window(native)` sizes a window, `current(surface)` sizes the framebuffer,
+   `swap(surface)` shows a frame, `proc(name)` answers eglGetProcAddress. Held by tools/gate-egl.mjs.
    **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
    MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
    D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).

@@ -71,6 +71,8 @@ import { installZlib, zlibBuiltins, ZLIB_H } from './zlib.js';
 import { GL_HEADERS, GLX_HEADERS } from './headers-gl.js';
 import { GLES_HEADERS, GLES2_HEADERS } from './headers-gles.js';
 import { installGles, glesBuiltins } from './gles.js';
+import { installEgl, eglBuiltins } from './egl.js';
+import { EGL_HEADERS } from './headers-egl.js';
 import { installOpenAL, openalBuiltins } from './openal-sdl12.js';
 import { installGlx, glxBuiltins } from './glx.js';
 import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
@@ -298,6 +300,8 @@ export const ENV = {
   gles1: { needs: ['gl'], install: (M) => installGles(M), headers: GLES_HEADERS, builtins: glesBuiltins(T) },
   // OpenGL ES 2.0: gl.js's own programs and shaders, with what ES 2.0 says it is (gles.js's gles2): <GLES2/gl2.h>.
   gles2: { needs: ['gl'], install: (M) => installGles(M, { es: 2 }), headers: GLES2_HEADERS, builtins: {} },
+  // EGL 1.4 for OpenGL ES (src/env/egl.js): <EGL/egl.h>; its window is gl.js's framebuffer.
+  egl: { needs: ['gl'], install: (M, _c, o) => installEgl(M, o), headers: EGL_HEADERS, builtins: eglBuiltins(T) },
   // GLU over that GL (src/env/glu.js): the projection helper, quadric spheres, mipmap building.
   /*
    * The tessellator is GLU 9's libtess as C (glu-c.js), compiled only into a program that calls it and
