@@ -56,7 +56,7 @@ const controls = [
   ['SDL_PollEvent(NULL) taking the event', '      if (!evt) return state.events.some((e) => typeOf(e) !== POLLSENTINEL) ? 1 : 0;\n', ''],
   ['a scale of 1 whatever the logical size', '    if (!lw || !lh) return { scale: 1, x: 0, y: 0, w, h };', '    return { scale: 1, x: 0, y: 0, w: lw || w, h: lh || h };'],
   ['the viewport rounded, not truncated', 'Math.floor(v / g.scale)', 'Math.round(v / g.scale)'],
-  ['a window larger than the desktop given its mode', '(state.winW | 0) > 1024 || (state.winH | 0) > 768', 'false'],
+  ['a window larger than the desktop given its mode', '(state.winW | 0) > display[0] || (state.winH | 0) > display[1]', 'false'],
 ];
 const original = readFileSync(ENV, 'utf8');
 for (const [name, from, to] of controls) {

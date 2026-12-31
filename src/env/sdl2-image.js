@@ -117,6 +117,8 @@ export function imageApi(M, state, { surfaces, setErr, readStream, closeStream, 
       if (freesrc) closeStream(rw);
       return load(bytes, 'the stream');
     },
+    IMG_Init: (flags) => flags & 0x2,
+    IMG_Quit: () => undefined,
     // Writing a PNG needs a deflater, which nothing here has; the call fails and says why.
     IMG_SavePNG: () => setErr('IMG_SavePNG is not supported in this implementation'),
   };
@@ -125,5 +127,5 @@ export function imageApi(M, state, { surfaces, setErr, readStream, closeStream, 
 export function imageBuiltins(T) {
   const P = T.ptr(T.CHAR), I = T.INT;
   const f = (ret, ...params) => ({ ret, params });
-  return { IMG_Load: f(P, P), IMG_Load_RW: f(P, P, I), IMG_SavePNG: f(I, P, P) };
+  return { IMG_Load: f(P, P), IMG_Load_RW: f(P, P, I), IMG_SavePNG: f(I, P, P), IMG_Init: f(I, I), IMG_Quit: f(T.VOID) };
 }

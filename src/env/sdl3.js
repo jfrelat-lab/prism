@@ -49,7 +49,9 @@ const BLEND_NONE = 0, BLEND_BLEND = 1, BLEND_PREMUL = 16, BLEND_ADD = 2, BLEND_M
 
 /**
  * `width`, `height`: the window SDL hands the program (a phone's screen when it asks for fullscreen; default 854x480,
- * a landscape phone). `clock`: SDL_GetTicks and SDL_Delay (env/clock.js). `onPresent(frame, w, h)`: each frame.
+ * a landscape phone). `clock`: SDL_GetTicks and SDL_Delay (env/clock.js): `now()` in ms since SDL started -- small, it
+ * goes through `| 0` -- and moving while polled (a clock that stands still makes a frame limiter spin), as
+ * virtualClock's does. `onPresent(frame, w, h)`: each frame.
  * `storage`: { path: Uint8Array } kept by SDL_OpenUserStorage's files. `prefPath`: SDL_GetPrefPath's answer.
  * `locales`: SDL_GetPreferredLocales', as ['en', 'US'] pairs. `rate`: the mix's sample rate.
  */
@@ -153,8 +155,11 @@ export function installSDL3(M, { width = 854, height = 480, clock = freeRunningC
   };
   /** A key as the host sees it: SDL's scancode (USB HID usage), down or up. The keyboard state follows. */
   state.key = (scancode, down) => { G.set8(keys + scancode, down ? 1 : 0); state.events.push({ type: down ? L.SDL_EVENT_KEY_DOWN : L.SDL_EVENT_KEY_UP, scancode }); };
-  /** A finger: kind 'down' | 'move' | 'up', x and y in window pixels (SDL normalises them; the renderer turns them back). */
-  state.touch = (kind, x, y, finger = 0) => {
+  /**
+   * A finger: kind 'down' | 'move' | 'up', x and y in window pixels (SDL normalises them; the renderer turns them back).
+   * `finger` is never 0, which SDL keeps for "no finger": its Android driver numbers a pointer id + 1.
+   */
+  state.touch = (kind, x, y, finger = 1) => {
     const type = { down: L.SDL_EVENT_FINGER_DOWN, up: L.SDL_EVENT_FINGER_UP, move: L.SDL_EVENT_FINGER_MOTION }[kind];
     const last = (state.fingers ??= new Map()).get(finger) ?? [x, y];
     state.fingers.set(finger, [x, y]); if (kind === 'up') state.fingers.delete(finger);

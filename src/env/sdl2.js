@@ -35,6 +35,7 @@ import { format } from '../runtime/runtime.js';
 import { freeRunningClock } from './clock.js';
 import { surfaceApi, surfaceBuiltins } from './sdl2-surface.js';
 import { imageApi, imageBuiltins } from './sdl2-image.js';
+import { renderApi } from './sdl2-render.js';
 
 /*
  * Two event-queue behaviours of SDL 2.24+ a plausible reading gets wrong, named so
@@ -42,8 +43,21 @@ import { imageApi, imageBuiltins } from './sdl2-image.js';
  */
 export const SDL2_RULES = { flushOnSetFilter: true, pollSentinel: true };
 
+/*
+ * display:  the one display's size, [w, h] (a desktop of 1024x768 unless the host says otherwise).
+ * windowIsDisplay: every window IS the display, whatever size it was asked for -- SDL's Android driver.
+ * prefPath: what SDL_GetPrefPath answers, before the organisation and application.
+ * vsync:    the display has a vertical blank at this rate (Hz): a renderer made with SDL_RENDERER_PRESENTVSYNC waits for
+ *           the next one in SDL_RenderPresent, on the clock, as a phone's does. Off (0) unless the host says so.
+ * renderer: the renderer's name as SDL_GetRendererInfo gives it: the platform's ('opengles2' on a phone), which a
+ *           program may decide by -- Brogue CE clears each frame only off "software". The drawing stays the software
+ *           renderer's arithmetic (src/env/sdl2-render.js) whatever the name.
+ * assets:   { name: bytes }, an Android application's assets: SDL_RWFromFile reads a RELATIVE name from them and
+ *           nowhere else, as SDL's Android driver reads the APK's (Android_JNI_FileOpen).
+ */
 export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboard = null,
-                                clock = freeRunningClock() } = {}) {
+                                clock = freeRunningClock(), display = [1024, 768], windowIsDisplay = false,
+                                prefPath = './', assets = null, vsync = 0, renderer = 'software' } = {}) {
   const G = guestOf(M);
   const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);      // guest bytes, to read now
   const enc = new TextEncoder();
@@ -101,6 +115,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   /* Surfaces, formats, palettes and blits: src/env/sdl2-surface.js. */
   const surfaces = surfaceApi(M, state, { setErr, intern, cstr });
   const bytesPerPixel = (format) => surfaces.LAYOUT[format >>> 0]?.[1] ?? 0;
+  /* SDL's software renderer, for a program that composes its frame: src/env/sdl2-render.js. */
+  const render = renderApi(M, state, { setErr, surfaces });
 
   /*
    * SDL_RWops: a stream over a block of the program's own memory, or over a file. A handle here is
@@ -208,9 +224,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // What was initialised: every subsystem is always there, so it is whatever was asked for.
     SDL_WasInit: (flags) => (flags ? flags & state.initFlags : state.initFlags) >>> 0,
     prism_SDL_SetErrorText: (text) => { state.error = intern(cstr(text)); },
-    // One display, the page: a 1024x768 desktop at 60 Hz, 32-bit.
+    // One display, the page: a 1024x768 desktop at 60 Hz, 32-bit, unless the host gave another size.
     SDL_GetDesktopDisplayMode: (_i, mode) => {
-      G.set32(mode, 0x16161804); G.set32(mode + 4, 1024); G.set32(mode + 8, 768);
+      G.set32(mode, 0x16161804); G.set32(mode + 4, display[0]); G.set32(mode + 8, display[1]);
       G.set32(mode + 12, 60); G.set32(mode + 16, 0);
       return 0;
     },
@@ -221,7 +237,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
      */
     SDL_GetWindowDisplayMode: (_w, mode) => {
       if (!mode) return setErr('Parameter \'mode\' is invalid');
-      if ((state.winW | 0) > 1024 || (state.winH | 0) > 768) { G.fill(mode, 20, 0); return setErr("Couldn't find display mode match"); }
+      if ((state.winW | 0) > display[0] || (state.winH | 0) > display[1]) { G.fill(mode, 20, 0); return setErr("Couldn't find display mode match"); }
       return api.SDL_GetDesktopDisplayMode(0, mode);
     },
     // No image file is written here, as in the SDL 1.2 shim: a failure SDL can give, the stream closed if asked.
@@ -290,12 +306,12 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // ---------------------------------------------------------------- window and renderer
     SDL_CreateWindow: (_t, _x, _y, w, h) => {
       state.window = handle();
-      state.winW = w | 0; state.winH = h | 0;
+      [state.winW, state.winH] = windowIsDisplay ? display : [w | 0, h | 0];
       return state.window;
     },
     SDL_DestroyWindow: () => { state.window = 0; },
     SDL_ShowWindow: () => 0,
-    SDL_SetWindowSize: (_w, w, h) => { state.winW = w | 0; state.winH = h | 0; },
+    SDL_SetWindowSize: (_w, w, h) => { if (!windowIsDisplay) { state.winW = w | 0; state.winH = h | 0; } },
     SDL_SetWindowPosition: () => 0,
     SDL_SetWindowFullscreen: () => 0,
     SDL_GetWindowSize: (_w, wp, hp) => {
@@ -342,13 +358,13 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       G.set32(rect + 12, state.winH || 400);
       return 0;
     },
-    SDL_CreateRenderer: () => (state.renderer = handle()),
-    /* One software renderer, which can draw into a texture. */
+    SDL_CreateRenderer: (_w, _i, flags) => { state.vsync = !!(flags & 0x4) && vsync > 0; return (state.renderer = handle()); },
+    /* One renderer, which can draw into a texture: software, or accelerated under the platform's name. */
     SDL_GetRendererInfo: (_r, info) => {
       if (!info) return -1;
       G.fill(info, 84, 0);
-      G.set32(info, intern('software'));
-      G.set32(info + 4, 0x1 | 0x8);            // SDL_RENDERER_SOFTWARE | TARGETTEXTURE
+      G.set32(info, intern(renderer));
+      G.set32(info + 4, (renderer === 'software' ? 0x1 : 0x2) | 0x8 | (state.vsync ? 0x4 : 0));  // SOFTWARE or ACCELERATED, TARGETTEXTURE, PRESENTVSYNC
       G.set32(info + 8, 1);
       G.set32(info + 12, 0x16161804);          // SDL_PIXELFORMAT_RGB888
       return 0;
@@ -391,10 +407,11 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return 0;
     },
     SDL_DestroyRenderer: () => { state.renderer = 0; },
-    SDL_SetRenderDrawColor: () => 0,
     SDL_RenderClear: () => {
       const t = state.target;
-      if (t) G.fill(t.pixels, t.pitch * t.h, 0);
+      if (!t) return render.clear();
+      G.fill(t.pixels, t.pitch * t.h, 0);
+      t.argb = null;
       return 0;
     },
     SDL_ShowCursor: () => 0,
@@ -432,16 +449,23 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_LockTexture: (t, _rect, pixelsOut, pitchOut) => {
       const tx = state.textures.get(t);
       if (!tx) return setErr('invalid texture');
+      tx.argb = null;                       // the renderer's decoded copy (sdl2-render.js) is stale from here
       if (pixelsOut) G.set32(pixelsOut, tx.pixels >>> 0);
       if (pitchOut) G.set32(pitchOut, tx.pitch);
       return 0;
     },
     SDL_UnlockTexture: () => 0,
-    SDL_RenderCopy: (_r, t) => {
+    SDL_RenderCopy: (_r, t, srcp, dstp) => {
       const tx = state.textures.get(t) ?? null, to = state.target;
-      if (!to) { state.current = tx; return 0; }
+      if (!to) {
+        const composed = render.copy(t, srcp, dstp);
+        if (composed !== null) return composed;
+        state.current = tx;
+        return 0;
+      }
       if (!tx) return setErr('Invalid texture');
       if (tx.bpp !== to.bpp) return setErr('SDL_RenderCopy between textures of different formats is not supported');
+      to.argb = null;
       // The whole texture onto the whole target, nearest pixel.
       for (let y = 0; y < to.h; y++) {
         const from = bytesAt(tx.pixels + Math.floor((y * tx.h) / to.h) * tx.pitch, tx.w * tx.bpp), line = new Uint8Array(to.w * tx.bpp);
@@ -455,10 +479,15 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     },
     /** Publish. Everything above this line only prepared bytes; this is where a frame exists. */
     SDL_RenderPresent: () => {
+      if (state.vsync) {
+        const period = 1000 / vsync, now = state.clock.now();
+        state.clock.delay(Math.max(1, Math.ceil((Math.floor(now / period) + 1) * period - now)));
+      }
       pump();
       const tx = state.current;
-      if (!tx) return;
-      state.frame = {
+      if (state.composing) state.frame = render.present();
+      else if (!tx) return;
+      else state.frame = {
         w: tx.w, h: tx.h, bpp: tx.bpp, format: tx.format,
         bytes: G.copyIn(tx.pixels, tx.pitch * tx.h), pitch: tx.pitch,
       };
@@ -494,6 +523,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_UpdateTexture: (tex, _rect, pixels, pitch) => {
       const t = state.textures.get(tex);
       if (!t || !pixels) return -1;
+      t.argb = null;
       const src = pitch | 0, dst = t.pitch, n = Math.min(src, dst);
       for (let y = 0; y < t.h; y++) {
         G.move(t.pixels + y * dst, pixels + y * src, n);
@@ -616,7 +646,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
         streams.set(rw, { data: new Uint8Array(256), size: 0, pos: 0, write: true, writable: true, name });
         return rw;
       }
-      const data = fileBytes(name);
+      const data = assets && !name.startsWith('/') ? assets[name] ?? null : fileBytes(name);
       if (data === null) { setErr(`Couldn't open ${name}`); return NULLPTR; }
       const rw = handle();
       streams.set(rw, { data, size: data.length, pos: 0 });
@@ -748,6 +778,61 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return 0;
     },
   };
+
+  Object.assign(api, render.api, {
+    /*
+     * A texture made from a surface, as SDL_CreateTextureFromSurface makes one on the software renderer: a 32-bit
+     * surface keeps its format, any other is converted to ARGB8888; blending is on when the surface has alpha or a
+     * colour key, and the surface's colour and alpha modulation come along.
+     */
+    SDL_CreateTextureFromSurface: (_r, sp) => {
+      const s = state.surfaces.get(sp);
+      if (!s) { setErr('Parameter \'surface\' is invalid'); return 0; }
+      const fmt = G.get32(G.get32(sp + 4)) >>> 0, keep = bytesPerPixel(fmt) === 4;
+      const from = keep ? sp : api.SDL_ConvertSurfaceFormat(sp, 0x16362004, 0);
+      if (!from) return 0;
+      const f = state.surfaces.get(from), format = keep ? fmt : 0x16362004;
+      const t = api.SDL_CreateTexture(_r, format, 0, f.w, f.h), tx = state.textures.get(t);
+      for (let y = 0; y < f.h; y++) G.copyOut(tx.pixels + y * tx.pitch, G.copyIn(f.pixels + y * f.pitch, f.w * 4));
+      const side = state.surfaceSide.get(sp);
+      if (bytesPerPixel(fmt) === 4 && (surfaces.LAYOUT[fmt][5] || side?.colorKey != null)) tx.blend = 1;
+      else if (side?.colorKey != null) tx.blend = 1;
+      if (side && side.alphaMod !== 255) tx.alphaMod = side.alphaMod;
+      if (!keep) api.SDL_FreeSurface(from);
+      return t;
+    },
+    SDL_GetRenderer: () => state.renderer || NULLPTR,
+    SDL_GetModState: () => modState,
+    SDL_GetTicks64: () => { pump(); return BigInt(Math.floor(state.clock.now())); },
+    /* The directory a program keeps its files in, made by SDL: a copy, which the program frees with SDL_free. */
+    SDL_GetPrefPath: (org, app) => {
+      const path = enc.encode(`${prefPath}${org ? cstr(org) + '/' : ''}${cstr(app)}/\0`), p = M.rt.malloc(path.length);
+      G.copyOut(p, path);
+      return p;
+    },
+    SDL_GetCurrentDisplayMode: (i, mode) => api.SDL_GetDesktopDisplayMode(i, mode),
+    SDL_RestoreWindow: () => 0,
+    SDL_PixelFormatEnumToMasks: (format, bpp, rp, gp, bp, ap) => {
+      const lay = surfaces.LAYOUT[format >>> 0];
+      if (!lay) { setErr('Unknown pixel format'); return 0; }
+      [bpp, rp, gp, bp, ap].forEach((p, k) => { if (p) G.set32(p, k ? lay[k + 1] : lay[0]); });
+      return 1;
+    },
+    SDL_CreateRGBSurfaceWithFormat: (_flags, w, h, _depth, format) => surfaces.createSurface(w, h, format >>> 0),
+    /* The window's own surface, XRGB8888 as the dummy and Android drivers give it; SDL_UpdateWindowSurface shows it. */
+    SDL_GetWindowSurface: () => (state.windowSurface ||= surfaces.createSurface(state.winW | 0, state.winH | 0, 0x16161804)),
+    SDL_UpdateWindowSurface: () => {
+      const s = state.surfaces.get(state.windowSurface);
+      if (!s) return setErr('Window surface is invalid, please call SDL_GetWindowSurface() to get a new surface');
+      state.frame = { w: s.w, h: s.h, bpp: 4, format: 0x16161804, bytes: G.copyIn(s.pixels, s.pitch * s.h), pitch: s.pitch };
+      state.frames++;
+      if (onPresent) onPresent(state.frame, state.frames);
+      return 0;
+    },
+    /* On Android, the JNIEnv of the thread and the SDLActivity, from the android environment (src/env/jni.js). */
+    SDL_AndroidGetJNIEnv: () => M.jni?.env ?? NULLPTR,
+    SDL_AndroidGetActivity: () => (M.jni ? M.jni.ref(M.jni.activity) : NULLPTR),
+  });
 
   Object.assign(api, surfaces.api, imageApi(M, state, {
     surfaces, setErr, cstr, closeStream,
@@ -952,6 +1037,18 @@ export function sdl2Builtins(T) {
     SDL_RWFromConstMem: f(P, P, I), SDL_RWFromMem: f(P, P, I), SDL_RWFromFile: f(P, P, P),
     SDL_RWread: f(U, P, P, U, U), SDL_RWwrite: f(U, P, P, U, U), SDL_RWtell: f(T.LLONG, P), SDL_RWclose: f(I, P),
     SDL_OpenAudio: f(I, P, P), SDL_CloseAudio: f(V), SDL_PauseAudio: f(V, I), SDL_GetAudioStatus: f(I),
+    /* The software renderer of src/env/sdl2-render.js, and the rest of Brogue CE's platform layer. */
+    SDL_GetRenderDrawColor: f(I, P, P, P, P, P), SDL_SetRenderDrawBlendMode: f(I, P, I), SDL_GetRenderDrawBlendMode: f(I, P, P),
+    SDL_RenderFillRect: f(I, P, P), SDL_RenderFillRects: f(I, P, P, I),
+    SDL_SetTextureColorMod: f(I, P, T.UCHAR, T.UCHAR, T.UCHAR), SDL_GetTextureColorMod: f(I, P, P, P, P),
+    SDL_SetTextureAlphaMod: f(I, P, T.UCHAR), SDL_GetTextureAlphaMod: f(I, P, P),
+    SDL_SetTextureBlendMode: f(I, P, I), SDL_GetTextureBlendMode: f(I, P, P),
+    SDL_CreateTextureFromSurface: f(P, P, P), SDL_RenderReadPixels: f(I, P, P, U, P, I),
+    SDL_GetRenderer: f(P, P), SDL_GetModState: f(T.USHORT), SDL_GetTicks64: f(T.ULLONG),
+    SDL_GetPrefPath: f(P, P, P), SDL_GetCurrentDisplayMode: f(I, I, P), SDL_RestoreWindow: f(V, P),
+    SDL_PixelFormatEnumToMasks: f(I, U, P, P, P, P, P), SDL_CreateRGBSurfaceWithFormat: f(P, U, I, I, I, U),
+    SDL_GetWindowSurface: f(P, P), SDL_UpdateWindowSurface: f(I, P),
+    SDL_AndroidGetJNIEnv: f(P), SDL_AndroidGetActivity: f(P),
     ...surfaceBuiltins(T), ...imageBuiltins(T),
   };
 }

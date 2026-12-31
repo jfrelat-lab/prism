@@ -516,7 +516,7 @@ typedef struct SDL_Surface {
 #define SDL_MUSTLOCK(S) (((S)->flags & 0x00000002) != 0)
 typedef enum {
     SDL_BLENDMODE_NONE = 0x00000000, SDL_BLENDMODE_BLEND = 0x00000001,
-    SDL_BLENDMODE_ADD = 0x00000002, SDL_BLENDMODE_MOD = 0x00000004
+    SDL_BLENDMODE_ADD = 0x00000002, SDL_BLENDMODE_MOD = 0x00000004, SDL_BLENDMODE_MUL = 0x00000008
 } SDL_BlendMode;
 /*
  * A stream of bytes as SDL reads one: SDL_rwops.h's structure, Linux's union, so that a program can
@@ -589,6 +589,12 @@ typedef struct SDL_Keysym {
 #define SDL_PRESSED  1
 #define SDL_FIRSTEVENT        0
 #define SDL_QUIT              0x100
+#define SDL_APP_TERMINATING         0x101
+#define SDL_APP_LOWMEMORY           0x102
+#define SDL_APP_WILLENTERBACKGROUND 0x103
+#define SDL_APP_DIDENTERBACKGROUND  0x104
+#define SDL_APP_WILLENTERFOREGROUND 0x105
+#define SDL_APP_DIDENTERFOREGROUND  0x106
 #define SDL_WINDOWEVENT       0x200
 #define SDL_KEYDOWN           0x300
 #define SDL_KEYUP             0x301
@@ -609,6 +615,8 @@ typedef struct SDL_Keysym {
 #define SDL_FINGERDOWN        0x700
 #define SDL_FINGERUP          0x701
 #define SDL_FINGERMOTION      0x702
+#define SDL_RENDER_TARGETS_RESET 0x2000
+#define SDL_RENDER_DEVICE_RESET  0x2001
 #define SDL_USEREVENT         0x8000
 #define SDL_LASTEVENT         0xFFFF
 #define SDL_WINDOWEVENT_EXPOSED       3
@@ -1057,6 +1065,8 @@ const SDL_MAIN = `
 #define SDL_INIT_NOPARACHUTE 0x00100000u
 #define SDL_MESSAGEBOX_ERROR 0x00000010
 #define SDL_HINT_RENDER_SCALE_QUALITY "SDL_RENDER_SCALE_QUALITY"
+#define SDL_HINT_ORIENTATIONS "SDL_IOS_ORIENTATIONS"
+#define SDL_HINT_TOUCH_MOUSE_EVENTS "SDL_TOUCH_MOUSE_EVENTS"
 #define SDL_HINT_RENDER_VSYNC "SDL_RENDER_VSYNC"
 #define SDL_HINT_IME_SHOW_UI "SDL_IME_SHOW_UI"
 #define SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE "SDL_MOUSE_RELATIVE_SYSTEM_SCALE"
@@ -1098,6 +1108,64 @@ void SDL_Delay(Uint32 ms);
 SDL_bool SDL_SetHint(const char *name, const char *value);
 int SDL_ShowSimpleMessageBox(Uint32 flags, const char *title, const char *message,
                              SDL_Window *window);
+
+/*
+ * What a program that composes its frame with the renderer asks for (Brogue CE: a tile atlas, fills, colour
+ * modulation) -- src/env/sdl2-render.js -- and the rest of Brogue's platform layer. Prototypes from SDL 2.30.12's
+ * own headers, in Brogue's source archive.
+ */
+int SDL_GetRenderDrawColor(SDL_Renderer *renderer, Uint8 *r, Uint8 *g, Uint8 *b, Uint8 *a);
+int SDL_SetRenderDrawBlendMode(SDL_Renderer *renderer, SDL_BlendMode blendMode);
+int SDL_GetRenderDrawBlendMode(SDL_Renderer *renderer, SDL_BlendMode *blendMode);
+int SDL_RenderFillRect(SDL_Renderer *renderer, const SDL_Rect *rect);
+int SDL_RenderFillRects(SDL_Renderer *renderer, const SDL_Rect *rects, int count);
+int SDL_SetTextureColorMod(SDL_Texture *texture, Uint8 r, Uint8 g, Uint8 b);
+int SDL_GetTextureColorMod(SDL_Texture *texture, Uint8 *r, Uint8 *g, Uint8 *b);
+int SDL_SetTextureAlphaMod(SDL_Texture *texture, Uint8 alpha);
+int SDL_GetTextureAlphaMod(SDL_Texture *texture, Uint8 *alpha);
+int SDL_SetTextureBlendMode(SDL_Texture *texture, SDL_BlendMode blendMode);
+int SDL_GetTextureBlendMode(SDL_Texture *texture, SDL_BlendMode *blendMode);
+SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *renderer, SDL_Surface *surface);
+int SDL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect, Uint32 format, void *pixels, int pitch);
+SDL_Renderer *SDL_GetRenderer(SDL_Window *window);
+SDL_Keymod SDL_GetModState(void);
+Uint64 SDL_GetTicks64(void);
+char *SDL_GetPrefPath(const char *org, const char *app);
+int SDL_GetCurrentDisplayMode(int displayIndex, SDL_DisplayMode *mode);
+void SDL_RestoreWindow(SDL_Window *window);
+SDL_bool SDL_PixelFormatEnumToMasks(Uint32 format, int *bpp, Uint32 *Rmask, Uint32 *Gmask, Uint32 *Bmask, Uint32 *Amask);
+SDL_Surface *SDL_CreateRGBSurfaceWithFormat(Uint32 flags, int width, int height, int depth, Uint32 format);
+SDL_Surface *SDL_GetWindowSurface(SDL_Window *window);
+int SDL_UpdateWindowSurface(SDL_Window *window);
+#include <SDL_system.h>
+#include <SDL_main.h>
+#endif
+`;
+
+/*
+ * SDL_system.h: on Android, the JNIEnv and the activity, which an application's own native code reaches Java through.
+ * SDL_main.h: on Android the program's main is SDL_main, which SDL's Java calls (SDL_MAIN_HANDLED keeps the name).
+ * Both as SDL 2.30.12's headers have them.
+ */
+const SDL_SYSTEM = `
+#ifndef _PRISM_SDL_SYSTEM_H
+#define _PRISM_SDL_SYSTEM_H
+#ifdef __ANDROID__
+void *SDL_AndroidGetJNIEnv(void);
+void *SDL_AndroidGetActivity(void);
+#endif
+#endif
+`;
+const SDL_MAIN_H = `
+#ifndef _PRISM_SDL_MAIN_H
+#define _PRISM_SDL_MAIN_H
+#if defined(__ANDROID__) && !defined(SDL_MAIN_HANDLED)
+#define SDL_MAIN_NEEDED
+#endif
+#if defined(SDL_MAIN_NEEDED) && !defined(SDL_MAIN_HANDLED)
+#define main SDL_main
+#endif
+int SDL_main(int argc, char *argv[]);
 #endif
 `;
 
@@ -1113,6 +1181,15 @@ SDL_Surface *IMG_Load(const char *file);
 SDL_Surface *IMG_Load_RW(SDL_RWops *src, int freesrc);
 int IMG_SavePNG(SDL_Surface *surface, const char *file);
 #define IMG_GetError SDL_GetError
+/* IMG_Init answers the formats it was asked for that it has: the decoders src/env/sdl2-image.js has, PNG. */
+#define IMG_INIT_JPG  0x00000001
+#define IMG_INIT_PNG  0x00000002
+#define IMG_INIT_TIF  0x00000004
+#define IMG_INIT_WEBP 0x00000008
+#define IMG_INIT_JXL  0x00000010
+#define IMG_INIT_AVIF 0x00000020
+int IMG_Init(int flags);
+void IMG_Quit(void);
 #endif
 `;
 
@@ -1120,6 +1197,8 @@ export const SDL2_HEADERS = {
   'SDL_image.h': SDL_IMAGE,
   'SDL2/SDL_image.h': SDL_IMAGE,
   'SDL.h': SDL_MAIN,
+  'SDL_system.h': SDL_SYSTEM,
+  'SDL_main.h': SDL_MAIN_H,
   // A library built against SDL 2 (SDL2_ttf) brackets its declarations with these; on Linux they are empty.
   'SDL_rwops.h': '#include <SDL.h>\n',
   'SDL_thread.h': '#include <SDL.h>\n',

@@ -2129,7 +2129,8 @@ const tagOf = (file) => file.replace(/\.[cC]$/, '').replace(/[^A-Za-z0-9_]/g, '_
 
 /** The entry point, shared by compile() and compileProgram(). */
 function makeRunner(M, F, mod, model = 'i386', src = '') {
-  return function run(argv = ['prog']) {
+  // `entry` names the function the platform starts (Android's SDL calls SDL_main, which SDL_main.h renames main to).
+  return function run(argv = ['prog'], { entry = 'main' } = {}) {
     /*
      * A 16-BIT MODEL RUNS, since the pieces that execute a whole program are sized by it: argv here,
      * the variadic buffer in emit.js (int-sized slots, and the printf family reading each conversion
@@ -2142,8 +2143,8 @@ function makeRunner(M, F, mod, model = 'i386', src = '') {
       throw new CompileError(`compiled for '${model}', which run() does not know`);
     }
     M.stdout.length = 0;
-    const main = F.main;
-    if (!main) throw new CompileError('no main()');
+    const main = F[entry];
+    if (!main) throw new CompileError(`no ${entry}()`);
     // C++ units: the dynamic initialisation of their globals, unit by unit, before main (src/cxx).
     for (const name of Object.keys(F)) if (/(^|\$)__prism_cxx_init_/.test(name)) F[name]();
     // argv lives in the image, because main may keep the pointers -- each one the model's data pointer.

@@ -20,6 +20,7 @@
 //     java:   { 'Class.method(sig)': (...args) => value } or { 'method': fn }: the static and instance methods it calls
 //     fields: { 'Class.field': value } or { 'field': value }: what Get<Type>Field reads, and Set<Type>Field writes
 //     vm:     { invoke(desc, args, done, park), get(cls, name, self), set(cls, name, self, v) }: a Java that runs instead
+//     activity: the object SDL_AndroidGetActivity answers (its `class` names the activity's class)
 import { ANDROID_HEADERS } from './headers-android.js';
 import { guestOf } from '../runtime/guest.js';
 
@@ -55,7 +56,7 @@ const resultType = (sig) => sig.slice(sig.indexOf(')') + 1);
 const KINDS = ['Object', 'Boolean', 'Byte', 'Char', 'Short', 'Int', 'Long', 'Float', 'Double', 'Void'];
 const LETTER = { Object: 'L', Boolean: 'Z', Byte: 'B', Char: 'C', Short: 'S', Int: 'I', Long: 'J', Float: 'F', Double: 'D', Void: 'V' };
 
-export function installJni(M, { java = {}, fields = {}, vm: running = null } = {}) {
+export function installJni(M, { java = {}, fields = {}, vm: running = null, activity = { class: 'org/libsdl/app/SDLActivity' } } = {}) {
   const G = guestOf(M);
   const refs = [null], of = (r) => refs[r >>> 0] ?? null;
   const ref = (o) => (o === null || o === undefined ? 0 : refs.push(o) - 1);
@@ -189,6 +190,8 @@ export function installJni(M, { java = {}, fields = {}, vm: running = null } = {
 
   M.jni = {
     env: envPtr, vm: vmPtr, natives, ref, of,
+    /** The application's activity, as SDL_AndroidGetActivity hands it out (a fresh local reference each time). */
+    activity,
     /**
      * A library has no main: what run() does before main is done here (each C++ unit's initialisers), then
      * JNI_OnLoad, as System.loadLibrary calls it. Returns the version it asks for, or 0 when it has none.
