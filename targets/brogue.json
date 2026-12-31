@@ -1,0 +1,77 @@
+{
+  "name": "brogue",
+  "title": "Brogue CE 1.16 (Android, F-Droid's build 1.16.0.2): the roguelike in C over SDL 2 and SDL_image, with its Android touch layer calling Java through JNI",
+  "dir": "corpus",
+  "fetch": "curl -sL -o corpus/dl-brogue/org.broguece.game_1160002_src.tar.gz https://f-droid.org/repo/org.broguece.game_1160002_src.tar.gz, untarred to corpus/brogue/ with its top directory renamed src",
+  "_build": "android/app/src/main/jni/CMakeLists.txt: src/brogue/*.c, src/variants/*.c, five platform files, cJSON and the three Android files, with DATADIR=\".\" BROGUE_SDL SDL_PATHS BROGUE_ANDROID BROGUE_EXTRA_VERSION=\"\", and -include SDL_main.h on main.c alone. SDL 2 and SDL_image are PRISM's (sdl2), not the archive's 2.30.12 submodule.",
+  "units": {
+    "list": [
+      "brogue/src/src/brogue/Architect.c",
+      "brogue/src/src/brogue/Buttons.c",
+      "brogue/src/src/brogue/Combat.c",
+      "brogue/src/src/brogue/Config.c",
+      "brogue/src/src/brogue/Dijkstra.c",
+      "brogue/src/src/brogue/Globals.c",
+      "brogue/src/src/brogue/GlobalsBase.c",
+      "brogue/src/src/brogue/Grid.c",
+      "brogue/src/src/brogue/IO.c",
+      "brogue/src/src/brogue/Items.c",
+      "brogue/src/src/brogue/Light.c",
+      "brogue/src/src/brogue/MainMenu.c",
+      "brogue/src/src/brogue/Math.c",
+      "brogue/src/src/brogue/Monsters.c",
+      "brogue/src/src/brogue/Movement.c",
+      "brogue/src/src/brogue/PowerTables.c",
+      "brogue/src/src/brogue/Recordings.c",
+      "brogue/src/src/brogue/RogueMain.c",
+      "brogue/src/src/brogue/SeedCatalog.c",
+      "brogue/src/src/brogue/Time.c",
+      "brogue/src/src/brogue/Utilities.c",
+      "brogue/src/src/brogue/Wizard.c",
+      "brogue/src/src/variants/GlobalsBrogue.c",
+      "brogue/src/src/variants/GlobalsBulletBrogue.c",
+      "brogue/src/src/variants/GlobalsRapidBrogue.c",
+      "brogue/src/src/platform/main.c",
+      "brogue/src/src/platform/platformdependent.c",
+      "brogue/src/src/platform/null-platform.c",
+      "brogue/src/src/platform/sdl2-platform.c",
+      "brogue/src/src/platform/tiles.c",
+      "brogue/src/external/cJSON/cJSON.c",
+      "brogue/src/android/app/src/main/jni/android-touch.c",
+      "brogue/src/android/app/src/main/jni/android-assets.c",
+      "brogue/src/android/app/src/main/jni/android-stats.c"
+    ]
+  },
+  "include": [
+    "brogue/src/src/brogue",
+    "brogue/src/src/platform",
+    "brogue/src/src/variants",
+    "brogue/src/android/app/src/main/jni",
+    "brogue/src/external/cJSON"
+  ],
+  "defines": {
+    "DATADIR": "\".\"",
+    "BROGUE_SDL": "1",
+    "SDL_PATHS": "1",
+    "BROGUE_ANDROID": "1",
+    "BROGUE_EXTRA_VERSION": "\"\"",
+    "__ANDROID__": "1"
+  },
+  "preinclude": {
+    "SDL_main.h": "brogue/src/src/platform/main.c"
+  },
+  "compile": {
+    "std": "c11",
+    "memory": 128,
+    "collect": true
+  },
+  "env": [
+    "stdio",
+    "tz",
+    "environ",
+    "getopt",
+    "sdl2",
+    "pthread",
+    "android"
+  ]
+}
