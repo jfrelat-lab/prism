@@ -6,6 +6,8 @@
  *   tex-nearest   a 64x64 checker, receding in perspective, GL_NEAREST (no mipmaps)
  *   wrap-blend-eq a 4x2 texture under GL_MIRRORED_REPEAT, nearest and linear, coordinates -1.25 to 2.5; then five
  *                 quads over stripes, one per glBlendEquation (ADD, SUBTRACT, REVERSE_SUBTRACT, MIN, MAX)
+ *   blend-constant stripes under four quads blended by glBlendColor's colour, each of CONSTANT_COLOR,
+ *                 ONE_MINUS_CONSTANT_COLOR, CONSTANT_ALPHA and ONE_MINUS_CONSTANT_ALPHA as a factor
  *   tex-linear    the same, GL_LINEAR
  *   mip-nn        the same with its own mip chain, GL_NEAREST_MIPMAP_NEAREST
  *   mip-ln        GL_LINEAR_MIPMAP_NEAREST (Quake's default)
@@ -2577,6 +2579,26 @@ static void display(void) {
     glPointParameterfvARB(GL_POINT_DISTANCE_ATTENUATION_ARB, one);
     glPointSize(1);
     glDisable(GL_POINT_SPRITE_ARB); glDisable(GL_TEXTURE_2D); glDisable(GL_BLEND);
+  } else if (!strcmp(scene, "blend-constant")) {
+    /* never CONSTANT_COLOR beside CONSTANT_ALPHA: WebGL refuses the pair (WebGL 1.0, 6.13) */
+    static const GLenum fs[4] = { GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_SRC_ALPHA };
+    static const GLenum ds[4] = { GL_ONE_MINUS_CONSTANT_COLOR, GL_ONE, GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_ALPHA };
+    glDisable(GL_DEPTH_TEST);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    for (int k = 0; k < 4; k++) {
+      glColor3f(k & 1 ? 0.9f : 0.2f, k & 2 ? 0.8f : 0.3f, 0.5f);
+      glBegin(GL_QUADS); glVertex2f(-1, -1 + k * 0.5f); glVertex2f(1, -1 + k * 0.5f); glVertex2f(1, -0.5f + k * 0.5f); glVertex2f(-1, -0.5f + k * 0.5f); glEnd();
+    }
+    glEnable(GL_BLEND);
+    glBlendColor(0.25f, 0.5f, 1.5f, 0.375f);   /* blue clamped to 1 */
+    for (int k = 0; k < 4; k++) {
+      glBlendFunc(fs[k], ds[k]);
+      glColor4f(0.9f, 0.6f, 0.3f, 0.8f);
+      glBegin(GL_QUADS); glVertex2f(-0.95f + k * 0.48f, -0.98f); glVertex2f(-0.55f + k * 0.48f, -0.98f); glVertex2f(-0.55f + k * 0.48f, 0.98f); glVertex2f(-0.95f + k * 0.48f, 0.98f); glEnd();
+    }
+    glBlendFunc(GL_ONE, GL_ZERO); glDisable(GL_BLEND);
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
   } else if (!strcmp(scene, "wrap-blend-eq")) {
     /* GL_MIRRORED_REPEAT (1.4) on s and t, nearest and linear; then glBlendEquation's five over stripes. */
     static const unsigned char t3[3 * 2 * 4] = { 255,0,0, 0,255,0, 255,255,0, 0,0,255, 255,0,255, 0,255,255, 255,255,255, 40,40,40 };

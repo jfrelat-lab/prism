@@ -2,20 +2,24 @@
 // before it draws, and reads back of what it set, as Mesa's OpenGL ES 2.0 does.
 //
 // tests/gles2/queries.c asks the strings, the limits, the state ES 2.0 starts in, the float forms, each stage's
-// precisions, the errors of a name no glGet knows and of a binary shader, and the 16-bit packed texels (each type's
+// precisions, the errors of a name no glGet knows and of a binary shader, the rest of gl2.h's entries (blend colour, sample
+// coverage, attached shaders, buffer and renderbuffer parameters), and the 16-bit packed texels (each type's
 // 2 x 2 image read back through a framebuffer, and the format it does not pack refused), and the state read back (each
 // face's stencil state, a uniform, a generic attribute, a framebuffer's attachments): in Mesa's ES 2.0 context in the oracle
 // container (tests/gles2/oracle.c, EGL with no window) and in a PRISM GLUT window (tests/gles2/main.c). Each answer
-// is held one of three ways:
+// is held one of four ways:
 //   same    Mesa's, to the character (limits glsl.js does not have, state, errors);
 //   form    the strings: Mesa says ES 3.2 for an ES 2.0 context; PRISM must say "OpenGL ES 2.0" and "GLSL ES 1.00";
 //   own     what PRISM itself does, at least ES 2.0's minimum (Table 6.18): its texture units, its compressed formats
 //           (each one etc.js decodes), the read type glReadPixels gives, and the precisions -- glsl.js and WebGL compute
 //           every kind in 32 bits, so lowp and mediump answer highp's (Mesa's own are half floats).
+//   es2     the blend colour: Mesa's ES 3.2 keeps it as given, ES 2.0 clamps it (4.1.6), so Mesa's clamped.
 //
 // CONTROLS, red: a name no glGet knows thrown as gl.js does on the desktop (unknown), the ints' precision answered as
 // the floats' (precision), GL_VERSION answering ES 1.1's text (version), 4_4_4_4 texels read as 5_5_5_1 (packed), the back
-// faces' glStencilFuncSeparate setting the front's too (faces), and an attribute's pointer 4 bytes off (offset).
+// faces' glStencilFuncSeparate setting the front's too (faces), an attribute's pointer 4 bytes off (offset), the blend colour
+// left unclamped (clamp), glGetAttachedShaders one name short (attached), glBufferData's usage dropped (usage), and an RGB565
+// renderbuffer stored as RGBA4 (rbformat).
 //
 //   node tools/gate-gles2.mjs
 import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -56,6 +60,15 @@ const OWN = {
   max_texture_image_units: (v) => ok0(v) && num(v) >= 8,
   implementation_color_read_type: (v) => v === `${0x1401} err=0x0`,
 };
+/*
+ * Mesa's ES context is 3.2's, which keeps the blend colour as given; ES 2.0 clamps it to [0, 1] (4.1.6). PRISM's must
+ * be Mesa's clamped, and as integers that colour by Mesa's FLOAT_TO_INT, trunc(2147483647 x) (Mesa's own wraps 1.5).
+ */
+const clamped = (want) => want.split(' ').slice(0, -1).map((x) => Math.min(1, Math.max(0, Number(x))));
+const AS_ES2 = {
+  blend_color: (got, want) => got === `${clamped(want).join(' ')} err=0x0`,
+  blend_color_int: (got, want, m) => got === `${clamped(m.get('blend_color')).map((x) => Math.trunc(2147483647 * x)).join(' ')} err=0x0`,
+};
 
 /** What differs from what ES 2.0 asks of PRISM's answers `text`, as a list of lines. */
 function wrong(text) {
@@ -74,7 +87,8 @@ function wrong(text) {
       // highp as Mesa's; lowp and mediump as highp of the same stage and type
       const [stage, kind] = k.split(' ').slice(1).map(Number), high = `precision ${stage} ${kind < 3 ? 2 : 5}`;
       good = kind === 2 || kind === 5 ? got === want : got === g.get(high);
-    } else if (OWN[k]) good = OWN[k](got);
+    } else if (AS_ES2[k]) good = AS_ES2[k](got, want, m);
+    else if (OWN[k]) good = OWN[k](got);
     else good = got === want;
     if (!good) bad.push(`${k}: "${got}", Mesa "${want}"`);
   }
@@ -95,6 +109,10 @@ const CONTROLS = {
   packed: (M) => { for (const n of ['glTexImage2D', 'glTexSubImage2D']) wrap(M, n, (g, ...a) => g(...a.map((v, i) => (i === 7 && v === 0x8033 ? 0x8034 : v)))); },
   faces: (M) => wrap(M, 'glStencilFuncSeparate', (g, face, ...a) => g(face === 0x405 ? 0x408 : face, ...a)),
   offset: (M) => wrap(M, 'glVertexAttribPointer', (g, i, size, type, norm, stride, ptr) => g(i, size, type, norm, stride, ptr + 4)),
+  clamp: (M) => wrap(M, 'glBlendColor', (g, ...c) => g(...c.map(Math.abs))),
+  attached: (M) => wrap(M, 'glGetAttachedShaders', (g, p, max, n, out) => g(p, Math.min(max, 1), n, out)),
+  usage: (M) => wrap(M, 'glBufferData', (g, target, size, data) => g(target, size, data, 0x88e4)),
+  rbformat: (M) => wrap(M, 'glRenderbufferStorage', (g, target, format, w, h) => g(target, format === 0x8d62 ? 0x8056 : format, w, h)),
 };
 for (const [name, mutate] of Object.entries(CONTROLS)) {
   const r = answers(mutate), bad = r.error ? [r.error] : wrong(r.text);

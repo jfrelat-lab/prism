@@ -58,5 +58,6 @@
   "env-add-blend": 0,
   "large-primitive": 0,
   "level-range": 0,
-  "wrap-blend-eq": 0
+  "wrap-blend-eq": 0,
+  "blend-constant": 0
 }

@@ -1185,7 +1185,13 @@ void glTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, G
 #define GL_BLEND_EQUATION 0x8009
 #define GL_FUNC_SUBTRACT 0x800A
 #define GL_FUNC_REVERSE_SUBTRACT 0x800B
+#define GL_CONSTANT_COLOR 0x8001
+#define GL_ONE_MINUS_CONSTANT_COLOR 0x8002
+#define GL_CONSTANT_ALPHA 0x8003
+#define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
+#define GL_BLEND_COLOR 0x8005
 void glBlendEquation(GLenum mode);
+void glBlendColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
 #endif
 `;
 

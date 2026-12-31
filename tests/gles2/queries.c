@@ -149,6 +149,75 @@ static void readback(void) {
   glDeleteShader(sh[0]); glDeleteShader(sh[1]); glDeleteProgram(prog);
 }
 
+/* The rest of gl2.h's entries: the blend colour (kept and clamped; gate-gl-scenes' blend-constant draws with it), the sample coverage, a
+ * program's attached shaders, a buffer's size and usage, a renderbuffer's size and bits. */
+static void rest(void) {
+  static const char *vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+  static const char *fs = "precision mediump float; void main() { gl_FragColor = vec4(1.0, 0.5, 1.0, 1.0); }";
+  static const GLfloat quad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+  GLint v[16], i, n;
+  GLuint prog, sh[2], ids[4], buf, rb;
+  glBlendColor(0.25f, -0.5f, 0.75f, 1.5f);
+  floats("blend_color", GL_BLEND_COLOR, 4); ints("blend_color_int", GL_BLEND_COLOR, 4);
+  glSampleCoverage(0.5f, GL_TRUE);
+  floats("sample_coverage_value", GL_SAMPLE_COVERAGE_VALUE, 1); ints("sample_coverage_invert", GL_SAMPLE_COVERAGE_INVERT, 1);
+  glSampleCoverage(2.0f, GL_FALSE);
+  floats("sample_coverage_clamped", GL_SAMPLE_COVERAGE_VALUE, 1);
+  prog = glCreateProgram();
+  sh[0] = glCreateShader(GL_VERTEX_SHADER); glShaderSource(sh[0], 1, &vs, 0); glCompileShader(sh[0]);
+  sh[1] = glCreateShader(GL_FRAGMENT_SHADER); glShaderSource(sh[1], 1, &fs, 0); glCompileShader(sh[1]);
+  n = -7; ids[0] = ids[1] = 0;
+  glGetAttachedShaders(prog, 4, &n, ids);
+  printf("attached_none %d err=0x%x\n", n, glGetError());
+  glAttachShader(prog, sh[1]); glAttachShader(prog, sh[0]);
+  glGetAttachedShaders(prog, 4, &n, ids);
+  printf("attached %d %d %d err=0x%x\n", n, ids[0] == sh[1], ids[1] == sh[0], glGetError());
+  ids[0] = ids[1] = 0;
+  glGetAttachedShaders(prog, 1, &n, ids);
+  printf("attached_max1 %d %d %d err=0x%x\n", n, ids[0] == sh[1], ids[1] == 0, glGetError());
+  glGetAttachedShaders(prog, -1, &n, ids);
+  printf("attached_negative err=0x%x\n", glGetError());
+  /* a buffer: no buffer bound, then its size and usage */
+  glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, v);
+  printf("buffer_none err=0x%x\n", glGetError());
+  glGenBuffers(1, &buf); glBindBuffer(GL_ARRAY_BUFFER, buf);
+  for (i = 0; i < 16; i++) v[i] = -7;
+  glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, v); glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_USAGE, v + 1);
+  printf("buffer_initial %d 0x%x err=0x%x\n", v[0], v[1], glGetError());
+  glBufferData(GL_ARRAY_BUFFER, 24, quad, GL_DYNAMIC_DRAW);
+  glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, v); glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_USAGE, v + 1);
+  printf("buffer_data %d 0x%x err=0x%x\n", v[0], v[1], glGetError());
+  glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x1234, v);
+  printf("buffer_bad_name err=0x%x\n", glGetError());
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  /* renderbuffers: one never given storage, then RGBA4, RGB565, DEPTH_COMPONENT16 and STENCIL_INDEX8 ones */
+  glGenRenderbuffers(1, &rb); glBindRenderbuffer(GL_RENDERBUFFER, rb);
+  for (i = 0; i < 16; i++) v[i] = -7;
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, v); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, v + 1);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, v + 2);
+  printf("renderbuffer_initial %d %d 0x%x err=0x%x\n", v[0], v[1], v[2], glGetError());
+  {
+    static const GLenum formats[4] = { GL_RGBA4, GL_RGB565, GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8 };
+    int k;
+    for (k = 0; k < 4; k++) {
+      glRenderbufferStorage(GL_RENDERBUFFER, formats[k], 5, 3);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, v); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, v + 1);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, v + 2);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_RED_SIZE, v + 3); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_GREEN_SIZE, v + 4);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_BLUE_SIZE, v + 5); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_ALPHA_SIZE, v + 6);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_DEPTH_SIZE, v + 7); glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_STENCIL_SIZE, v + 8);
+      printf("renderbuffer_%d %d %d 0x%x %d %d %d %d %d %d err=0x%x\n", k, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], glGetError());
+    }
+  }
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, 0x1234, v);
+  printf("renderbuffer_bad_name err=0x%x\n", glGetError());
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, v);
+  printf("renderbuffer_none err=0x%x\n", glGetError());
+  glDeleteRenderbuffers(1, &rb); glDeleteBuffers(1, &buf);
+  glDeleteShader(sh[0]); glDeleteShader(sh[1]); glDeleteProgram(prog);
+}
+
 void queries(void) {
   static const GLenum stages[] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
   static const GLenum kinds[] = { GL_LOW_FLOAT, GL_MEDIUM_FLOAT, GL_HIGH_FLOAT, GL_LOW_INT, GL_MEDIUM_INT, GL_HIGH_INT };
@@ -209,5 +278,6 @@ void queries(void) {
   packed("texels_4444", GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, GL_RGB);
   packed("texels_5551", GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, GL_RGB);
   readback();
+  rest();
   printf("end err=0x%x\n", glGetError());
 }

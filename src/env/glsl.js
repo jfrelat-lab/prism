@@ -568,6 +568,13 @@ export function makeGLSL(M, { ptrSize = 4 } = {}) {
     glCreateProgram: () => create({ kind: 'program', shaders: [], fragment: null, vertex: null, locations: [], values: new Map(), gpu: null, bindings: new Map(), attributes: [] }),
     glAttachShader: (p, sh) => { programOf(p).shaders.push(shaderOf(sh)); },
     glDetachShader: (p, sh) => { const o = programOf(p); o.shaders = o.shaders.filter((x) => x !== shaderOf(sh)); },
+    // At most `max` of the names, in the order attached; a negative max is INVALID_VALUE (ES 2.0, 6.1.10).
+    glGetAttachedShaders: (p, max, countPtr, out) => {
+      if (max < 0) { M.gl.setError(0x0501); return; }
+      const ids = programOf(p).shaders.map((o) => [...objects].find(([, x]) => x === o)[0]).slice(0, max);
+      ids.forEach((id, k) => G.set32(out + 4 * k, id));
+      if (countPtr) G.set32(countPtr, ids.length);
+    },
     glLinkProgram: (p) => {
       const o = programOf(p);
       o.fragment = o.shaders.find((x) => x.type === FRAGMENT_SHADER) || null;

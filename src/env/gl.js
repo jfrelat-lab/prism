@@ -58,7 +58,7 @@ const intToFloat = (i) => Math.fround((2 * i + 1) / 4294967295);
 const floatToInt = (f) => Math.trunc(2147483647 * f) | 0;
 const LIGHT_COLOUR = new Set([0x1200, 0x1201, 0x1202]);
 // CURRENT_COLOR, CURRENT_RASTER_COLOR, LIGHT_MODEL_AMBIENT, FOG_COLOR: the glGet names whose value is a colour.
-const COLOUR_STATE = new Set([0x0b00, 0x0b04, 0x0b53, 0x0b66, 0x0c22, 0x0b70, 0x0b73, 0x0bc2]);
+const COLOUR_STATE = new Set([0x8005, 0x0b00, 0x0b04, 0x0b53, 0x0b66, 0x0c22, 0x0b70, 0x0b73, 0x0bc2]);
 // What glEnable acts on (the rest are named in CAP): texture generation, colour material.
 const KNOWN_CAPS = new Set([...MAP_CAPS, 0x0b24, 0x0b42, 0x0de0, 0x0b90, 0x0b44, 0x0b50, 0x0b71, 0x0ba1, 0x0de1, 0x0be2, 0x0bc0, 0x0b60, 0x0c11, 0x8037, 0x0c60, 0x0c61, 0x0b57, 0x8861, 0x8513, 0x8620, 0x8804, 0x0bf2]);
 /*
@@ -329,7 +329,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   const stores = [null], freeStores = [];
   const newBuffer = () => {
     const slot = freeStores.pop() ?? stores.length;
-    return stores[slot] = { slot, at: STORE * slot, bytes: new Uint8Array(0), view: new DataView(new ArrayBuffer(0)), gen: 0, lo: Infinity, hi: 0 };
+    return stores[slot] = { slot, at: STORE * slot, usage: 0x88e4, bytes: new Uint8Array(0), view: new DataView(new ArrayBuffer(0)), gen: 0, lo: Infinity, hi: 0 };
   };
   const dropBuffer = (b) => { stores[b.slot] = null; freeStores.push(b.slot); };
   // `n` bytes from p, a copy in an ArrayBuffer of its own.
@@ -427,6 +427,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     }),
     depthFunc: 0x201, depthMask: true, depthRange: [0, 1],
     alphaFunc: 0x207, alphaRef: 0, blend: [1, 0, 1, 0], blendEq: [0x8006, 0x8006],   // src/dst RGB, src/dst alpha; FUNC_ADD
+    blendColour: [0, 0, 0, 0], sampleCoverage: [1, 0],
     envMode: TEX.MODULATE, combine: newCombine(),
     fog: { mode: FOG.EXP, density: 1, start: 0, end: 1, colour: [0, 0, 0, 0] },
     textures: new Map([[0, newTexture()], [D1, { ...newTexture(), oneD: true }]]), bound: 0, nextTexture: 1, genTextures: new Set(),
@@ -591,6 +592,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
    */
   const FB = { FRAMEBUFFER: 0x8d40, READ: 0x8ca8, DRAW: 0x8ca9, RENDERBUFFER: 0x8d41, COLOR0: 0x8ce0, DEPTH: 0x8d00, STENCIL: 0x8d20, DEPTH_STENCIL: 0x821a, COMPLETE: 0x8cd5, INCOMPLETE: 0x8cd6 };
   const DEPTH_FORMATS = new Set([0x1902, 0x81a5, 0x81a6, 0x81a7, 0x88f0, 0x8cac]), STENCIL_FORMATS = new Set([0x88f0, 0x8d48, 0x1901]);
+  // RED, GREEN, BLUE, ALPHA, DEPTH and STENCIL sizes of a renderbuffer's internal format, as ES 2.0 names them (Table 4.5).
+  const RB_BITS = { 0x8056: [4, 4, 4, 4, 0, 0], 0x8057: [5, 5, 5, 1, 0, 0], 0x8d62: [5, 6, 5, 0, 0, 0], 0x81a5: [0, 0, 0, 0, 16, 0],
+    0x8d48: [0, 0, 0, 0, 0, 8], 0x8058: [8, 8, 8, 8, 0, 0], 0x8051: [8, 8, 8, 0, 0, 0], 0x88f0: [0, 0, 0, 0, 24, 8], 0x81a6: [0, 0, 0, 0, 24, 0] };
+  const renderbufferBits = (format) => RB_BITS[format] ?? [8, 8, 8, 8, 0, 0];
   const newFbo = () => ({ color: null, depth: null, stencil: null });
   /** A framebuffer's buffers, as the rasteriser draws into them; null while it is incomplete. */
   function fboBuffers(id) {
@@ -690,6 +695,15 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       Object.assign(rb, { format, w, h, color: depth || stencil ? null : new Uint8Array(w * h * 4),
         depth: depth ? new Float32Array(w * h).fill(1) : null, stencil: stencil ? new Uint8Array(w * h) : null });
       if (s.drawFbo) drawTarget();
+    },
+    // A renderbuffer's size, format and bits (ES 2.0, 6.1.14): one never given storage is 0 x 0 RGBA4 (4.4.3).
+    glGetRenderbufferParameteriv: (_target, pname, out) => {
+      const rb = s.rbs.get(s.boundRb);
+      if (!rb) { s.error ||= 0x0502; return; }
+      const v = pname === 0x8d42 ? rb.w : pname === 0x8d43 ? rb.h : pname === 0x8d44 ? rb.format ?? 0x8056
+        : pname >= 0x8d50 && pname <= 0x8d55 ? renderbufferBits(rb.format ?? 0x8056)[pname - 0x8d50] : undefined;
+      if (v === undefined) { s.error ||= 0x0500; return; }
+      G.set32(out, v);
     },
     // The base level made into the levels below: on the GPU when the GPU has the texture's pixels.
     glGenerateMipmap: () => {
@@ -1622,6 +1636,8 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       case 0x304: return [da, da, da, da]; case 0x305: return [1 - da, 1 - da, 1 - da, 1 - da];
       case 0x306: return dst; case 0x307: return dst.map((x) => 1 - x);
       case 0x308: { const k = Math.min(sa, 1 - da); return [k, k, k, 1]; }
+      case 0x8001: return s.blendColour; case 0x8002: return s.blendColour.map((x) => 1 - x);
+      case 0x8003: { const k = s.blendColour[3]; return [k, k, k, k]; } case 0x8004: { const k = 1 - s.blendColour[3]; return [k, k, k, k]; }
       default: throw new Error(`gl: blend factor 0x${f.toString(16)}`);
     }
   };
@@ -2163,7 +2179,9 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   /** The blend state as one key: the factors, then `|rgb,alpha` when the equation is not FUNC_ADD (sendBlend). */
   const blendKey = () => {
     const f = s.blend[2] === s.blend[0] && s.blend[3] === s.blend[1] ? `${s.blend[0]},${s.blend[1]}` : s.blend.join(',');
-    return s.blendEq[0] === 0x8006 && s.blendEq[1] === 0x8006 ? f : `${f}|${s.blendEq.join(',')}`;
+    // The constant colour only when a factor reads it (CONSTANT_COLOR .. ONE_MINUS_CONSTANT_ALPHA).
+    const c = s.blend.some((x) => x >= 0x8001 && x <= 0x8004) ? `;${s.blendColour.join(',')}` : '';
+    return (s.blendEq[0] === 0x8006 && s.blendEq[1] === 0x8006 ? f : `${f}|${s.blendEq.join(',')}`) + c;
   };
   const stencilKey = () => {
     const front = `${s.stencilFunc.join(',')},${s.stencilOp.join(',')},${s.stencilWriteMask}`, back = `${s.stencilFuncBack.join(',')},${s.stencilOpBack.join(',')},${s.stencilWriteMaskBack}`;
@@ -2452,6 +2470,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       s.blendEq = [rgb, a];
     },
     glBlendEquation: (e) => exec.glBlendEquationSeparate(e, e),
+    // Kept clamped to [0, 1] (ES 2.0, 4.1.6; GL 1.4's own clamp).
+    glBlendColor: (r, g, b, a) => { s.blendColour = [r, g, b, a].map(clamp01); },
+    // Kept and answered: no buffer here has more than one sample, so it changes no fragment (ES 2.0, 4.1.3).
+    glSampleCoverage: (value, invert) => { s.sampleCoverage = [clamp01(value), invert ? 1 : 0]; },
     glMatrixMode: (m) => { if (!s.stacks[m]) throw new Error(`gl: glMatrixMode 0x${m.toString(16)}`); s.mode = m; },
     glLoadIdentity: () => setTop(ident()),
     glLoadMatrixf: (m) => setTop(Float64Array.from(m)),
@@ -3317,7 +3339,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     // The pixel store: the two alignments and the unpack row length and skips kept, the other modes 0.
     const store = p === 0x0cf5 ? [s.unpackAlign] : p === 0x0d05 ? [s.packAlign] : p === 0x0cf2 ? [s.unpackRowLength]
       : p === 0x0cf3 ? [s.unpackSkipRows] : p === 0x0cf4 ? [s.unpackSkipPixels] : (p >= 0x0cf0 && p <= 0x0cf4) || (p >= 0x0d00 && p <= 0x0d04) ? [0] : null;
-    return store ? store : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.win?.alpha ? (s.win.stencil ? 8 : 0) : s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
+    return store ? store : p === 0x80ab ? [s.sampleCoverage[1]] : p >= 0x0d58 && p <= 0x0d5b ? [s.win?.accum ? 16 : 0] : p === 0x0d57 ? [s.win?.alpha ? (s.win.stencil ? 8 : 0) : s.stencilBits] : p === 0x0d33 ? [16384] : p === 0x0ba2 ? s.viewport : p === 0x0d32 ? [6] : p === 0x84e2 ? [UNITS]
       : p === 0x84e0 ? [0x84c0 + s.activeUnit] : p === 0x84e1 ? [0x84c0 + s.clientUnit]
       // MAX_TEXTURE_COORDS and MAX_TEXTURE_IMAGE_UNITS (the program units), PROGRAM_ERROR_POSITION, MAX_CUBE_MAP_TEXTURE_SIZE
       : p === 0x8871 ? [PROGRAM_UNITS] : p === 0x8872 ? [PROGRAM_UNITS] : p === 0x864b ? [arb.errorPosition()] : p === 0x851c ? [16384]
@@ -3377,7 +3399,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       0x0d14: [T.scale[0]], 0x0d15: [T.bias[0]], 0x0d18: [T.scale[1]], 0x0d19: [T.bias[1]], 0x0d1a: [T.scale[2]], 0x0d1b: [T.bias[2]],
       0x0d1c: [T.scale[3]], 0x0d1d: [T.bias[3]], 0x0d1e: [T.depthScale], 0x0d1f: [T.depthBias], 0x0b01: [s.index], 0x0c20: [s.clearIndex],
       0x0c22: s.clear, 0x0b70: s.depthRange, 0x0b73: [s.clearDepth], 0x0bc2: [s.alphaRef],
-      0x0b53: s.sceneAmbient, 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
+      0x0b53: s.sceneAmbient, 0x8005: s.blendColour, 0x80aa: [s.sampleCoverage[0]], 0x0b66: s.fog.colour, 0x0b62: [s.fog.density], 0x0b63: [s.fog.start], 0x0b64: [s.fog.end] }[p];
     return v ?? (p === 0x0ba6 ? s.stacks[MODELVIEW].at(-1) : p === 0x0ba7 ? s.stacks[PROJECTION].at(-1) : p === 0x0ba8 ? stackOf(TEXTURE_MATRIX).at(-1) : p === 0x0b03 ? currentCoord() : null);
   }
   Object.assign(api, {
@@ -3661,12 +3683,20 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       else throw new Error(`gl: buffer target 0x${target.toString(16)}`);
     },
     // New storage, filled from `data` or left zero.
-    glBufferDataARB: (target, size, data) => {
+    glBufferDataARB: (target, size, data, usage) => {
       const id = target === 0x8892 ? s.arrayBuffer : s.elementBuffer, b = s.buffers.get(id);
       if (!b) throw new Error('gl: glBufferData with no buffer bound');
+      b.usage = usage;
       b.bytes = data && size ? G.copyIn(data, size) : new Uint8Array(size);
       b.view = new DataView(b.bytes.buffer, b.bytes.byteOffset, size);
       b.gen++;
+    },
+    // BUFFER_SIZE and BUFFER_USAGE (ES 2.0, 6.1.8): with no buffer bound, INVALID_OPERATION.
+    glGetBufferParameterivARB: (target, pname, out) => {
+      const b = s.buffers.get(target === 0x8892 ? s.arrayBuffer : target === 0x8893 ? s.elementBuffer : 0);
+      if (target !== 0x8892 && target !== 0x8893) { s.error ||= 0x0500; return; }
+      if (!b) { s.error ||= 0x0502; return; }
+      if (pname === 0x8764) G.set32(out, b.bytes.length); else if (pname === 0x8765) G.set32(out, b.usage); else s.error ||= 0x0500;
     },
     glBufferSubDataARB: (target, offset, size, data) => {
       const b = s.buffers.get(target === 0x8892 ? s.arrayBuffer : s.elementBuffer);
@@ -3713,7 +3743,7 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
     glFlush: () => { if (FRONT_BUFFERS.has(s.drawBuffer)) gl.onFrontFlush?.(); },
   });
   // OpenGL 1.5's names for ARB_vertex_buffer_object's entry points, as a 1.5 driver exports both
-  for (const n of ['GenBuffers', 'BindBuffer', 'BufferData', 'BufferSubData', 'DeleteBuffers', 'IsBuffer']) api[`gl${n}`] ??= api[`gl${n}ARB`];
+  for (const n of ['GenBuffers', 'BindBuffer', 'BufferData', 'BufferSubData', 'DeleteBuffers', 'IsBuffer', 'GetBufferParameteriv']) api[`gl${n}`] ??= api[`gl${n}ARB`];
   /*
    * libGL's own: the context current on this thread, whichever window system made it (glXMakeCurrent,
    * or SDL_SetVideoMode with SDL_OPENGL) -- both size the framebuffer through resize(). PLIB's ssg asks
@@ -4385,8 +4415,14 @@ void main() {
   // The raster state's parts, each sent when it is not what WebGL already has (apply, applyRaster).
   const sendBlend = (st) => put('blend', st.blend, () => {
     if (!st.blend) { g.disable(g.BLEND); return; }
-    const [factors, eq] = st.blend.split('|'), f = factors.split(',').map(Number);
+    const [key, colour] = st.blend.split(';'), [factors, eq] = key.split('|'), f = factors.split(',').map(Number);
     g.enable(g.BLEND);
+    if (colour) {
+      // WebGL refuses CONSTANT_COLOR beside CONSTANT_ALPHA (WebGL 1.0, 6.13) and would draw unblended: refused by name.
+      const kind = (x) => (x === 0x8001 || x === 0x8002 ? 'c' : x === 0x8003 || x === 0x8004 ? 'a' : '');
+      if (kind(f[0]) && kind(f[1]) && kind(f[0]) !== kind(f[1])) throw new Error(`gl: blend factors 0x${f[0].toString(16)}, 0x${f[1].toString(16)} (a constant colour beside a constant alpha) on the WebGL backend`);
+      const [r, gg, b, a] = colour.split(',').map(Number); g.blendColor(r, gg, b, a);
+    }
     if (f.length === 4) { g.blendFuncSeparate(f[0], f[1], f[2], f[3]); }
     else g.blendFunc(f[0], f[1]);
     // The equation apart, sent when it changes: almost every program blends with FUNC_ADD alone.
@@ -5239,6 +5275,8 @@ export function glBuiltins(T) {
     glBufferData: f(V, U, I, P, U), glBufferSubData: f(V, U, I, I, P),
     glAttachShader: f(V, U, U), glBindAttribLocation: f(V, U, U, P), glCompileShader: f(V, U), glCreateProgram: f(U), glCreateShader: f(U, U),
     glDeleteProgram: f(V, U), glDeleteShader: f(V, U), glDetachShader: f(V, U, U),
+    glGetAttachedShaders: f(V, U, I, P, P), glGetBufferParameteriv: f(V, U, U, P), glGetBufferParameterivARB: f(V, U, U, P),
+    glGetRenderbufferParameteriv: f(V, U, U, P), glBlendColor: f(V, F, F, F, F), glSampleCoverage: f(V, F, T.UCHAR),
     glDisableVertexAttribArray: f(V, U), glEnableVertexAttribArray: f(V, U), glGetAttribLocation: f(I, U, P),
     glGetProgramiv: f(V, U, U, P), glGetProgramInfoLog: f(V, U, I, P, P), glGetShaderiv: f(V, U, U, P), glGetShaderInfoLog: f(V, U, I, P, P),
     glGetShaderSource: f(V, U, I, P, P), glGetUniformLocation: f(I, U, P), glIsProgram: f(T.UCHAR, U), glIsShader: f(T.UCHAR, U),
