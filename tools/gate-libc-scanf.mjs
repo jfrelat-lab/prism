@@ -6,11 +6,11 @@
 //
 // Then the same program compiled by PRISM: stdio.js's sscanf, over scanf.js, must answer as glibc does.
 //
-// Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf (these
-// cases do not reach where their strtod differ); Open Watcom 2.0, DJGPP 2.05, Borland C++ 3.1, Visual C++ 7.1, the
+// Then the other C libraries (tools/libc-oracles.mjs). glibc 2.7 (lenny) to 2.36 must be glibc 2.36's scanf over
+// their own strtod (scan.js's dialects), glibc 2.1.3 (potato) its own float collector; Open Watcom 2.0, DJGPP 2.05, Borland C++ 3.1, Visual C++ 7.1, the
 // UCRT and Apple's Libc their own dialects of scanf.js, and PRISM must answer as they do under env watcom, env go32 and env borland
 // (large and medium models; %p left out there, its segment being the oracle program's DS); no environment stands
-// in for VC 7.1's library, the UCRT or Apple's yet. glibc 2.1.3 is only counted.
+// in for VC 7.1's library, the UCRT or Apple's yet.
 //
 // CONTROLS, red: glibc's answers read with scanf.js under Apple's sizes (a 64-bit long); each modelled dialect read
 // as glibc's scanf; each environment taken away.
@@ -66,8 +66,9 @@ try {
   report(!w.length, `PRISM's sscanf: ${theirs.length} answers`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).map(([i, ...t]) => `${show(+i)}: glibc [${brief(t)}] PRISM [${brief((mine[theirs.indexOf(w[0])] ?? '').split('|').slice(1))}]`).join('\n       ')}` : "every one glibc's");
 } catch (e) { report(false, 'PRISM: the program compiles and runs', e.message.split('\n')[0]); }
 
-// The data segment of the Borland program the oracle ran: %p without a segment stores it (its 3 cases)
-const BORLAND_DS = 0x11c3;
+// The data segment of the Borland program the oracle ran: %p without a segment stores it (its 3 cases). It moves
+// whenever the cases change the program's size.
+const BORLAND_DS = 0x11df;
 const APPLE = { sizes: { long: 64, size: 64, ptrdiff: 64, pointer: 64 }, strto: 'apple' };
 const n0 = differing(theirs, APPLE).length;
 report(n0 > 0, "control: glibc's answers under Apple's sizes", `${n0} differ`);
@@ -75,8 +76,8 @@ report(n0 > 0, "control: glibc's answers under Apple's sizes", `${n0} differ`);
 // The other libraries: [name, scanf.js's options if modelled (null: counted only), the program's options]
 const LIBS = [
   ['glibc-buster', { strto: 'glibc' }], ['glibc-bullseye', { strto: 'glibc' }], ['glibc-bookworm', { strto: 'glibc' }],
-  ['glibc-stretch', { strto: 'glibc-2.24' }], ['glibc-jessie', { strto: 'glibc' }], ['glibc-wheezy', { strto: 'glibc' }],
-  ['glibc-lenny', { strto: 'glibc' }], ['glibc-potato', null],
+  ['glibc-stretch', { strto: 'glibc-2.24' }], ['glibc-jessie', { strto: 'glibc-2.19' }], ['glibc-wheezy', { strto: 'glibc-2.13' }],
+  ['glibc-lenny', { strto: 'glibc-2.7' }], ['glibc-potato', { dialect: 'glibc-2.1.3', strto: 'glibc-2.1.3' }],
   ['apple', { dialect: 'apple' }], ['ucrt', { dialect: 'ucrt' }, { ucrt: UCRT_NAME }], ['msvcrt', { dialect: 'msvcrt', ll: 'i64' }, { c99: false, ll: 'i64' }],
   ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
   ['borland', { dialect: 'borland', sizes: { ds: BORLAND_DS } }, { c99: false, ll: null }],

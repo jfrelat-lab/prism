@@ -25,7 +25,7 @@ const lower = (ch) => (ch >= 65 && ch <= 90 ? ch + 32 : ch);
 /**
  * `sizes`: the library's { int, long, llong, size, ptrdiff, intmax, pointer } in bits (glibc's i386 by default).
  * glibc reads %p as a long; `pointer` is what it stores, the same on every glibc and narrower in DOS's small model.
- * `strto`: scan.js's dialect for the numbers. `dialect`: whose scanf ('glibc', 'watcom', 'djgpp', 'borland').
+ * `strto`: scan.js's dialect for the numbers. `dialect`: whose scanf ('glibc', 'glibc-2.1.3', 'watcom', 'djgpp', 'borland').
  */
 export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc' } = {}) {
   if (dialect === 'watcom') return watcomScanf(src, fmt, sizes);
@@ -156,6 +156,67 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
       case 'd': base = 10; flags |= SIGNED; break;
       case 'i': base = 0; flags |= SIGNED; break;
       case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A': {
+        if (dialect === 'glibc-2.1.3') {
+          // 2.1.3's collector: the first character read is not counted against the width (a sign or the "i" of
+          // inf costs nothing), the sign stays out of the buffer and negates the result, a letter of nan or inf
+          // missing is an input error, and a hex number needs its exponent
+          let buf = '', negative = false, isHexa = false, exp = 101, gotDot = false, gotE = false;   // 'e'
+          const add = (ch) => { buf += String.fromCharCode(ch); };
+          if (inchar() === -1) return inputError();
+          if (c === 45 || c === 43) {
+            negative = c === 45;
+            if (width === 0 || inchar() === -1) return convError();
+            if (!isDigit(c) && c !== 46) { ungetc(c); return inputError(); }
+            if (width > 0) --width;
+          }
+          const expect = (ch) => { if (width === 0 || inchar() === -1 || lower(c) !== ch) return false; if (width > 0) --width; add(c); return true; };
+          let special = false;
+          if (lower(c) === 110) {                                         // n
+            add(c);
+            if (!expect(97) || !expect(110)) return inputError();
+            special = true;
+          } else if (lower(c) === 105) {                                  // i
+            add(c);
+            if (!expect(110) || !expect(102)) return inputError();
+            if (width !== 0 && inchar() !== -1) {
+              if (lower(c) === 105) {
+                if (width > 0) --width;
+                add(c);
+                if (!expect(110) || !expect(105) || !expect(116) || !expect(121)) return inputError();
+              } else ungetc(c);
+            }
+            special = true;
+          }
+          if (!special) {
+            if (width !== 0 && c === 48) {
+              add(c); inchar();
+              if (width > 0) --width;
+              if (width !== 0 && lower(c) === 120) {
+                add(c); isHexa = true; exp = 112;                         // 'p'
+                inchar();
+                if (width > 0) --width;
+              }
+            }
+            for (;;) {
+              if (isDigit(c)) add(c);
+              else if (!gotE && isHexa && isXDigit(c)) add(c);
+              else if (gotE && buf.charCodeAt(buf.length - 1) === exp && (c === 45 || c === 43)) add(c);
+              else if (buf.length > 0 && !gotE && lower(c) === exp) { add(exp); gotE = gotDot = true; }
+              else if (c === 46 && !gotDot) { add(c); gotDot = true; }
+              else { ungetc(c); break; }
+              if (width > 0) --width;
+              if (width === 0 || inchar() === -1) break;
+            }
+            if (buf.length === 0 || (isHexa && (buf.length === 2 || !gotE))) return convError();
+          }
+          const kind = flags & LONGDBL ? 'long double' : flags & LONG ? 'double' : 'float';
+          if (kind === 'long double') throw new Error(`scanf: %L${fc} (long double) is not supported`);
+          const r = strtoFloat(buf, 0, kind, strto);
+          if (r.end === 0) return convError();
+          const sign = kind === 'float' ? 1n << 31n : 1n << 63n;
+          if (!(flags & SUPPRESS)) { stores.push({ float: kind, bits: negative ? r.bits ^ sign : r.bits }); done++; }
+          continue;
+        }
         let buf = '', gotDigit = false, gotDot = false, gotE = false, gotSign = false, exp = 101;   // 'e'
         const add = (ch) => { buf += String.fromCharCode(ch); };
         inchar();
