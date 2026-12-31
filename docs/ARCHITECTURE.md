@@ -1206,16 +1206,19 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    2.36's __vfscanf_internal (narrow characters, C locale): it collects each number's characters as glibc does
    (%i's `0x` eaten with no digit after it, `1e+` given to strtod whole, inf/infinity/nan letter by letter) and
    converts them with scan.js; it returns what to store and how wide, and stdio.js's `scanFormat` writes it at the
-   program's model's sizes (dos16 included). Held by tools/gate-libc-scanf.mjs, glibc 2.7 to 2.36 alike. Dialects,
+   program's model's sizes (dos16 included). Held by tools/gate-libc-scanf.mjs, glibc 2.7 to 2.36 alike over their
+   own strtod (up to 2.19 the sign is kept out and the result negated: 2.7's unsigned zeros come back -0). Dialects,
    named by the same `M.scanDialect`: `watcom` (Open Watcom 2.0's scnf.c: integers accumulated in a wrapping long,
-   no %a, inf or nan, %[ without ranges, an unknown conversion skipped) and `djgpp` (DJGPP 2.05's doscan.c: one
+   no %a, inf or nan, %[ without ranges, an unknown conversion skipped, a float narrowed by the clib's __FDFS:
+   halves away from zero, below FLT_MIN +0 and unsigned) and `djgpp` (DJGPP 2.05's doscan.c: one
    number loop for every base, "0x" a 0, %a read in base 16 and given to atof) and `borland` (`M.scanfDialect`,
    env borland; disassembled from CL.LIB's SCANNER and SCANTOL and MATHL.LIB's SCANTOD and LDTRUNC: integers
    saturate at 32 bits, floats are 18 digits in a 64-bit integer times one x87 10^n, a double past DBL_MAX is
    DBL_MAX, only "+INF"/"-NAN"; CM.LIB's starts with near pointers). Under a 16-bit model the variadic tail is a
    reader of what the caller pushed, not an array. And `msvcrt` (Visual C++ 7.1's libc.lib, from input.obj's
    _input: prefixes in a loop so %ll is long twice and %I64 the 64-bit one, the conversion letter lowered, an
-   unknown one a literal, %c meeting the end a success, no inf/nan/hex floats; no environment selects it yet).
+   unknown one a literal, %c meeting the end a success, no inf/nan/hex floats, converted by _atodbl / _atoflt --
+   __strgtold12 then _ld12cvt, whose subnormal shift takes the rounded exponent to the unrounded mantissa; no environment selects it yet).
    And `ucrt` (ucrtbase 10.0.26624, from the Windows SDK's UCRT sources: a rejected format ends the scan, "%%"
    skips no white space, numbers read through a width-bounded source that cannot step back more than one
    character, so "0x", "1e", "infin" fail; integers saturate in 64 bits, the low bits stored; %c short fails).

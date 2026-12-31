@@ -948,30 +948,39 @@ function vStrgtold(s, i0) {
 }
 
 /*
- * _ld12cvt to a double: rounded to 53 bits by _RoundMan, which raises the last bit only when the bit after it is
- * set and some bit after that one is too -- an exact half is cut, not taken to even. Anything below DBL_MIN is
- * shifted into a subnormal and called an underflow (2); 2^1024 and above is infinity and an overflow (1).
+ * _ld12cvt: the 96-bit mantissa rounded to the format's precision by _RoundMan, which raises the last bit only
+ * when the bit after it is set and some bit after that one is too -- an exact half is cut, not taken to even.
+ * Anything below the smallest normal is shifted into a subnormal and called an underflow (2); 2^max_exp and above
+ * is infinity and an overflow (1). F is intrncvt.obj's DoubleFormat or FloatFormat.
  */
-function vLd12tod(w) {
-  const sign = w[5] & 0x8000 ? 1n << 63n : 0n;
-  let exp = (w[5] & 0x7fff) - 0x3fff;
-  const M = BigInt.asUintN(96, vMan(w) << 16n), saved = M;              // man[0..2], the top bit at 95
-  const round53 = (m) => {
+const V_DOUBLE = { max: 1024, min: -1023, prec: 53, ew: 11, width: 64, bias: 1023 };
+const V_FLOAT = { max: 128, min: -127, prec: 24, ew: 8, width: 32, bias: 127 };
+function vLd12cvt(w, F) {
+  const rb = BigInt(95 - F.prec);                                      // the bit after the last one kept
+  const roundMan = (m) => {
     let carry = false;
-    if ((m >> 42n) & 1n && (m & ((1n << 42n) - 1n))) { m += 1n << 43n; if (m >> 96n) { carry = true; m = BigInt.asUintN(96, m); } }
-    return { m: m & ~((1n << 42n) - 1n), carry };
+    if ((m >> rb) & 1n && (m & ((1n << rb) - 1n))) { m += 1n << (rb + 1n); if (m >> 96n) { carry = true; m = BigInt.asUintN(96, m); } }
+    return { m: m & ~((1n << rb) - 1n), carry };
   };
-  if (exp === -16383) return { bits: sign, ret: M ? 2 : 0 };
-  let { m, carry } = round53(M);
-  if (carry) exp++;
-  if (exp < -1023 - 53) return { bits: sign, ret: 2 };
-  if (exp <= -1023) {
-    m = round53(saved >> BigInt(-1023 - exp)).m >> 12n;
-    return { bits: sign | (m >> 32n), ret: 2 };
+  let exp = (w[5] & 0x7fff) - 0x3fff, m = 0n, field = 0, ret;
+  const saved = BigInt.asUintN(96, vMan(w) << 16n);                    // man[0..2], the top bit at 95
+  if (exp === -16383) ret = saved ? 2 : 0;
+  else {
+    const r = roundMan(saved);
+    if (r.carry) exp++;
+    if (exp < F.min - F.prec) ret = 2;
+    else if (exp <= F.min) { m = roundMan(saved >> BigInt(F.min - exp)).m >> BigInt(F.ew + 1); ret = 2; }
+    else if (exp >= F.max) { m = (1n << 95n) >> BigInt(F.ew); field = F.bias + F.max; ret = 1; }
+    else { m = (r.m & ~(1n << 95n)) >> BigInt(F.ew); field = F.bias + exp; ret = 0; }
   }
-  if (exp >= 1024) return { bits: sign | 0x7ff0000000000000n, ret: 1 };
-  m = (m & ~(1n << 95n)) >> 11n;
-  return { bits: sign | (BigInt(exp + 1023) << 52n) | (m >> 32n), ret: 0 };
+  const hi = (BigInt(field) << BigInt(31 - F.ew)) | (w[5] & 0x8000 ? 1n << 31n : 0n) | (m >> 64n);
+  return { bits: F.width === 64 ? (hi << 32n) | ((m >> 32n) & 0xffffffffn) : hi, ret };
+}
+const vLd12tod = (w) => vLd12cvt(w, V_DOUBLE);
+
+/** _atodbl and _atoflt, what scanf's _fassign calls: __strgtold12 then _ld12cvt, its status ignored. */
+export function msvcAtof(s, kind) {
+  return vLd12cvt(vStrgtold(s, 0).w, kind === 'float' ? V_FLOAT : V_DOUBLE).bits;
 }
 
 /*

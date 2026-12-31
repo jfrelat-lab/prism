@@ -66,9 +66,11 @@ try {
   report(!w.length, `PRISM's sscanf: ${theirs.length} answers`, w.length ? `${w.length} differ\n       ${w.slice(0, SHOW).map(([i, ...t]) => `${show(+i)}: glibc [${brief(t)}] PRISM [${brief((mine[theirs.indexOf(w[0])] ?? '').split('|').slice(1))}]`).join('\n       ')}` : "every one glibc's");
 } catch (e) { report(false, 'PRISM: the program compiles and runs', e.message.split('\n')[0]); }
 
-// The data segment of the Borland program the oracle ran: %p without a segment stores it (its 3 cases). It moves
-// whenever the cases change the program's size.
-const BORLAND_DS = 0x11df;
+// The data segment of the Borland program the oracle ran, which %p without a segment stores: it moves whenever the
+// cases change the program's size, so it is read off the answer to "0x10" "%p" (its high word), and the other two
+// %p cases are held to it.
+const P10 = C.findIndex(([s, f]) => s === '0x10' && f === '%p');
+const dsOf = (rows) => { const r = rows.find(([i]) => +i === P10); return r ? parseInt(r[2].slice(6, 8) + r[2].slice(4, 6), 16) : 0; };
 const APPLE = { sizes: { long: 64, size: 64, ptrdiff: 64, pointer: 64 }, strto: 'apple' };
 const n0 = differing(theirs, APPLE).length;
 report(n0 > 0, "control: glibc's answers under Apple's sizes", `${n0} differ`);
@@ -80,7 +82,7 @@ const LIBS = [
   ['glibc-lenny', { strto: 'glibc-2.7' }], ['glibc-potato', { dialect: 'glibc-2.1.3', strto: 'glibc-2.1.3' }],
   ['apple', { dialect: 'apple' }], ['ucrt', { dialect: 'ucrt' }, { ucrt: UCRT_NAME }], ['msvcrt', { dialect: 'msvcrt', ll: 'i64' }, { c99: false, ll: 'i64' }],
   ['watcom', { dialect: 'watcom', strto: 'watcom' }], ['djgpp', { dialect: 'djgpp', strto: 'djgpp' }],
-  ['borland', { dialect: 'borland', sizes: { ds: BORLAND_DS } }, { c99: false, ll: null }],
+  ['borland', { dialect: 'borland', sizes: { ds: 0 } }, { c99: false, ll: null }],
 ];
 if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) {
   let text;
@@ -88,6 +90,7 @@ if (!argv.includes('--glibc-only')) for (const [lib, model, opts = {}] of LIBS) 
   catch (e) { report(false, `${lib}: the program runs`, e.message.split('\n')[0].slice(0, 200)); continue; }
   if (text.missing) { console.log(`  --  ${lib.padEnd(52)} skipped: ${text.missing}`); continue; }
   const rows = rowsOf(text);
+  if (lib === 'borland') model.sizes.ds = dsOf(rows);
   if (!model) {
     const n = differing(rows, lib === 'apple' ? APPLE : {}).length;
     console.log(`  --  ${`${lib}: ${rows.length} answers`.padEnd(52)} not modelled: ${n} differ from glibc 2.36's`);

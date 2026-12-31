@@ -13,7 +13,7 @@
 // %i's 0x consumed even when no hex digit follows, the floating-point collector (inf, infinity, nan, hex, one
 // decimal point, a sign only after the exponent letter), and %n uncounted. Held by tools/gate-libc-scanf.mjs.
 
-import { strtoFloat, strtoInt, ucrtParseFloat, ucrtFloatBits } from './scan.js';
+import { strtoFloat, strtoInt, ucrtParseFloat, ucrtFloatBits, msvcAtof } from './scan.js';
 import { BORLAND_CLASS, bSpace, s16, borlandReader, borlandFloatBits } from './borland-scan.js';
 
 const SUPPRESS = 1, SHORT = 2, CHAR = 4, LONG = 8, LONGDBL = 16, MALLOC = 32, SIGNED = 64, POINTER = 128, HEX = 256;
@@ -21,6 +21,8 @@ const isSpace = (ch) => ch === 32 || (ch >= 9 && ch <= 13);
 const isDigit = (ch) => ch >= 48 && ch <= 57;
 const isXDigit = (ch) => isDigit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
 const lower = (ch) => (ch >= 65 && ch <= 90 ? ch + 32 : ch);
+/** The glibc versions whose vfscanf negates the converted value instead of handing strtod the sign. */
+const NEGATING_GLIBC = new Set(['glibc-2.7', 'glibc-2.13', 'glibc-2.19']);
 
 /**
  * `sizes`: the library's { int, long, llong, size, ptrdiff, intmax, pointer } in bits (glibc's i386 by default).
@@ -219,11 +221,15 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
         }
         let buf = '', gotDigit = false, gotDot = false, gotE = false, gotSign = false, exp = 101;   // 'e'
         const add = (ch) => { buf += String.fromCharCode(ch); };
+        // up to 2.19 at least the sign stays out of the text and negates strtod's result: 2.7's unsigned zeros
+        // come back negative
+        const signOut = NEGATING_GLIBC.has(strto);
+        let negative = false;
         inchar();
         if (width > 0) --width;
         if (c === -1) return inputError();
         if (c === 45 || c === 43) {
-          gotSign = true; add(c);
+          gotSign = true; if (signOut) negative = c === 45; else add(c);
           if (width === 0 || inchar() === -1) return convError();
           if (width > 0) --width;
         }
@@ -266,13 +272,15 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
             if (width === 0 || inchar() === -1) break;
             if (width > 0) --width;
           }
-          if (buf.length === +gotSign || (flags & HEX && buf.length === 2 + gotSign)) return convError();
+          const signs = signOut ? 0 : +gotSign;
+          if (buf.length === signs || (flags & HEX && buf.length === 2 + signs)) return convError();
         }
         const kind = flags & LONGDBL ? 'long double' : flags & LONG ? 'double' : 'float';
         if (kind === 'long double') throw new Error(`scanf: %L${fc} (long double) is not supported`);
         const r = strtoFloat(buf, 0, kind, strto);
         if (r.end === 0) return convError();
-        if (!(flags & SUPPRESS)) { stores.push({ float: kind, bits: r.bits }); done++; }
+        const flip = negative ? (kind === 'float' ? 1n << 31n : 1n << 63n) : 0n;
+        if (!(flags & SUPPRESS)) { stores.push({ float: kind, bits: r.bits ^ flip }); done++; }
         continue;
       }
       default:
@@ -327,6 +335,21 @@ export function cscanf(src, fmt, { sizes = {}, strto = 'glibc', dialect = 'glibc
  * no ranges and ends at its first ']'; an unknown conversion (%a among them) is skipped and takes no argument;
  * the directive that meets the end of input is the last, bar the %n right after it.
  */
+/**
+ * __FDFS, the clib's double-to-float conversion behind scan_float's `*fptr = value` (no x87): half a float ulp
+ * added, so an exact half goes away from zero; below FLT_MIN +0, the sign lost; from 2^128, and a NaN, infinity.
+ */
+function watcomFdfs(b) {
+  if (!((b >> 32n) & 0x7ff00000n)) return 0n;
+  const sign = b >> 63n ? 0x80000000n : 0n;
+  let v = BigInt.asUintN(64, BigInt.asUintN(64, b << 1n) + 0x20000000n);
+  const hi = v >> 32n;
+  if (hi === 0n || hi >= 0x8fe00000n) return 0x7f800000n | sign;
+  if (hi < 0x70200000n) return 0n;
+  v = BigInt.asUintN(64, (v - (0x70000000n << 32n)) << 2n);
+  return (v >> 32n) | sign;
+}
+
 function watcomScanf(src, fmt, sizes) {
   const Z = { int: 32, long: 32, ...sizes };
   const stores = [];
@@ -434,7 +457,8 @@ function watcomScanf(src, fmt, sizes) {
       len += pref;
       if (o.assign) {
         const kind = o.long || o.ldouble ? 'double' : 'float';         // long double is a double
-        stores.push({ float: kind, bits: strtoFloat(buf, 0, kind, 'watcom').bits });
+        const d = strtoFloat(buf, 0, 'double', 'watcom').bits;           // __cnvs2d: strtod
+        stores.push({ float: kind, bits: kind === 'float' ? watcomFdfs(d) : d });
       }
     }
     return len;
@@ -864,8 +888,8 @@ function borlandScanf(src, fmt, sizes) {
  *   - integers wrap in 32 bits (64 with I64); %i's and %x's "0x" with no digit after is a failure; %p is
  *     hexadecimal with a sign and no "0x";
  *   - floats: [sign] digits [. digits] [e [sign] digits], at most 349 characters, no inf, nan or hex; h stores
- *     a double (_fassign's flag is longone - 1). The characters are converted correctly rounded: _atodbl's
- *     __strgtold12 and _ld12tod are not transcribed, and no case of the gate's tells them apart;
+ *     a double (_fassign's flag is longone - 1). The characters go to _atodbl or _atoflt (scan.js's
+ *     __strgtold12 and _ld12cvt, its strtod's): a float rounded once from the 80-bit value, an exact half cut;
  *   - %c that meets the end succeeds with what it read; %n stores without being counted;
  *   - a directive done, scanning goes on only while the last character read was not EOF, but for a %n;
  *   - -1 only when EOF was read and neither an assignment nor a directive (even a suppressed one) was done.
@@ -999,7 +1023,7 @@ function msvcScanf(src, fmt, sizes) {
         if (!suppress) {
           count++;
           const kindF = longone - 1 ? 'double' : 'float';
-          stores.push({ float: kindF, bits: strtoFloat(buf, 0, kindF).bits });   // not _atodbl's own rounding
+          stores.push({ float: kindF, bits: msvcAtof(buf, kindF) });
         }
       } else if (kind === 99 || kind === 115 || kind === 123) {
         const table = new Uint8Array(32);

@@ -37,6 +37,11 @@ export function scanfCases() {
     ['1e+x', '%f%c'], ['infx', '%f%c'], ['nan(x', '%f%c'], ['1ex', '%lf%c'], ['.x', '%f%c'], ['--1', '%d%c'], ['08', '%i%c'],
     ['123', '%2d%d'], ['-123', '%2d%d'], ['0x1f', '%2x%x'], ['abc', '%1c%1c%1c'], ['a b', '%c%c%c'], ['a b', '%c %c'],
     ['  x', '%c'], ['  x', ' %c'], ['1.5e3', '%d%f'], ['1.5e3', '%d%c'], ['12345678901', '%5d%d'], ['  42  ', ' %d '], ['42z', '%dz'],
+    // subnormals whose first rounding carries: Visual C++ 7.1's _ld12cvt then shifts the unrounded mantissa
+    ['1.401298464324817e-45', '%f'], ['7.1e-46', '%f'], ['4.9406564584124654e-324', '%lf'], ['2.4703282292062328e-324', '%lf'],
+    // exact halves of a float and a negative underflow: Watcom's __FDFS rounds halves away and drops the sign,
+    // Visual C++ 7.1 cuts halves (16777219 is the one taken up to even), glibc 2.7 negates its unsigned zero
+    ['16777217', '%f'], ['16777219', '%f'], ['-1e-46', '%f'],
   ]) C.push(c);
   return C;
 }
