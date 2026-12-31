@@ -120,11 +120,20 @@ function* describe(target) {
   if (!names.length) throw new Error(`target '${target.name}': no translation units under ${dir} (units: ${JSON.stringify(target.units)})`);
   const perUnit = target.unitDefines ?? {};
   const units = [];
+  // gcc's -include: `preinclude` { header: path prefix } includes the header first in each unit under that prefix (the
+  // build that passes the flag may build other units without it: Tux Rider's Tcl is its own library). The #line keeps
+  // the unit's own line numbers.
+  const forced = (t, f, text) => {
+    const heads = Object.entries(t.preinclude ?? {}).filter(([h, under]) => !h.startsWith('_') && f.startsWith(under)).map(([h]) => h);
+    return heads.length ? `${heads.map((h) => `#include "${h}"\n`).join('')}#line 1\n${text}` : text;
+  };
   for (const f of names) {
     const file = joinPath(dir, f), source = yield { read: file };
     if (source == null) throw new Error(`target '${target.name}': missing unit ${f}`);
-    const over = perUnit[f.toLowerCase()];
-    units.push({ file, source, ...(over ? { defines: over } : {}) });
+    // A key that ends in '/' is a directory: its defines hold for every unit under it, a unit's own after them.
+    const lower = f.toLowerCase(), dirs = Object.keys(perUnit).filter((k) => k.endsWith('/') && lower.startsWith(k)).sort((a, b) => a.length - b.length);
+    const over = dirs.length ? Object.assign({}, ...dirs.map((k) => perUnit[k]), perUnit[lower] ?? {}) : perUnit[lower];
+    units.push({ file, source: forced(target, f, source), ...(over ? { defines: over } : {}) });
   }
   // Extra MODULES: a program that is several shared objects in a real build stays several here.
   for (const [name, m] of Object.entries(target.modules ?? {})) {

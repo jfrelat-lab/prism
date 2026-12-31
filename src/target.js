@@ -44,6 +44,10 @@ import { tasmModules, tasmExternData, installTasm, dataObjectBlocks } from './as
  *                                  R_DRAW.C is the whole reason this exists: its C rendering loops
  *                                  live behind `#ifndef __WATCOMC__`, and nothing else in the
  *                                  program may have that macro undefined.
+ *                                  A key ending in '/' is a directory: its defines hold for every unit
+ *                                  under it (Tux Rider's C_FLAGS are its library's, not its Tcl's).
+ * @property {object=} preinclude  gcc's -include: { header: path prefix }, the header included first in
+ *                                  each unit whose path starts with the prefix.
  * @property {object=} compile    { memory, pack, c89, model, signedChar, longDouble, collect, safepoints, directCalls }.
  * @property {boolean=} caseInsensitive  resolve #includes case-insensitively. Raven's trees write
  *                                       `DoomDef.h` for `DOOMDEF.H`; DOS never had to care.
