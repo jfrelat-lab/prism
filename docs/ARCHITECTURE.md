@@ -1243,6 +1243,13 @@ checked (an SDL program's OpenGL window is gl.js's framebuffer).
    window and pbuffer surfaces, ES 1 and 2 contexts, EGL_KHR_surfaceless_context; every context draws into gl.js's one
    state. The screen is the host's: `window(native)` sizes a window, `current(surface)` sizes the framebuffer,
    `swap(surface)` shows a frame, `proc(name)` answers eglGetProcAddress. Held by tools/gate-egl.mjs.
+   **An Android application's native library** (2026-12-31, the `android` environment, `<jni.h>` and `<android/log.h>`):
+   `src/env/jni.js` is the JNIEnv and JavaVM it is handed, their tables in the order of AOSP's own jni.h (read from the
+   header, `src/env/headers-android.js`), a function's variadic tail decoded by the method's signature. The Java side
+   stays outside: an adapter's methods and fields by name, or `vm`, a Java that runs (MIRAGE's java.js interface:
+   invoke/get/set), so the same library can sit in MIRAGE-ANDROID in place of the APK's x86 .so. A library has no main:
+   `M.jni.load(program)` runs its C++ initialisers and JNI_OnLoad, `M.jni.call(name, self, ...args)` a registered native.
+   First: Tux Rider 1.5.0 (targets/tuxrider.json), F-Droid's source, its menus and a race drawn headless.
    **The Direct3D 9 COM layer is shared too** (2026-12-15, on the guest interface): `src/env/d3d9-com.js`, moved from
    MIRAGE's src/win32/d3d9.js (03fcc5e) with what PRISM's d3d9.c did beside it, holds Direct3D 9's and 8's objects and
    D3DX's (meshes, skin info, matrix stack, constant tables, texture shaders; the math is `src/env/d3dx-math.js`).

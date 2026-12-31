@@ -73,6 +73,8 @@ import { GLES_HEADERS, GLES2_HEADERS } from './headers-gles.js';
 import { installGles, glesBuiltins } from './gles.js';
 import { installEgl, eglBuiltins } from './egl.js';
 import { EGL_HEADERS } from './headers-egl.js';
+import { ANDROID_HEADERS } from './headers-android.js';
+import { installJni } from './jni.js';
 import { installOpenAL, openalBuiltins } from './openal-sdl12.js';
 import { installGlx, glxBuiltins } from './glx.js';
 import { installFxMesa, fxmesaBuiltins, FXMESA_H } from './fxmesa.js';
@@ -302,6 +304,8 @@ export const ENV = {
   gles2: { needs: ['gl'], install: (M) => installGles(M, { es: 2 }), headers: GLES2_HEADERS, builtins: {} },
   // EGL 1.4 for OpenGL ES (src/env/egl.js): <EGL/egl.h>; its window is gl.js's framebuffer.
   egl: { needs: ['gl'], install: (M, _c, o) => installEgl(M, o), headers: EGL_HEADERS, builtins: eglBuiltins(T) },
+  // Android's NDK: <jni.h> and <android/log.h> (the JNIEnv a library's Java side hands it: src/env/jni.js).
+  android: { install: (M, _c, o) => installJni(M, o), headers: ANDROID_HEADERS },
   // GLU over that GL (src/env/glu.js): the projection helper, quadric spheres, mipmap building.
   /*
    * The tessellator is GLU 9's libtess as C (glu-c.js), compiled only into a program that calls it and
