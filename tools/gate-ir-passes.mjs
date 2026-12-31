@@ -51,8 +51,9 @@ const CASES = {
   loops: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'rows', what: /D\.getFloat64\(/g, without: 2, with: 1 },
   // where the address is read in the loop: once, for the turn that finds another one
   remembered: { passes: ['inline', 'conversions', 'reuse'], file: 'reuse', source: 'loops', fn: 'sum_into', what: /===\(*_h\d/g, without: 0, with: 1 },
-  // e[j] = e[k]; e[k] = e[l]; e[l] = e[j]: the three subscripts are read once, whatever is stored in e
-  objects: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'turn', what: /D\.getInt32\(/g, without: 6, with: 3 },
+  // j and k swapped or summed in a loop: two globals told apart by their addresses, read once. (turn(), e[j] = e[k]...,
+  // gains nothing: a store to e at a subscript not known may be j, k or l on the machine.)
+  objects: { passes: ['inline', 'reuse'], file: 'reuse', fn: 'swaps', what: /D\.getInt32\(/g, without: 6, with: 2 },
   // k = 1 or 0, asked at once, and again for the result
   joins: { passes: ['inline', 'reuse'], file: 'reuse', source: 'objects', fn: 'choose', what: /D\.getInt32\(/g, without: 5, with: 0 },
   // c[i*n + j] += a[i*n + m] * b[m*n + j]: the sum is not read back
@@ -91,7 +92,7 @@ const RED = {
     'a parameter not cut on entry': ['f.spills = [...entry, ...f.spills];', ''],
   },
   reuse: {
-    'a store elsewhere taken to miss': ['!apart(x.at.o, at.o)', 'false'],
+    'a store elsewhere taken to miss': ['!apart(own(x.at, x.size), own(at, size))', 'false'],
     'a store over a part taken to miss': ['at.n < x.at.n + x.size', 'at.n === x.at.n'],
     'a store beside, one byte short': ['x.at.n < at.n + size', 'x.at.n < at.n + size - 1'],
     'facts kept over a call': ["if (n.k !== 'math' && n.k !== 'mathf') called();", ''],
@@ -112,8 +113,7 @@ const RED = {
     'a step that stores taken for quiet': ['!(s.step && touches(s.step))', 'true'],
   },
   objects: {
-    'an address of no known object taken for another': ['!!a && !!b && (a.fp', '(!a || !b || a.fp'],
-    'one object taken for two': ['a.to <= b.from || b.to <= a.from', 'true'],
+    'an address of no known object taken for another': ['!!a && !!b && a.fp !== b.fp', '!a || !b || a.fp !== b.fp'],
   },
   subscripts: {
     'a subscript kept when what it is made of changes': ['vars: p.flatMap((x) => x.vars)', 'vars: []'],

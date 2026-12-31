@@ -7,10 +7,10 @@
 // WHAT IS KNOWN is a set of facts, "the T at this address is the value #n", walked in the order the printed
 // JavaScript is evaluated. A fact is lost
 //   - to a store that may touch its bytes: any store whose address is not the same base at a distance that misses it.
-//     Types are not used to tell addresses apart: the programs PRISM compiles pun freely. Objects are: an address made
-//     from one global or one local, however far it goes, is taken not to reach another (C has no other way to say it,
-//     and gcc takes it too). An address read from memory or given as an argument is no known object's. In real mode it is
-//     not taken: those programs write one past an array and rely on what the linker put there;
+//     Types are not used to tell addresses apart: the programs PRISM compiles pun freely. Nor are objects' bounds, which
+//     only C has: an address made from one global reaches another as soon as its distance leaves the first or is not
+//     known (g1 + (g2 - g1), g1[i] past g1's end; tests/ub/, tools/gate-ub-faithful.mjs). Two places are told apart by
+//     their distances from one base, or as a global's and the frame's, whose bytes the machine keeps apart;
 //   - to a call, an assembler statement, a block copy, a bit-field written: all facts;
 //   - to a label, a case, a loop's head: all facts, whatever jumps there knows others.
 // WHERE TWO WAYS MEET with the same address and type known but not the same value, one variable set at the end of each way
@@ -133,8 +133,13 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
 
   const slot = (n) => { const s = objectFrom && f.slots?.find((s) => n >= s.off && n < s.off + s.size); return s ? { fp: true, from: s.off, to: s.off + s.size } : undefined; };
   const global = (a) => { const s = objectFrom?.(a); return s ? { fp: false, from: a, to: a + s.size } : undefined; };
-  /** Two objects with no byte in common. */
-  const apart = (a, b) => !!a && !!b && (a.fp !== b.fp || a.to <= b.from || b.to <= a.from);
+  /*
+   * The object an access's bytes are in: only where its distance is known and lands inside the object it was made
+   * from. g1 + (g2 - g1), or g1[i] with i past g1's end, is g2 on the machine (tests/ub/provenance.c). Two such
+   * places with different bases are then a global's and the frame's (the same base compares distances).
+   */
+  const own = (at, size) => (at.o && (at.b === '' || at.b === '_fp') && at.n >= at.o.from && at.n + size <= at.o.to ? at.o : undefined);
+  const apart = (a, b) => !!a && !!b && a.fp !== b.fp;
   /** An address, as a base and a distance: { b, n, vars, o }, vars being what the base's text depends on, o the object it was made from. */
   const made = (o, ...of) => {                  // a number worked out from others: the same text, the same number
     const p = of.map(place);
@@ -192,7 +197,7 @@ export function reuse(f, { paged = false, window = false, volatileRecord = false
     facts.set(key(at, ty), { at, ty, size: SIZE[ty], value, within: walk, ...how });
   };
   const stored = (at, size) => {
-    for (const [k, x] of facts) if (!at || (x.at.b !== at.b ? !apart(x.at.o, at.o) : x.at.n < at.n + size && at.n < x.at.n + x.size)) facts.delete(k);
+    for (const [k, x] of facts) if (!at || (x.at.b !== at.b ? !apart(own(x.at, x.size), own(at, size)) : x.at.n < at.n + size && at.n < x.at.n + x.size)) facts.delete(k);
   };
 
   /** An expression, in the order it is evaluated; what stands in its place. */

@@ -13,6 +13,7 @@ which `compile.ir: false` (or `PRISM_IR=0`) goes back to: that path is kept as t
 | `src/ir/unroll.js`, `inline.js`, `scalars.js`, `conversions.js`, `reuse.js`, `sse.js`, `registers.js` | the passes |
 | `tools/gate-ir-passes.mjs` | the passes held to gcc, to what they assert as the program runs, and to the work they save |
 | `tools/gate-ir.mjs` | the byte comparison, its coverage counts and its red controls |
+| `tools/gate-ub-faithful.mjs` | programs C leaves undefined (tests/ub/) held to the i386 with every pass and each alone; C's licences put into a pass turn them red |
 
 ## 1. Where it sits
 
@@ -165,7 +166,7 @@ roundings included.
 | `blocks` | a record assigned, `memcpy`/`memmove` of a constant size, `memset` to zero of a constant size, `strcpy` of a literal: up to 64 bytes, loads and stores instead of a call | that a string literal is no longer than the one the program was compiled with. Off where an address may be a device's, and in real mode |
 | `scalars` | a local object whose address is only used to read and write it becomes one variable for each part | that an address made from one object is not used to reach another; a part read as two kinds, a volatile one, one at an index not known here stays in memory |
 | `conversions` | drops a conversion of a number that is already what the conversion returns; rounds a float parameter once, on entry, and cuts a char or a short one there | the range of every JavaScript number the printer can write for a node, through shifts, masks, sums and remainders |
-| `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Objects do: an address made from one global or local is not used to reach another |
+| `reuse` | keeps a value just read from memory, or just stored, in a variable instead of reading it back | that no store, call or jump in between may have changed those bytes. Types say nothing about it: programs pun. Nor do objects' bounds: an address belongs to an object only where its distance is known and lands inside it; a global's place and the frame's are apart |
 | `ranges` | `c >= '0' && c <= '9'`, `c < 'a' \|\| c > 'z'`, or the same with `&` and `\|`: one unsigned comparison of `c - '0'` | nothing: the ends are constants and the value is one variable |
 | `tables` | a `switch` whose every arm returns a constant, or gives one to the same variable, is a load from a table; three equalities or more of one value, joined by `\|\|` (or `!=` by `&&`), are a bit of a mask | nothing: a number in the range without a case and without an answer leaves the switch as it was |
 | `sse` | the SSE instructions of a Visual C++ `__asm` block work on variables, one for each lane, instead of on the register file; moves and shuffles cost nothing | that no function called from the block reads or writes the registers unseen: a `call` ends the run |
@@ -175,8 +176,8 @@ roundings included.
 They run in that order, each feeding the next: a C++ operator inlined leaves a temporary, the temporary becomes variables.
 
 A subscript is followed through integer arithmetic: `c[i*n + j]` is the same place twice if `i`, `n` and `j` are the same, and a constant's
-distance from `c[i*n + j + 1]`; one that cannot be followed (`t[x / 3]`) is somewhere in `t`. Objects are told apart only when a unit of the program defines them (a declaration's size is a guess), never in real mode, where
-programs write one past an array and rely on what the linker put there. Where the two ways of an `if` meet with different values known for one
+distance from `c[i*n + j + 1]`; one that cannot be followed (`t[x / 3]`) may be anywhere: `t[i]` past `t`'s end, or `g1 + (g2 - g1)`, is another object on the machine
+(tests/ub/provenance.c), so only a place whose distance is known is taken to be in the object it was made from. Where the two ways of an `if` meet with different values known for one
 address, one variable set at the end of each way holds it, if it is asked for.
 
 `reuse` also works round an **innermost loop**. A fact that holds on entry and at the end of every turn holds at its head; where the
