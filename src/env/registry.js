@@ -49,6 +49,7 @@ import { installThreads, pthreadBuiltins } from '../runtime/threads.js';
 import { OPENAL_HEADERS } from './headers-openal.js';
 import { installSDL2, sdl2Builtins, SDL2_VARS } from './sdl2.js';
 import { installSDL2GL, sdl2glBuiltins, SDL2GL_VARS } from './sdl2gl.js';
+import { installSDL3, sdl3Builtins } from './sdl3.js';
 import { SDL2_HEADERS } from './headers-sdl2.js';
 import { SDL12_HEADERS } from './headers-sdl12.js';
 import { installSDL12, sdl12Builtins } from './sdl12.js';
@@ -256,6 +257,9 @@ export const ENV = {
     builtins: { ...sdl2Builtins(T), ...mixerBuiltins(T) },
     vars: SDL2_VARS,
   },
+
+  // SDL 3 (src/env/sdl3.js), with NO headers: a program compiles against SDL 3's own, from its target's include path.
+  sdl3: { install: (M, _c, o) => installSDL3(M, o), builtins: sdl3Builtins(T) },
 
   // OpenGL for SDL 2 (src/env/sdl2gl.js): a target names it beside sdl2 and gl to get it.
   sdl2gl: { needs: ['sdl2', 'gl'], install: (M) => installSDL2GL(M), vars: SDL2GL_VARS, builtins: sdl2glBuiltins(T) },
