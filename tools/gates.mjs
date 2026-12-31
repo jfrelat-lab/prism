@@ -105,7 +105,14 @@ await new Promise((resolve) => {
         console.log(`${verdict} ${g.padEnd(30)} ${secs.toFixed(0).padStart(4)}s  ${line.length > 96 ? `${line.slice(0, 95)}…` : line}`);
         // A failure shows its end: where nothing else keeps the output (a CI log), the last line alone
         // was Node's version under a stack trace.
-        if (verdict === 'FAIL') for (const l of lines.slice(-25)) console.log(`    | ${l.slice(0, 200)}`);
+        // And every line that names a failing check (FAIL, BAD, WRONG) above that end, each with the two lines
+        // that follow it (its detail): a gate of many checks puts its failures far from its last 25 lines.
+        if (verdict === 'FAIL') {
+          const end = Math.max(0, lines.length - 25), early = [];
+          for (let i = 0; i < end; i++) if (/^(FAIL|BAD|WRONG)\b/.test(lines[i].trim())) for (let j = i; j < Math.min(i + 3, end); j++) if (!early.includes(j)) early.push(j);
+          for (const j of early.slice(0, 60)) console.log(`    : ${lines[j].slice(0, 200)}`);
+          for (const l of lines.slice(end)) console.log(`    | ${l.slice(0, 200)}`);
+        }
         next();
       });
     }

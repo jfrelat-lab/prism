@@ -76,19 +76,24 @@ const claims = () => {
 
 const base = claims();
 if (base.error) { console.log(`FAIL the claims did not run: ${base.error}`); process.exit(1); }
-check(base.same > 0 && !base.differ.length, `the page's asynchronous reading gives Node's units: ${base.same} targets and variants${base.missing ? ` (${base.missing} refused by both)` : ''}${base.differ.length ? `; DIFFER: ${base.differ.slice(0, 3).join(', ')}` : ''}`);
-check(base.covered > 0 && !base.uncovered.length, `reads names every unit's file: ${base.covered} targets${base.uncovered.length ? `; MISSING: ${base.uncovered.slice(0, 3).join(', ')}` : ''}`);
+// No target's tree fetched (CI): the two claims about reading a target have nothing to read, so they and their controls
+// say nothing (tools/gate-skip.mjs); the import claim needs no corpus and still runs.
+const fetched = base.same > 0 || base.differ.length > 0 || !base.missing;
+if (!fetched) console.log(`skip reading targets: none of the ${base.missing} targets and variants is fetched`);
+if (fetched) check(base.same > 0 && !base.differ.length, `the page's asynchronous reading gives Node's units: ${base.same} targets and variants${base.missing ? ` (${base.missing} refused by both)` : ''}${base.differ.length ? `; DIFFER: ${base.differ.slice(0, 3).join(', ')}` : ''}`);
+if (fetched) check(base.covered > 0 && !base.uncovered.length, `reads names every unit's file: ${base.covered} targets${base.uncovered.length ? `; MISSING: ${base.uncovered.slice(0, 3).join(', ')}` : ''}`);
 check(base.modules > 1 && !base.bare.length, `target-desc.js and the ${base.modules - 1} modules it imports import only relative modules${base.bare.length ? `: ${base.bare.slice(0, 3).join(', ')}` : ''}`);
 
 const original = readFileSync(DESC, 'utf8');
 const MUT = [
   ['the asynchronous driver dropping a read\'s answer', "    next = gen.next(await (q.read !== undefined ? read(q.read) : list(q.list)));",
-    "    const answer = await (q.read !== undefined ? read(q.read) : list(q.list)); next = gen.next(q.read && reads.length % 7 === 3 ? null : answer);", (r) => r.differ?.length > 0],
-  ['reads not recording files', "    reads.push(q.read ?? `${q.list}/`);\n    next = gen.next(await", "    if (!q.read) reads.push(`${q.list}/`);\n    next = gen.next(await", (r) => r.uncovered?.length > 0],
+    "    const answer = await (q.read !== undefined ? read(q.read) : list(q.list)); next = gen.next(q.read && reads.length % 7 === 3 ? null : answer);", (r) => r.differ?.length > 0, 'corpus'],
+  ['reads not recording files', "    reads.push(q.read ?? `${q.list}/`);\n    next = gen.next(await", "    if (!q.read) reads.push(`${q.list}/`);\n    next = gen.next(await", (r) => r.uncovered?.length > 0, 'corpus'],
   ['a node: import', "import { envVars } from './env/registry.js';", "import { envVars } from './env/registry.js';\nimport 'node:fs';", (r) => r.bare?.length > 0],
 ];
 try {
-  for (const [name, from, to, red] of MUT) {
+  for (const [name, from, to, red, needs] of MUT) {
+    if (needs === 'corpus' && !fetched) continue;
     if (!original.includes(from)) { check(false, `control ${name}: the pattern is gone`); continue; }
     writeFileSync(DESC, original.replace(from, to));
     const r = claims();
@@ -96,5 +101,5 @@ try {
   }
 } finally { writeFileSync(DESC, original); }
 
-console.log(bad ? `\ngate-target-desc: ${bad} FAILED` : '\ngate-target-desc: a page reads a target as Node does, its reads cover the units, it needs no Node, and the controls turn red');
+console.log(bad ? `\ngate-target-desc: ${bad} FAILED` : fetched ? '\ngate-target-desc: a page reads a target as Node does, its reads cover the units, it needs no Node, and the controls turn red' : '\ngate-target-desc: it needs no Node, and its control turns red (no target fetched to read)');
 process.exit(bad ? 1 : 0);

@@ -52,6 +52,7 @@ const LIBS = { glibc: GLIBC, apple: APPLE, msvcrt: MSVCRT, ucrt: UCRT, watcom: W
 const MIRAGE = resolve(process.env.PRISM_MIRAGE ?? join(ROOT, '..', 'mirage'));
 // Microsoft's, from the Windows SDK's Universal CRT Redistributable (Visual Studio's manifest, package
 // Microsoft.Windows.UniversalCRT.Redistributable.Msi 10.0.26624), unpacked into .oracle/ucrt; never committed.
+const WCL = join(ROOT, '.oracle/msvc/wcl.sh');
 const UCRT_DLL = join(ROOT, '.oracle/ucrt/redist/tree/Program Files/Windows Kits/10/Redist/ucrt/DLLs/x86/ucrtbase.dll');
 
 /** One library's answers: per case [text, return value, n]. */
@@ -111,7 +112,7 @@ async function oracle(lib) {
     }
     else {
       if (lib === 'ucrt') copyFileSync(UCRT_DLL, join(W, 'ucrt26624.dll'));
-      execFileSync(join(ROOT, '.oracle/msvc/wcl.sh'), [W, 'cl.exe', '/nologo', '/ML', '/O2', `${lib}.c`, 'kernel32.lib'], { stdio: 'ignore' });
+      execFileSync(WCL, [W, 'cl.exe', '/nologo', '/ML', '/O2', `${lib}.c`, 'kernel32.lib'], { stdio: 'ignore' });
       execFileSync('sh', ['-c', `docker run --rm --platform linux/386 -v "${ROOT}/.oracle/msvc/winehi/winehi:/usr/lib/wine/winehi:ro" -v "${W}:/work" -w /work -e WINEDEBUG=-all -e WINEPREFIX=/tmp/wine -e WINELOADER=/usr/lib/wine/winehi prism-msvc-wine /usr/lib/wine/winehi ${lib}.exe > ${lib}.txt 2>/dev/null`], { cwd: W });
     }
     return { text: readFileSync(join(W, `${lib}.txt`), 'latin1').replace(/\r\n/g, '\n') };
@@ -152,6 +153,9 @@ const wrongs = (list, answers, d) => list.flatMap((c, i) => {
 const answers = {};
 for (const lib of Object.keys(LIBS)) {
   if (ONLY && ONLY !== lib) continue;
+  // apple is this machine's libSystem: on another host clang would link a different C library
+  if (lib === 'apple' && process.platform !== 'darwin') { console.log(` SKIP apple: not a Mac (${process.platform})`); continue; }
+  if (lib === 'msvcrt' && !existsSync(WCL)) { console.log(` SKIP msvcrt: no Visual C++ 7.1 under Wine at ${WCL}`); continue; }
   if (lib === 'ucrt' && !existsSync(UCRT_DLL)) { console.log(` SKIP ucrt: no ucrtbase.dll at ${UCRT_DLL}`); continue; }
   if (lib === 'watcom-dos' && !existsSync(join(MIRAGE, 'src/fpu-exact.js'))) { console.log(` SKIP ${lib}: no MIRAGE at ${MIRAGE} (PRISM_MIRAGE)`); continue; }
   if (lib === 'borland' && !existsSync(join(BC_DEFAULT, 'BIN', 'BCC.EXE'))) { console.log(` SKIP borland: no Borland C++ 3.1 at ${BC_DEFAULT} (PRISM_BC)`); continue; }
@@ -238,9 +242,9 @@ if (answers.borland) {
 if (!ONLY) {
   const red = (what, lib, d) => { const n = wrongs(listOf(lib), answers[lib], d).length; report(n > 0, `control: ${what}`, `${n} cases differ`); };
   red("glibc's NaN unsigned", 'glibc', { ...GLIBC, nanSign: false });
-  red("Microsoft's doubles exact", 'msvcrt', { ...MSVCRT, float: 'exact' });
-  red("Apple's %a as glibc's", 'apple', { ...APPLE, hex: 'glibc' });
-  red("Microsoft's 17th-digit ties to even", 'msvcrt', { ...MSVCRT, tieDown: false });
+  if (answers.msvcrt) red("Microsoft's doubles exact", 'msvcrt', { ...MSVCRT, float: 'exact' });
+  if (answers.apple) red("Apple's %a as glibc's", 'apple', { ...APPLE, hex: 'glibc' });
+  if (answers.msvcrt) red("Microsoft's 17th-digit ties to even", 'msvcrt', { ...MSVCRT, tieDown: false });
   if (answers.ucrt) red("the Universal CRT's ties to even", 'ucrt', { ...UCRT, away: false });
   red("Watcom's digits exact", 'watcom', { ...WATCOM_LINUX, float: 'exact' });
   if (answers['watcom-dos']) red("Watcom's DOS %F as C99's", 'watcom-dos', WATCOM_LINUX);

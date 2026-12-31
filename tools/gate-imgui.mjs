@@ -315,7 +315,8 @@ for (const sc of scenarios()) {
   const t0 = performance.now();
   let ours, ref;
   // A run that throws -- an IM_ASSERT abort()ing on one side -- fails its scenario, and the next one runs.
-  try { ours = prismRun(sc); ref = await nativeRun(sc, ours.pushes); } catch (e) { report(false, `${sc.name}: ${e.message.split("\n")[0]}`); continue; }
+  // Dear ImGui's tree not fetched: every scenario needs it, so the gate says nothing (tools/gate-skip.mjs).
+  try { ours = prismRun(sc); ref = await nativeRun(sc, ours.pushes); } catch (e) { if (e.code === 'PRISM_MISSING') skip(e.message.split("\n")[0]); report(false, `${sc.name}: ${e.message.split("\n")[0]}`); continue; }
   const bad = [], same = [];
   let max = 0, fringe = 0;
   for (const n of sc.at) {

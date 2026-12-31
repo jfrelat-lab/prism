@@ -11,7 +11,7 @@
 // file) -- hashed, never trusted by name or date. The container itself is part of every key, as the
 // list of the packages installed in it: another Mesa or another gcc is another reference.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,9 +97,21 @@ function keep(key, value) {
   renameSync(tmp, file);
 }
 let runs = 0;
+/*
+ * A run's directory, removed. A command may leave a directory it cannot be emptied from (EACCES): one of its own made
+ * read-only, which is made writable again; or, on a Linux host (CI's runner), one the container made as root, which
+ * only the container can remove.
+ */
+const writable = (d) => { chmodSync(d, 0o755); for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) writable(join(d, e.name)); };
+function drop(dir, inside) {
+  try { rmSync(dir, { recursive: true, force: true }); return; } catch (e) { if (e.code !== 'EACCES' && e.code !== 'EPERM') throw e; }
+  try { writable(dir); rmSync(dir, { recursive: true, force: true }); return; } catch { /* root's */ }
+  const r = sh(`rm -rf ${inside}`);
+  if (r.code !== 0) throw new Error(`reference: cannot remove ${dir}: ${r.stderr}`);
+}
 function freshDir(fill) {
   const name = `ref-runs/${process.pid}-${runs++}`, dir = join(SCRATCH, name);
-  rmSync(dir, { recursive: true, force: true });
+  drop(dir, `/work/${name}`);
   mkdirSync(dir, { recursive: true });
   fill(dir);
   return { dir, inside: `/work/${name}` };
@@ -122,7 +134,7 @@ export function reference(files, cmd, { outputs = [], timeout = 900000 } = {}) {
       const r = sh(`cd ${inside} && { ${cmd}\n}`, { timeout });
       if (r.code !== 0) throw new Error(`reference: exit ${r.code}: ${(r.stderr || r.stdout).slice(-1500)}`);
       v = { stdout: r.stdout, stderr: r.stderr, files: Object.fromEntries(outputs.map((o) => [o, readFileSync(join(dir, o)).toString('base64')])) };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { drop(dir, inside); }
     keep(key, v);
   }
   return { stdout: v.stdout, stderr: v.stderr, files: Object.fromEntries(Object.entries(v.files).map(([k, b]) => [k, Buffer.from(b, 'base64')])) };
@@ -145,7 +157,7 @@ export function referenceCases(cases, { timeout = 900000 } = {}) {
         if (!existsSync(rc)) throw new Error(`reference: case ${i} did not end: ${(r.stderr || r.stdout).slice(-800)}`);
         keep(keys[i], got[i] = { rc: +readFileSync(rc, 'utf8'), out: readFileSync(join(dir, `${i}.out`), 'utf8') });
       }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { drop(dir, inside); }
   }
   return got;
 }

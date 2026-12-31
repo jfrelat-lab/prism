@@ -63,7 +63,9 @@ static void ls(const char *d) {
   printf("\n");
 }
 
-#define TRY(label, expr) do { int r_; errno = 0; r_ = (expr); printf("%-28s %d %s\n", label, r_ < 0 ? -1 : r_, en(errno)); } while (0)
+/* errno only for a call that failed: after a success it is unspecified (POSIX), and glibc's remove() of a directory
+ * leaves its unlink's EISDIR where macOS leaves 0. */
+#define TRY(label, expr) do { int r_; errno = 0; r_ = (expr); printf("%-28s %d %s\n", label, r_ < 0 ? -1 : r_, r_ < 0 ? en(errno) : "-"); } while (0)
 
 int main(void) {
   char cwd[512], buf[64]; struct stat s; int fd; ssize_t n; struct timeval tv; time_t now;

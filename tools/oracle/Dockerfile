@@ -40,6 +40,9 @@ FROM i386/debian:bookworm-slim
 # Added with apt-get + docker commit.
 # libsdl2-ttf-dev, libsdl2-gfx-dev, libcurl4-openssl-dev (2026-12-09, FreeCiv 2.6.11): its sdl2 client needs
 # SDL2_ttf and SDL2_gfx, and its configure refuses to run without libcurl. Added with apt-get + docker commit.
+# xfonts-base, x11-apps, xauth, libsdl2-mixer-dev (2026-12-31): what had been added by hand since. xfonts-base
+# is only a recommendation of xserver-common, which --no-install-recommends drops, and gate-x11-draw's fonts
+# are its misc directory; the SDL_mixer gates build their native side against libsdl2-mixer-dev.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc g++ tcc libc6-dev make csmith m4 curl ca-certificates xz-utils \
       libsdl1.2-dev libsdl-mixer1.2-dev libsdl-net1.2-dev \
@@ -51,6 +54,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxtst-dev \
       libsdl2-ttf-dev libsdl2-gfx-dev libcurl4-openssl-dev \
       libglfw3-dev libglew-dev \
+      xfonts-base x11-apps xauth libsdl2-mixer-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # DXVK 1.10.3: Direct3D 9 on Vulkan, a lineage apart from wined3d; on lavapipe it is gate-d3d9-asm's second
@@ -87,8 +91,13 @@ ENV CSMITH_INCLUDE=/usr/include/csmith
 # SIGFPE under this platform's qemu-user, while the plain tree runs fine -- `wcc386 -h` prints its
 # banner and a compiled Linux binary runs. Only the parts a compiler needs are kept; the full tree is
 # 521 MB, most of it Windows and OS/2 hosted tools this image can never run.
-ARG WATCOM_URL=https://github.com/open-watcom/open-watcom-v2/releases/download/Last-CI-build/ow-snapshot.tar.xz
-RUN curl -sL "${WATCOM_URL}" -o /tmp/ow.tar.xz \
+# A dated build, checked by its hash: Last-CI-build moves every day, and the gates' Watcom answers are a build's
+# own (the one after 2026-12-05 reads a hexadecimal mantissa longer than a double's as no earlier build did).
+# 2026-09-01-Build answers as the Sep 5 2026 snapshot the gates were captured on.
+ARG WATCOM_URL=https://github.com/open-watcom/open-watcom-v2/releases/download/2026-09-01-Build/ow-snapshot.tar.xz
+ARG WATCOM_SHA256=bac354f3c75ffa49ff8d70a44e475de7e7c1823fff04b80c14787bd0792c9bdf
+RUN curl -fsSL "${WATCOM_URL}" -o /tmp/ow.tar.xz \
+ && echo "${WATCOM_SHA256}  /tmp/ow.tar.xz" | sha256sum -c - \
  && mkdir -p /opt/watcom \
  && tar xJf /tmp/ow.tar.xz -C /opt/watcom \
       ./binl ./h ./lh ./lib386 ./lib286 \

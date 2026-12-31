@@ -25,6 +25,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { changing } from './mutate.mjs';
+import { skip } from './gate-skip.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
@@ -98,7 +99,7 @@ function diff(want, got) {
 
 // ---------------------------------------------------------------- child: one census, as JSON
 if (process.argv[2] === '--child') {
-  const r = await census(process.argv[3]).catch((e) => ({ error: e.message.split('\n')[0] }));
+  const r = await census(process.argv[3]).catch((e) => ({ error: e.message.split('\n')[0], missing: e.code === 'PRISM_MISSING' }));
   process.stdout.write(JSON.stringify(r));
   process.exit(0);
 }
@@ -113,13 +114,15 @@ const only = arg('only')?.split(',');
 const names = optedIn().filter((n) => !only || only.includes(n));
 const golden = existsSync(GOLDEN) ? JSON.parse(readFileSync(GOLDEN, 'utf8')) : { targets: {} };
 const measured = {};
-let bad = 0;
+let bad = 0, missing = 0;
 
 console.log(`${names.length} targets ask for safepoints: ${names.join(' ')}\n`);
 for (const name of names) {
   const t0 = Date.now();
   const got = runChild(name);
   const s = ((Date.now() - t0) / 1000).toFixed(0);
+  // A corpus not fetched is not a failure (tools/gate-skip.mjs): that target says nothing.
+  if (got.missing) { console.log(`skip ${name}: ${got.error}`); missing++; continue; }
   if (got.error) { console.log(`FAIL ${name}: ${got.error} (${s} s)`); bad++; continue; }
   measured[name] = got;
   const fns = Object.keys(got.functions).length;
@@ -134,6 +137,8 @@ for (const name of names) {
   if (others.length > 40) console.log(`       ... ${others.length - 40} more (${others.length} in all)`);
   if (!flag('write')) bad++;
 }
+
+if (missing === names.length && names.length) skip(`no source tree of the ${names.length} targets asking for safepoints`, 'see the "fetch" line of each targets/*.json');
 
 if (flag('write')) {
   const out = { _about: 'tools/gate-safepoint-census.mjs: per target asking for safepoints, compiled with safepoints:\'lean\', each function\'s loops as [checked, exempt].', targets: { ...golden.targets, ...measured } };
@@ -172,5 +177,5 @@ if (!flag('no-controls') && Object.keys(measured).length) {
   }
 }
 
-console.log(bad ? `\n${bad} check(s) failed` : `\nsafepoint census: ${Object.keys(measured).length} targets as pinned${flag('no-controls') ? '' : ', and each control turns red'}`);
+console.log(bad ? `\n${bad} check(s) failed` : `\nsafepoint census: ${Object.keys(measured).length} targets as pinned${missing ? ` (${missing} not fetched)` : ''}${flag('no-controls') ? '' : ', and each control turns red'}`);
 process.exit(bad ? 1 : 0);
