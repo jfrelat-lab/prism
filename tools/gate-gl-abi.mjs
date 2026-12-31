@@ -46,7 +46,7 @@ const esMesa = new Map(re.stdout.trim().split('\n').map((l) => { const [k, v] = 
 const esWrong = esNames.filter(([n, v]) => esMesa.get(n) !== v);
 if (esWrong.length) { bad++; for (const [n, v] of esWrong) console.log(` BAD  ${n}: prism ${v}  mesa ${esMesa.get(n) ?? 'not defined'}`); }
 else console.log(`  ok   ${esNames.length} of ${esNames.length} OpenGL ES constants equal Mesa's`);
-const fixedOk = esMesa.get('GLfixed') === 4 && esMesa.get('GLclampx') === 4 && /typedef int GLfixed;/.test(GLES_H) && /typedef int GLclampx;/.test(GLES_H);
+const fixedOk = esMesa.get('GLfixed') === 4 && esMesa.get('GLclampx') === 4 && /typedef khronos_int32_t GLfixed;/.test(GLES_H + GLES_EXT_H) && /typedef khronos_int32_t GLclampx;/.test(GLES_H + GLES_EXT_H);
 if (!fixedOk) bad++;
 console.log(`${fixedOk ? '  ok ' : ' BAD '}  GLfixed and GLclampx: an int, as Mesa's are 4 bytes`);
 // <GLES2/gl2.h>: the values it adds to desktop GL's, against Mesa's OpenGL ES 2.0 header, likewise apart.
