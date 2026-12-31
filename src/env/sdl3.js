@@ -69,6 +69,8 @@ export function installSDL3(M, { width = 854, height = 480, clock = freeRunningC
   const keys = G.malloc(L.SDL_SCANCODE_COUNT); G.fill(keys, L.SDL_SCANCODE_COUNT, 0);
   const W = { w: width, h: height };
   const frame = new Uint8Array(width * height * 4);
+  // The frame's pixels as words, RGBA in memory order (every JS host is little-endian), for whole-pixel stores.
+  const frame32 = new Uint32Array(frame.buffer);
   const state = {
     window: 0, renderer: 0, frame, width, height, frames: 0, clock, storage, events: [],
     mouse: { x: 0, y: 0, buttons: 0, relX: 0, relY: 0 }, draw: [0, 0, 0, 255],
@@ -81,13 +83,25 @@ export function installSDL3(M, { width = 854, height = 480, clock = freeRunningC
   /** A texture's texels as RGBA, read now: a streaming RGB565 texture is the program's buffer, converted. */
   const texels = (t) => {
     if (t.rgba) return t.rgba;
-    const n = t.w * t.h, out = t.scratch ??= new Uint8Array(n * 4);
-    for (let i = 0; i < n; i++) {
-      const v = G.get16(t.pixels + 2 * i), r = v >>> 11, g = (v >>> 5) & 63, b = v & 31;
-      out[4 * i] = (r << 3) | (r >>> 2); out[4 * i + 1] = (g << 2) | (g >>> 4); out[4 * i + 2] = (b << 3) | (b >>> 2); out[4 * i + 3] = 255;
-    }
+    const n = t.w * t.h, out = t.scratch ??= new Uint8Array(n * 4), out32 = t.scratch32 ??= new Uint32Array(out.buffer);
+    // One read of the whole buffer: a paged host's view refuses or copies, so fall back to a copy.
+    const src = G.view(t.pixels, 2 * n) ?? G.copyIn(t.pixels, 2 * n), lut = rgb565();
+    for (let i = 0; i < n; i++) out32[i] = lut[src[2 * i] | (src[2 * i + 1] << 8)];
     return out;
   };
+  /** RGB565 to an RGBA word, each channel widened by repeating its top bits, as SDL does. */
+  let LUT565 = null;
+  const rgb565 = () => {
+    if (LUT565) return LUT565;
+    LUT565 = new Uint32Array(65536);
+    for (let v = 0; v < 65536; v++) {
+      const r = v >>> 11, g = (v >>> 5) & 63, b = v & 31;
+      LUT565[v] = (((r << 3) | (r >>> 2)) | (((g << 2) | (g >>> 4)) << 8) | (((b << 3) | (b >>> 2)) << 16) | (255 << 24)) >>> 0;
+    }
+    return LUT565;
+  };
+  /** The texels as words, when they lie on a word boundary (they always do here: each is its own buffer). */
+  const words = (tex) => (tex.byteOffset & 3 ? null : new Uint32Array(tex.buffer, tex.byteOffset, tex.length >> 2));
   const rectF = (p, w, h) => (p ? [G.getf32(p), G.getf32(p + 4), G.getf32(p + 8), G.getf32(p + 12)] : [0, 0, w, h]);
   const rectI = (p, w, h) => (p ? [G.gets32(p), G.gets32(p + 4), G.gets32(p + 8), G.gets32(p + 12)] : [0, 0, w, h]);
   /** One texel blended into the frame at byte `o`, as SDL's blend mode says (colour already modulated). */
@@ -117,6 +131,36 @@ export function installSDL3(M, { width = 854, height = 480, clock = freeRunningC
     const x0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0])))), x1 = Math.min(W.w, Math.ceil(Math.max(...corners.map((c) => c[0]))));
     const y0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1])))), y1 = Math.min(W.h, Math.ceil(Math.max(...corners.map((c) => c[1]))));
     const [mr, mg, mb] = t.mod, ma = t.alphaMod, mode = t.blend;
+    if (angle === 0) {
+      /*
+       * Unrotated, u depends on x alone and v on y alone, so each column's and row's texel is found once. The same
+       * arithmetic as the general loop (cos 1, sin 0 add nothing), so the same texels. A copy that neither blends
+       * nor modulates stores whole words.
+       */
+      const cols = new Int32Array(Math.max(0, x1 - x0));
+      for (let x = x0; x < x1; x++) {
+        const u = x + 0.5 - ox + cx;
+        let tx = -1;
+        if (u >= 0 && u < dw) { tx = Math.floor((u / dw) * sw); if (flip & 1) tx = sw - 1 - tx; tx += sx; }
+        cols[x - x0] = tx;
+      }
+      const tex32 = mode === BLEND_NONE && mr === 255 && mg === 255 && mb === 255 && ma === 255 ? words(tex) : null;
+      for (let y = y0; y < y1; y++) {
+        const v = y + 0.5 - oy + cy;
+        if (v < 0 || v >= dh) continue;
+        let ty = Math.floor((v / dh) * sh);
+        if (flip & 2) ty = sh - 1 - ty;
+        const row = (sy + ty) * t.w, line = y * W.w;
+        for (let x = x0; x < x1; x++) {
+          const tx = cols[x - x0];
+          if (tx < 0) continue;
+          if (tex32) { frame32[line + x] = tex32[row + tx]; continue; }
+          const i = 4 * (row + tx), a = (tex[i + 3] * ma) / 255;
+          blend(mode, 4 * (line + x), (tex[i] * mr) / 255, (tex[i + 1] * mg) / 255, (tex[i + 2] * mb) / 255, a);
+        }
+      }
+      return true;
+    }
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const px = x + 0.5 - ox, py = y + 0.5 - oy;
@@ -260,7 +304,7 @@ export function installSDL3(M, { width = 854, height = 480, clock = freeRunningC
       return 1;
     },
     SDL_SetRenderDrawColor: (_r, r, g, b, a) => { state.draw = [r & 255, g & 255, b & 255, a & 255]; return 1; },
-    SDL_RenderClear: () => { for (let o = 0; o < frame.length; o += 4) frame.set(state.draw, o); return 1; },
+    SDL_RenderClear: () => { const [r, g, b, a] = state.draw; frame32.fill((r | (g << 8) | (b << 16) | (a << 24)) >>> 0); return 1; },
     SDL_RenderPresent: () => { state.frames++; onPresent?.(frame, W.w, W.h); return 1; },
     SDL_CreateTexture: (_r, fmt, _access, w, h) => {
       if (fmt >>> 0 !== L.SDL_PIXELFORMAT_RGB565) throw new Error(`sdl3: texture format ${fmt >>> 0} is not written yet`);
