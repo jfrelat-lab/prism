@@ -31,13 +31,21 @@ export function redWith(gate, file, from, to) {
 export async function redAll(gate, controls, jobs = 4) {
   const out = [], next = controls.entries();
   const one = ({ file, change }) => new Promise((done) => {
-    execFile(process.execPath, [gate, '--mutate', JSON.stringify([file, ...change])], { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, ...without(file) }, (e, stdout, stderr) => {
-      if (e?.killed) return done({ seen: ['endless'], why: 'the program never ended' });
+    /*
+     * Not execFile's `timeout`: a gate whose own work blocks its event loop past it (gate-msvcasm's replay on CI) has
+     * the timer fire before the child's end is read, and execFile then destroys the pipes of a child that had
+     * finished and answers exit 0 with no output. This timer first lets one poll phase read what is there.
+     */
+    let endless = false;
+    const child = execFile(process.execPath, [gate, '--mutate', JSON.stringify([file, ...change])], { encoding: 'utf8', maxBuffer: 1 << 26, ...without(file) }, (e, stdout, stderr) => {
+      clearTimeout(timer);
+      if (endless) return done({ seen: ['endless'], why: 'the program never ended' });
       const seen = /^wrong: (.*)$/m.exec(stdout)?.[1];
       // Without its `wrong:` line, how the child ended: an empty stderr alone said nothing (CI, 2026-12-31).
       const end = e?.signal ? `killed by ${e.signal}` : `exit ${e?.code ?? 0}`;
       done({ seen: seen?.split(' ') ?? null, why: seen ?? `did not run (${end}): ${stderr.slice(0, 200) || `stdout ends ${JSON.stringify(stdout.slice(-120))}`}` });
     });
+    const timer = setTimeout(() => setImmediate(() => { if (child.exitCode === null && child.signalCode === null) { endless = true; child.kill('SIGKILL'); } }), 60000);
   });
   await Promise.all(Array.from({ length: jobs }, async () => { for (const [i, c] of next) out[i] = { ...c, ...await one(c) }; }));
   return out;
