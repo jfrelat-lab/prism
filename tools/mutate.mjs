@@ -34,7 +34,9 @@ export async function redAll(gate, controls, jobs = 4) {
     execFile(process.execPath, [gate, '--mutate', JSON.stringify([file, ...change])], { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, ...without(file) }, (e, stdout, stderr) => {
       if (e?.killed) return done({ seen: ['endless'], why: 'the program never ended' });
       const seen = /^wrong: (.*)$/m.exec(stdout)?.[1];
-      done({ seen: seen?.split(' ') ?? null, why: seen ?? `did not run: ${stderr.slice(0, 200)}` });
+      // Without its `wrong:` line, how the child ended: an empty stderr alone said nothing (CI, 2026-12-31).
+      const end = e?.signal ? `killed by ${e.signal}` : `exit ${e?.code ?? 0}`;
+      done({ seen: seen?.split(' ') ?? null, why: seen ?? `did not run (${end}): ${stderr.slice(0, 200) || `stdout ends ${JSON.stringify(stdout.slice(-120))}`}` });
     });
   });
   await Promise.all(Array.from({ length: jobs }, async () => { for (const [i, c] of next) out[i] = { ...c, ...await one(c) }; }));
