@@ -132,6 +132,8 @@ class CxxParser {
       // (the Benchmarks Game's mandelbrot.gpp-3).
       // Visual C++ reads them so only under /Za, which the programs it built did not use.
       if (altTokens && t.k === ID && Object.hasOwn(ALT_TOKENS, t.v)) { ts.push({ ...t, k: PUNCT, v: ALT_TOKENS[t.v] }); continue; }
+      // GNU's other spelling, `__attribute ((__abi_tag__ ("cxx11")))` (libstdc++'s _GLIBCXX_ABI_TAG_CXX11).
+      if (t.k === ID && t.v === '__attribute') { ts.push({ ...t, v: '__attribute__' }); continue; }
       ts.push(t);
     }
     this.ts = ts;
@@ -1380,10 +1382,13 @@ class CxxParser {
           const template = [];
           while (this.peek().k === STR) template.push(this.next().v);
           const sections = [];
-          while (this.eatP(':')) {
+          // `"" ::: "memory"` lexes as `::` then `:`: a `::` is two separators, the section between them empty.
+          for (;;) {
+            if (this.eatP('::')) sections.push([]);
+            else if (!this.eatP(':')) break;
             const ops = [];
             sections.push(ops);
-            if (this.isP(':') || this.isP(')')) continue;
+            if (this.isP(':') || this.isP('::') || this.isP(')')) continue;
             for (;;) {
               if (sections.length >= 3 || (this.peek().k === STR && !this.isP('(', 1))) ops.push({ clobber: this.next().v });
               else {

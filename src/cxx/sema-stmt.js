@@ -543,6 +543,36 @@ export const stmtMethods = {
     } finally { cx.fn.cleanups.pop(); }
   },
 
+  hasAuto(t) { return t.k === 'auto' || ((t.k === 'ref' || t.k === 'ptr') && this.hasAuto(t.to)); },
+  /**
+   * C++11 `auto x = e;` (7.1.6.4): the type deduced from the initialiser as a function template's parameter of
+   * that form would be -- `auto` drops a reference and the top-level const and decays arrays and functions,
+   * `auto&` keeps the const, `auto&&` is a forwarding reference, `auto *` takes the pointee. The initialiser is
+   * typed here without being lowered (as sizeof's operand is), and lowered once, below, against the type found.
+   */
+  deduceAuto(type, it, cx) {
+    const init = it.init ?? (it.ctorArgs?.length === 1 ? it.ctorArgs[0] : null);
+    if (!init || init.k === 'braces') this.fail(`auto '${this.lastName(it.decl.name)}' needs one initialiser, not braces (an initializer_list)`, it);
+    const e = this.expr(init, { ...cx, fn: cx.fn ? { ...cx.fn, temps: [], ntemp: cx.fn.ntemp } : null, pending: [], sizeofOnly: true });
+    let et = e.t.k === 'ref' ? e.t.to : e.t;
+    const lv = e.t.k === 'ref' ? !e.t.rv : !!e.lv;
+    const withCv = (t, p) => (p.c ? T.cst(t) : t);
+    if (type.k === 'auto') {
+      if (et.k === 'array') et = T.ptr(et.of);
+      else if (et.k === 'func') et = T.ptr(et);
+      return withCv(T.uncst(et), type);
+    }
+    if (type.k === 'ref' && type.to.k === 'auto') {
+      if (type.rv) return lv ? T.ref(et) : T.rref(withCv(et, type.to));
+      return T.ref(withCv(et, type.to));
+    }
+    if (type.k === 'ptr' && type.to.k === 'auto') {
+      if (et.k === 'array') et = T.ptr(et.of);
+      if (et.k !== 'ptr') this.fail(`auto * from ${T.show(et)}, not a pointer`, it);
+      return withCv({ ...T.ptr(withCv(et.to, type.to)), ...(type.c ? { c: true } : {}) }, {});
+    }
+    this.fail(`auto in ${T.show(type)} is not deduced here`, it);
+  },
   localItem(it, cx) {
     switch (it.k) {
       case 'class': this.declareClass(it, cx.env); return '';
@@ -558,6 +588,7 @@ export const stmtMethods = {
     // name of its own, so that the next `for (sInt i = 0; ...)` there can declare another.
     const name = cx.forScopeName ? `${cppName}__for${++this.anon}` : T.cIdent(cppName);
     let type = this.declType(it.specs, it.decl.derivs, cx.env, it);
+    if (this.hasAuto(type)) type = this.deduceAuto(type, it, cx);
     if (type.k === 'array' && type.n == null && it.init?.k === 'braces') type = T.array(type.of, this.nestBraces(it.init, type).items.length);
     if (type.k === 'array' && type.n == null && it.init?.k === 'str') type = T.array(type.of, this.stringLength(it.init) + 1);
     const isStatic = it.specs.storage === 'static';
@@ -1088,6 +1119,12 @@ export const stmtMethods = {
           });
           continue;
         }
+        // An aggregate from braces is C's initialisation, as a declaration's: glibc's pthread_mutex_t from
+        // PTHREAD_MUTEX_INITIALIZER, `{ { 0 } }` (ext/concurrence.h's __mutex).
+        if (fld.type.k === 'class' && d.k === 'braces' && this.isCxxAggregate(c)) {
+          lines.push(`${target} = (${this.ct(T.uncst(fld.type))})${this.bracesInit(d, T.uncst(fld.type), cx)};`);
+          continue;
+        }
         init = { args: d.k === 'braces' ? d.items : [d] };
       }
       if (fld.type.k === 'class') {
@@ -1189,7 +1226,9 @@ export const stmtMethods = {
     }
     // A class template's static member: its definition, made for this instance.
     const up = ent.staticMember ? this.templateHome(ent.ownerCls) : null;
-    const tdef = up?.home.template.staticDefs?.find((d) => this.lastName(d.decl.name) === ent.name && (d.nestPath ?? []).join('::') === up.path.join('::'));
+    // (a partial specialisation's own members are defined under its pattern: ownsDefinition tells them apart)
+    const tdef = up?.home.template.staticDefs?.find((d) => this.lastName(d.decl.name) === ent.name && (d.nestPath ?? []).join('::') === up.path.join('::')
+      && (up.path.length || this.ownsDefinition(up.home, d)));
     if (tdef) { this.defineTemplateStatic(ent, tdef); return; }
     ent.declared = true;
     this.out.protos.push(`extern ${this.ct(ent.type.k === 'ref' ? T.ptr(ent.type.to) : ent.type, ent.cname)};`);
@@ -1204,13 +1243,14 @@ export const stmtMethods = {
    */
   defineTemplateStatic(ent, it) {
     ent.definedHere = true;
+    const denv = this.definitionEnv(it.template, ent.ownerCls);
     const zero = !it.init || (it.init.k === 'num' && /^0+[uUlL]*$/.test(it.init.v));
     const constant = (t) => !!t.c || (t.k === 'array' && constant(t.of));
     // The unit that instantiates the class explicitly gives the one external definition the others
     // may refer to (STLport's dll_main.cpp: basic_string<char>::npos, __stl_debug_engine's tables).
-    if (!zero && this.instantiating) { this.defineGlobal(ent, it, ent.ownerCls.env); return; }
+    if (!zero && this.instantiating) { this.defineGlobal(ent, it, denv); return; }
     if (!zero && constant(ent.type) && ent.type.k !== 'class') {
-      const cx = { ...this.initContext(ent.ownerCls.env), node: it };
+      const cx = { ...this.initContext(denv), node: it };
       const init = it.init.k === 'braces' ? this.bracesInit(it.init, ent.type, cx) : this.initElem(it.init, ent.type, cx);
       this.out.vars.push(`static ${this.ct(ent.type, ent.cname)} = ${init};`);
       return;
@@ -1224,7 +1264,7 @@ export const stmtMethods = {
      */
     if (!zero) {
       const cls = ent.type.k === 'class' ? this.complete(ent.type.cls, it) : null;
-      if (!cls || !this.needsCtor(cls)) { this.defineGlobal(ent, it, ent.ownerCls.env); return; }
+      if (!cls || !this.needsCtor(cls)) { this.defineGlobal(ent, it, denv); return; }
       ent.definedHere = false;
       ent.declared = true;
       this.out.protos.push(`extern ${this.ct(ent.type.k === 'ref' ? T.ptr(ent.type.to) : ent.type, ent.cname)};`);

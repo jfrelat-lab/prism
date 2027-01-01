@@ -349,8 +349,9 @@ export const exprMethods = {
       }
       return !!f.body;
     }
-    if (!cls?.template || cls.specialised) return false;
+    if (!cls?.template || (cls.specialised && !cls.partialAst)) return false;
     for (const it of cls.template.outOfLine) {
+      if (!this.ownsDefinition(cls, it)) continue;
       const before = f.body;
       const g = this.outOfLine(it, cls);
       if (g !== f && !before) continue;
@@ -515,7 +516,10 @@ export const exprMethods = {
       if (dropsConst) return null;
       // Several levels: `byte **` to `const byte *const *`, C++'s qualification conversion.
       if (this.qualifiesTo(F.to, V.to)) return { rank: QUAL, gen: () => `((${this.ct(T.uncst(V))})${from.c})` };
-      if (V.to.k === 'void' && F.to.k !== 'func') return { rank: CONV, gen: () => `((${this.ct(T.uncst(V))})${from.c})` };
+      // A conversion that also adds const is that conversion plus a qualification one, so the worse (13.3.3.2/3):
+      // _Rb_tree's _S_right(_Base_ptr) over _S_right(_Const_Base_ptr) for a node pointer.
+      const adds = V.to.c && !F.to.c ? QUAL : 0;
+      if (V.to.k === 'void' && F.to.k !== 'func') return { rank: CONV + adds, gen: () => `((${this.ct(T.uncst(V))})${from.c})` };
       // Visual C++ converts a function's address to void * as well: kkrieger_oplist.cpp's KHandlers
       // table keeps its handlers in void * fields (src/cxx/index.js).
       // g++ 2.x: int * to unsigned int * and the like, signedness only (GCC2_RULES, src/cxx/index.js).
@@ -526,7 +530,7 @@ export const exprMethods = {
       if (V.to.k === 'void' && F.to.k === 'func' && (this.msvc || this.gcc2)) return { rank: CONV, gen: () => `((${this.ct(T.uncst(V))})${from.c})` };
       if (V.to.k === 'class' && F.to.k === 'class') {
         const path = this.derivedPath(F.to.cls, V.to.cls);
-        if (path) return { rank: CONV + path.length * HOP, gen: () => this.upcastPtr(from.c, path, V.to.cls) };
+        if (path) return { rank: CONV + path.length * HOP + adds, gen: () => this.upcastPtr(from.c, path, V.to.cls) };
       }
       return null;
     }

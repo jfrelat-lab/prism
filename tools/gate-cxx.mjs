@@ -3223,6 +3223,147 @@ int main() {
 }
 `);
 
+// sizeof and __alignof__ of classes folded where a constant is needed -- libstdc++'s __aligned_buffer names
+// aligned_storage<sizeof(_Tp), alignment_of<_Tp>::value>: i386's layout of the members needStruct writes (the table
+// pointer, the bases, the fields); __alignof__ of a double or a long long is g++'s preferred 8.
+C11('cxx11-class-constants', `
+#include <stdio.h>
+template<unsigned N> struct n { static const unsigned v = N; };
+struct A { char c; int i; };
+struct B { char c; double d; short s; };
+struct V { virtual ~V() { } char c; };
+struct D : A { char e; };
+struct E { A a[3]; char tail; };
+struct NB { char c; };
+struct PB { virtual ~PB() { } };
+struct MB : NB, PB { char d; };      // the polymorphic base first, as the primary: 8, not 12
+union U { char c[5]; int i; };
+enum Col { red, green };
+template<typename T> struct pair { T first; char second; };
+template<typename T, unsigned S = sizeof(T), unsigned Al = __alignof__(T)> struct box { static const unsigned size = S, align = Al; };
+int main() {
+  printf("%u %u %u %u %u %u %u %u\\n", n<sizeof(A)>::v, n<sizeof(B)>::v, n<sizeof(V)>::v, n<sizeof(D)>::v, n<sizeof(E)>::v, n<sizeof(U)>::v, n<sizeof(Col)>::v, n<sizeof(pair<double>)>::v);
+  printf("%u %u %u %u %u %u\\n", box<A>::align, box<B>::align, box<double>::align, box<long long>::align, box<pair<short> >::size, box<char[7]>::size);
+  printf("%u %u %u\\n", n<__alignof__(B)>::v, n<sizeof(int *) * 2>::v, n<sizeof(MB)>::v);
+  return 0;
+}
+`);
+
+// Out-of-line members of a partial specialisation: std::function<_Res(_ArgTypes...)>'s constructor template, a
+// plain member, a member template and a static member each defined for the primary and for partials, and each
+// instance takes its own class's (definitionSpec matches the qualifier's arguments to a partial's patterns).
+C11('cxx11-partial-out-of-line', `
+#include <stdio.h>
+template<typename T> struct box { int who(); template<typename U> int with(U); static int n; };
+template<typename T> struct box<T *> { int who(); template<typename U> int with(U); static int n; };
+template<typename S> struct box<S[2]> { int who(); };
+template<typename T> int box<T>::who() { return 1; }
+template<typename T> int box<T *>::who() { return 2; }
+template<typename Q> int box<Q[2]>::who() { return (int)sizeof(Q); }
+template<typename T> template<typename U> int box<T>::with(U u) { return 10 + (int)u; }
+template<typename V> template<typename W> int box<V *>::with(W w) { return 20 + (int)w + (int)sizeof(V); }
+template<typename T> int box<T>::n = 100;
+template<typename T> int box<T *>::n = 200;
+int main() {
+  box<int> a; box<char *> b; box<double[2]> c;
+  printf("%d %d %d %d %d %d %d\\n", a.who(), b.who(), c.who(), a.with(1), b.with(2), box<int>::n, box<short *>::n);
+  return 0;
+}
+`);
+
+// The same, the way <functional> writes it: a constructor template with an unnamed defaulted parameter, defined
+// outside the partial specialisation under a second template header.
+C11('cxx11-partial-member-template-ctor', `
+#include <stdio.h>
+template<bool B, typename T = void> struct en { };
+template<typename T> struct en<true, T> { typedef T type; };
+template<typename S> struct fn;
+template<typename R, typename... A> struct fn<R(A...)> {
+  R (*p)(A...);
+  template<typename F, typename = typename en<sizeof(F) == sizeof(void *), void>::type> fn(F);
+  R operator()(A... a) const;
+};
+template<typename R, typename... A>
+  template<typename F, typename>
+    fn<R(A...)>::fn(F f) : p(f) { }
+template<typename R, typename... A> R fn<R(A...)>::operator()(A... a) const { return p(a...); }
+int twice(int x) { return 2 * x; }
+int main() { fn<int(int)> f(twice); printf("%d\\n", f(21)); return 0; }
+`);
+
+// Local variables declared auto: by value (top-level const dropped), auto&, const auto&, auto&& on an lvalue and
+// on a temporary, auto*.
+C11('cxx11-auto-locals', `
+#include <stdio.h>
+struct P { int a, b; int sum() const { return a + b; } };
+static P make(int x) { P p = { x, x + 1 }; return p; }
+static int &pick(int *v, int i) { return v[i]; }
+static int side(int &) { return 1; }
+static int side(const int &) { return 2; }
+int main() {
+  int arr[3] = { 4, 5, 6 };
+  const int c = 7;
+  auto i = 3;
+  auto u = 3u * 2;
+  auto d = 1.5 * 2;
+  auto ptr = arr;
+  const auto k = c + 1;
+  auto byval = c;
+  byval += 1;
+  auto &r = pick(arr, 1);
+  r = 50;
+  const auto &cr = arr[2];
+  auto &&fw = arr[0];
+  fw = 40;
+  auto &&tmp = make(9);
+  auto p = make(2);
+  auto *pp = &arr[1];
+  auto big = 1LL << 40;
+  printf("%d %u %g %d %d %d %d %d %d %d %d %d %u %u\\n", i, u, d, ptr[1], k, byval, arr[1], cr, arr[0], tmp.sum(), p.sum(), *pp,
+         (unsigned)sizeof(u), (unsigned)sizeof(big));
+  const int *cp = &c;
+  auto deref = *cp;
+  auto elem = cr;
+  printf("%d %d %d %d %d\\n", side(byval), side(k), side(cr), side(deref), side(elem));
+  return 0;
+}
+`);
+
+// What libstdc++ 4.9's map and shared_ptr write besides: a member defined under other names for the class
+// template's parameters (stl_tree.h's _KoV), `__attribute`, an asm with `:::`, a C aggregate's default member
+// initialiser in braces (PTHREAD_MUTEX_INITIALIZER), and a pointer conversion that adds const ranking below one that
+// does not (_Rb_tree's _S_right(_Base_ptr) over _S_right(_Const_Base_ptr)).
+C11('cxx11-libstdcxx-map-odds', `
+#include <stdio.h>
+// a member defined under other names for the class template's parameters (stl_tree.h's _KeyOfValue / _KoV)
+template<typename Key, typename KeyOfValue> struct tree { int get(Key k); static int bias; };
+template<typename K, typename KoV> int tree<K, KoV>::get(K k) { return KoV()(k) + bias; }
+template<typename K, typename KoV> int tree<K, KoV>::bias = 1000;
+struct twice { int operator()(int x) const { return 2 * x; } };
+// g++'s other spelling, and _GLIBCXX_READ_MEM_BARRIER's empty operand sections
+struct __attribute ((__aligned__(4))) tagged { int v; };
+static void barrier() { __asm __volatile ("":::"memory"); }
+// a default member initialiser in braces for a C aggregate (PTHREAD_MUTEX_INITIALIZER)
+struct cmutex { struct { int lock, count; } in; int kind; };
+struct guard { cmutex m = { { 3 } }; int n = 4; guard() { } };
+// derived-to-base and to-void conversions that add const rank below those that do not (13.3.3.2/3)
+struct base { int id; };
+struct node : base { int payload; };
+static int side(base *) { return 1; }
+static int side(const base *) { return 2; }
+static int raw(void *) { return 3; }
+static int raw(const void *) { return 4; }
+int main() {
+  tree<int, twice> t;
+  tagged g = { 9 };
+  barrier();
+  guard gd;
+  node n; const node cn = n;
+  printf("%d %d %d %d %d %d %d %d %d %d\\n", t.get(21), g.v, gd.m.in.lock, gd.m.in.count, gd.m.kind, gd.n, side(&n), side(&cn), raw(&n), raw(&cn));
+  return 0;
+}
+`);
+
 // What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
 // (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that
 // starts like a type (`__typeof__(_Tp2() + _Up2())`, ext/type_traits.h), and noexcept specifications.

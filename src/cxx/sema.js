@@ -30,7 +30,7 @@
 
 import * as T from './types.js';
 import { CxxError } from './parse.js';
-import { SCALARS } from '../sema/abi.js';
+import { SCALARS, layoutStruct, layoutUnion } from '../sema/abi.js';
 import { exprMethods } from './sema-expr.js';
 import { stmtMethods } from './sema-stmt.js';
 
@@ -712,21 +712,45 @@ export class Sema {
     const n = Number(v);
     return Number.isSafeInteger(n) ? n : null;
   }
-  /** sizeof(t) where i386's ABI alone settles it (abi.js) -- scalars, pointers, enumerations, arrays of them; else null. */
-  scalarSize(t) {
-    if (this.gcc2) return null;       // Watcom's C++ may be a 16-bit model, whose sizes are another table
+  /**
+   * { size, align } of t as the C compiler will lay it out -- i386 SysV's table and abi.js's own layoutStruct over
+   * the very members needStruct writes (the table pointer, the bases as __bN, the fields, `char __empty`) -- or
+   * null where that is not settled here: a virtual base, a bitfield, #pragma pack, long double (its size is
+   * compile.longDouble's), the MSVC and Watcom dialects (other tables), a class not yet complete.
+   */
+  layoutOf(t) {
+    if (this.gcc2 || this.msvc) return null;
     switch (t.k) {
-      case 'ref': return this.scalarSize(t.to);
-      case 'ptr': return SCALARS.pointer.size;
-      case 'enum': return t.en.base ? this.scalarSize(t.en.base) : SCALARS.enum.size;
-      case 'array': { const one = t.n == null ? null : this.scalarSize(t.of); return one === null ? null : one * t.n; }
-      case 'prim': {
-        // long double's size is compile.longDouble's, which the front end does not see
-        const c = { bool: '_Bool', wchar_t: this.msvc ? 'unsigned short' : 'int', char16_t: 'unsigned short', char32_t: 'unsigned int' }[t.name] ?? t.name;
-        return c === 'long double' ? null : SCALARS[c]?.size ?? null;
+      case 'ref': case 'ptr': case 'memptr': return SCALARS.pointer;
+      case 'enum': return t.en.base ? this.layoutOf(t.en.base) : SCALARS.enum;
+      case 'array': {
+        const one = t.n == null ? null : this.layoutOf(t.of);
+        return one && { size: one.size * t.n, align: one.align };
       }
+      case 'prim': {
+        const c = { bool: '_Bool', wchar_t: 'int', char16_t: 'unsigned short', char32_t: 'unsigned int' }[t.name] ?? t.name;
+        return c === 'long double' ? null : SCALARS[c] ?? null;
+      }
+      case 'class': return this.classLayout(t.cls);
       default: return null;
     }
+  }
+  classLayout(cls) {
+    if (cls.layout !== undefined) return cls.layout;
+    try { this.complete(cls, cls.node); } catch (e) { if (e instanceof CxxError) return null; throw e; }
+    if (!cls.complete || cls.vbases.length || cls.node?.pack || cls.fields.some((f) => f.bits != null)) return (cls.layout = null);
+    cls.layout = null;                       // a class reached again while being laid out has no layout yet
+    const members = [];
+    if (cls.ownVptr) members.push(SCALARS.pointer);
+    const order = cls.bases.map((_, i) => i);
+    if (cls.primaryBase > 0) order.splice(order.indexOf(cls.primaryBase), 1), order.unshift(cls.primaryBase);
+    for (const i of order) members.push(cls.virt[i] ? SCALARS.pointer : this.classLayout(cls.bases[i]));
+    for (const f of cls.fields) members.push(this.layoutOf(f.type));
+    if (members.some((m) => !m)) return null;
+    if (!members.length) members.push(SCALARS.char);
+    const fields = members.map((m, i) => ({ name: `m${i}`, type: { size: m.size, align: m.align } }));
+    const l = cls.key === 'union' ? layoutUnion(fields) : layoutStruct(fields);
+    return (cls.layout = { size: l.size, align: l.align });
   }
   /** { v: BigInt, t } for an integral constant expression, or null. */
   constTyped(e, env) {
@@ -751,8 +775,19 @@ export class Sema {
           while (inner.k === 'paren') inner = inner.e;
           if (inner.k === 'id' && this.lookupName(inner.name, env)?.ent?.k === 'type') t = this.namedType(inner.name, env, e);
         }
-        const n = t ? this.scalarSize(t) : null;
+        const n = t ? this.layoutOf(t)?.size ?? null : null;
         return n === null ? null : I(BigInt(n), T.UINT);
+      }
+      // g++'s __alignof__ is the PREFERRED alignment: 8 for a double or a long long on i386, whose
+      // alignment inside a struct is 4 (abi.js). std::alignment_of<T> is made of it.
+      case 'alignof': {
+        let t = e.type ? this.declType(e.type.specs, e.type.derivs, env, e) : null;
+        if (!t) return null;
+        if (t.k === 'ref') t = t.to;
+        while (t.k === 'array') t = t.of;
+        const pref = t.k === 'prim' && ['double', 'long long', 'unsigned long long'].includes(t.name) ? 8 : null;
+        const a = pref ?? this.layoutOf(t)?.align ?? null;
+        return a === null ? null : I(BigInt(a), T.UINT);
       }
       case 'sizeofpack': {
         const b = env.bind?.get(e.name);
@@ -1224,6 +1259,7 @@ export class Sema {
       }
       // A specialisation's members are its own: the primary template's out-of-line definitions are not theirs.
       cls.specialised = !!spec;
+      cls.partialAst = partial?.ast ?? null;
       const ast = spec ? spec.ast : tmpl.ast;
       if (ast.k === 'fwdclass') this.fail(`${cls.name}: the template is declared and never defined`, node);
       const info = ast.info;
@@ -1744,7 +1780,12 @@ export class Sema {
         return this.functionDefinition(local, nenv);
       }
       const tmpl = owner?.k === 'template' ? owner.tmpl : null;
-      if (it.template && tmpl) { tmpl.outOfLine.push(it); for (const cls of this.instances.values()) if (cls.template === tmpl && cls.complete && !cls.specialised) this.outOfLine(it, cls); return null; }
+      if (it.template && tmpl) {
+        it.defEnv = env;
+        tmpl.outOfLine.push(it);
+        for (const cls of this.instances.values()) if (cls.template === tmpl && cls.complete && this.ownsDefinition(cls, it)) this.outOfLine(it, cls);
+        return null;
+      }
       const ot = this.namedType({ parts: q.slice(0, -1), global: it.decl.name.global }, env, it);
       if (ot.k !== 'class') this.fail(`'${ownerName}' is not a class`, it);
       this.complete(ot.cls, it);
@@ -1775,6 +1816,7 @@ export class Sema {
     if (!ft) this.fail(`${cls.name}::${raw}: no member template declared as this one is defined`, it);
     // The definition's parameter names are the ones its body uses; instances made before it get it now.
     Object.assign(ft, { declAst: ft.declAst ?? ft.ast, ast: it, params: it.template });
+    if (it.outerTemplate) ft.env = this.definitionEnv(it.outerTemplate, cls);
     for (const f of ft.instances.values()) if (!f.body) { this.attachBody(f, it, this.instanceEnv(ft, f.targs)); if (f.used) this.use(f); }
     return null;
   }
@@ -1791,6 +1833,35 @@ export class Sema {
       return a.length === b.length && a.every((t, i) => T.same(t, b[i]));
     } catch (e) { if (e instanceof CxxError) return false; throw e; }
   }
+  /**
+   * The partial specialisation (its AST) whose member the out-of-line definition `it` defines, or null for the
+   * primary template's: the qualifier's arguments over the definition's own parameters are a partial's patterns
+   * over its parameters, the two matched by place -- `template<typename _Res, typename... _ArgTypes>
+   * _Res function<_Res(_ArgTypes...)>::operator()(...)` is <functional>'s partial specialisation's.
+   */
+  definitionSpec(it, tmpl) {
+    if (it.ownerSpec !== undefined) return it.ownerSpec;
+    const q = it.decl.name.parts, targs = q[q.length - 2]?.targs, header = it.outerTemplate ?? it.template ?? [];
+    const key = (pats, params, env) => {
+      const synth = params.map((p, i) => {
+        const t = p.value ? { k: 'tvalue', value: `__synth${i}` } : { k: 'prim', name: `__synth${i}` };
+        return [p.name, p.pack ? { k: 'pack', items: [t] } : t];
+      });
+      try { return this.templateArgList(pats, { ...env, bind: new Map([...(env.bind ?? []), ...synth]) }, it).map(T.mangle).join(','); }
+      catch (e) { if (e instanceof CxxError) return null; throw e; }
+    };
+    let spec = null;
+    if (targs && tmpl.partials?.length && it.defEnv) {
+      const mine = key(targs, header, it.defEnv);
+      spec = (mine !== null && tmpl.partials.find((p) => key(p.patterns, p.params, p.env) === mine)?.ast) || null;
+    }
+    return (it.ownerSpec = spec);
+  }
+  /** Whether instance cls is the class whose member out-of-line definition `it` defines (definitionSpec). */
+  ownsDefinition(cls, it) {
+    const spec = this.definitionSpec(it, cls.template);
+    return spec ? cls.partialAst === spec : !cls.specialised;
+  }
   /** The class `path` names inside cls (`['_Rep']`), or null. */
   nestedClassAt(cls, path) {
     for (const name of path) {
@@ -1805,11 +1876,26 @@ export class Sema {
     while (cls && !cls.template && cls.outer) { path.unshift(cls.name); cls = cls.outer; }
     return cls?.template ? { home: cls, path } : null;
   }
+  /**
+   * The environment a definition outside the class reads its names in: the class's, with the definition's own
+   * names for the class template's parameters bound as the instance binds them, by place -- stl_tree.h declares
+   * `_Rb_tree<..., _KeyOfValue, ...>` and defines its members under `template<..., typename _KoV, ...>`.
+   */
+  definitionEnv(header, cls) {
+    const up = cls.template ? { home: cls } : this.templateHome(cls);
+    // a partial specialisation's instance binds the partial's own parameters
+    const own = up?.home.partialAst?.template ?? up?.home.template?.params, hb = up?.home.env?.bind, env = cls.env;
+    if (!header?.length || !own || header.every((p, i) => p.name === own[i]?.name)) return env;
+    // a partial specialisation's instance binds ITS parameters, which are not the primary's: left as it was
+    if (!own.every((o) => !o.name || hb?.has(o.name))) return env;
+    const bind = new Map(env.bind ?? []);
+    header.forEach((p, i) => { const o = own[i]; if (o?.name && p.name && p.name !== o.name) bind.set(p.name, hb.get(o.name)); });
+    return { ...env, bind };
+  }
   outOfLine(it, cls) {
-    // A member template of a class template, defined outside both: the member template of this instance. (The
-    // outer header's names are taken to be the class template's own, as the instance binds them.)
+    // A member template of a class template, defined outside both: the member template of this instance.
     if (it.outerTemplate) return this.memberTemplateDefinition(it, cls);
-    const cenv = cls.env;
+    const cenv = this.definitionEnv(it.template, cls);
     const f = this.memberFunction({ ...it, decl: { ...it.decl, name: { parts: [it.decl.name.parts[it.decl.name.parts.length - 1]], global: false } }, specs: { ...it.specs, storage: null } }, cls, cenv, null);
     // Declared static in the class, it stays static however it is defined.
     this.attachBody(f, it, cenv);
@@ -1835,7 +1921,7 @@ export class Sema {
       for (let i = q.length - 2; i >= 0; i--) {
         let owner = null;
         try { owner = this.qualified({ parts: q.slice(0, i + 1).map((p) => ({ name: p.name })), global: d.name.global }, env, it); } catch (e) { if (!(e instanceof CxxError)) throw e; }
-        if (owner?.k === 'template') { (owner.tmpl.staticDefs ??= []).push({ ...it, nestPath: q.slice(i + 1, -1).map((p) => p.name) }); return null; }
+        if (owner?.k === 'template') { (owner.tmpl.staticDefs ??= []).push({ ...it, defEnv: env, nestPath: q.slice(i + 1, -1).map((p) => p.name) }); return null; }
         if (owner) break;
       }
     }
