@@ -1368,6 +1368,7 @@ export class Sema {
     // A parameter given explicitly is not deduced: its arguments are converted to it.
     const open = names.slice(explicit.length);
     const packNames = new Set(ft.params.filter((p) => p.pack).map((p) => p.name));
+    open.packs = packNames;
     fd.params.forEach((p, i) => {
       // A parameter naming no template parameter left to deduce takes no part (14.8.2.1/4): its argument is only
       // converted -- `0` to `_Wrap_type<typename _Up::iterator_category>*`, _Up given explicitly.
@@ -1390,9 +1391,12 @@ export class Sema {
     });
     if (!ok) return null;
     const out = [];
-    for (const p of ft.params) {
+    for (const [pi, p] of ft.params.entries()) {
       const b = bind.get(p.name);
-      if (b?.k === 'pack') { out.push(...b.items); continue; }
+      // A pack before the last parameter stays one argument (bindParams takes it back whole): pair's
+      // piecewise constructor, template<typename... _Args1, typename... _Args2>.
+      if (b?.k === 'pack') { if (pi < ft.params.length - 1) out.push(b); else out.push(...b.items); continue; }
+      if (p.pack && pi < ft.params.length - 1) { out.push({ k: 'pack', items: [] }); continue; }
       if (b) { out.push(b); continue; }
       if (p.pack) continue;               // deduced from nothing: empty
       if (!p.def) return null;
@@ -1457,9 +1461,24 @@ export class Sema {
     if (lastPart?.targs && st.qname.parts.slice(0, -1).every((p) => !p.targs)) {
       const u = T.uncst(a);
       if (u.k !== 'class') return true;
-      const inst = [u.cls, ...this.allBases(u.cls)].find((c) => c.targs && c.template?.name === lastPart.name);
-      if (!inst || lastPart.targs.length > inst.targs.length) return true;
-      return lastPart.targs.every((q, i) => this.matchArg(q, inst.targs[i], bind, names));
+      // Each base that is an instance is tried in turn, a pack expansion last among the pattern's arguments taking
+      // the rest: std::get<1> deduces __get_helper's _Tuple_impl<__i, _Head, _Tail...> from tuple's second base.
+      const insts = [u.cls, ...this.allBases(u.cls)].filter((c) => c.targs && c.template?.name === lastPart.name);
+      if (!insts.length) return true;
+      const expand = !!lastPart.targs.at(-1)?.expand;
+      // what is bound already (given explicitly: get<1>'s __i) is checked against each base, not taken as a constant
+      const known = Object.assign([...names, ...[...bind.keys()].filter((k) => !names.includes(k))], { packs: names.packs });
+      let viable = false;
+      for (const inst of insts) {
+        if (!expand && lastPart.targs.length > inst.targs.length) continue;
+        viable = true;
+        const trial = new Map(bind);
+        if (this.matchArgList(lastPart.targs, expand ? inst.targs : inst.targs.slice(0, lastPart.targs.length), trial, known)) {
+          for (const [k, v] of trial) bind.set(k, v);
+          return true;
+        }
+      }
+      return !viable;
     }
     if (st?.k !== 'named' || st.qname.parts.length !== 1 || st.qname.parts[0].targs) return true;
     const n = st.qname.parts[0].name;
@@ -1542,6 +1561,9 @@ export class Sema {
       }
       return true;                        // another form: checked by substitution
     }
+    // The types here carry no volatile: a pattern that asks for it matches none, rather than every type
+    // (<tuple>'s tuple_element<__i, volatile _Tp> tied with tuple_element<__i, tuple<_Head, _Tail...>>).
+    if (specs.cv?.volatile) return false;
     if (specs.cv?.const) { if (!a.c) return false; a = T.uncst(a); }
     const st = specs.type;
     if (st?.k !== 'named' || st.qname.parts.length !== 1 || st.qname.global) return true;
@@ -1971,7 +1993,7 @@ Object.assign(Sema.prototype, exprMethods, stmtMethods);
 
 /** A template's parameters bound to its arguments: a pack takes every argument from its position on. */
 function bindParams(params, args) {
-  return params.map((p, i) => [p.name, p.pack ? { k: 'pack', items: args.slice(i) } : args[i]]).filter(([, v]) => v !== undefined);
+  return params.map((p, i) => [p.name, p.pack ? (args[i]?.k === 'pack' ? args[i] : { k: 'pack', items: args.slice(i) }) : args[i]]).filter(([, v]) => v !== undefined);
 }
 /** A template's parameter names, with the packs among them as `.packs`, for matching (matchArgList). */
 function paramNames(params) {

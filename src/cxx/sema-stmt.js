@@ -9,6 +9,7 @@
 
 import * as T from './types.js';
 import { Scope } from './sema.js';
+import { CxxError } from './parse.js';
 
 const indent = (s) => s.split('\n').map((l) => (l ? `  ${l}` : l)).join('\n');
 
@@ -101,7 +102,7 @@ export const stmtMethods = {
         const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
           // The implicit copy constructor copies them too, from the other object's.
           const args = f.implicit === 'copy' ? [{ c: `(*${this.upcastPtr('__o', this.basePath(cls, v), v)})`, t: T.cst({ k: 'class', cls: v }), lv: true }]
-            : (init?.args ?? []).map((a) => this.expr(a, c));
+            : this.exprArgs(init?.args ?? [], c);
           const pick = this.pickCtor(v, args, c, f.defNode ?? f.node);
           if (pick.copy) return { c: this.pinned(v) ? this.constructAt(`(*(struct ${v.cname} *)&${vb(v)})`, v, args, c, f.defNode ?? f.node) : `${vb(v)} = ${this.copyOf(pick.copy, v, c)};` };
           if (!pick.f) return { c: '' };
@@ -642,7 +643,7 @@ export const stmtMethods = {
         if (nrvo) ent.cname = dest;
         else if (d) cl.vars.push({ c: name, cls, ent });
         const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
-          let args = it.ctorArgs ? it.ctorArgs.map((a) => this.expr(a, c)) : it.init ? [this.expr(it.init, c)] : [];
+          let args = it.ctorArgs ? this.exprArgs(it.ctorArgs, c) : it.init ? [this.expr(it.init, c)] : [];
           // `T x = e` from another class is copy-initialisation: the constructors of T may not convert e by a user
           // conversion of their own, so e's conversion function to T is the one way (Doom 3's idStr shadowText = text,
           // text an idWinStr with operator const idStr & and operator const char *).
@@ -663,7 +664,7 @@ export const stmtMethods = {
         return done([`${decl} = ${e.c};`, ...after].join('\n'));
       }
       const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
-        const args = (it.ctorArgs ?? []).map((a) => this.expr(a, c));
+        const args = this.exprArgs(it.ctorArgs ?? [], c);
         const pick = this.pickCtor(cls, args, c, it);
         if (pick.copy) return { c: `${name} = ${this.copyOf(pick.copy, cls, c)};` };
         if (!pick.f) return { c: '' };
@@ -787,7 +788,7 @@ export const stmtMethods = {
       this.out.protos.push(`static void __fini_${ent.cname}(void);`);
       reg = ` atexit(__fini_${ent.cname});`;
     }
-    const args = (it.ctorArgs ?? (it.init ? [it.init] : [])).map((a) => this.expr(a, cx));
+    const args = this.exprArgs(it.ctorArgs ?? (it.init ? [it.init] : []), cx);
     const pick = this.pickCtor(cls, args, cx, it);
     const init = pick.copy ? (this.pinned(cls) ? this.constructAt(ent.cname, cls, args, cx, it) : `${ent.cname} = ${this.copyOf(pick.copy, cls, cx)};`) : pick.f ? (this.use(pick.f), `${pick.f.cname}(${[`&${ent.cname}`, ...pick.cArgs].join(', ')});`) : '';
     return `if (!${g}) { ${g} = 1; ${init}${reg} }`;
@@ -1071,13 +1072,41 @@ export const stmtMethods = {
   ctorPrologue(f, cx) {
     const cls = f.cls;
     const lines = [];
+    // A delegating constructor (C++11 12.6.2/6): its one initialiser names the class itself, and the constructor
+    // it picks builds the whole object -- bases, table pointer, members. stl_pair.h's piecewise constructor.
+    const own = f.inits?.length === 1 ? f.inits[0] : null;
+    if (own && this.std11 && !cls.fields.some((fl) => fl.name === this.lastName(own.name))) {
+      let t = null;
+      try { t = this.namedType(own.name, cx.env, own); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+      if (t?.k === 'class' && t.cls === cls) {
+        const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
+          const args = this.exprArgs(own.args ?? [], c);
+          const pick = this.pickCtor(cls, args, c, f.defNode ?? f.node);
+          if (pick.copy) return { c: `*this = ${this.copyOf(pick.copy, cls, c)};` };
+          if (pick.f === f) this.fail(`${cls.name}'s constructor delegates to itself`, f.defNode ?? f.node);
+          this.use(pick.f);
+          return { c: `${pick.f.cname}(${['this', ...pick.cArgs].join(', ')});` };
+        });
+        lines.push(e.c, ...after);
+        return lines;
+      }
+    }
     const inits = new Map();
     for (const i of f.inits ?? []) inits.set(this.lastName(i.name), i);
+    // A base named through a typedef (<tuple>'s `typedef _Tuple_impl<_Idx + 1, _Tail...> _Inherited;` and then
+    // `: _Inherited(__tail...)`): the name, not a member's, read as the type it names.
+    const byClass = new Map();
+    for (const i of f.inits ?? []) {
+      if (cls.fields.some((fl) => fl.name === this.lastName(i.name))) continue;
+      let t = null;
+      try { t = this.namedType(i.name, cx.env, i); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+      if (t?.k === 'class') byClass.set(t.cls, i);
+    }
     cls.bases.forEach((b, bi) => {
       if (cls.virt[bi]) return;              // built by the complete object's constructor (writeComplete)
-      const init = inits.get(b.node?.name) ?? inits.get(b.template?.name) ?? inits.get(b.name);
+      const init = byClass.get(b) ?? inits.get(b.node?.name) ?? inits.get(b.template?.name) ?? inits.get(b.name);
       const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
-        const args = (init?.args ?? []).map((a) => this.expr(a, c));
+        const args = this.exprArgs(init?.args ?? [], c);
         const pick = this.pickCtor(b, args, c, f.defNode);
         if (pick.copy && this.pinned(b)) {
           // Never moved by its bytes: copied by the base-subobject copy constructor, in place.
@@ -1129,7 +1158,7 @@ export const stmtMethods = {
       }
       if (fld.type.k === 'class') {
         const { e, after } = this.full({ k: 'ctor' }, cx, (_m, cc) => {
-          const args = (init?.args ?? []).map((a) => this.expr(a, cc));
+          const args = this.exprArgs(init?.args ?? [], cc);
           const pick = this.pickCtor(c, args, cc, f.defNode);
           if (pick.copy) return { c: this.pinned(c) ? this.constructAt(target, c, args, cc, f.defNode) : `${target} = ${this.copyOf(pick.copy, c, cc)};` };
           if (!pick.f) return { c: '' };
@@ -1140,6 +1169,16 @@ export const stmtMethods = {
       } else if (fld.type.k === 'array' && c) {
         const ctor = this.defaultCtor(c, f.defNode);
         if (ctor) { this.use(ctor); lines.push(`{ int __i; for (__i = 0; __i < ${fld.type.n}; __i++) ${ctor.cname}(${[`&${target}[__i]`, ...this.defaultArgs(ctor, 0, cx)].join(', ')}); }`); }
+      } else if (init && init.args.some((a) => a.k === 'expand')) {
+        // A pack expanded in a scalar's initialiser (stl_list.h's `_M_data(std::forward<_Args>(__args)...)`): one value.
+        const one = init.args.flatMap((a) => (a.k === 'expand' ? this.packEnvs(a.e, cx.env, a).map((env) => ({ m: a.e, env })) : [{ m: a, env: null }]));
+        if (one.length > 1) this.fail(`member ${fld.name} initialised with ${one.length} values`, f.defNode);
+        if (!one.length) lines.push(fld.type.k === 'array' ? `{ unsigned int __i; for (__i = 0; __i < sizeof(${target}); __i++) ((char *)${target})[__i] = 0; }` : `${target} = 0;`);
+        else {
+          const { m, env } = one[0];
+          const { e, after } = this.full(m, env ? { ...cx, env } : cx, (mm, cc) => ({ c: this.coerce(this.expr(mm, cc), fld.type.k === 'ref' ? fld.type : T.uncst(fld.type), cc, mm, 'member initialisation'), t: fld.type }));
+          lines.push(`${target} = ${e.c};`, ...after);
+        }
       } else if (init && !init.args.length) {
         // `_defaultVal()`, `_fonts()`: value-initialised, which for a scalar or an array of them is zero.
         lines.push(fld.type.k === 'array' ? `{ unsigned int __i; for (__i = 0; __i < sizeof(${target}); __i++) ((char *)${target})[__i] = 0; }` : `${target} = 0;`);
@@ -1307,7 +1346,7 @@ export const stmtMethods = {
       this.out.vars.push(`${decl};`);
       const cx = this.initContext(env);
       const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
-        const args = (it.ctorArgs ?? (it.init ? [it.init] : [])).map((a) => this.expr(a, c));
+        const args = this.exprArgs(it.ctorArgs ?? (it.init ? [it.init] : []), c);
         const pick = this.pickCtor(cls, args, c, it);
         if (pick.copy) return { c: this.pinned(cls) ? this.constructAt(ent.cname, cls, args, c, it) : `${ent.cname} = ${this.copyOf(pick.copy, cls, c)};` };
         if (!pick.f) return { c: '' };

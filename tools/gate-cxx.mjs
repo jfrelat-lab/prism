@@ -3364,6 +3364,167 @@ int main() {
 }
 `);
 
+// <tuple>'s std::get: __get_helper<__i>(_Tuple_impl<__i, _Head, _Tail...>&) deduced from a tuple's BASES, each tried in
+// turn, the pack taking the rest, and __i (given explicitly) checked against each rather than taken as matching.
+C11('cxx11-deduce-from-base-packs', `
+#include <stdio.h>
+template<unsigned I, typename... E> struct impl;
+template<unsigned I> struct impl<I> { };
+template<unsigned I, typename H, typename... T> struct impl<I, H, T...> : impl<I + 1, T...> { H h; };
+template<typename... E> struct tup : impl<0, E...> { };
+template<unsigned I, typename H, typename... T> H &helper(impl<I, H, T...> &t) { return t.h; }
+template<unsigned I, typename... E> auto get(tup<E...> &t) -> decltype(helper<I>(t)) { return helper<I>(t); }
+int main() {
+  tup<int, char, double> t;
+  get<0>(t) = 4; get<1>(t) = 'q'; get<2>(t) = 2.5;
+  printf("%d %c %g %d\\n", helper<0>(t), helper<1>(t), get<2>(t), (int)sizeof(helper<1>(t)));
+  return 0;
+}
+`);
+
+// tuple_element's partials: X<args>::type read through the template's scope sees what every specialisation
+// declares (the first one defined here declares none), and a `volatile _Tp` pattern matches no type.
+C11('cxx11-partial-scope-volatile', `
+#include <stdio.h>
+template<typename... T> struct tup { };
+template<unsigned i, typename T> struct el;
+template<unsigned i, typename H, typename... R> struct el<i, tup<H, R...> > : el<i - 1, tup<R...> > { };
+template<typename H, typename... R> struct el<0, tup<H, R...> > { typedef H type; };
+template<unsigned i, typename T> struct el<i, const T> { typedef const typename el<i, T>::type type; };
+template<unsigned i, typename T> struct el<i, volatile T> { typedef volatile typename el<i, T>::type type; };
+int main() {
+  typedef el<0, tup<char> >::type A; A a = 'a';
+  typedef el<1, tup<int, char> >::type B; B b = 'b';
+  typedef el<1, const tup<int, short> >::type C; C c = 3;
+  printf("%c %c %d %d\\n", a, b, c, (int)sizeof(c));
+  return 0;
+}
+`);
+
+// tuple's constructors: a base named by a member typedef in the initialiser list (`: _Inherited(__tail...)`), and
+// packs expanded there, forwarded.
+C11('cxx11-base-typedef-pack-inits', `
+#include <stdio.h>
+template<typename T> struct rr { typedef T type; };
+template<typename T> struct rr<T &> { typedef T type; };
+template<typename T> T &&fwd(typename rr<T>::type &t) { return static_cast<T &&>(t); }
+template<unsigned I, typename H> struct hb {
+  H h;
+  hb() : h() { }
+  hb(const H &x) : h(x) { }
+  template<typename U> hb(U &&u) : h(fwd<U>(u)) { }
+};
+template<unsigned I, typename... E> struct ti;
+template<unsigned I> struct ti<I> { ti() { } };
+template<unsigned I, typename H, typename... T> struct ti<I, H, T...> : ti<I + 1, T...>, hb<I, H> {
+  typedef ti<I + 1, T...> In; typedef hb<I, H> Ba;
+  ti(const H &h, const T &...t) : In(t...), Ba(h) { }
+  template<typename UH, typename... UT> ti(UH &&h, UT &&...t) : In(fwd<UT>(t)...), Ba(fwd<UH>(h)) { }
+  static H &head(ti &x) { return static_cast<Ba &>(x).h; }
+};
+template<typename... E> struct tp : ti<0, E...> {
+  typedef ti<0, E...> In;
+  tp(const E &...e) : In(e...) { }
+  template<typename... U> tp(U &&...u) : In(fwd<U>(u)...) { }
+};
+int main() {
+  int k = 5;
+  tp<int> a(5);
+  tp<int> b(k);
+  const int ck = 6;
+  tp<int> c(ck);
+  tp<int, char> d(7, 'z');
+  printf("%d %d %d %d %c\\n", ti<0, int>::head(a), ti<0, int>::head(b), ti<0, int>::head(c), ti<0, int, char>::head(d), ti<1, char>::head(d));
+  return 0;
+}
+`);
+
+// Reference members built through pack expansions in initialiser lists (tuple<const int&>).
+C11('cxx11-reference-members-packs', `
+#include <stdio.h>
+template<typename H> struct head { H h; constexpr head() : h() { } constexpr head(const H &x) : h(x) { } };
+template<typename H> struct impl : head<H> { constexpr impl(const H &x) : head<H>(x) { } static H &get(impl &t) { return t.h; } };
+template<typename... E> struct tup : impl<E...> { constexpr tup(const E &...e) : impl<E...>(e...) { } };
+struct plain { const int &r; plain(const int &x) : r(x) { } };
+int main() {
+  int k = 7;
+  head<const int &> a(k);
+  impl<const int &> b(k);
+  tup<const int &> c(k);
+  plain p(k);
+  k = 9;
+  printf("%d %d %d %d\\n", a.h, impl<const int &>::get(b), impl<const int &>::get(c), p.r);
+  return 0;
+}
+`);
+
+// Two packs deduced in one function template, each from its own class argument: pair's piecewise constructor,
+// template<typename... _Args1, typename... _Args2> -- the first kept whole through instantiation (mangled J...E).
+C11('cxx11-two-packs', `
+#include <stdio.h>
+template<typename... T> struct tp { };
+struct pw { };
+template<typename... A, typename... B> int count(pw, tp<A...>, tp<B...>) { return sizeof...(A) * 10 + sizeof...(B); }
+struct P { template<typename... A, typename... B> P(pw, tp<A...>, tp<B...>) : n(sizeof...(A) * 10 + sizeof...(B)) { } int n; };
+int main() {
+  pw w; tp<int, char> x; tp<> y; P p(w, x, y);
+  printf("%d %d\\n", count(pw(), tp<int>(), tp<char, char, int>()), p.n);
+  return 0;
+}
+`);
+
+// An xvalue (std::forward's, a call returning T&&) binds to T&& and to const T&, never to T& (8.5.3/5).
+C11('cxx11-xvalue-binding', `
+#include <stdio.h>
+template<typename T> struct rr { typedef T type; };
+template<typename T> struct rr<T &> { typedef T type; };
+template<typename T> T &&fwd(typename rr<T>::type &t) { return static_cast<T &&>(t); }
+template<typename H> struct hb {
+  H h;
+  hb(const H &x) : h(x) { }
+  template<typename U> hb(U &&u) : h(fwd<U>(u)) { }
+};
+static int which(int &) { return 1; }
+static int which(int &&) { return 2; }
+static int other(int &) { return 1; }
+static int other(const int &) { return 3; }
+int main() {
+  int k = 5;
+  hb<int &&> a(fwd<int>(k));
+  hb<int &> b(k);
+  a.h = 6;
+  printf("%d %d %d %d %d %d\\n", k, b.h, which(fwd<int>(k)), which(k), other(fwd<int>(k)), other(k));
+  return 0;
+}
+`);
+
+// Delegating constructors (12.6.2/6), a constructor template among the targets.
+C11('cxx11-delegating-ctors', `
+#include <stdio.h>
+struct B { int b; B(int x) : b(x) { } };
+struct P : B {
+  int x, y;
+  P(int a, int c) : B(a + c), x(a), y(c) { printf("target "); }
+  P(int a) : P(a, 2 * a) { printf("delegating "); }
+  P() : P(1) { }
+  template<typename T> P(T *t) : P(*t, 0) { }
+};
+int main() { P p(3); P q; int v = 9; P r(&v); printf("| %d %d %d %d %d %d %d %d %d\\n", p.b, p.x, p.y, q.b, q.x, q.y, r.b, r.x, r.y); return 0; }
+`);
+
+// The implicit copy constructor competes when the class declares only constructor templates (_Tuple_impl<_Idx>).
+C11('cxx11-implicit-copy-with-ctor-templates', `
+#include <stdio.h>
+template<typename T> T &&mv(T &t) { return static_cast<T &&>(t); }
+struct empty { empty() { } template<typename A> empty(A *, const A &) { } };
+struct holder : empty {
+  int v;
+  holder(int x) : v(x) { }
+  holder(holder &&o) : empty(mv(static_cast<empty &>(o))), v(o.v + 100) { }
+};
+int main() { holder a(5); holder b(mv(a)); printf("%d %d\\n", a.v, b.v); return 0; }
+`);
+
 // What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
 // (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that
 // starts like a type (`__typeof__(_Tp2() + _Up2())`, ext/type_traits.h), and noexcept specifications.

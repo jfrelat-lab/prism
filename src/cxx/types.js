@@ -60,6 +60,7 @@ export function same(a, b, { top = true } = {}) {
     case 'class': return a.cls === b.cls;
     case 'enum': return a.en === b.en;
     case 'tvalue': return a.value === b.value;
+    case 'pack': return a.items.length === b.items.length && a.items.every((x, i) => same(x, b.items[i]));
     case 'ttemplate': return a.tmpl === b.tmpl;
     case 'memptr': return a.cls === b.cls && same(a.to, b.to);
     case 'func':
@@ -100,6 +101,7 @@ export function show(t) {
     case 'enum': return c + (t.en.name ?? 'enum');
     case 'func': return `${show(t.ret)} (${t.params.map(show).join(', ')}${t.variadic ? ', ...' : ''})${t.thisConst ? ' const' : ''}${t.refq ? ` ${t.refq}` : ''}`;
     case 'tvalue': return String(t.value);
+    case 'pack': return `{${t.items.map(show).join(', ')}}`;
     case 'ttemplate': return t.tmpl.name;
     case 'overload': return `&${t.display} (overloaded)`;
     case 'memptr': return `${show(t.to.ret)} (${t.cls.name}::*)(${t.to.params.map(show).join(', ')})`;
@@ -131,6 +133,8 @@ export function mangle(t) {
     case 'tvalue': return typeof t.value === 'string' && t.value[0] === '#' ? `Lx${[...t.value].reduce((h, ch) => (Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0), 0x811c9dc5).toString(36)}E`
       : typeof t.value === 'string' ? `L_Z${t.value.length - 1}${t.value.slice(1).replace(/\W/g, '_')}E` : `Li${t.value < 0 ? `n${-t.value}` : t.value}E`;
     case 'memptr': return `${c}M${t.cls.cname.length}${t.cls.cname}${mangle(t.to)}`;
+    // A pack that is not a template's last parameter, kept whole among its arguments: Itanium's J...E.
+    case 'pack': return `J${t.items.map(mangle).join('')}E`;
     // A class template as a template template parameter's argument: named by its C prefix, as its instances are.
     case 'ttemplate': return `${t.tmpl.cprefix.length}${t.tmpl.cprefix}`;
     default: throw new Error(`mangle: ${t.k}`);

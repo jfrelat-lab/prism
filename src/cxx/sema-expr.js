@@ -620,6 +620,11 @@ export const exprMethods = {
     if (to.k === 'ref' && to.rv) return this.rvalueBinding(e, to.to, cx, { user, explicit });
     if (to.k === 'ref') {
       const U = to.to;
+      // An xvalue (a call returning T&&, std::forward's) has an address but is no lvalue: a reference to non-const
+      // does not bind to it, one to const does at an rvalue's cost -- which(int&&) over which(const int&), and
+      // not which(int&) at all (8.5.3/5).
+      const xvalue = !e.lv && !!e.addr && !e.temporary && this.std11;
+      if (xvalue && !U.c && !this.msvc) return null;
       const direct = e.lv || e.addr || (e.t.k === 'class' && U.c);
       if (direct && (e.t.k === 'class') === (U.k === 'class')) {
         if (U.k === 'class' && e.t.k === 'class') {
@@ -632,7 +637,8 @@ export const exprMethods = {
             }
           }
         } else if ((e.lv || e.addr) && T.same(e.t, U, { top: false }) && !(e.t.c && !U.c) && e.t.k !== 'array') {
-          return { rank: EXACT + (U.c && !e.t.c ? QUAL : 0), refQual: U.c && !e.t.c ? QUAL : 0, gen: () => this.addrOf(e, cx) };
+          const q = (U.c && !e.t.c ? QUAL : 0) + (xvalue ? RVAL : 0);
+          return { rank: EXACT + q, refQual: q, gen: () => this.addrOf(e, cx) };
         } else if ((e.lv || e.addr) && e.t.k === 'array' && U.k === 'array' && T.same(e.t.of, U.of, { top: false })
           // ...and of its bound: a float[3] does not bind to a float (&)[4] (SuperTuxKart's Lisp::get
           // overloads on sgVec3& and sgVec4&). An unknown bound on either side is not compared.
@@ -1002,6 +1008,10 @@ export const exprMethods = {
     if (cls.ctorTemplates?.length) {
       const insts = cls.ctorTemplates.map((ft) => this.deduce(ft, [], args, cx.env, node)).filter(Boolean);
       const r = this.resolve([...cls.ctors, ...insts], args, null, cx, node, `constructor of ${cls.name}`);
+      // The implicit copy (and move) constructor is a candidate here too: <tuple>'s empty _Tuple_impl<_Idx>
+      // declares only constructor templates, and its derived class moves it.
+      if (args.length === 1 && args[0].t.k === 'class' && this.basePath(args[0].t.cls, cls) && !this.userCopyCtor(cls)
+        && (!r || r.ranks.some((x) => x >= USER))) return { copy: args[0] };
       if (!r) this.fail(`${cls.name} has no constructor taking (${args.map((a) => T.show(a.t)).join(', ')})`, node);
       return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, args.length, cx)] };
     }

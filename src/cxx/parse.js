@@ -823,7 +823,15 @@ class CxxParser {
       // Opened from the scope the class is declared in -- not from a template's parameter list.
       let home = this.scope;
       while (home.tparams && home.parent) home = home.parent;
-      if (!specArgs || !home.inner.has(name)) home.inner.set(name, scope);
+      // `X<args>::name` read through the template's scope, when no specialisation is spelt as those arguments, sees
+      // what the primary AND every specialisation declare: the parser cannot tell which one the arguments pick
+      // (<tuple>'s tuple_element<__i, tuple<...>> declares no `type`; only its tuple_element<0, ...> does).
+      const held = home.inner.get(name);
+      const before = held instanceof PScope ? held : null;   // not a typedef's lazy scope
+      if (!specArgs || !held) {
+        if (before && before !== scope) scope.usings.push({ scope: before, deep: false });
+        home.inner.set(name, scope);
+      } else before?.usings.push({ scope, deep: false });
       if (specKey) (home.specScopes ??= new Map()).set(specKey, scope);
     }
     this.declareMemberTypesAhead(scope);
