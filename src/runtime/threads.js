@@ -318,6 +318,9 @@ function pthreadCalls(M, S, self) {
   return {
     pthread_self: () => self.tid,
     pthread_equal: (a, b) => ((a >>> 0) === (b >>> 0) ? 1 : 0),
+    // glibc refuses a name longer than the kernel's 15 bytes (ERANGE); nothing here reads a name back (no
+    // pthread_getname_np, no /proc), so an accepted one is not kept.
+    pthread_setname_np: (t, name) => { let n = 0; while (M.u8[name + n]) n++; return n > 15 ? 34 : 0; },
     pthread_attr_init: (attr) => { if (attr) M.u8.fill(0, attr, attr + 36); return 0; },
     pthread_attr_destroy: () => 0,
     pthread_attr_setdetachstate: (attr, st) => { dv().setInt32(attr, st, true); return 0; },
@@ -435,7 +438,7 @@ export function pthreadBuiltins(T) {
   const f = (ret, ...params) => ({ ret, params });
   return {
     pthread_create: f(I, P, P, P, P), pthread_join: f(I, U, P), pthread_detach: f(I, U), pthread_self: f(U),
-    pthread_equal: f(I, U, U), pthread_exit: f(V, P), pthread_cancel: f(I, U), pthread_testcancel: f(V),
+    pthread_equal: f(I, U, U), pthread_setname_np: f(I, U, P), pthread_exit: f(V, P), pthread_cancel: f(I, U), pthread_testcancel: f(V),
     pthread_setcancelstate: f(I, I, P), pthread_setcanceltype: f(I, I, P),
     pthread_attr_init: f(I, P), pthread_attr_destroy: f(I, P), pthread_attr_setdetachstate: f(I, P, I),
     pthread_attr_getdetachstate: f(I, P, P), pthread_attr_setstacksize: f(I, P, U),

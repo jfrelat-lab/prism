@@ -25,6 +25,24 @@ const FILTER = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? null;
 const cases = [];
 const C = (name, src, expect = null, opts = {}) => cases.push({ name, src, expect, ...opts });
 
+// glibc 2.12's pthread_setname_np: 15 bytes at most (the kernel's TASK_COMM_LEN less the NUL), ERANGE beyond.
+C('setname-np', `
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <pthread.h>
+static void *named(void *p) { return (void *)(long)pthread_setname_np(pthread_self(), (const char *)p); }
+int main(void)
+{
+    pthread_t t; void *r;
+    printf("%d %d %d\\n", pthread_setname_np(pthread_self(), "main"), pthread_setname_np(pthread_self(), "exactly15bytes!"),
+           pthread_setname_np(pthread_self(), "sixteen-bytes-xx"));
+    pthread_create(&t, NULL, named, (void *)"worker-with-a-long-name");
+    pthread_join(t, &r);
+    printf("%ld\\n", (long)r);
+    return 0;
+}
+`);
+
 C('create-join-result', `
 #include <stdio.h>
 #include <pthread.h>

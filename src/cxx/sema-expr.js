@@ -1973,18 +1973,21 @@ export const exprMethods = {
    * typeid (5.2.8): the std::type_info of a type -- the operand's static type, without reference
    * and top-level const. One object per type and unit, named by the type's mangled letters, which
    * is also its name(); <typeinfo>'s == compares names, so two units' objects for a type are equal.
-   * An object of a polymorphic class is asked for its DYNAMIC type, which needs the type_info its
-   * vtable points at to be a std::type_info: refused until something needs it.
+   * An lvalue of a polymorphic class is evaluated and asked for its DYNAMIC type: the descriptor its
+   * vtable points at names the complete object's class, and a std::type_info for it is made the first
+   * time this unit meets that descriptor (they compare by name, so one per unit is enough).
+   * The object is filled by its __name alone, the member both PRISM's <typeinfo> and libstdc++'s keep the
+   * name in; libstdc++'s has a table pointer too, left null, as nothing here calls type_info's virtuals.
    */
   typeidExpr(n, cx) {
-    let t;
+    let t, dyn = null;
     if (n.type) t = this.declType(n.type.specs, n.type.derivs, cx.env, n);
     else {
       const sub = { ...cx, fn: cx.fn ? { ...cx.fn, temps: [], ntemp: cx.fn.ntemp } : null, pending: [], sizeofOnly: true };
       const e = this.expr(n.e, sub);
       t = e.t;
       const s = T.uncst(this.stripRef(t));
-      if (s.k === 'class' && this.complete(s.cls, n).hasVptr && e.lv !== false) this.fail(`typeid of an object of ${s.cls.name}, a polymorphic class (its dynamic type), is not supported yet`, n);
+      if (s.k === 'class' && this.complete(s.cls, n).hasVptr && e.lv !== false) dyn = s.cls;
     }
     t = T.uncst(this.stripRef(t));
     if (t.k === 'class') this.complete(t.cls, n);
@@ -1993,13 +1996,43 @@ export const exprMethods = {
     if (ti?.k !== 'class') this.fail('typeid needs <typeinfo>', n);
     const cls = this.complete(ti.cls, n);
     this.needStruct(cls);
+    const field = cls.fields.find((f) => f.name === '__name');
+    if (!field) this.fail(`typeid: this <typeinfo>'s type_info keeps its name in no member __name`, n);
+    const type = T.cst({ k: 'class', cls });
+    if (dyn) {
+      this.needStruct(dyn);
+      this.typeinfo(dyn);
+      const helper = this.needTypeidDyn(cls, field);
+      const e = this.expr(n.e, cx);
+      const tmp = this.temp(cx, T.ptr({ k: 'class', cls: dyn }));
+      return { c: `(*${helper}((${tmp} = ${this.addrOf(e, cx)})->${[...this.vptrPath(dyn), '__vptr'].join('.')}))`, t: type, lv: true };
+    }
     const key = T.mangle(t), name = `__prism_typeid_${key}`;
     this.typeidDone ??= new Set();
     if (!this.typeidDone.has(key)) {
       this.typeidDone.add(key);
-      this.out.protos.push(`static const struct ${cls.cname} ${name} = { "${key}" };`);
+      this.out.protos.push(`static const struct ${cls.cname} ${name} = { .${field.cname} = "${key}" };`);
     }
-    return { c: name, t: T.cst({ k: 'class', cls }), lv: true };
+    return { c: name, t: type, lv: true };
+  },
+  /** The unit's function from a vtable to the std::type_info of the class it serves: one object per class met, kept for good. */
+  needTypeidDyn(cls, field) {
+    const name = '__prism_typeid_dyn';
+    if (this.typeidDynDone) return name;
+    this.typeidDynDone = true;
+    this.needMalloc();
+    this.out.protos.push(`static const struct ${cls.cname} *${name}(void **vptr);`);
+    this.out.bodies.push(
+      `static const struct ${cls.cname} *${name}(void **vptr) {\n`
+      + `  static struct __prism_tid { const struct __prism_ti *ti; struct ${cls.cname} obj; struct __prism_tid *next; } *known;\n`
+      + `  static const struct ${cls.cname} none;\n`
+      + '  const struct __prism_ti *ti = (const struct __prism_ti *)vptr[-1];\n'
+      + '  struct __prism_tid *p;\n'
+      + '  for (p = known; p; p = p->next) if (p->ti == ti) return &p->obj;\n'
+      + '  p = (struct __prism_tid *)malloc(sizeof *p);\n'
+      + `  p->ti = ti; p->obj = none; p->obj.${field.cname} = ti->tname; p->next = known; known = p;\n`
+      + '  return &p->obj;\n}');
+    return name;
   },
   needDyncast() {
     if (this.dyncastDone) return;

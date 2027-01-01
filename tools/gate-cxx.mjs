@@ -3964,6 +3964,179 @@ template<typename T> T apply(T v) { T k = v; auto f = [k](T z) { return k + z; }
 int main() { printf("%d %g %d\\n", apply(3), apply(1.5), apply<char>(2)); return 0; }
 `);
 
+// Member template overloads defined outside the class under other parameter names, their bodies looked up more
+// than once (basic_string's two _S_construct: _FwdIterator declared, _InIterator defined, reached from <sstream>).
+C11('cxx11-member-template-definitions-renamed', `
+#include <stdio.h>
+struct in_tag { }; struct fwd_tag : in_tag { }; struct ra_tag : fwd_tag { };
+template <class C> struct str {
+  template <class In> static int build(In b, In e, in_tag);
+  template <class Fwd> static int build(Fwd b, Fwd e, fwd_tag);
+  template <class It> static int make(It b, It e) { return build(b, e, ra_tag()); }
+  int size() const;
+  int twice() const;
+  int n;
+};
+// The definitions call their parameter In, as the declarations do not.
+template <class C> template <class In> int str<C>::build(In b, In e, in_tag) { return 1; }
+template <class C> template <class In> int str<C>::build(In b, In e, fwd_tag) { return (int)(e - b) + 10; }
+template <class C> int str<C>::size() const { return n; }
+template <class C> int str<C>::twice() const { return 2 * n; }
+int main() {
+  char x[4]; str<char> s; s.n = 3;
+  printf("%d %d", s.size(), str<char>::make(x, x + 2));
+  printf(" %d %d\\n", s.twice(), str<char>::make((const char *)x, (const char *)x + 3));
+  return 0;
+}
+`);
+
+// typeid of a polymorphic lvalue names the complete object's class, through a secondary base too; a pointer's operand stays unevaluated.
+C11('cxx11-typeid-dynamic-type', `
+#include <typeinfo>
+#include <stdio.h>
+struct Widget { virtual ~Widget() { } int id; };
+struct Button : Widget { };
+struct Other { virtual void f() { } };
+struct Label : Other, Widget { };
+static int evals;
+Widget *next(Widget *w) { evals++; return w; }
+int main() {
+  Button b; Label l; Widget w;
+  Widget *p = &b, *q = &l, *r = &w;
+  printf("%s %s %s %s\\n", typeid(*p).name(), typeid(*q).name(), typeid(*r).name(), typeid(Widget).name());
+  printf("%d %d %d\\n", typeid(*p) == typeid(Button), typeid(*q) == typeid(Label), typeid(*p) == typeid(*q));
+  printf("%s\\n", typeid(*next(p)).name());
+  // A pointer is not polymorphic: its operand is not evaluated.
+  int before = evals;
+  const char *n2 = typeid(next(p)).name();
+  printf("%s %d\\n", n2, evals - before);
+  const Widget &cr = l;
+  printf("%s\\n", typeid(cr).name());
+  return 0;
+}
+`);
+
+// A std::type_info laid out as libstdc++'s, a table pointer before __name: typeid's objects fill the name, not the pointer.
+C11('cxx11-typeid-type-info-with-vptr', `
+#include <stdio.h>
+#include <string.h>
+// std::type_info as libstdc++ declares it: a table pointer before the name.
+namespace std {
+  class type_info {
+  public:
+    virtual ~type_info();
+    const char *name() const { return __name[0] == '*' ? __name + 1 : __name; }
+    bool operator==(const type_info &o) const { return __name == o.__name || strcmp(__name, o.__name) == 0; }
+  protected:
+    const char *__name;
+  };
+}
+struct Shape { virtual ~Shape() { } };
+struct Circle : Shape { };
+int main() {
+  Circle c; Shape *s = &c;
+  printf("%s %s %s\\n", typeid(int).name(), typeid(Shape).name(), typeid(*s).name());
+  printf("%d %d\\n", typeid(*s) == typeid(Circle), typeid(*s) == typeid(Shape));
+  return 0;
+}
+`);
+
+// `using base::operator T;` (<atomic>): the base's conversion stays a candidate; one of the class's own to the same type wins.
+C11('cxx11-using-base-conversion', `
+#include <stdio.h>
+template <class T> struct base {
+  T v;
+  operator T() const { return v; }
+  operator bool() const { return v != 0; }
+};
+struct Int : base<int> {
+  typedef int integral;
+  typedef base<int> base_type;
+  Int(int i) { v = i; }
+  using base_type::operator integral;
+};
+struct Flag : base<int> {
+  Flag(int i) { v = i; }
+  using base<int>::operator bool;
+  operator bool() const { return v > 10; }   // its own hides the base's
+};
+int main() {
+  Int a(7); int x = a;
+  Flag f(5);
+  printf("%d %d %d\\n", x, (int)a * 2, f ? 1 : 0);
+  return 0;
+}
+`);
+
+// An enumeration with a fixed base declared opaque again after its definition is the same type (SuperTuxKart's ProcessType).
+C11('cxx11-enum-redeclared-opaque', `
+#include <stdio.h>
+enum Kind : unsigned char { K_NONE, K_ONE, K_TWO };
+enum Kind : unsigned char;
+enum class Mode : short;
+enum class Mode : short { A = 3, B };
+enum class Mode : short;
+Kind pick(Kind k) { return k == K_NONE ? K_TWO : k; }
+int main() {
+  Kind k = pick(K_NONE);
+  Mode m = Mode::B;
+  printf("%d %d %d %d\\n", (int)k, (int)sizeof(Kind), (int)m, (int)sizeof(Mode));
+  return 0;
+}
+`);
+
+// `if (Ref r = lookup())`: the object constructed once, tested by its explicit operator bool, destroyed after either branch; switch too.
+C11('cxx11-class-object-declared-in-condition', `
+#include <stdio.h>
+static int live;
+struct Ref {
+  int *p;
+  Ref(int *q) : p(q) { live++; printf("make %d\\n", q ? *q : -1); }
+  Ref(const Ref &o) : p(o.p) { live++; }
+  ~Ref() { live--; printf("drop %d\\n", p ? *p : -1); }
+  explicit operator bool() const { return p != 0; }
+};
+Ref lookup(int *q) { return Ref(q); }
+int main() {
+  int a = 4;
+  if (Ref r = lookup(&a)) printf("then %d live %d\\n", *r.p, live);
+  else printf("else\\n");
+  if (Ref r = lookup(0)) printf("then\\n");
+  else printf("else live %d\\n", live);
+  switch (int k = a * 2) { case 8: printf("eight %d\\n", k); break; default: printf("other\\n"); }
+  printf("live %d\\n", live);
+  return 0;
+}
+`);
+
+// __builtin_va_list/va_start/va_arg/va_copy/va_end and __builtin_vsnprintf without <stdarg.h> (libstdc++'s c++locale.h); two variables in one declaration.
+C11('cxx11-gcc-va-builtins', `
+#include <stdio.h>
+static int sum(int n, ...) {
+  __builtin_va_list ap, cp; int s = 0, i;
+  __builtin_va_start(ap, n);
+  __builtin_va_copy(cp, ap);
+  for (i = 0; i < n; i++) s += __builtin_va_arg(ap, int);
+  s += 100 * __builtin_va_arg(cp, int);
+  __builtin_va_end(cp);
+  __builtin_va_end(ap);
+  return s;
+}
+static int fmt(char *out, unsigned size, const char *f, ...) {
+  __builtin_va_list ap; int r;
+  __builtin_va_start(ap, f);
+  r = __builtin_vsnprintf(out, size, f, ap);
+  __builtin_va_end(ap);
+  return r;
+}
+int main(void) {
+  char b[32];
+  int r = fmt(b, sizeof b, "%d-%s-%.2f", 7, "x", 1.5);
+  printf("%d %d %s\\n", sum(3, 4, 5, 6), r, b);
+  return 0;
+}
+`);
+
 // Two overloads of fill chosen by enable_if on a trait (<bits/stl_algobase.h>'s __fill_n_a).
 C11('cxx11-enable-if-overloads', `
 #include <stdio.h>

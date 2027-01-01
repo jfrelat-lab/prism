@@ -221,16 +221,22 @@ export const stmtMethods = {
     // A condition that declares: the object lives in a block around the statement, assigned where
     // the condition is evaluated -- before each test, for a loop.
     const cd = n.c?.k === 'condDecl' ? n.c : null;
-    if (cd && ['if', 'while', 'switch', 'for'].includes(n.k)) {
+    if (cd && (n.k === 'if' || n.k === 'switch')) {
+      // Evaluated once: a block that declares the object as written (constructed, for a class --
+      // `if (std::shared_ptr<T> p = w.lock())`) around the statement, destroyed after both branches.
+      const id = { k: 'id', name: cd.decl.name, loc: cd.loc };
+      const decl = { k: 'decl', items: [{ k: 'decl', specs: cd.specs, decl: cd.decl, init: cd.init, loc: cd.loc }], loc: cd.loc };
+      return this.block({ k: 'block', stmts: [decl, { ...n, c: id }], loc: n.loc }, cx);
+    }
+    if (cd && ['while', 'for'].includes(n.k)) {
       const scope = new Scope(cx.env.scope);
       const inner = { ...cx, env: { ...cx.env, scope } };
       const decl = this.localItem({ k: 'decl', specs: cd.specs, decl: cd.decl, loc: cd.loc }, inner);
       const ent = scope.get(this.lastName(cd.decl.name));
       if (ent.type.k === 'class') this.fail('a condition that declares an object of class type', n);
       const id = { k: 'id', name: cd.decl.name, loc: cd.loc };
-      const c = n.k === 'if' || n.k === 'switch' ? null : { k: 'comma', a: { k: 'assign', op: '=', a: id, b: cd.init, loc: cd.loc }, b: id, loc: cd.loc };
-      const pre = c ? '' : this.stmt({ k: 'expr', e: { k: 'assign', op: '=', a: id, b: cd.init, loc: cd.loc }, loc: cd.loc }, inner);
-      return `{\n${indent([decl, pre, this.stmt({ ...n, c: c ?? id }, inner)].filter(Boolean).join('\n'))}\n}`;
+      const c = { k: 'comma', a: { k: 'assign', op: '=', a: id, b: cd.init, loc: cd.loc }, b: id, loc: cd.loc };
+      return `{\n${indent([decl, this.stmt({ ...n, c }, inner)].filter(Boolean).join('\n'))}\n}`;
     }
     switch (n.k) {
       case 'null': return ';';
@@ -1096,13 +1102,13 @@ export const stmtMethods = {
     this.needStruct(cls);
     if (!this.tiDeclared) {
       this.tiDeclared = true;
-      this.out.types.push('struct __prism_ti;\nstruct __prism_ti_base { const struct __prism_ti *ti; int off; };\nstruct __prism_ti { const char *name; int n; const struct __prism_ti_base *b; };');
+      this.out.types.push('struct __prism_ti;\nstruct __prism_ti_base { const struct __prism_ti *ti; int off; };\nstruct __prism_ti { const char *name; int n; const struct __prism_ti_base *b; const char *tname; };');
     }
     const at = (m) => `(int)(unsigned int)&((struct ${part ? this.partName(cls) : cls.cname} *)0)->${m}`;
     const bases = cls.bases.flatMap((b, i) => (cls.virt[i] ? [] : [`{ &${this.typeinfo(b, true)}, ${at(`__b${i}`)} }`]));
     if (!part) cls.vbases.forEach((v, k) => bases.push(`{ &${this.typeinfo(v, true)}, ${at(`__vb${k}`)} }`));
     this.out.vars.push(`static const struct __prism_ti_base ${name}_b[${bases.length || 1}] = { ${bases.length ? bases.join(', ') : '{ 0, 0 }'} };`,
-      `static const struct __prism_ti ${name} = { "${cls.cname}", ${bases.length}, ${name}_b };`);
+      `static const struct __prism_ti ${name} = { "${cls.cname}", ${bases.length}, ${name}_b, "${T.mangle({ k: 'class', cls })}" };`);
     return name;
   },
   setVptr(cls) {

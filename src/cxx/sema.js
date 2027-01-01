@@ -296,6 +296,9 @@ export class Sema {
     if (owner.k !== 'class') this.fail(`using ${this.qualText(q)}: not a member of a class`, m);
     this.complete(owner.cls, m);
     if (name === owner.cls.name || name === owner.cls.template?.name) this.fail(`using ${this.qualText(q)}: inheriting constructors is not supported`, m);
+    // `using __base_type::operator __integral_type;` (<atomic>): a base's conversion functions are this class's
+    // candidates already (allConversions), and one of its own to the same type would hide the base's either way.
+    if (q.parts[q.parts.length - 1].conv) return;
     const ent = this.memberEntity(owner.cls, name)?.ent ?? this.fail(`'${name}' is not a member of ${owner.cls.name}`, m);
     // A data member stays where it is, reached through its base (what `using` changes of it is access alone):
     // copied here it would lose the path to it, `this->__b0._M_impl`.
@@ -936,7 +939,9 @@ export class Sema {
      * enumerators yet -- and `enum E : int { ... }` later defines that same type (7.2/3).
      */
     const prior = it.name && (it.base || it.scoped) ? env.scope.get(it.name) : null;
-    const reuse = prior?.k === 'type' && prior.type.k === 'enum' && prior.type.en.opaque ? prior.type.en : null;
+    // ...and `enum E : int;` after that definition redeclares it (SuperTuxKart's ProcessType, defined in
+    // stk_process.hpp and declared again in world_status.hpp).
+    const reuse = prior?.k === 'type' && prior.type.k === 'enum' && (prior.type.en.opaque || !it.values) ? prior.type.en : null;
     const cname = reuse?.cname ?? this.scopedName(it.name ?? `__enum${++this.anon}`, env);
     const en = reuse ?? { k: 'enuminfo', name: it.name, cname, unsigned: true, values: new Map() };
     // Its enumerators are in its own scope as well -- `E::x` names one of either kind in C++11 (7.2/10) -- and a scoped
@@ -951,7 +956,7 @@ export class Sema {
     it.info = en;
     const type = { k: 'enum', en };
     if (it.name) env.scope.set(it.name, { k: 'type', type });
-    if (!it.values) { en.opaque = true; return en; }
+    if (!it.values) { en.opaque ??= true; return en; }
     en.opaque = false;
     let next = 0;
     for (const v of it.values) {
@@ -1926,6 +1931,8 @@ export class Sema {
     const isCtor = raw === cls.node.name || raw === cls.template?.name;
     const list = isCtor ? cls.ctorTemplates : cls.scope.get(raw)?.templates;
     if (!list?.length) this.fail(`${cls.name} declares no member template ${raw}`, it);
+    // findTemplateBody replays the out-of-line definitions each time it looks for a body: one seen already is done.
+    if (list.some((t) => t.ast === it)) return null;
     const n = it.decl.derivs[it.decl.derivs.length - 1].params.length;
     const cands = list.filter((t) => t.nparams === n && t.params.length === it.template.length);
     // Overloads alike in their counts (basic_string's two _S_construct, input_iterator_tag and
@@ -1933,7 +1940,9 @@ export class Sema {
     const ft = cands.length > 1 ? (cands.find((t) => this.sameTemplateSignature(t, it, cls)) ?? cands[0]) : cands[0];
     if (!ft) this.fail(`${cls.name}::${raw}: no member template declared as this one is defined`, it);
     // The definition's parameter names are the ones its body uses; instances made before it get it now.
-    Object.assign(ft, { declAst: ft.declAst ?? ft.ast, ast: it, params: it.template });
+    // declParams: the names the declaration's parameter types use (_FwdIterator), which a definition may rename
+    // (_InIterator in basic_string.tcc); a second definition pass compares against the declaration with them.
+    Object.assign(ft, { declAst: ft.declAst ?? ft.ast, declParams: ft.declParams ?? ft.params, ast: it, params: it.template });
     if (it.outerTemplate) ft.env = this.definitionEnv(it.outerTemplate, cls);
     for (const f of ft.instances.values()) if (!f.body) { this.attachBody(f, it, this.instanceEnv(ft, f.targs)); if (f.used) this.use(f); }
     return null;
@@ -1947,7 +1956,7 @@ export class Sema {
       return ast.decl.derivs[ast.decl.derivs.length - 1].params.map((p) => this.declType(p.specs, p.decl.derivs, env, ast));
     };
     try {
-      const a = types(decl, ft.params, ft.env.scope, ft.env.bind), b = types(it, it.template, cls.scope, cls.env?.bind ?? cls.bind);
+      const a = types(decl, ft.declParams ?? ft.params, ft.env.scope, ft.env.bind), b = types(it, it.template, cls.scope, cls.env?.bind ?? cls.bind);
       return a.length === b.length && a.every((t, i) => T.same(t, b[i]));
     } catch (e) { if (e instanceof CxxError) return false; throw e; }
   }

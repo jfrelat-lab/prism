@@ -77,7 +77,13 @@ export const TARGET_DEFINES = {
    * and a va_list is a pointer, which is what src/env/headers.js already says -- so this is that
    * same statement, spelled the way the compiler is expected to spell it.
    */
-  __builtin_va_list: 'char *',
+  __builtin_va_list: '__typeof__(char *)',
+  // ...and its operations, which a header may spell without <stdarg.h> (libstdc++'s c++locale.h,
+  // __convert_from_v): <stdarg.h>'s definitions of va_start and the others, under gcc's names.
+  '__builtin_va_start(ap, last)': '((ap) = __prism_va_start())',
+  '__builtin_va_end(ap)': '((void)(ap))',
+  '__builtin_va_copy(dst, src)': '((dst) = (src))',
+  '__builtin_va_arg(ap, type)': '(*(type *)__prism_va_next(&(ap), sizeof(type)))',
 
   __SIZE_TYPE__: 'unsigned int',
   __PTRDIFF_TYPE__: 'int',
@@ -832,6 +838,8 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_memchr: { ret: P, params: [P, I, U], impl: 'memchr' },
   __builtin_sprintf: { ret: I, params: [P, P], variadic: true, impl: 'sprintf' },
   __builtin_snprintf: { ret: I, params: [P, U, P], variadic: true, impl: 'snprintf' },
+  __builtin_vsprintf: { ret: I, params: [P, P, P], impl: 'vsprintf' },
+  __builtin_vsnprintf: { ret: I, params: [P, U, P, P], impl: 'vsnprintf' },
   _snprintf: { ret: I, params: [P, U, P], variadic: true, impl: 'snprintf' },   // MSVC's names
   _vsnprintf: { ret: I, params: [P, U, P, P], impl: 'vsnprintf' },
   __builtin_fprintf: { ret: I, params: [P, P], variadic: true, impl: 'fprintf' },

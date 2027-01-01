@@ -4097,6 +4097,7 @@ int pthread_join(pthread_t thread, void **ret);
 int pthread_detach(pthread_t thread);
 pthread_t pthread_self(void);
 int pthread_equal(pthread_t a, pthread_t b);
+int pthread_setname_np(pthread_t thread, const char *name); /* glibc 2.12, _GNU_SOURCE (g++ defines it) */
 void pthread_exit(void *ret);
 int pthread_cancel(pthread_t thread);
 void pthread_testcancel(void);
