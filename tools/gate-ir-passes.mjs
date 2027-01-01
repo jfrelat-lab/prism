@@ -78,6 +78,9 @@ const CASES = {
   // a switch of four constants, four equalities, three together: no case is left, and one comparison for each
   tables: { passes: ['tables'], fn: 'step', what: /case |[!=]==\(\(*(?:32|9|10|13|12[012])\b/g, without: 11, with: 0 },
   volatile: { passes: ['inline', 'scalars'], file: 'scalars', source: 'scalars', fn: 'seen_twice', what: /D\.[gs]et/g, without: 5, with: 5 },
+  // a function with branches called for each pixel: in place of the call in the loop, a call where it is called once
+  loopcall: { passes: ['inline'], file: 'inline', fn: 'column', what: /shade\(/g, without: 1, with: 0, counted: true },
+  loopless: { passes: ['inline'], file: 'inline', source: 'loopcall', fn: 'once', what: /shade\(/g, without: 1, with: 1, counted: true },
 };
 const RED = {
   bits: {
@@ -149,6 +152,14 @@ const RED = {
     'a frame shared with the caller': ['Math.ceil(f.frame.size / align) * align', '0'],
     'steps left out': ['...mine(t.steps)];', '];'],
     'one copy of its variables for all': ['const to = `_t${f.tmps++}`', 'const to = v'],
+  },
+  loopcall: {
+    'a branch left out': ["out.push({ s: 'if', c: s.c, a: one(a), b: one(b) });", "out.push({ s: 'if', c: s.c, a: one(a), b: one([]) });"],
+    'the branches swapped': ["out.push({ s: 'if', c: s.c, a: one(a), b: one(b) });", "out.push({ s: 'if', c: s.c, a: one(b), b: one(a) });"],
+    'a loop not seen as one': ['const deeper = inLoop || LOOPS.has(n.k);', 'const deeper = inLoop;'],
+  },
+  loopless: {
+    'a branching copy put where the call is not repeated': ['(t.loopOnly && !inLoop) || ', ''],
   },
   scalars: {
     'an address passed on not seen': ['if (k !== null) { escapes(k); beside(n); return; }', 'if (k !== null) { beside(n); return; }'],
@@ -247,7 +258,7 @@ const RED = {
 let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`${ok ? '  ok ' : 'FAIL '} ${what}`); };
 const wrong = [], controls = [];
-for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, ...counts }] of Object.entries(CASES)) {
+for (const [name, { passes: used, file: pass = name, source: from = name, fn, what, also, counted, ...counts }] of Object.entries(CASES)) {
   const checked = used.map((p) => (['inline', 'unroll', 'blocks', 'ranges', 'tables', 'halves'].includes(p) ? p : `${p}-check`));
   const file = `${from}.c`, source = readFileSync(join(ROOT, 'tests/ir', file), 'utf8');
   const want = String(reference({ [file]: source }, `gcc -w -O0 -msse2 -mfpmath=sse -o t ${file} && ./t`).stdout).trim().split('\n');
@@ -262,6 +273,8 @@ for (const [name, { passes: used, file: pass = name, source: from = name, fn, wh
     wrong.push(...differs(used), ...differs(checked), ...(also?.(used) ?? []));
     // What reads a volatile object prints the same with fewer reads: only their number tells.
     if (name === 'volatile' && !wrong.length && step(used) !== counts.with) wrong.push('fewer_accesses');
+    // Whether a call is put in place prints the same: only the calls left tell.
+    if (counted && step(used) !== counts.with) wrong.push(`${name}_calls_${step(used)}`);
     continue;
   }
   for (const passes of [[], used, ...(checked.join() === used.join() ? [] : [checked])]) {
