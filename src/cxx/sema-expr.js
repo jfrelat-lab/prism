@@ -336,6 +336,19 @@ export const exprMethods = {
   findTemplateBody(f) {
     if (f.body) return true;
     const cls = f.cls;
+    if (cls && !cls.template) {
+      // A member of a class nested in a class template's instance, defined outside both.
+      const up = this.templateHome(cls);
+      if (!up || up.home.specialised) return false;
+      for (const it of up.home.template.nestedOutOfLine ?? []) {
+        if (it.nestPath.join('::') !== up.path.join('::')) continue;
+        const before = f.body;
+        const g = this.outOfLine(it, cls);
+        if (g !== f && !before) continue;
+        if (f.body) return true;
+      }
+      return !!f.body;
+    }
     if (!cls?.template || cls.specialised) return false;
     for (const it of cls.template.outOfLine) {
       const before = f.body;
@@ -1216,6 +1229,13 @@ export const exprMethods = {
       }
       case 'sizeof': {
         if (n.type) return { c: `sizeof(${this.ct(this.stripRef(this.declType(n.type.specs, n.type.derivs, cx.env, n)))})`, t: T.UINT, lv: false };
+        // `sizeof(_Rep_base)` in a definition read at file scope, where the parser could not know the name for the
+        // class's type it is: it took it for an expression, and here, in the class's scope, it names a type.
+        let inner = n.e;
+        while (inner.k === 'paren') inner = inner.e;
+        if (inner.k === 'id' && this.lookupName(inner.name, cx.env)?.ent?.k === 'type') {
+          return { c: `sizeof(${this.ct(this.stripRef(this.namedType(inner.name, cx.env, n)))})`, t: T.UINT, lv: false };
+        }
         const sub = { ...cx, fn: cx.fn ? { ...cx.fn, temps: [], ntemp: cx.fn.ntemp } : null, pending: [], sizeofOnly: true };
         const e = this.expr(n.e, sub);
         return { c: `sizeof(${this.ct(e.t)})`, t: T.UINT, lv: false };

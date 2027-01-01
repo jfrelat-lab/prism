@@ -3119,6 +3119,109 @@ int main() {
   return 0;
 }
 `);
+// basic_string's _Rep: static data members of a class nested in a class template, defined outside both
+// (`template<...> const T str<C, A>::Rep::max_size = ...`), their initialisers naming the nested class's base
+// with sizeof -- a name the parser, at file scope, could not know for a type.
+C11('cxx11-nested-static-members', `
+#include <stdio.h>
+template<typename C, typename A>
+struct str {
+  typedef unsigned size_type;
+  static const size_type npos = static_cast<size_type>(-1);
+  struct Rep_base { size_type len, cap; int refc; };
+  struct Rep : Rep_base {
+    static const size_type max_size;
+    static const C terminal;
+    static size_type empty_storage[(sizeof(Rep_base) + sizeof(C) + sizeof(size_type) - 1) / sizeof(size_type)];
+  };
+  size_type limit() const { return Rep::max_size; }
+  C term() const { return Rep::terminal; }
+};
+template<typename C, typename A>
+  const typename str<C, A>::size_type
+  str<C, A>::Rep::max_size = (((npos - sizeof(Rep_base)) / sizeof(C)) - 1) / 4;
+template<typename C, typename A>
+  const C str<C, A>::Rep::terminal = C();
+template<typename C, typename A>
+  typename str<C, A>::size_type str<C, A>::Rep::empty_storage[(sizeof(Rep_base) + sizeof(C) + sizeof(size_type) - 1) / sizeof(size_type)];
+int main() {
+  str<char, int> s; str<short, int> w;
+  printf("%u %u %d %u\\n", s.limit(), w.limit(), (int)s.term(), (unsigned)sizeof(str<char, int>::Rep::empty_storage));
+  return 0;
+}
+`);
+// Member functions of classes nested in a class template, one and two levels down, defined outside them all
+// (`str<C, A>::Rep::Deep::get`), each instance's nested class finding its own.
+C11('cxx11-nested-member-functions', `
+#include <stdio.h>
+template<typename C, typename A>
+struct str {
+  struct Rep { int refc; int bump(int by); static int twice(C c); struct Deep { int get() const; }; };
+  struct Other { int bump(int by); };
+  Rep r;
+  int go() { r.refc = 1; typename Rep::Deep d; Other o; return r.bump(4) + Rep::twice(C(3)) + d.get() + o.bump(1000); }
+};
+template<typename C, typename A>
+  int str<C, A>::Rep::bump(int by) { refc += by * (int)sizeof(C); return refc; }
+template<typename C, typename A>
+  int str<C, A>::Other::bump(int by) { return by * 2; }
+template<typename C, typename A>
+  int str<C, A>::Rep::twice(C c) { return 2 * c; }
+template<typename C, typename A>
+  int str<C, A>::Rep::Deep::get() const { return 100 * (int)sizeof(A); }
+int main() {
+  str<char, int> a; str<short, char> b;
+  printf("%d %d\\n", a.go(), b.go());
+  return 0;
+}
+`);
+// basic_string's two _S_construct: member templates alike in their counts, told apart by their parameter
+// types when defined out of line -- with a template parameter named otherwise than in the declaration.
+C11('cxx11-overloaded-member-templates', `
+#include <stdio.h>
+struct in_tag { }; struct fwd_tag { };
+template<typename C>
+struct str {
+  template<class I> static int make(I b, I e, in_tag);
+  template<class F> static int make(F b, F e, fwd_tag);
+  static int make(int n, C c);
+};
+template<typename C>
+  template<typename I>
+    int str<C>::make(I b, I e, in_tag) { return 1 + (int)(e - b); }
+template<typename C>
+  template<typename I>
+    int str<C>::make(I b, I e, fwd_tag) { return 100 + (int)(e - b); }
+template<typename C>
+  int str<C>::make(int n, C c) { return n * c; }
+int main() {
+  const char *s = "abcd";
+  printf("%d %d %d\\n", str<char>::make(s, s + 3, in_tag()), str<char>::make(s, s + 2, fwd_tag()), str<char>::make(3, (char)2));
+  return 0;
+}
+`);
+// A value parameter's default is any constant expression but for a bare `>`: `A::value == B::value`,
+// `!__is_final(T) && __is_empty(T)`, `W < sizeof(int) * 8` (sizeof of a scalar folded, as the ABI fixes it);
+// `struct F final`; GNU attributes after a parameter's name.
+C11('cxx11-template-value-defaults', `
+#include <stdio.h>
+struct yes { static const bool value = true; };
+struct no { static const bool value = false; };
+template<typename A, typename B, bool = A::value == B::value> struct same_answer { static const int v = 0; };
+template<typename A, typename B> struct same_answer<A, B, true> { static const int v = 1; };
+template<typename T, bool use = !__is_final(T) && __is_empty(T)> struct ebo { static const int v = 10; };
+template<typename T> struct ebo<T, true> { static const int v = 11; };
+template<unsigned W, bool = W < sizeof(int) * 8> struct narrow { static const int v = 20; };
+template<unsigned W> struct narrow<W, false> { static const int v = 21; };
+struct E { };
+struct F final { };
+static int unused_arg(int a __attribute__((__unused__)), const int &b __attribute__ ((__unused__))) { return 5; }
+int main() {
+  printf("%d %d %d %d %d %d %d %d\\n", same_answer<yes, yes>::v, same_answer<yes, no>::v, ebo<E>::v, ebo<F>::v, ebo<int>::v,
+         narrow<8>::v, narrow<32>::v, unused_arg(1, 2));
+  return 0;
+}
+`);
 
 // What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
 // (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that

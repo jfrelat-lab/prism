@@ -1188,7 +1188,8 @@ export const stmtMethods = {
       return;
     }
     // A class template's static member: its definition, made for this instance.
-    const tdef = ent.staticMember && ent.ownerCls?.template?.staticDefs?.find((d) => this.lastName(d.decl.name) === ent.name);
+    const up = ent.staticMember ? this.templateHome(ent.ownerCls) : null;
+    const tdef = up?.home.template.staticDefs?.find((d) => this.lastName(d.decl.name) === ent.name && (d.nestPath ?? []).join('::') === up.path.join('::'));
     if (tdef) { this.defineTemplateStatic(ent, tdef); return; }
     ent.declared = true;
     this.out.protos.push(`extern ${this.ct(ent.type.k === 'ref' ? T.ptr(ent.type.to) : ent.type, ent.cname)};`);

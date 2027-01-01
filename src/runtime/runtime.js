@@ -1053,6 +1053,8 @@ function makeLibc(M) {
     // _exit skips the atexit handlers and stdio's flush, which exit and a return from main run
     // (M.leave). Quake II's signal handler calls _exit rather than exit, deliberately.
     _exit: (code) => { throw new ExitCalled(code | 0, true); },
+    // C99's spelling of POSIX's _exit (7.20.4.4): no atexit handlers; glibc does not flush either.
+    _Exit: (code) => { throw new ExitCalled(code | 0, true); },
     abort: () => { throw new Trap('abort() called'); },
     /*
      * The DOS string family. Not any one library's -- Watcom, Borland and DJGPP all ship them, and
@@ -1224,6 +1226,7 @@ function makeLibc(M) {
     strtol: (p, endp, base) => Number(BigInt.asIntN(32, M.rt.__strtoInt(p, endp, base, 32, true))),
     strtoul: (p, endp, base) => Number(M.rt.__strtoInt(p, endp, base, 32, false)),
     strtoll: (p, endp, base) => BigInt.asIntN(64, M.rt.__strtoInt(p, endp, base, 64, true)),
+    atoll: (p) => lib.strtoll(p, 0, 10),
     strtoimax: (p, endp, base) => M.rt.strtoll(p, endp, base),
     strtoumax: (p, endp, base) => M.rt.strtoull(p, endp, base),
     strtoull: (p, endp, base) => M.rt.__strtoInt(p, endp, base, 64, false),
@@ -1361,6 +1364,9 @@ function makeLibc(M) {
     // long double is a double wherever PRISM compiles one (compile.longDouble 64).
     qfcvt_r: (v, nd, decpt, sign, buf, len) => lib.fcvt_r(v, nd, decpt, sign, buf, len),
     qecvt_r: (v, nd, decpt, sign, buf, len) => lib.ecvt_r(v, nd, decpt, sign, buf, len),
+    // Read as a double, as PRISM's long double is one (compile.longDouble 64). Where a unit keeps x87's
+    // layout the value is still the double's: glibc reads 1e400 there, and ERANGE does not come.
+    strtold: (p, endp) => M.rt.strtod(p, endp),
     wcslen: (p) => { let n = 0; while (M.mod.dv.getInt32(p + 4 * n, true) !== 0) n++; return n; },
     wcscmp: (a, b) => lib.wcsncmp(a, b, 0x7fffffff),
     wcsncmp: (a, b, n) => {
@@ -1477,6 +1483,24 @@ function makeLibc(M) {
         return M.mod.intern([0x43, 0]);                // "C"
       }
       return 0;
+    },
+    /*
+     * POSIX 2008's per-thread locales, over the one locale there is. Every handle names the C locale, so
+     * one object serves them all; LC_GLOBAL_LOCALE is glibc's (locale_t)-1, what uselocale answers until a
+     * thread picks one. A locale that is not installed is ENOENT, as setlocale's NULL above.
+     */
+    newlocale: (_mask, namePtr, _base) => {
+      const name = namePtr === 0 ? null : M.cstr(namePtr);
+      if (name === null) { lib.__setErrno(22); return 0; }
+      if (name !== '' && name !== 'C' && name !== 'POSIX') { lib.__setErrno(2); return 0; }
+      return (M.__cLocale ??= M.mod.intern([0x43, 0]));
+    },
+    duplocale: (l) => (l >>> 0 === 0xffffffff ? (M.__cLocale ??= M.mod.intern([0x43, 0])) : l),
+    freelocale: () => {},
+    uselocale: (l) => {
+      const old = M.__threadLocale ?? 0xffffffff;
+      if (l !== 0) M.__threadLocale = l >>> 0;
+      return old;
     },
 
     /*

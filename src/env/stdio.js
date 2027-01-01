@@ -769,6 +769,17 @@ export function installStdio(M, {
       const args = new Proxy(got, { get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) while (t.length <= +k) t.push(va.ptr()); return t[k]; } });
       return api.sscanf(sPtr, fmtPtr, args);
     },
+    // Through M.rt: the fscanf and scanf linked, which the kernel's streams replace (src/env/kernel.js).
+    vfscanf: (fp, fmtPtr, ap) => {
+      const va = vaReader(M, ap), got = [];
+      const args = new Proxy(got, { get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) while (t.length <= +k) t.push(va.ptr()); return t[k]; } });
+      return M.rt.fscanf(fp, fmtPtr, args);
+    },
+    vscanf: (fmtPtr, ap) => {
+      const va = vaReader(M, ap), got = [];
+      const args = new Proxy(got, { get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) while (t.length <= +k) t.push(va.ptr()); return t[k]; } });
+      return M.rt.scanf(fmtPtr, args);
+    },
   };
 
   /*

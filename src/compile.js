@@ -151,7 +151,7 @@ export const BUILTINS = new Map(Object.entries({
   vprintf: { ret: I, params: [P, P] },
   vfprintf: { ret: I, params: [P, P, P] },
   vsprintf: { ret: I, params: [P, P, P] },
-  vsscanf: { ret: I, params: [P, P, P] },
+  vsscanf: { ret: I, params: [P, P, P] }, vfscanf: { ret: I, params: [P, P, P] }, vscanf: { ret: I, params: [P, P] },
   vsnprintf: { ret: I, params: [P, U, P, P] },
 
   // Files. ISO C, so every program gets them — they used to live inside MAME's platform shim, which
@@ -608,7 +608,7 @@ export const BUILTINS = new Map(Object.entries({
   realloc: { ret: P, params: [P, U] },
   free: { ret: V, params: [P] },
   exit: { ret: V, params: [I] },
-  _exit: { ret: V, params: [I] },
+  _exit: { ret: V, params: [I] }, _Exit: { ret: V, params: [I] },
   abort: { ret: V, params: [] },
   atoi: { ret: I, params: [P] },
   // Not ISO C, but DJGPP and MSVC both offer it and a DOS program formats numbers with it.
@@ -627,7 +627,7 @@ export const BUILTINS = new Map(Object.entries({
   atexit: { ret: I, params: [P] },
   sbrk: { ret: P, params: [I] },
   strtol: { ret: T.LONG, params: [P, P, I] },
-  strtoll: { ret: T.LLONG, params: [P, P, I] }, modf: { ret: D, params: [D, P] }, finite: { ret: I, params: [D] }, isnan: { ret: I, params: [D] }, isinf: { ret: I, params: [D] }, realpath: { ret: P, params: [P, P] }, rewinddir: { ret: V, params: [P] },
+  strtoll: { ret: T.LLONG, params: [P, P, I] }, atoll: { ret: T.LLONG, params: [P] }, modf: { ret: D, params: [D, P] }, finite: { ret: I, params: [D] }, isnan: { ret: I, params: [D] }, isinf: { ret: I, params: [D] }, realpath: { ret: P, params: [P, P] }, rewinddir: { ret: V, params: [P] },
   mknod: { ret: I, params: [P, U, I] }, mkfifo: { ret: I, params: [P, U] }, endgrent: { ret: V, params: [] }, setgrent: { ret: V, params: [] }, getgrent: { ret: P, params: [] },
   getnameinfo: { ret: I, params: [P, U, P, U, P, U, I] },
   recv: { ret: I, params: [I, P, U, I] }, send: { ret: I, params: [I, P, U, I] }, accept: { ret: I, params: [I, P, P] },
@@ -653,8 +653,9 @@ export const BUILTINS = new Map(Object.entries({
   __fpclassify: { ret: I, params: [D] }, __fpclassifyf: { ret: I, params: [FLT] }, __signbit: { ret: I, params: [D] },
   fegetround: { ret: I, params: [] }, fesetround: { ret: I, params: [I] },
   tcflush: { ret: I, params: [I, I] }, tcdrain: { ret: I, params: [I] },
-  strtod: { ret: D, params: [P, P] }, strtof: { ret: FLT, params: [P, P] },
+  strtod: { ret: D, params: [P, P] }, strtof: { ret: FLT, params: [P, P] }, strtold: { ret: D, params: [P, P] },
   localeconv: { ret: P, params: [] }, setlocale: { ret: P, params: [I, P] },
+  newlocale: { ret: P, params: [I, P, P] }, duplocale: { ret: P, params: [P] }, freelocale: { ret: T.VOID, params: [P] }, uselocale: { ret: P, params: [P] },
   mktime: { ret: T.LONG, params: [P] }, difftime: { ret: D, params: [T.LONG, T.LONG] },
   strftime: { ret: U, params: [P, U, P, P] },
   asctime: { ret: P, params: [P] },

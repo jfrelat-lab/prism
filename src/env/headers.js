@@ -137,6 +137,45 @@ wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n);
 wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n);
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n);
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
+/* The rest of C95's list, in wide.c too. A FILE and a va_list are spelt as <stdio.h> and <stdarg.h> spell
+   them, so this header needs neither; struct tm stays incomplete, as C99 7.24.1 leaves it. */
+struct tm;
+wint_t fgetwc(struct _PRISM_FILE *stream);
+wint_t getwc(struct _PRISM_FILE *stream);
+wint_t getwchar(void);
+wint_t fputwc(wchar_t c, struct _PRISM_FILE *stream);
+wint_t putwc(wchar_t c, struct _PRISM_FILE *stream);
+wint_t putwchar(wchar_t c);
+wint_t ungetwc(wint_t c, struct _PRISM_FILE *stream);
+wchar_t *fgetws(wchar_t *s, int n, struct _PRISM_FILE *stream);
+int fputws(const wchar_t *s, struct _PRISM_FILE *stream);
+int fwide(struct _PRISM_FILE *stream, int mode);
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps);
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps);
+int wcscoll(const wchar_t *a, const wchar_t *b);
+wchar_t *wcsncat(wchar_t *d, const wchar_t *s, size_t n);
+size_t wcsspn(const wchar_t *s, const wchar_t *set);
+size_t wcscspn(const wchar_t *s, const wchar_t *set);
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *set);
+wchar_t *wcsstr(const wchar_t *h, const wchar_t *n);
+unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
+long long wcstoll(const wchar_t *s, wchar_t **end, int base);
+unsigned long long wcstoull(const wchar_t *s, wchar_t **end, int base);
+double wcstod(const wchar_t *s, wchar_t **end);
+float wcstof(const wchar_t *s, wchar_t **end);
+long double wcstold(const wchar_t *s, wchar_t **end);
+int swprintf(wchar_t *s, size_t n, const wchar_t *fmt, ...);
+int fwprintf(struct _PRISM_FILE *stream, const wchar_t *fmt, ...);
+int wprintf(const wchar_t *fmt, ...);
+int vswprintf(wchar_t *s, size_t n, const wchar_t *fmt, char *ap);
+int vfwprintf(struct _PRISM_FILE *stream, const wchar_t *fmt, char *ap);
+int vwprintf(const wchar_t *fmt, char *ap);
+int fwscanf(struct _PRISM_FILE *stream, const wchar_t *fmt, ...);
+int wscanf(const wchar_t *fmt, ...);
+int vswscanf(const wchar_t *s, const wchar_t *fmt, char *ap);
+int vfwscanf(struct _PRISM_FILE *stream, const wchar_t *fmt, char *ap);
+int vwscanf(const wchar_t *fmt, char *ap);
+size_t wcsftime(wchar_t *s, size_t n, const wchar_t *fmt, const struct tm *tm);
 #endif
 `;
 
@@ -226,6 +265,8 @@ int vprintf(const char *fmt, char *ap);
 int vfprintf(FILE *stream, const char *fmt, char *ap);
 int vsprintf(char *dst, const char *fmt, char *ap);
 int vsscanf(const char *s, const char *fmt, char *ap);
+int vfscanf(FILE *stream, const char *fmt, char *ap);
+int vscanf(const char *fmt, char *ap);
 int vsnprintf(char *dst, size_t n, const char *fmt, char *ap);
 int vasprintf(char **out, const char *fmt, char *ap);
 int asprintf(char **out, const char *fmt, ...);
@@ -345,6 +386,7 @@ void exit(int code);
 void abort(void);
 double strtod(const char *s, char **end);
 float strtof(const char *s, char **end);
+long double strtold(const char *s, char **end);
 int system(const char *cmd);
 /* no kernel to have counted a load: unavailable, as glibc answers without /proc */
 int getloadavg(double loadavg[], int nelem);
@@ -392,6 +434,8 @@ typedef struct { int quot, rem; } div_t;
 typedef struct { long quot, rem; } ldiv_t;
 static __inline__ div_t div(int n, int d) { div_t r; r.quot = n / d; r.rem = n % d; return r; }
 static __inline__ ldiv_t ldiv(long n, long d) { ldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+typedef struct { long long quot, rem; } lldiv_t;
+static __inline__ lldiv_t lldiv(long long n, long long d) { lldiv_t r; r.quot = n / d; r.rem = n % d; return r; }
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int clearenv(void);
@@ -404,6 +448,7 @@ long atol(const char *s);
 int abs(int v);
 /* C90's, known to the C front end as built-ins and now declared (C++'s <cstdlib> names them) */
 int atexit(void (*fn)(void));
+void _Exit(int status);
 /* C11 */
 int at_quick_exit(void (*fn)(void));
 void quick_exit(int status);
@@ -432,6 +477,7 @@ unsigned long strtoul(const char *s, char **end, int base);
 #ifndef __PRISM_REALMODE__
 long long llabs(long long v);
 long long strtoll(const char *s, char **end, int base);
+long long atoll(const char *s);
 char *realpath(const char *path, char *resolved);
 unsigned long long strtoull(const char *s, char **end, int base);
 #endif
@@ -1165,6 +1211,7 @@ int errno;
 #define EPIPE   32
 #define EDOM    33
 #define ERANGE  34
+#define EILSEQ  84
 /*
  * The socket errnos, with Linux's i386 numbers -- the ABI PRISM targets, so these are its values and
  * not a plausible set. Quake II's net_udp.c compares errno against ECONNREFUSED and EWOULDBLOCK to
@@ -1372,6 +1419,21 @@ struct lconv {
 };
 char *setlocale(int category, const char *locale);
 struct lconv *localeconv(void);
+/* POSIX 2008; __locale_t is glibc's own name for the type, which libstdc++'s c++locale.h uses. */
+typedef struct __locale_struct *__locale_t;
+typedef __locale_t locale_t;
+#define LC_CTYPE_MASK    (1 << LC_CTYPE)
+#define LC_NUMERIC_MASK  (1 << LC_NUMERIC)
+#define LC_TIME_MASK     (1 << LC_TIME)
+#define LC_COLLATE_MASK  (1 << LC_COLLATE)
+#define LC_MONETARY_MASK (1 << LC_MONETARY)
+#define LC_MESSAGES_MASK (1 << LC_MESSAGES)
+#define LC_ALL_MASK      (LC_CTYPE_MASK | LC_NUMERIC_MASK | LC_TIME_MASK | LC_COLLATE_MASK | LC_MONETARY_MASK | LC_MESSAGES_MASK)
+#define LC_GLOBAL_LOCALE ((locale_t)-1L)
+locale_t newlocale(int category_mask, const char *locale, locale_t base);
+locale_t duplocale(locale_t locobj);
+void freelocale(locale_t locobj);
+locale_t uselocale(locale_t newloc);
 #endif
 `;
 

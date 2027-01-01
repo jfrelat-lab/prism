@@ -452,7 +452,7 @@ class CxxParser {
         if (!ptr && specs.type?.k !== 'builtin' && specs.type?.k !== 'name' && specs.type?.k !== 'named') this.fail(`a template parameter that is a value must be of an integer, enumeration or pointer type (${specs.type?.k})`);
         const pack = this.std11 && this.eatP('...');
         const p = { name: paramName(), value: true, specs, ptr, def: null, ...(pack ? { pack } : {}) };
-        if (this.eatP('=')) p.def = this.binary(7);
+        if (this.eatP('=')) p.def = this.templateValue();
         params.push(p);
       }
       if (!this.eatP(',')) break;
@@ -516,10 +516,18 @@ class CxxParser {
       try { const t = this.typeId(); if (ends() || !this.std11) return t; } catch (e) { if (!(e instanceof CxxError) || !this.std11) throw e; }
       this.i = at; this.scope = saved;
     }
-    if (!this.std11) return { expr: this.binary(7) };
+    return { expr: this.templateValue() };
+  }
+  /**
+   * A value inside a template's angle brackets -- an argument, or a parameter's default: any conditional
+   * expression but for an unparenthesised `>` (14.2/3), so `_From::value == _To::value` and `__w < N` are
+   * read whole. Before C++11 the shift level and above, as it always was here.
+   */
+  templateValue() {
+    if (!this.std11) return this.binary(7);
     const outer = this.noGreater;
     this.noGreater = true;
-    try { return { expr: this.conditional() }; } finally { this.noGreater = outer; }
+    try { return this.conditional(); } finally { this.noGreater = outer; }
   }
   /** The '>' closing a template's list; `>>` closes two, so it leaves one behind. */
   closeAngle() {
@@ -761,7 +769,9 @@ class CxxParser {
     // A class named as a function or a variable already is (`struct stat` after `stat()`) is reached by its tag only.
     // `struct X x;` naming a class already known declares nothing: only a definition, a first mention, or
     // `class X;` alone, which declares X here even past an outer X (Queen's `class Graphics;`).
-    const defines = this.isP('{') || this.isP(':') || (this.isP('<') && this.isTemplate(name));
+    // C++11's class-virt-specifier, `struct F final { ... }` (9/1): an identifier with a meaning only here.
+    const finalAhead = () => this.std11 && this.isIdent() && this.peek().v === 'final' && (this.isP('{', 1) || this.isP(':', 1));
+    const defines = this.isP('{') || this.isP(':') || finalAhead() || (this.isP('<') && this.isTemplate(name));
     if (name && !owner && !this.isTemplate(name) && this.scope.names.get(name) !== 'func' && this.scope.names.get(name) !== 'var' && (defines || this.isP(';') || !this.scope.find(name))) {
       // A first mention anywhere else -- `class GenMaterial *Material;` as a member, which .kkrieger's
       // geneffect.hpp relies on for genoverlay.hpp -- declares the class in the nearest enclosing
@@ -774,6 +784,8 @@ class CxxParser {
     const specAt = this.i;
     const specArgs = name && this.isP('<') && this.isTemplate(name) ? this.templateArgs() : null;
     const specKey = specArgs ? [name, ...this.ts.slice(specAt, this.i).map((t) => t.v)].join(' ') : null;
+    const final = finalAhead();
+    if (final) this.next();
     if (!this.isP('{') && !this.isP(':')) {
       return { k: 'named', qname: { parts: [{ name }], global: false }, elaborated: key };
     }
@@ -836,7 +848,7 @@ class CxxParser {
     this.expectP('}');
     const cLinkage = this.cLinkage(this.ts[this.i - 1]);
     while (this.isKw('__attribute__')) packed = this.skipAttribute().includes('packed') || packed;
-    return { k: 'class', key, name, bases, members, loc, cLinkage, pack: packed ? 1 : this.pack ?? null, ...(owner ? { owner } : {}), ...(specArgs ? { specArgs } : {}) };
+    return { k: 'class', key, name, bases, members, loc, cLinkage, pack: packed ? 1 : this.pack ?? null, ...(owner ? { owner } : {}), ...(specArgs ? { specArgs } : {}), ...(final ? { final } : {}) };
   }
 
   /**
@@ -1140,6 +1152,8 @@ class CxxParser {
         suffixes.push(f);
         continue;
       }
+      // GNU's attribute after the declarator's name: `const __c_locale& __cloc __attribute__ ((__unused__))`.
+      if (this.isKw('__attribute__')) { this.skipAttribute(); continue; }
       break;
     }
     } finally { this.scope = savedScope; }

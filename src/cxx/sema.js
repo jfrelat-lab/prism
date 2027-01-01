@@ -30,6 +30,7 @@
 
 import * as T from './types.js';
 import { CxxError } from './parse.js';
+import { SCALARS } from '../sema/abi.js';
 import { exprMethods } from './sema-expr.js';
 import { stmtMethods } from './sema-stmt.js';
 
@@ -711,6 +712,22 @@ export class Sema {
     const n = Number(v);
     return Number.isSafeInteger(n) ? n : null;
   }
+  /** sizeof(t) where i386's ABI alone settles it (abi.js) -- scalars, pointers, enumerations, arrays of them; else null. */
+  scalarSize(t) {
+    if (this.gcc2) return null;       // Watcom's C++ may be a 16-bit model, whose sizes are another table
+    switch (t.k) {
+      case 'ref': return this.scalarSize(t.to);
+      case 'ptr': return SCALARS.pointer.size;
+      case 'enum': return t.en.base ? this.scalarSize(t.en.base) : SCALARS.enum.size;
+      case 'array': { const one = t.n == null ? null : this.scalarSize(t.of); return one === null ? null : one * t.n; }
+      case 'prim': {
+        // long double's size is compile.longDouble's, which the front end does not see
+        const c = { bool: '_Bool', wchar_t: this.msvc ? 'unsigned short' : 'int', char16_t: 'unsigned short', char32_t: 'unsigned int' }[t.name] ?? t.name;
+        return c === 'long double' ? null : SCALARS[c]?.size ?? null;
+      }
+      default: return null;
+    }
+  }
   /** { v: BigInt, t } for an integral constant expression, or null. */
   constTyped(e, env) {
     const I = (v, t) => ({ v: wrapInt(v, t), t });
@@ -725,6 +742,18 @@ export class Sema {
       case 'paren': return this.constTyped(e.e, env);
       case 'trait': return { v: this.trait(e, env) ? 1n : 0n, t: T.BOOL };
       case 'noexceptop': return { v: this.noexceptOf(e.e, env, e) ? 1n : 0n, t: T.BOOL };
+      // A size known without a class's layout, which stays the C compiler's: `bool = __w < sizeof(int) * 8`.
+      case 'sizeof': {
+        let t = null;
+        if (e.type) t = this.declType(e.type.specs, e.type.derivs, env, e);
+        else {
+          let inner = e.e;
+          while (inner.k === 'paren') inner = inner.e;
+          if (inner.k === 'id' && this.lookupName(inner.name, env)?.ent?.k === 'type') t = this.namedType(inner.name, env, e);
+        }
+        const n = t ? this.scalarSize(t) : null;
+        return n === null ? null : I(BigInt(n), T.UINT);
+      }
       case 'sizeofpack': {
         const b = env.bind?.get(e.name);
         if (b?.k !== 'pack') this.fail(`sizeof...(${e.name}): not a parameter pack`, e);
@@ -889,7 +918,7 @@ export class Sema {
     const cls = {
       k: 'classinfo', name: name ?? `<anonymous>`, cname: name ? this.scopedName(name, env) : `__anon${++this.anon}`,
       key, complete: false, bases: [], fields: [], scope: null, ctors: [], dtor: null, convs: [], methods: [],
-      hasVptr: false, ownVptr: false, vtable: [], cLink: false, node, virt: [], vbases: [],
+      hasVptr: false, ownVptr: false, vtable: [], cLink: false, node, virt: [], vbases: [], outer: env.cls ?? null,
     };
     cls.scope = new Scope(env.scope, { cls });
     this.classes.push(cls);
@@ -914,6 +943,7 @@ export class Sema {
     cls.key = it.key;
     cls.cLink = !!it.cLinkage;
     cls.node = it;
+    if (it.final) cls.final = true;
     const cenv = { scope: cls.scope, cls, bind };
     cls.env = cenv;
     cls.virt = [];
@@ -1683,6 +1713,24 @@ export class Sema {
 
   functionDefinition(it, env) {
     const q = it.decl.name.parts;
+    // A member function of a class nested in a class template, `basic_string<...>::_Rep::_M_destroy`: kept on the
+    // class template with the path to the nested class, for each instance's nested class to find (findTemplateBody).
+    if (q.length > 2 && it.template?.length) {
+      for (let i = q.length - 3; i >= 0; i--) {
+        let owner = null;
+        try { owner = this.qualified({ parts: q.slice(0, i + 1).map((p) => ({ name: p.name })), global: it.decl.name.global }, env, it); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+        if (owner?.k !== 'template') { if (owner) break; continue; }
+        const nestPath = q.slice(i + 1, -1).map((p) => p.name);
+        const def = { ...it, nestPath };
+        (owner.tmpl.nestedOutOfLine ??= []).push(def);
+        for (const cls of this.instances.values()) {
+          if (cls.template !== owner.tmpl || !cls.complete || cls.specialised) continue;
+          const inner = this.nestedClassAt(cls, nestPath);
+          if (inner?.complete) this.outOfLine(def, inner);
+        }
+        return null;
+      }
+    }
     if (q.length > 1) {
       // A member defined outside its class: A::f, or a class template's A<T>::f -- or a function of
       // a namespace defined from outside it, N::f.
@@ -1720,12 +1768,42 @@ export class Sema {
     const list = isCtor ? cls.ctorTemplates : cls.scope.get(raw)?.templates;
     if (!list?.length) this.fail(`${cls.name} declares no member template ${raw}`, it);
     const n = it.decl.derivs[it.decl.derivs.length - 1].params.length;
-    const ft = list.find((t) => t.nparams === n && t.params.length === it.template.length);
+    const cands = list.filter((t) => t.nparams === n && t.params.length === it.template.length);
+    // Overloads alike in their counts (basic_string's two _S_construct, input_iterator_tag and
+    // forward_iterator_tag) are told apart by their parameter types, template parameters matched by place.
+    const ft = cands.length > 1 ? (cands.find((t) => this.sameTemplateSignature(t, it, cls)) ?? cands[0]) : cands[0];
     if (!ft) this.fail(`${cls.name}::${raw}: no member template declared as this one is defined`, it);
     // The definition's parameter names are the ones its body uses; instances made before it get it now.
     Object.assign(ft, { declAst: ft.declAst ?? ft.ast, ast: it, params: it.template });
     for (const f of ft.instances.values()) if (!f.body) { this.attachBody(f, it, this.instanceEnv(ft, f.targs)); if (f.used) this.use(f); }
     return null;
+  }
+  /** Whether member template ft, as declared, has the parameter types definition `it` gives, its template parameters by place. */
+  sameTemplateSignature(ft, it, cls) {
+    const decl = ft.declAst ?? ft.ast;
+    const types = (ast, params, scope, bind) => {
+      const synth = params.map((p, i) => [p.name, p.value ? { k: 'tvalue', value: `__synth${i}` } : { k: 'prim', name: `__synth${i}` }]);
+      const env = { scope, cls, bind: new Map([...(bind ?? []), ...synth]) };
+      return ast.decl.derivs[ast.decl.derivs.length - 1].params.map((p) => this.declType(p.specs, p.decl.derivs, env, ast));
+    };
+    try {
+      const a = types(decl, ft.params, ft.env.scope, ft.env.bind), b = types(it, it.template, cls.scope, cls.env?.bind ?? cls.bind);
+      return a.length === b.length && a.every((t, i) => T.same(t, b[i]));
+    } catch (e) { if (e instanceof CxxError) return false; throw e; }
+  }
+  /** The class `path` names inside cls (`['_Rep']`), or null. */
+  nestedClassAt(cls, path) {
+    for (const name of path) {
+      const ent = cls?.scope.get(name);
+      cls = ent?.k === 'type' && ent.type.k === 'class' ? ent.type.cls : null;
+    }
+    return cls;
+  }
+  /** A nested class's way up to the class template instance it is in, and the names on the way (`['_Rep']`). */
+  templateHome(cls) {
+    const path = [];
+    while (cls && !cls.template && cls.outer) { path.unshift(cls.name); cls = cls.outer; }
+    return cls?.template ? { home: cls, path } : null;
   }
   outOfLine(it, cls) {
     // A member template of a class template, defined outside both: the member template of this instance. (The
@@ -1751,9 +1829,15 @@ export class Sema {
     // (`template<> T *Singleton<T>::_singleton = 0;` -- DECLARE_SINGLETON -- is not that: an explicit
     // specialisation names one instance and is that instance's definition, in this unit alone, used
     // here or not. It is defined below as any static member is.)
+    // A member of a class nested in one, `template<...> const T basic_string<...>::_Rep::_S_max_size = ...`: kept
+    // on the class template with the path to the nested class, for each instance's nested class to find.
     if (q.length > 1 && it.template?.length) {
-      const owner = this.qualified({ parts: q.slice(0, -1).map((p) => ({ name: p.name })), global: d.name.global }, env, it);
-      if (owner?.k === 'template') { (owner.tmpl.staticDefs ??= []).push(it); return null; }
+      for (let i = q.length - 2; i >= 0; i--) {
+        let owner = null;
+        try { owner = this.qualified({ parts: q.slice(0, i + 1).map((p) => ({ name: p.name })), global: d.name.global }, env, it); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+        if (owner?.k === 'template') { (owner.tmpl.staticDefs ??= []).push({ ...it, nestPath: q.slice(i + 1, -1).map((p) => p.name) }); return null; }
+        if (owner) break;
+      }
     }
     if (q.length > 1) {
       // (Its type is the class's declaration's: what follows A::x is read in A's scope, and
