@@ -38,7 +38,7 @@ export class CxxError extends Error {
 }
 
 const BUILTIN = new Set(['void', 'bool', 'char', 'short', 'int', 'long', 'float', 'double', 'signed',
-  'unsigned', '__signed', '__signed__', '_Bool', 'wchar_t']);
+  'unsigned', '__signed', '__signed__', '_Bool', 'wchar_t', 'char16_t', 'char32_t', '__float128']);
 // `restrict` is C99's and no C++ keyword (g++ knows __restrict): Doom 3 names a variable so (RenderSystem_init.cpp)
 const CV = new Set(['const', 'volatile', '__const', '__const__', '__volatile', '__volatile__', '__restrict', '__restrict__',
   /*
@@ -57,10 +57,15 @@ export const KEYWORDS = new Set([...BUILTIN, ...CV, ...STORAGE, ...FUNCSPEC, 'cl
   'true', 'false', 'sizeof', 'return', 'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default',
   'break', 'continue', 'goto', 'namespace', 'using', 'try', 'catch', 'throw', 'static_cast',
   'dynamic_cast', 'const_cast', 'reinterpret_cast', 'typeid', '__attribute__', '__extension__',
-  '__asm__', 'asm', '__typeof__', 'typeof']);
+  '__asm__', 'asm', '__typeof__', '__typeof', 'typeof']);
 // What C++11 makes a keyword: only under std11, so a C++98 program may still name a variable so.
-const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert', 'decltype', 'noexcept']);
+const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert', 'decltype', 'noexcept', 'alignof']);
 const REFUSED = new Set();
+/* g++'s type-trait intrinsics, which libstdc++'s <type_traits> is built on: each a compile-time bool over types. */
+export const TRAITS = new Set(['__is_trivial', '__is_empty', '__is_pod', '__is_final', '__is_union', '__is_class', '__is_enum',
+  '__is_standard_layout', '__is_polymorphic', '__is_literal_type', '__is_abstract', '__is_base_of', '__has_virtual_destructor',
+  '__has_trivial_destructor', '__has_trivial_constructor', '__has_trivial_copy', '__has_trivial_assign',
+  '__has_nothrow_constructor', '__has_nothrow_copy', '__has_nothrow_assign', '__is_convertible_to']);
 const NAMED_CASTS = new Set(['static_cast', 'const_cast', 'reinterpret_cast', 'dynamic_cast']);
 const ALT_TOKENS = { and: '&&', or: '||', not: '!', bitand: '&', bitor: '|', xor: '^', compl: '~',
   and_eq: '&=', or_eq: '|=', xor_eq: '^=', not_eq: '!=' };
@@ -209,8 +214,8 @@ class CxxParser {
     if (t.k === PUNCT && t.v === '::') return this.isTypeName(k);
     if (t.k !== ID) return false;
     if (BUILTIN.has(t.v) || CV.has(t.v) || ['class', 'struct', 'union', 'enum', 'typename'].includes(t.v)) return true;
-    if (t.v === 'decltype' && this.std11) return true;
-    if (t.v === '__typeof__' || t.v === 'typeof') return true;
+    if ((t.v === 'decltype' && this.std11) || t.v === '__decltype') return true;
+    if (t.v === '__typeof__' || t.v === '__typeof' || t.v === 'typeof' || t.v === '__underlying_type') return true;
     // A qualified type: A::B where A is a class or a namespace and B a type inside it.
     return this.isTypeName(k);
   }
@@ -222,7 +227,9 @@ class CxxParser {
       if (t.k === EOF) return j;
       if (t.k === PUNCT && t.v === '<') depth++;
       else if (t.k === PUNCT && t.v === '>') { depth--; if (depth === 0) return j + 1; }
-      else if (t.k === PUNCT && t.v === '>>') { depth -= 2; if (depth <= 0) return j + 1; }
+      // `A<B<T>>`: a `>>` that closes this list and an outer one ends this one AT the token, as closeAngle leaves
+      // it -- past it, `isptr<T>>::value` would read as isptr<T>::value.
+      else if (t.k === PUNCT && t.v === '>>') { depth -= 2; if (depth === 0) return j + 1; if (depth < 0) return j; }
       else if (t.k === PUNCT && (t.v === ';' || t.v === '{')) return j;
       j++;
     }
@@ -258,6 +265,9 @@ class CxxParser {
         return this.topItem();
       } finally { this.linkage = saved; }
     }
+    // C++11 `extern template class allocator<char>;` (14.7.2/2): an instance defined in another unit -- libstdc++'s
+    // own, which is not linked here. Read and dropped: the instance is made where it is used, as any other is.
+    if (this.std11 && this.isKw('extern') && this.isKw('template', 1)) { this.next(); this.explicitInstantiation(); return []; }
     if (this.isKw('template') && !this.isP('<', 1)) return this.explicitInstantiation();
     if (this.isKw('template')) return this.templateDecl();
     if (this.isKw('namespace')) return this.namespaceDecl();
@@ -302,8 +312,25 @@ class CxxParser {
     this.expectP('}');
     return { k: 'namespace', name, items, loc };
   }
+  /** C++11 `using X = type-id;` (7.1.3/2), an alias template's too: at `using`. */
+  isAliasAhead() { return this.std11 && this.isKw('using') && this.isIdent(1) && this.isP('=', 2); }
+  /**
+   * `using X = T;`: the same as `typedef T X;`, and made so. Under `template<...>` it is an alias template (14.5.7),
+   * which templateDecl enters as a template.
+   */
+  aliasDecl({ template = null } = {}) {
+    const loc = this.loc();
+    this.next();
+    const name = this.ident();
+    this.expectP('=');
+    const ty = this.typeId();
+    this.expectP(';');
+    if (!template) this.scope.set(name, 'type');
+    return { k: 'typedef', alias: true, specs: ty.specs, decl: { name: { parts: [{ name }], global: false }, derivs: ty.derivs }, loc };
+  }
   /** `using namespace N;` or `using N::name;`, at file, namespace or block scope. */
   usingDecl() {
+    if (this.isAliasAhead()) return this.aliasDecl();
     const loc = this.loc();
     this.next();
     if (this.eatKw('namespace')) {
@@ -395,8 +422,24 @@ class CxxParser {
     // A parameter may have no name (`template<bool> struct __truth_type`, 14.1): it still takes an argument.
     const paramName = () => (this.isIdent() ? this.ident() : `__prism_tparam${params.length}`);
     while (!this.isP('>')) {
+      // `template<typename, typename...> class _SomePtr`: a template template parameter (14.1), whose argument is a
+      // class template. Its own parameter list is not kept: an argument is checked by the instances it makes.
+      if (this.isKw('template')) {
+        this.next(); this.expectP('<');
+        for (let depth = 1; depth;) { const t = this.next(); if (t.k === PUNCT && t.v === '<') depth++; else if (t.k === PUNCT && t.v === '>') depth--; else if (t.k === PUNCT && t.v === '>>') depth -= 2; }
+        if (!this.eatKw('class') && !this.eatKw('typename')) this.fail('expected class after a template template parameter\'s list');
+        const pack = this.std11 && this.eatP('...');
+        const p = { name: paramName(), value: false, tt: true, def: null, ...(pack ? { pack } : {}) };
+        scope.set(p.name, 'template');
+        if (this.eatP('=')) p.def = { specs: { type: { k: 'named', qname: this.qualName({ allowOperator: false }) } }, derivs: [] };
+        params.push(p);
+        if (!this.eatP(',')) break;
+        continue;
+      }
       if (this.eatKw('class') || this.eatKw('typename')) {
-        const p = { name: paramName(), value: false, def: null };
+        // C++11 `typename... Ts`: a parameter pack, which takes every argument left (14.5.3).
+        const pack = this.std11 && this.eatP('...');
+        const p = { name: paramName(), value: false, def: null, ...(pack ? { pack } : {}) };
         scope.set(p.name, 'type');
         if (this.eatP('=')) p.def = this.typeId();
         params.push(p);
@@ -407,7 +450,8 @@ class CxxParser {
         while (this.eatP('*')) { ptr++; this.eatKw('const'); }
         // an integer, an enumeration (`template< declType_t type >`, by its name) or a pointer
         if (!ptr && specs.type?.k !== 'builtin' && specs.type?.k !== 'name' && specs.type?.k !== 'named') this.fail(`a template parameter that is a value must be of an integer, enumeration or pointer type (${specs.type?.k})`);
-        const p = { name: paramName(), value: true, specs, ptr, def: null };
+        const pack = this.std11 && this.eatP('...');
+        const p = { name: paramName(), value: true, specs, ptr, def: null, ...(pack ? { pack } : {}) };
         if (this.eatP('=')) p.def = this.binary(7);
         params.push(p);
       }
@@ -415,6 +459,13 @@ class CxxParser {
     }
     } finally { this.scope = outer; }
     this.closeAngle();
+    // `template<bool B> template<class I> bool X<B>::f(I)`: a member template of a class template, defined outside
+    // both (14.5.2/1). The inner header is the member's; the outer one, kept as outerTemplate, is the class's.
+    if (this.isKw('template') && this.isP('<', 1)) {
+      const saved = this.scope;
+      this.scope = scope;
+      try { return this.templateDecl(ctx).map((d) => ({ ...d, outerTemplate: params })); } finally { this.scope = saved; }
+    }
     // A class template is a template inside its own body too: `~idList<type>()`.
     if ((this.isKw('class') || this.isKw('struct')) && this.isIdent(1) && (this.isP('{', 2) || this.isP(':', 2) || this.isP(';', 2))) this.scope.set(this.peek(1).v, 'template');
     const saved = this.scope;
@@ -425,6 +476,7 @@ class CxxParser {
     // function that may be called with arguments: `INTERPOLATE<bitFormat>(a, b)`.
     for (const d of [].concat(decl)) {
       if (d.k === 'class' && d.name && !d.specArgs) this.scope.set(d.name, 'template');
+      if (d.k === 'typedef' && d.alias) this.scope.set(d.decl.name.parts[0].name, 'template');
       const isFunc = d.decl && d.decl.derivs.length && d.decl.derivs[d.decl.derivs.length - 1].k === 'func';
       // Not a constructor template's: `template <class _Facet> locale(const locale&, _Facet*)` leaves
       // locale the class it is, which the declarations after it still name.
@@ -443,11 +495,31 @@ class CxxParser {
     this.expectP('<');
     const args = [];
     while (!this.isP('>') && !this.isP('>>')) {
-      args.push(this.startsType() ? this.typeId() : { expr: this.binary(7) });
+      const a = this.templateArg();
+      // `_Bn...`, `const Ts&...`: a pack expansion, one argument per element of the packs it names (sema.js templateArgList).
+      if (this.std11 && this.eatP('...')) a.expand = true;
+      args.push(a);
       if (!this.eatP(',')) break;
     }
     this.closeAngle();
     return args;
+  }
+  /**
+   * One template argument. A type-id when it reads as one up to the ',' or '>' that ends it (14.3/2); else an
+   * expression, in which every operator but '>' may stand (`_Tp(-1) < _Tp(0)`, `A && !B`): the first '>' outside
+   * parentheses closes the list. Before C++11 only what binds tighter than '<' is read, as before.
+   */
+  templateArg() {
+    const ends = () => this.isP(',') || this.isP('>') || this.isP('>>') || this.isP('...');
+    if (this.startsType()) {
+      const at = this.i, saved = this.scope;
+      try { const t = this.typeId(); if (ends() || !this.std11) return t; } catch (e) { if (!(e instanceof CxxError) || !this.std11) throw e; }
+      this.i = at; this.scope = saved;
+    }
+    if (!this.std11) return { expr: this.binary(7) };
+    const outer = this.noGreater;
+    this.noGreater = true;
+    try { return { expr: this.conditional() }; } finally { this.noGreater = outer; }
   }
   /** The '>' closing a template's list; `>>` closes two, so it leaves one behind. */
   closeAngle() {
@@ -552,6 +624,8 @@ class CxxParser {
       const t = this.peek();
       if (t.k !== ID) break;
       const v = t.v;
+      // C++11 `auto`: a type deduced from the initialiser, or given after the parameters (-> T). No storage class.
+      if (v === 'auto' && this.std11) { this.next(); s.type = { k: 'auto', loc: t.loc }; continue; }
       if (STORAGE.has(v)) { this.next(); if (v === 'mutable') s.mutable = true; else if (v !== 'register' && v !== 'auto') s.storage = v; continue; }
       if (CV.has(v)) { this.next(); const c = v.replace(/^__|__$/g, ''); if (c === 'const' || c === 'volatile') s.cv[c] = true; continue; }
       if (v === 'inline' || v === '__inline' || v === '__inline__') { this.next(); s.inline = true; continue; }
@@ -570,9 +644,11 @@ class CxxParser {
       if (v === 'enum') { s.type = this.enumSpecifier(); continue; }
       if (v === 'typename') { this.next(); s.type = { k: 'named', qname: this.qualName({ allowOperator: false }) }; continue; }
       // C++11 decltype(e): the type of an unevaluated expression, which sema decides (7.1.6.2/4).
-      if (v === 'decltype' && this.std11) { const loc = this.loc(); this.next(); this.expectP('('); const e = this.expression(); this.expectP(')'); s.type = { k: 'decltype', e, loc }; continue; }
+      if ((v === 'decltype' && this.std11) || v === '__decltype') { const loc = this.loc(); this.next(); this.expectP('('); const e = this.expression(); this.expectP(')'); s.type = { k: 'decltype', e, loc }; continue; }
+      // g++'s __underlying_type(E): the integer type an enumeration is stored in (<type_traits> underlying_type).
+      if (v === '__underlying_type') { const loc = this.loc(); this.next(); this.expectP('('); s.type = { k: 'underlying', type: this.typeId(), loc }; this.expectP(')'); continue; }
       // g++'s __typeof__(e) or __typeof__(type): the type, never a reference to it.
-      if (v === '__typeof__' || v === 'typeof') {
+      if (v === '__typeof__' || v === '__typeof' || v === 'typeof') {
         const loc = this.loc(); this.next(); this.expectP('(');
         // A type-id when the whole operand reads as one, else an expression: `__typeof__(_Tp2() + _Up2())`.
         const at = this.i;
@@ -751,6 +827,8 @@ class CxxParser {
         // A member template: a class template inside the class, or a function template member.
         if (this.isKw('template')) { for (const m of this.templateDecl({ member: true, cls: name })) { m.access = access; members.push(m); } continue; }
         if (this.std11 && this.isKw('static_assert')) { members.push(this.staticAssert()); continue; }
+        // `using _Base_type::allocate;` (7.3.3): a base's member named in this class; `using X = T;` an alias.
+        if (this.isKw('using')) { const m = this.usingDecl(); m.access = access; members.push(m); continue; }
         // The same object, not a copy: a member declared with a class defined in place points at that definition.
         for (const m of [].concat(this.declaration({ member: true, cls: name }))) { m.access = access; members.push(m); }
       }
@@ -843,6 +921,7 @@ class CxxParser {
    * an array of items; a class or enum defined in the specifiers comes first, as its own item.
    */
   declaration({ top = false, member = false, cls = null, template = null } = {}) {
+    if (this.isAliasAhead()) return this.aliasDecl({ template });
     const loc = this.loc();
     const cLink = this.linkage ? this.linkage === 'C' : this.cLinkage(this.peek());
     const specs = this.declSpecifiers();
@@ -916,10 +995,12 @@ class CxxParser {
         }
       }
       if (isFunc && this.eatP('=')) {
-        // `= 0`: a pure virtual function.
+        // `= 0`: a pure virtual function. C++11's `= default` and `= delete` (8.4.2, 8.4.3).
         const z = this.next();
-        if (z.v !== '0') this.fail('expected 0 after = in a function declaration');
-        item.pure = true;
+        if (this.std11 && z.v === 'default') item.defaulted = true;
+        else if (this.std11 && z.v === 'delete') item.deleted = true;
+        else if (z.v !== '0') this.fail('expected 0 after = in a function declaration');
+        else item.pure = true;
       } else if (this.eatP('=')) {
         item.init = this.isP('{') ? this.braceInit() : this.assignment();
       } else if (this.std11 && this.isP('{') && !isFunc) {
@@ -998,7 +1079,11 @@ class CxxParser {
    */
   declarator({ abstract = false } = {}) {
     const ptrs = [];
+    let pack = false;
     for (;;) {
+      // C++11 `Args&&... args`, `_ArgTypes...`: a function parameter pack (8.3.5/14). One `...` only: in
+      // `_ArgTypes......` the second is C's variadic part, which paramList reads.
+      if (this.std11 && !pack && this.isP('...')) { this.next(); pack = true; continue; }
       if (this.isMemberPointerAhead(0)) {
         // `Logic::*`: a pointer to a member of the class the qualified name names.
         const q = this.qualName({ allowOperator: false });
@@ -1008,6 +1093,7 @@ class CxxParser {
       }
       if (this.eatP('*')) { ptrs.push({ k: 'ptr', cv: this.cvList() }); continue; }
       if (this.eatP('&')) { ptrs.push({ k: 'ref' }); continue; }
+      if (this.std11 && this.eatP('&&')) { ptrs.push({ k: 'ref', rv: true }); continue; }
       if (this.isKw('__attribute__')) { this.skipAttribute(); continue; }
       if (this.peek().k === ID && MODEL_QUALS.has(this.peek().v)) { this.next(); continue; }   // `(__interrupt __far *f)()`
       break;
@@ -1038,6 +1124,8 @@ class CxxParser {
       if (this.isP('(') && (name || inner || abstract) && this.parenIsParams()) {
         const f = this.paramList();
         f.cv = this.cvList();
+        // C++11's ref-qualifier, `R(A...) &` / `void f() &&;` (8.3.5): after a parameter list nothing else starts with & or &&.
+        if (this.std11 && (this.isP('&') || this.isP('&&'))) f.refq = this.next().v;
         // `throw()` promises nothing is thrown, as `noexcept` and `noexcept(true)` do; `throw(X)` and
         // `noexcept(e)` are kept as what they are -- the noexcept operator (sema-expr.js) reads them.
         if (this.isKw('throw')) { this.next(); this.expectP('('); f.noexcept = this.isP(')'); while (!this.eatP(')')) this.next(); }
@@ -1045,6 +1133,10 @@ class CxxParser {
           this.next();
           if (this.eatP('(')) { f.noexcept = { e: this.conditional() }; this.expectP(')'); } else f.noexcept = true;
         }
+        // C++11 `auto f(A a) -> decltype(a.x)`: the return type after the parameters, which it may name (8.3.5/2).
+        if (this.std11 && this.isP('->')) { this.next(); f.trailing = this.typeId(); }
+        // C++11's virt-specifiers, `override` and `final` (10.3): identifiers with a meaning only here.
+        while (this.std11 && this.isIdent() && (this.peek().v === 'override' || this.peek().v === 'final')) f[this.next().v] = true;
         suffixes.push(f);
         continue;
       }
@@ -1052,7 +1144,7 @@ class CxxParser {
     }
     } finally { this.scope = savedScope; }
     const derivs = [...ptrs, ...suffixes.reverse(), ...(inner ? inner.derivs : [])];
-    return { name: inner ? inner.name : name, derivs };
+    return { name: inner ? inner.name : name, derivs, ...(pack ? { pack } : {}) };
   }
 
   /** At k, `C::*` (or `N::C::*`): the start of a pointer to member. */
@@ -1081,7 +1173,7 @@ class CxxParser {
     const j = this.skipTypeSpec(1);
     const t = this.peek(j);
     if (t.k === PUNCT) {
-      if ([',', ')', '*', '&', '[', '='].includes(t.v)) return true;
+      if ([',', ')', '*', '&', '[', '=', '&&', '...'].includes(t.v)) return true;
       if (t.v === '(') return this.isP('*', j + 1) || this.isP('&', j + 1) || this.isMemberPointerAhead(j + 1);
       return false;
     }
@@ -1115,6 +1207,7 @@ class CxxParser {
       let def = null;
       if (this.eatP('=')) def = this.assignment();
       params.push({ specs, decl: d, def });
+      if (this.std11 && this.eatP('...')) { variadic = true; break; }    // `_ArgTypes......`: a pack, then C's `...`
       if (!this.eatP(',')) break;
     }
     this.expectP(')');
@@ -1125,7 +1218,8 @@ class CxxParser {
     // A type named where no declaration can be: `A(` here is never A's constructor being declared.
     const specs = this.declSpecifiers({ allowNone: false, inExpr: true });
     const d = this.declarator({ abstract: true });
-    return { specs, derivs: d.derivs };
+    // `Args...` in a template argument list: the declarator took the `...`, which makes it a pack expansion.
+    return { specs, derivs: d.derivs, ...(d.pack ? { expand: true } : {}) };
   }
 
   // ---------------------------------------------------------------- statements
@@ -1321,9 +1415,10 @@ class CxxParser {
     // `typename iterator_traits<_I>::difference_type __n = 0;` (STLport's _iterator_base.h): a statement that
     // starts with `typename` names a dependent type, and 6.8 settles what follows as a declaration.
     if (t.v === 'typename') return true;
+    if (this.std11 && (t.v === 'constexpr' || t.v === 'auto' || t.v === 'static_assert')) return true;
     // `decltype(e) x`: only a declaration starts so (`decltype(e)(x)` would be a cast, which no code here writes).
-    if (t.v === 'decltype' && this.std11) return true;
-    if (t.v === '__typeof__' || t.v === 'typeof') return true;
+    if ((t.v === 'decltype' && this.std11) || t.v === '__decltype') return true;
+    if (t.v === '__typeof__' || t.v === '__typeof' || t.v === 'typeof') return true;
     // `int(x)` is a cast; `void (*proc)(void)` declares (Doom 3's GLimp_ExtensionPointer)
     if (BUILTIN.has(t.v)) return !this.isP('(', 1) || this.isP('*', 2) || this.isP('&', 2);
     if (!this.startsType()) return false;
@@ -1341,8 +1436,10 @@ class CxxParser {
     return e;
   }
   exprList() {
-    const out = [this.assignment()];
-    while (this.eatP(',')) out.push(this.assignment());
+    // C++11 `f(args...)`, `T(declval<_Args>()...)`: an argument that is a pack expansion (14.5.3/4).
+    const one = () => { const loc = this.loc(), e = this.assignment(); return this.std11 && this.eatP('...') ? { k: 'expand', e, loc } : e; };
+    const out = [one()];
+    while (this.eatP(',')) out.push(one());
     return out;
   }
   assignment() {
@@ -1373,6 +1470,7 @@ class CxxParser {
     for (;;) {
       const t = this.peek();
       if (t.k !== PUNCT || !BINARY[level].includes(t.v)) return a;
+      if (this.noGreater && (t.v === '>' || t.v === '>>')) return a;
       this.next();
       a = { k: 'bin', op: t.v, a, b: this.binary(level + 1), loc: t.loc };
     }
@@ -1399,9 +1497,14 @@ class CxxParser {
       if (t.v === '++' || t.v === '--') { this.next(); return { k: 'pre', op: t.v, e: this.unary(), loc }; }
       if (['-', '+', '!', '~', '*', '&'].includes(t.v)) { this.next(); return { k: 'unary', op: t.v, e: this.castExpr(), loc }; }
     }
+    // `::new T(...)` and `::delete p`: the global operators, named from the global scope (the '::' is punctuation).
+    if (t.k === PUNCT && t.v === '::' && this.isKw('new', 1)) return this.newExpr();
+    if (t.k === PUNCT && t.v === '::' && this.isKw('delete', 1)) { this.next(); return this.unary(); }
     if (t.k === ID) {
       if (t.v === 'sizeof') {
         this.next();
+        // C++11 sizeof...(Ts): how many elements a parameter pack has.
+        if (this.std11 && this.eatP('...')) { this.expectP('('); const name = this.ident(); this.expectP(')'); return { k: 'sizeofpack', name, loc }; }
         // A type-id when it can be one (8.2/2), else an expression: `sizeof(ImDrawList(NULL))` is the size of a
         // temporary, as Dear ImGui's IM_NEW(ImDrawList(NULL)) writes it.
         if (this.isP('(') && this.startsType(1)) {
@@ -1409,6 +1512,15 @@ class CxxParser {
           try { this.next(); const ty = this.typeId(); this.expectP(')'); return { k: 'sizeof', type: ty, loc }; } catch (e) { if (!(e instanceof CxxError)) throw e; this.i = at; this.scope = saved; }
         }
         return { k: 'sizeof', e: this.unary(), loc };
+      }
+      // g++'s __alignof__ (and C++11's alignof): as sizeof, the C compiler's answer.
+      if (t.v === '__alignof__' || t.v === '__alignof' || (t.v === 'alignof' && this.std11)) {
+        this.next();
+        if (this.isP('(') && this.startsType(1)) {
+          const at = this.i, saved = this.scope;
+          try { this.next(); const ty = this.typeId(); this.expectP(')'); return { k: 'alignof', type: ty, loc }; } catch (e) { if (!(e instanceof CxxError)) throw e; this.i = at; this.scope = saved; }
+        }
+        return { k: 'alignof', e: this.unary(), loc };
       }
       if (t.v === 'new' || (t.v === '::' && this.isKw('new', 1))) return this.newExpr();
       if (t.v === 'delete') {
@@ -1424,7 +1536,8 @@ class CxxParser {
   castExpr() {
     // An operand that is itself a unary expression: `**p`, `!*p`, `!--n`, `-sizeof x`.
     const t = this.peek();
-    if ((t.k === PUNCT && ['++', '--', '-', '+', '!', '~', '*', '&'].includes(t.v)) || (t.k === ID && ['sizeof', 'new', 'delete'].includes(t.v))) return this.unary();
+    if ((t.k === PUNCT && ['++', '--', '-', '+', '!', '~', '*', '&'].includes(t.v)) || (t.k === ID && ['sizeof', 'new', 'delete', '__alignof__', '__alignof', 'alignof'].includes(t.v))) return this.unary();
+    if (t.k === PUNCT && t.v === '::' && (this.isKw('new', 1) || this.isKw('delete', 1))) return this.unary();
     if (this.isP('(') && this.startsType(1)) {
       // `(T)e`, unless it is `(T)` followed by nothing castable -- C++ has no compound literals here.
       const save = this.i;
@@ -1478,8 +1591,10 @@ class CxxParser {
       const t = this.peek();
       if (t.k !== PUNCT) return e;
       const loc = t.loc;
-      if (t.v === '(') { this.next(); const args = this.isP(')') ? [] : this.exprList(); this.expectP(')'); e = { k: 'call', fn: e, args, loc }; continue; }
-      if (t.v === '[') { this.next(); const idx = this.expression(); this.expectP(']'); e = { k: 'index', obj: e, idx, loc }; continue; }
+      // Brackets open a place where '>' compares again, as parentheses do (primary).
+      const inside = (read) => { const outer = this.noGreater; this.noGreater = false; try { return read(); } finally { this.noGreater = outer; } };
+      if (t.v === '(') { this.next(); const args = inside(() => (this.isP(')') ? [] : this.exprList())); this.expectP(')'); e = { k: 'call', fn: e, args, loc }; continue; }
+      if (t.v === '[') { this.next(); const idx = inside(() => this.expression()); this.expectP(']'); e = { k: 'index', obj: e, idx, loc }; continue; }
       // `.*` and `->*` are not member accesses: binary() reads them, a level above.
       if ((t.v === '.' || t.v === '->') && this.isP('*', 1)) return e;
       if (t.v === '->*') return e;
@@ -1540,7 +1655,22 @@ class CxxParser {
       while (this.peek().k === STR) parts.push(this.next().v);
       return { k: 'str', parts, loc };
     }
-    if (t.k === PUNCT && t.v === '(') { this.next(); const e = this.expression(); this.expectP(')'); return { k: 'paren', e, loc }; }
+    // GNU `({ stmts; e; })`, a statement expression: what gcc's __atomic builtins expand to here (src/compile.js).
+    if (t.k === PUNCT && t.v === '(' && this.isP('{', 1)) {
+      this.next();
+      const outer = this.noGreater; this.noGreater = false;
+      let block;
+      try { block = this.compound(); } finally { this.noGreater = outer; }
+      this.expectP(')');
+      return { k: 'stmtexpr', block, loc };
+    }
+    if (t.k === PUNCT && t.v === '(') {
+      // Inside parentheses a '>' is a comparison again, in a template argument too: `(extent<_Tp>::value > 0)`.
+      const outer = this.noGreater; this.noGreater = false;
+      let e;
+      try { this.next(); e = this.expression(); this.expectP(')'); } finally { this.noGreater = outer; }
+      return { k: 'paren', e, loc };
+    }
     if (t.k === PUNCT && t.v === '[' && this.std11) return this.lambda();
     // C++11 list-initialisation where an operand is: its type is the parameter's, or the assignment's.
     if (t.k === PUNCT && t.v === '{' && this.std11) return { ...this.braceInit(), loc };
@@ -1548,6 +1678,22 @@ class CxxParser {
       if (t.v === 'this') { this.next(); return { k: 'this', loc }; }
       if (t.v === 'true' || t.v === 'false') { this.next(); return { k: 'bool', v: t.v === 'true', loc }; }
       if (t.v === 'nullptr' && this.std11) { this.next(); return { k: 'nullptr', loc }; }
+      // C++11 noexcept(e): whether e can throw, a constant (5.3.7); its operand is not evaluated.
+      if (t.v === 'noexcept' && this.std11) {
+        this.next(); this.expectP('(');
+        const outer = this.noGreater; this.noGreater = false;
+        let e;
+        try { e = this.expression(); } finally { this.noGreater = outer; }
+        this.expectP(')');
+        return { k: 'noexceptop', e, loc };
+      }
+      if (TRAITS.has(t.v) && this.isP('(', 1)) {
+        this.next(); this.next();
+        const types = [this.typeId()];
+        while (this.eatP(',')) types.push(this.typeId());
+        this.expectP(')');
+        return { k: 'trait', name: t.v, types, loc };
+      }
       if (NAMED_CASTS.has(t.v)) {
         this.next(); this.expectP('<'); const type = this.typeId(); this.expectP('>');
         this.expectP('('); const e = this.expression(); this.expectP(')');

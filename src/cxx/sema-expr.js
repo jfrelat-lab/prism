@@ -14,6 +14,7 @@
 // 2 conversion, 3 user-defined (plus a tenth of its second standard conversion), 4 ellipsis.
 
 import * as T from './types.js';
+import { Scope } from './sema.js';
 
 /** A type as g++'s terminate message names it: `char const*`, `int`. */
 const throwName = (t) => {
@@ -25,6 +26,8 @@ const throwName = (t) => {
 };
 
 const EXACT = 0, QUAL = 0.01, PROMO = 1, CONV = 2, USER = 3, ELLIPSIS = 4;
+// What a `const T&` binding an rvalue loses to a `T&&` binding it (13.3.3.2/3): compared between two reference bindings only.
+const RVAL = 0.005;
 /*
  * Within derived-to-base conversions, the nearer base wins (13.3.3.2/4): random_access_iterator_tag
  * goes to a forward_iterator_tag parameter before an input_iterator_tag one, which is how the STL
@@ -279,9 +282,21 @@ export const exprMethods = {
   dtorOf(cls) { return this.needsDtor(cls) ? (cls.dtor ?? this.implicit(cls, 'dtor')) : null; },
   copyCtorOf(cls) { return this.needsCopy(cls) ? (this.userCopyCtor(cls) ?? this.implicit(cls, 'copy')) : null; },
 
+  /**
+   * A call's function, used unless the call is in an unevaluated operand (sizeof, decltype, noexcept: 5/8), which
+   * odr-uses nothing -- libstdc++'s declval() has a body that static_asserts if it is ever instantiated. A deleted
+   * function is refused there too.
+   */
+  useEvaluated(f, cx) {
+    if (f.deleted) this.fail(`${f.display}: use of a deleted function`, cx.node ?? f.node);
+    if (!cx.sizeofOnly) this.use(f);
+  },
   // ---------------------------------------------------------------- functions in use
   /** Mark a function used: its prototype is written, and its body queued if this unit has it. */
   use(f) {
+    // A deleted function (8.4.3) takes part in overload resolution; choosing it is the error -- in a
+    // substitution, a failure that drops the candidate (deduce).
+    if (f.deleted) this.fail(`${f.display}: use of a deleted function`, f.node);
     if (f.used) {
       /*
        * Used before its body was seen -- `&Logic::fnKillId` in a table above the definition, a
@@ -585,6 +600,7 @@ export const exprMethods = {
    * converting constructor or a conversion function); `explicit` allows explicit constructors too.
    */
   convert(e, to, cx, { user = true, explicit = false } = {}) {
+    if (to.k === 'ref' && to.rv) return this.rvalueBinding(e, to.to, cx, { user, explicit });
     if (to.k === 'ref') {
       const U = to.to;
       const direct = e.lv || e.addr || (e.t.k === 'class' && U.c);
@@ -594,7 +610,8 @@ export const exprMethods = {
           if (path && !(e.t.c && !U.c)) {
             // A temporary binds to a reference to const only.
             if ((e.lv || e.addr) || U.c) {
-              return { rank: (path.length ? CONV + path.length * HOP : EXACT) + (U.c && !e.t.c ? QUAL : 0), refQual: U.c && !e.t.c ? QUAL : 0, gen: () => this.upcastPtr(this.addrOf(e, cx), path, U.cls) };
+              const q = (U.c && !e.t.c ? QUAL : 0) + (e.lv ? 0 : RVAL);
+              return { rank: (path.length ? CONV + path.length * HOP : EXACT) + q, refQual: q, gen: () => this.upcastPtr(this.addrOf(e, cx), path, U.cls) };
             }
           }
         } else if ((e.lv || e.addr) && T.same(e.t, U, { top: false }) && !(e.t.c && !U.c) && e.t.k !== 'array') {
@@ -613,11 +630,12 @@ export const exprMethods = {
       // A reference to const binds to a temporary made from the converted value.
       const v = this.convert(e, T.uncst(U), cx, { user, explicit });
       if (!v) return null;
-      const rank = v.rank + (U.c ? 0 : USER);
+      const rank = v.rank + (U.c ? RVAL : USER);
       // A pinned class's conversion already leaves an object in a temporary of its own (construct,
       // copyOf): the reference is to that object, not to a byte copy of it.
-      if (this.pinnedType(T.uncst(U))) return { rank, gen: () => `(&${v.gen()})` };
-      return { rank, gen: () => { const name = this.temp(cx, T.uncst(U)); const cls = this.isClassy(U); if (cls && this.dtorOf(cls)) cx.pending.push({ name, cls }); return `(${name} = ${v.gen()}, &${name})`; } };
+      const refQual = U.c ? RVAL : undefined;
+      if (this.pinnedType(T.uncst(U))) return { rank, refQual, gen: () => `(&${v.gen()})` };
+      return { rank, refQual, gen: () => this.boundTemp(v, U, cx) };
     }
     const V = T.uncst(to);
     if (e.braceList) return this.braceConv(e, V, cx);
@@ -634,6 +652,31 @@ export const exprMethods = {
     if (e.t.k === 'class') return user ? this.userConv(e, V, cx, explicit) : null;
     if (V.k === 'array' || V.k === 'func' || V.k === 'void') return null;
     return this.scalarConv(e, V);
+  },
+  /** A temporary of type U holding a conversion's value, for a reference to bind: its address. */
+  boundTemp(v, U, cx) {
+    const name = this.temp(cx, T.uncst(U));
+    const cls = this.isClassy(U);
+    if (cls && this.dtorOf(cls)) cx.pending.push({ name, cls });
+    return `(${name} = ${v.gen()}, &${name})`;
+  },
+  /**
+   * Binding a C++11 `U&&` (8.5.3/5): never to an lvalue; to an xvalue or a temporary with an address, that object;
+   * else to a temporary made from the converted value. Against a `const U&` binding of the same rvalue it is the
+   * better one (13.3.3.2/3): that one carries RVAL in its refQual.
+   */
+  rvalueBinding(e, U, cx, opts) {
+    if (e.lv) return null;
+    const V = T.uncst(U);
+    if (e.addr && e.t.k === 'class' && V.k === 'class') {
+      const path = this.derivedPath(e.t.cls, V.cls);
+      if (path && !(e.t.c && !U.c)) return { rank: path.length ? CONV + path.length * HOP : EXACT, refQual: 0, gen: () => this.upcastPtr(this.addrOf(e, cx), path, V.cls) };
+    }
+    if (e.addr && e.t.k !== 'class' && T.same(e.t, U, { top: false }) && !(e.t.c && !U.c)) return { rank: EXACT, refQual: 0, gen: () => this.addrOf(e, cx) };
+    const v = this.convert(e, V, cx, opts);
+    if (!v) return null;
+    if (this.pinnedType(V)) return { rank: v.rank, refQual: 0, gen: () => `(&${v.gen()})` };
+    return { rank: v.rank, refQual: 0, gen: () => this.boundTemp(v, U, cx) };
   },
   /** One user-defined conversion from e to V: a constructor of V, or a conversion function of e's class. */
   userConv(e, V, cx, explicit) {
@@ -751,7 +794,10 @@ export const exprMethods = {
         // The implicit object is converted as an argument is (13.3.1/4): from a derived class, a
         // derived-to-base conversion -- t << "A" on an ostringstream takes the free operator<<(ostream&,
         // const char*), not basic_ostream's member operator<<(const void *).
-        const hops = obj.t.k === 'class' && obj.t.cls !== f.cls ? (this.derivedPath(obj.t.cls, f.cls)?.length ?? 0) : 0;
+        // A function a using-declaration brings into a class counts as that class's member here (13.3.1/4).
+        const via = obj.t.k === 'class' && f.usingIn ? [...f.usingIn].find((c) => c === obj.t.cls || this.derivedPath(obj.t.cls, c)) : null;
+        const home = via ?? f.cls;
+        const hops = obj.t.k === 'class' && obj.t.cls !== home ? (this.derivedPath(obj.t.cls, home)?.length ?? 0) : 0;
         ranks.push((hops ? CONV + hops * HOP : EXACT) + (f.type.thisConst && !obj.t.c ? QUAL : 0));
         refq.push(f.type.thisConst && !obj.t.c ? QUAL : 0);
       } else { ranks.push(EXACT); refq.push(null); }
@@ -830,7 +876,8 @@ export const exprMethods = {
   },
   /** The result of calling f with these C arguments (and this C `this`), as an expression. */
   callResult(f, thisC, cArgs, cx, { direct = true, objC = null } = {}) {
-    this.use(f);
+    if (cx.throwProbe && !this.isNoexcept(f)) cx.throwProbe.may = true;
+    this.useEvaluated(f, cx);
     if (cx.constOnly) cx.dynamic = true;
     // A pinned class by value goes by its address: the argument is the caller's own object (a
     // temporary it made, or the one copied for the call), destroyed by the caller at the end of
@@ -859,7 +906,8 @@ export const exprMethods = {
       call = `(${pre}((${fnType})(${p})->${[...root, '__vptr'].join('.')}[${f.vindex}])(${[p, ...cArgs].join(', ')}))`;
     } else call = `${f.cname}(${all.join(', ')})`;
     const r = f.type.ret;
-    if (r.k === 'ref') return { c: `(*${call})`, t: r.to, lv: true, addr: call };
+    // A call returning T&& is an xvalue (3.10/1): an object with an address, which is not an lvalue.
+    if (r.k === 'ref') return { c: `(*${call})`, t: r.to, lv: !r.rv, addr: call };
     if (sretTemp) { const addr = `(${call}, &${sretTemp})`; return { c: `(*${addr})`, t: r, lv: false, addr, known: true, temporary: true, tempName: sretTemp }; }
     return { c: call, t: r, lv: false };
   },
@@ -892,7 +940,8 @@ export const exprMethods = {
     const self = { k: 'class', cls };
     const name = this.temp(cx, self);
     if (!f) return `(${name})`;
-    this.use(f);
+    if (cx.throwProbe && !this.isNoexcept(f)) cx.throwProbe.may = true;
+    this.useEvaluated(f, cx);
     if (cx.constOnly) cx.dynamic = true;
     // A pinned one stays in its temporary, as an lvalue the caller may take the address of, and dies
     // with the full expression.
@@ -1073,6 +1122,10 @@ export const exprMethods = {
       // exactly that here (convert), so an overload taking a pointer wins over one taking an int.
       // an operand already lowered, inside a call the front end makes itself (ownArrayNew)
       case 'lowered': return n.e;
+      case 'noexceptop': { const v = this.noexceptOf(n.e, cx.env, n) ? 1 : 0; return { c: String(v), t: T.BOOL, lv: false, ctext: String(v) }; }
+      case 'stmtexpr': return this.stmtExpr(n, cx);
+      case 'trait': { const v = this.trait(n, cx.env) ? 1 : 0; return { c: String(v), t: T.BOOL, lv: false, ctext: String(v) }; }
+      case 'sizeofpack': { const v = this.constInt(n, cx.env); return { c: `${v}u`, t: T.UINT, lv: false, ctext: `${v}u` }; }
       case 'nullptr': return { c: '((void *)0)', t: T.ptr(T.VOID), lv: false, zero: true };
       case 'lambda': return this.lambda(n, cx);
       // A braced list has no type of its own: what it initialises gives it one (convert, braceConv).
@@ -1166,6 +1219,11 @@ export const exprMethods = {
         const sub = { ...cx, fn: cx.fn ? { ...cx.fn, temps: [], ntemp: cx.fn.ntemp } : null, pending: [], sizeofOnly: true };
         const e = this.expr(n.e, sub);
         return { c: `sizeof(${this.ct(e.t)})`, t: T.UINT, lv: false };
+      }
+      case 'alignof': {
+        if (n.type) return { c: `__alignof__(${this.ct(this.stripRef(this.declType(n.type.specs, n.type.derivs, cx.env, n)))})`, t: T.UINT, lv: false };
+        const e = this.expr(n.e, { ...cx, fn: cx.fn ? { ...cx.fn, temps: [], ntemp: cx.fn.ntemp } : null, pending: [], sizeofOnly: true });
+        return { c: `__alignof__(${this.ct(e.t)})`, t: T.UINT, lv: false };
       }
       case 'typeid': return this.typeidExpr(n, cx);
       case 'cast':
@@ -1295,6 +1353,10 @@ export const exprMethods = {
   },
 
   idExpr(n, cx) {
+    // An element of a function parameter pack, in a pattern being expanded: the C parameter that element is (exprArgs).
+    const fp = n.name.parts?.length === 1 && !n.name.global ? cx.env.bind?.get(n.name.parts[0].name) : null;
+    if (fp?.k === 'fparam') n = { ...n, name: { parts: [{ name: fp.name }], global: false } };
+    else if (fp?.k === 'pack') this.fail(`parameter pack '${n.name.parts[0].name}' used without '...'`, n);
     const r = this.lookupName(n.name, cx.env);
     /*
      * __func__ and gcc's __FUNCTION__: the function's name as the source spells it, unqualified, as
@@ -1329,7 +1391,7 @@ export const exprMethods = {
         if (ent.templates?.length === 1 && targs?.length === ent.templates[0].params.length) {
           const ft = ent.templates[0];
           const f = this.instantiateFunction(ft, targs.map((a) => this.templateArg(a, cx.env, n)), n);
-          if (!(f.cls && !f.isStatic)) { this.use(f); return { c: f.cname, t: f.type, lv: true, funcs: [f], owner: r.owner, qualified: r.qualified }; }
+          if (!(f.cls && !f.isStatic)) { this.useEvaluated(f, cx); return { c: f.cname, t: f.type, lv: true, funcs: [f], owner: r.owner, qualified: r.qualified }; }
           // A non-static member's instance: one function, which & makes a pointer to member
           // (DOSBox's dbopl.cpp: &Operator::TemplateVolume< Operator::OFF >) and a call reaches through this.
           return { funcs: [f], owner: r.owner, qualified: r.qualified, t: T.VOID, c: '', lv: false };
@@ -1339,7 +1401,7 @@ export const exprMethods = {
         if (ent.list.length !== 1) return { funcs: ent.list, owner: r.owner, qualified: r.qualified, t: T.VOID, c: '', lv: false };
         const f = ent.list[0];
         if (f.cls && !f.isStatic) return { funcs: ent.list, owner: r.owner, qualified: r.qualified, t: T.VOID, c: '', lv: false };
-        this.use(f);
+        this.useEvaluated(f, cx);
         return { c: f.cname, t: f.type, lv: true, funcs: ent.list, owner: r.owner, qualified: r.qualified };
       }
       case 'type': this.fail(`type '${this.qualText(n.name)}' used as a value`, n); break;
@@ -1392,7 +1454,7 @@ export const exprMethods = {
   },
 
   callExpr(n, cx) {
-    const args = n.args.map((a) => this.expr(a, cx));
+    const args = this.exprArgs(n.args, cx);
     let callee = n.fn;
     while (callee.k === 'paren') callee = callee.e;
     if (callee.k === 'pm') return this.memberPointerCall(callee, args, cx, n);
@@ -1506,7 +1568,7 @@ export const exprMethods = {
       cArgs = [`&${sretTemp}`, ...cArgs];
     }
     const call = `${callee}(${[...(objC ? [objC] : []), ...cArgs].join(', ')})`;
-    if (ft.ret.k === 'ref') return { c: `(*${call})`, t: ft.ret.to, lv: true, addr: call };
+    if (ft.ret.k === 'ref') return { c: `(*${call})`, t: ft.ret.to, lv: !ft.ret.rv, addr: call };
     if (sretTemp) { const addr = `(${call}, &${sretTemp})`; return { c: `(*${addr})`, t: ft.ret, lv: false, addr, known: true, temporary: true, tempName: sretTemp }; }
     return { c: call, t: ft.ret, lv: false };
   },
@@ -1699,11 +1761,12 @@ export const exprMethods = {
   /** An explicit conversion of e to `to` (a cast in any spelling). */
   castExpr(to, e, cx, node) {
     if (to.k === 'ref') {
-      const v = this.convert(e, to, cx);
-      if (v) { const p = v.gen(); return { c: `(*${p})`, t: to.to, lv: true, addr: p }; }
+      // static_cast<T&&>(x), std::move's: an xvalue of x, even of an lvalue (5.2.9/3).
+      const v = this.convert(e, to.rv ? T.ref(to.to) : to, cx) ?? (to.rv ? this.convert(e, to, cx) : null);
+      if (v) { const p = v.gen(); return { c: `(*${p})`, t: to.to, lv: !to.rv, addr: p }; }
       if (!e.lv && !e.addr) this.fail('a cast to a reference of something that is not an lvalue', node);
       const p = `((${this.ct(T.ptr(to.to))})${this.addrOf(e, cx)})`;
-      return { c: `(*${p})`, t: to.to, lv: true, addr: p };
+      return { c: `(*${p})`, t: to.to, lv: !to.rv, addr: p };
     }
     const V = T.uncst(to);
     if (V.k === 'void') return { c: `((void)${e.funcs && !e.c ? '0' : e.c})`, t: T.VOID, lv: false };
@@ -1861,9 +1924,33 @@ export const exprMethods = {
     e.items ??= [this.expr(b.items[0], cx)];
     return this.convert(e.items[0], V, cx);
   },
+  /**
+   * GNU `({ ... })`: C's own statement expression around the lowered statements, its value the last one's -- which
+   * is read in the block's scope, so the statements are lowered here rather than by block().
+   */
+  stmtExpr(n, cx) {
+    if (!cx.fn) this.fail('a statement expression outside a function', n);
+    const stmts = n.block.stmts, last = stmts.at(-1);
+    const scope = new Scope(cx.env.scope);
+    const inner = { ...cx, env: { ...cx.env, scope } };
+    const cl = { vars: [], kind: 'block' };
+    cx.fn.cleanups.push(cl);
+    try {
+      const lines = stmts.slice(0, last?.k === 'expr' ? -1 : undefined).map((s) => this.stmt(s, inner));
+      let t = T.VOID;
+      if (last?.k === 'expr') {
+        const x = this.expr(last.e, inner);
+        if (x.t.k === 'class' || (x.t.k === 'ref' && x.t.to.k === 'class')) this.fail('a statement expression whose value is a class object', n);
+        t = this.stripRef(x.t);
+        lines.push(`${x.c};`);
+      }
+      if (cl.vars.length) this.fail('a statement expression declaring an object with a destructor', n);
+      return { c: `({ ${lines.filter(Boolean).join(' ')} })`, t: T.uncst(t), lv: false };
+    } finally { cx.fn.cleanups.pop(); }
+  },
   functionalCast(n, cx) {
     const t = T.uncst(this.declType(n.type.specs, n.type.derivs, cx.env, n));
-    const args = n.args.map((a) => this.expr(a, cx));
+    const args = this.exprArgs(n.args, cx);
     if (t.k !== 'class') {
       if (args.length === 0) return { c: `((${this.ct(t)})0)`, t, lv: false, zero: T.isInteger(t) };
       if (args.length !== 1) this.fail(`${T.show(t)}(...) takes one value`, n);
@@ -1945,11 +2032,14 @@ export const exprMethods = {
       ? `${p} = (${this.ct(pt)})(${this.coerce(this.expr(n.place[0], cx), T.ptr(T.VOID), cx, n)})`
       : `${p} = (${this.ct(pt)})malloc(sizeof(${this.ct(t)}))`;
     if (!cls) {
-      if (n.args && n.args.length === 1) return { c: `(${alloc}, *${p} = ${this.coerce(this.expr(n.args[0], cx), t, cx, n)}, ${p})`, t: pt, lv: false };
-      if (n.args) return { c: `(${alloc}, *${p} = 0, ${p})`, t: pt, lv: false };
+      // `new (p) int(std::forward<_Args>(__args)...)`: the pack's elements, one value at most.
+      const sargs = n.args ? this.exprArgs(n.args, cx) : null;
+      if (sargs && sargs.length > 1) this.fail(`new ${T.show(t)} takes one value`, n);
+      if (sargs && sargs.length === 1) return { c: `(${alloc}, *${p} = ${this.coerce(sargs[0], t, cx, n)}, ${p})`, t: pt, lv: false };
+      if (sargs) return { c: `(${alloc}, *${p} = 0, ${p})`, t: pt, lv: false };
       return { c: `(${alloc}, ${p})`, t: pt, lv: false };
     }
-    const args = (n.args ?? []).map((a) => this.expr(a, cx));
+    const args = this.exprArgs(n.args ?? [], cx);
     // A pinned object is built in the memory new got for it: `new S(make())` copies nothing.
     if (this.pinned(cls)) return { c: `(${alloc}, ${this.constructAt(`(*${p})`, cls, args, cx, n).replace(/;$/, '') || '0'}, ${p})`, t: pt, lv: false };
     const pick = this.pickCtor(cls, args, cx, n);

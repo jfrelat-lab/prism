@@ -102,6 +102,7 @@ export class Sema {
     this.queue = [];                      // functions whose bodies are still to be written
     this.templates = new Map();           // name -> { ast, params, env, outOfLine: [] }
     this.instances = new Map();
+    this.templateUid = 0;
     this.inits = [];                      // dynamic initialisation of this unit's globals, in order
     this.finis = [];                      // their destruction, to run in reverse at exit
     this.anon = 0;
@@ -163,6 +164,7 @@ export class Sema {
         return null;
       }
       case 'typedef': {
+        if (it.template) { this.declareTemplate({ ...it, name: this.lastName(it.decl.name) }, env); return null; }
         const type = this.declType(it.specs, it.decl.derivs, env, it);
         const name = this.lastName(it.decl.name);
         /*
@@ -261,6 +263,28 @@ export class Sema {
     return null;
   }
   /**
+   * `using Base::name;` in a class (7.3.3): the base's member, by that name, in this class's scope. A base's
+   * functions join the overload set this class declares under the name (as a copy: the base's stays its own).
+   */
+  usingMember(m, cls, cenv) {
+    const q = m.qname;
+    const name = this.lastName(q);
+    const owner = this.namedType({ parts: q.parts.slice(0, -1), global: q.global }, cenv, m);
+    if (owner.k !== 'class') this.fail(`using ${this.qualText(q)}: not a member of a class`, m);
+    this.complete(owner.cls, m);
+    if (name === owner.cls.name || name === owner.cls.template?.name) this.fail(`using ${this.qualText(q)}: inheriting constructors is not supported`, m);
+    const ent = this.memberEntity(owner.cls, name)?.ent ?? this.fail(`'${name}' is not a member of ${owner.cls.name}`, m);
+    // A data member stays where it is, reached through its base (what `using` changes of it is access alone):
+    // copied here it would lose the path to it, `this->__b0._M_impl`.
+    if (ent.k === 'var' && ent.field) return;
+    const mine = cls.scope.get(name);
+    if (ent.k === 'funcs') {
+      for (const f of ent.list) (f.usingIn ??= new Set()).add(cls);
+      cls.scope.set(name, { ...ent, list: [...(mine?.k === 'funcs' ? mine.list : []), ...ent.list] });
+    }
+    else cls.scope.set(name, ent);
+  }
+  /**
    * What a qualified name's qualifier and name denote, without instantiating its last part: an
    * entity ({ k: 'namespace' | 'type' | 'template' | 'funcs' | 'var' ... }) or null. Used where the
    * name may be a namespace, which no type or value lookup returns.
@@ -275,7 +299,7 @@ export class Sema {
       else return null;
       if (!ent) return null;
       if (i + 1 < q.parts.length && ent.k === 'template' && p.targs) {
-        ent = { k: 'type', type: this.instantiate(ent.tmpl, p.targs.map((a) => this.templateArg(a, env, node)), node) };
+        ent = { k: 'type', type: this.instantiate(ent.tmpl, this.templateArgList(p.targs, env, node), node) };
       }
     }
     return ent;
@@ -294,7 +318,8 @@ export class Sema {
   declType(specs, derivs, env, node) {
     let t = this.specType(specs, env, node);
     for (const d of derivs) t = this.derive(t, d, env, node);
-    return t;
+    // A constexpr object is const (7.1.5/9); a constexpr function is not made so.
+    return specs.constexpr && t.k !== 'func' ? T.cst(t) : t;
   }
   specType(specs, env, node) {
     const s = specs.type;
@@ -305,6 +330,13 @@ export class Sema {
     if (s.k === 'builtin') t = this.builtin(s.words, node);
     else if (s.k === 'named') t = s.defined?.info ? this.typeOfInfo(s.defined.info) : this.namedType(s.qname, env, node, s.elaborated);
     else if (s.k === 'decltype') t = this.decltypeOf(s.e, env, node);
+    else if (s.k === 'auto') t = { k: 'auto' };          // a placeholder: a trailing return type or an initialiser replaces it
+    else if (s.k === 'underlying') {
+      const e = T.uncst(this.declType(s.type.specs, s.type.derivs, env, node));
+      if (e.k !== 'enum') this.fail(`__underlying_type of ${T.show(e)}, not an enumeration`, node);
+      // Without a fixed base, g++ stores an enumeration in unsigned int unless an enumerator is negative.
+      t = e.en.base ?? (e.en.unsigned === false ? T.INT : T.UINT);
+    }
     else if (s.k === 'typeof') {
       t = s.type ? this.declType(s.type.specs, s.type.derivs, env, node)
         : this.expr(s.e, { env, fn: null, pending: [], constOnly: true, sizeofOnly: true, node }).t;
@@ -334,6 +366,9 @@ export class Sema {
     if (n('double')) return n('long') ? T.prim('long double') : T.DOUBLE;
     if (n('char')) return T.prim(uns ? 'unsigned char' : sig ? 'signed char' : 'char');
     if (n('wchar_t')) return T.WCHAR;
+    if (n('char16_t')) return T.CHAR16;
+    if (n('__float128')) return T.prim('__float128');
+    if (n('char32_t')) return T.CHAR32;
     if (n('short')) return T.prim(uns ? 'unsigned short' : 'short');
     if (n('long') >= 2) return T.prim(uns ? 'unsigned long long' : 'long long');
     if (n('long') === 1) return T.prim(uns ? 'unsigned long' : 'long');
@@ -348,8 +383,12 @@ export class Sema {
       let ent;
       if (i === 0) {
         const b = env.bind?.get(p.name);
-        if (b && !p.targs) {
+        if (b?.k === 'ttemplate') {
+          if (!p.targs) this.fail(`template ${p.name} needs arguments`, node);
+          found = this.instantiate(b.tmpl, this.templateArgList(p.targs, env, node), node);
+        } else if (b && !p.targs) {
           if (b.k === 'tvalue') this.fail(`'${p.name}' is a value, not a type`, node);
+          if (b.k === 'pack') this.fail(`parameter pack '${p.name}' used without '...'`, node);
           found = b;
         } else {
           ent = qname.global ? this.global.find(p.name) : this.lookupType(p.name, env, more);
@@ -376,7 +415,7 @@ export class Sema {
         // A class template's instance named by its injected name and given arguments is the template again: inside
         // a class derived from idList<idStr>, `idList<int> m_ids` is idList<int> (Doom 3's idListGUILocal).
         const tmpl = ent.k === 'template' ? ent.tmpl : p.targs && ent.k === 'type' && ent.type.k === 'class' && ent.type.cls.template ? ent.type.cls.template : null;
-        found = tmpl ? this.instantiate(tmpl, (p.targs ?? this.fail(`template ${p.name} needs arguments`, node)).map((a) => this.templateArg(a, env, node)), node) : ent.type;
+        found = tmpl ? this.instantiate(tmpl, this.templateArgList(p.targs ?? this.fail(`template ${p.name} needs arguments`, node), env, node), node) : ent.type;
       }
       ns = null;
       if (more) {
@@ -389,11 +428,37 @@ export class Sema {
     return found;
   }
   /**
+   * Template arguments as written, where a pack expansion (`_Bn...`, `const Ts&...`, 14.5.3/5) is one argument
+   * per element of the packs it names, each read with those packs bound to that element.
+   */
+  templateArgList(list, env, node) {
+    const out = [];
+    for (const a of list) {
+      if (!a.expand) { out.push(this.templateArg(a, env, node)); continue; }
+      const packs = packsIn(a, env);
+      if (!packs.length) this.fail('a pack expansion that names no parameter pack', node);
+      const n = packs[0][1].items.length;
+      if (packs.some(([, p]) => p.items.length !== n)) this.fail('parameter packs of different lengths expanded together', node);
+      for (let k = 0; k < n; k++) {
+        const bind = new Map(env.bind);
+        for (const [name, p] of packs) bind.set(name, p.items[k]);
+        out.push(this.templateArg(a, { ...env, bind }, node));
+      }
+    }
+    return out;
+  }
+  /**
    * A template argument: a type, or (for a parameter that is a value) an integer constant -- or the address of a
    * variable with linkage, for a pointer parameter: `name` (an array, decaying) or `&name`, kept as the variable's
    * entity, which a use of the parameter in the instance then names.
    */
   templateArg(a, env, node) {
+    // A class template named alone: the argument of a template template parameter (14.3.3).
+    const st = a.specs?.type;
+    if (st?.k === 'named' && !a.derivs.length && !st.qname.parts.at(-1).targs) {
+      const tmpl = this.templateNamed(st.qname, env);
+      if (tmpl) return { k: 'ttemplate', tmpl };
+    }
     if (a.expr) {
       const v = this.constInt(a.expr, env);
       if (v !== null) return { k: 'tvalue', value: v };
@@ -406,6 +471,23 @@ export class Sema {
     }
     return this.declType(a.specs, a.derivs, env, node);
   }
+  /** The class template a name names, if it names one (a template template parameter's binding too), else null. */
+  templateNamed(qname, env) {
+    if (qname.parts.length === 1 && !qname.global) {
+      const b = env.bind?.get(qname.parts[0].name);
+      if (b) return b.k === 'ttemplate' ? b.tmpl : null;
+    }
+    let ent = null;
+    try {
+      if (qname.parts.length === 1) ent = qname.global ? this.global.find(qname.parts[0].name) : this.lookupType(qname.parts[0].name, env);
+      else {
+        const owner = this.namedType({ ...qname, parts: qname.parts.slice(0, -1) }, env, null);
+        ent = owner.k === 'class' ? owner.cls.scope.get(qname.parts.at(-1).name) : null;
+      }
+    } catch (e) { if (e instanceof CxxError) return null; throw e; }
+    return ent?.k === 'template' && ent.tmpl.ast.k !== 'typedef' && !ent.tmpl.ast.decl ? this.cprefixed(ent.tmpl) : null;
+  }
+  cprefixed(tmpl) { tmpl.cprefix ??= this.scopedName(tmpl.name, tmpl.env); return tmpl; }
   /**
    * A type by unqualified name: the scopes outward, each class scope including its bases. With
    * `qualifier`, a namespace too -- the name is the first part of `N::T`.
@@ -432,7 +514,8 @@ export class Sema {
   derive(t, d, env, node) {
     switch (d.k) {
       case 'ptr': { const p = T.ptr(t); return d.cv?.const ? T.cst(p) : p; }
-      case 'ref': return t.k === 'ref' ? t : T.ref(t);
+      // Reference collapsing (8.3.2/6): a reference to a reference is an lvalue one unless both are rvalue ones.
+      case 'ref': return t.k === 'ref' ? (t.rv && d.rv ? t : T.ref(t.to)) : d.rv ? T.rref(t) : T.ref(t);
       case 'memptr': {
         const ct = this.namedType(d.qname, env, node);
         if (ct.k !== 'class') this.fail('a pointer to member of something that is not a class', node);
@@ -459,13 +542,138 @@ export class Sema {
         return T.array(t, n);
       }
       case 'func': {
-        let params = d.params.map((p) => T.paramType(this.declType(p.specs, p.decl.derivs, env, node)));
+        const expanded = this.expandParams(d.params, env, node);
+        let params = expanded.map(({ p, env: penv }) => T.paramType(this.declType(p.specs, p.decl.derivs, penv, node)));
+        if (d.trailing) {
+          if (t.k !== 'auto') this.fail('a trailing return type after a return type that is not auto', node);
+          // Read where the parameters are declared: `-> decltype(__y.base() - __x.base())`.
+          const scope = new Scope(env.scope);
+          const bind = new Map(env.bind ?? []);
+          expanded.forEach(({ p, index }, i) => {
+            if (!p.decl.name) return;
+            const n = this.lastName(p.decl.name), c = index === undefined ? n : `__${n}${index}`;
+            scope.set(c, { k: 'var', name: c, type: params[i], cname: T.cIdent(c) });
+            if (index !== undefined) { if (bind.get(n)?.k !== 'pack' || index === 0) bind.set(n, { k: 'pack', items: [] }); bind.get(n).items.push({ k: 'fparam', name: c }); }
+          });
+          t = this.declType(d.trailing.specs, d.trailing.derivs, { ...env, scope, bind }, node);
+        }
         // `( ALvoid )`, a typedef of void alone and unnamed, is an empty list as `( void )` is (OpenAL's al.h, Doom 3's idal.h)
         if (params.length === 1 && T.uncst(params[0]).k === 'void' && !d.params[0].decl.name && !d.variadic) params = [];
-        return T.func(t, params, d.variadic, !!d.cv?.const);
+        const ft = T.func(t, params, d.variadic, !!d.cv?.const);
+        return d.refq ? { ...ft, refq: d.refq } : ft;
       }
       default: this.fail(`declarator ${d.k}`, node);
     }
+  }
+
+  /**
+   * A parameter list with its packs expanded: each parameter once, and a pack (`Args&&... args`) once per element of
+   * the template packs its type names, with those bound to that element. { p, env, index } -- index the element's,
+   * for a pack, so paramInfo can name it.
+   */
+  expandParams(params, env, node) {
+    const out = [];
+    for (const p of params) {
+      // Outside an instance (a pack not yet bound to anything): the declaration as written, one parameter.
+      if (!p.decl.pack || !packsIn({ specs: p.specs, derivs: p.decl.derivs }, env).length) { out.push({ p, env }); continue; }
+      this.packEnvs({ specs: p.specs, derivs: p.decl.derivs }, env, node).forEach((penv, index) => out.push({ p, env: penv, index }));
+    }
+    return out;
+  }
+  /**
+   * The environments a pack expansion's pattern is read in, one per element: each pack the pattern names bound to
+   * that element (14.5.3/6). The packs it names must all have the same length.
+   */
+  packEnvs(ast, env, node) {
+    const packs = packsIn(ast, env);
+    if (!packs.length) this.fail('a pack expansion that names no parameter pack', node);
+    const n = packs[0][1].items.length;
+    if (packs.some(([, pk]) => pk.items.length !== n)) this.fail(`packs of different lengths expanded together (${packs.map(([name]) => name).join(', ')})`, node);
+    return Array.from({ length: n }, (_, k) => {
+      const bind = new Map(env.bind);
+      for (const [name, pk] of packs) bind.set(name, pk.items[k]);
+      return { ...env, bind };
+    });
+  }
+  /** Lowered call arguments, a pack expansion among them giving one argument per element. */
+  exprArgs(list, cx) {
+    return list.flatMap((a) => (a.k === 'expand' ? this.packEnvs(a.e, cx.env, a).map((env) => this.expr(a.e, { ...cx, env })) : [this.expr(a, cx)]));
+  }
+
+  /**
+   * noexcept(e), 5.3.7: false when e, unevaluated, calls a function that is not declared not to throw, or throws.
+   * The calls are the ones lowering e makes (callResult, construct), each checked by isNoexcept.
+   */
+  noexceptOf(e, env, node) {
+    const throwProbe = { may: false };
+    this.expr(e, { env, fn: null, pending: [], constOnly: true, sizeofOnly: true, node, throwProbe });
+    return !throwProbe.may && !mentionsThrow(e);
+  }
+  /**
+   * Is f declared not to throw: `noexcept`, `noexcept(true)`, `throw()` -- or a destructor without a specification,
+   * which C++11 makes noexcept (12.4/3), or a member this front end made implicitly (it has no declaration).
+   */
+  isNoexcept(f) {
+    const spec = f.node?.decl?.derivs?.at(-1)?.noexcept;
+    if (spec === true) return true;
+    if (spec?.e) return this.constInt(spec.e, f.bodyEnv ?? f.cls?.env ?? { scope: this.global, cls: null, bind: null }) === 1;
+    if (f.isDtor) return true;
+    return !f.node?.decl;
+  }
+
+  // ---------------------------------------------------------------- type traits
+  /*
+   * g++'s trait intrinsics (<type_traits>: is_enum, is_empty, is_trivial, is_base_of ...), answered from what this
+   * front end knows of a class once complete. "User-provided" here is "declared in the class": the implicit members
+   * this front end makes are not in cls.ctors, cls.dtor or the operator= set.
+   */
+  trait(e, env) {
+    const ts = e.types.map((x) => T.uncst(this.declType(x.specs, x.derivs, env, e)));
+    const [t] = ts;
+    const cls = t.k === 'class' ? t.cls : null;
+    if (cls && !cls.complete) this.complete(cls, e);
+    switch (e.name) {
+      case '__is_enum': return t.k === 'enum';
+      case '__is_union': return cls?.key === 'union';
+      case '__is_class': return !!cls && cls.key !== 'union';
+      case '__is_polymorphic': return !!cls?.hasVptr;
+      case '__is_abstract': return !!cls && this.allVirtuals(cls).some((f) => f.pure && !cls.vtable.some((v) => v !== f && this.overrides(v, f) && !v.pure));
+      case '__has_virtual_destructor': return !!cls && this.allVirtuals(cls).some((f) => f.isDtor);
+      case '__is_final': return !!cls?.final;
+      case '__is_empty': return !!cls && this.emptyClass(cls);
+      case '__is_base_of': { const d = ts[1].k === 'class' ? ts[1].cls : null; if (d && !d.complete) this.complete(d, e); return !!cls && !!d && (cls === d || this.allBases(d).includes(cls)); }
+      case '__has_trivial_destructor': return this.trivially(t, 'dtor');
+      case '__has_trivial_constructor': case '__has_nothrow_constructor': return this.trivially(t, 'default');
+      case '__has_trivial_copy': case '__has_nothrow_copy': return this.trivially(t, 'copy');
+      case '__has_trivial_assign': case '__has_nothrow_assign': return this.trivially(t, 'assign');
+      case '__is_trivial': return ['default', 'copy', 'assign', 'dtor'].every((w) => this.trivially(t, w));
+      case '__is_standard_layout': return this.standardLayout(t);
+      case '__is_pod': return this.standardLayout(t) && ['default', 'copy', 'assign', 'dtor'].every((w) => this.trivially(t, w));
+      case '__is_literal_type': return t.k === 'ref' || this.trivially(t, 'dtor');
+      default: this.fail(`${e.name} is not implemented`, e);
+    }
+  }
+  /** Is a special member of type t trivial (12.1/5, 12.8/12, 12.8/25, 12.4/5): none declared, none virtual, and so for every base and member. */
+  trivially(t, which) {
+    if (t.k === 'array') return this.trivially(T.uncst(t.of), which);
+    if (t.k !== 'class') return true;
+    const cls = t.cls;
+    if (cls.hasVptr || cls.vbases.length) return false;
+    const self = (p) => p.k === 'ref' && T.uncst(p.to).k === 'class' && T.uncst(p.to).cls === cls;
+    if (which === 'dtor' && cls.dtor) return false;
+    if (which === 'default' && (cls.ctors.length || cls.fields.some((f) => f.def))) return false;
+    if (which === 'copy' && cls.ctors.some((c) => c.type.params.length >= 1 && self(c.type.params[0]) && !c.type.params[0].rv)) return false;
+    if (which === 'assign' && (cls.scope.get('operator=')?.list ?? []).some((f) => f.type.params.length === 1)) return false;
+    return cls.bases.every((b) => this.trivially({ k: 'class', cls: b }, which)) && cls.fields.every((f) => this.trivially(T.uncst(f.type), which));
+  }
+  emptyClass(cls) {
+    return !cls.hasVptr && !cls.vbases.length && !cls.fields.some((f) => !f.bits || f.bits > 0) && cls.bases.every((b) => this.emptyClass(b));
+  }
+  standardLayout(t) {
+    if (t.k === 'array') return this.standardLayout(T.uncst(t.of));
+    if (t.k !== 'class') return t.k !== 'ref';
+    const cls = t.cls;
+    return !cls.hasVptr && !cls.vbases.length && cls.bases.every((b) => this.standardLayout({ k: 'class', cls: b })) && cls.fields.every((f) => this.standardLayout(T.uncst(f.type)));
   }
 
   // ---------------------------------------------------------------- constants
@@ -515,6 +723,13 @@ export class Sema {
       case 'chr': { const c = this.charValue(e.v); return I(BigInt(c), /^L/.test(e.v) ? T.WCHAR : c > 255 || c < -128 ? T.INT : T.CHAR); }
       case 'bool': return { v: e.v ? 1n : 0n, t: T.BOOL };
       case 'paren': return this.constTyped(e.e, env);
+      case 'trait': return { v: this.trait(e, env) ? 1n : 0n, t: T.BOOL };
+      case 'noexceptop': return { v: this.noexceptOf(e.e, env, e) ? 1n : 0n, t: T.BOOL };
+      case 'sizeofpack': {
+        const b = env.bind?.get(e.name);
+        if (b?.k !== 'pack') this.fail(`sizeof...(${e.name}): not a parameter pack`, e);
+        return I(BigInt(b.items.length), T.UINT);
+      }
       case 'id': {
         const ent = this.lookupName(e.name, env)?.ent;
         if (ent?.k === 'enumerator' && ent.value !== null) return I(BigInt(ent.value), ent.type);
@@ -736,6 +951,7 @@ export class Sema {
       if (m.k === 'enum') { this.declareEnum(m, cenv); continue; }
       if (m.k === 'static_assert') { const c = this.staticAssert(m, cenv); if (c) this.out.vars.push(c); continue; }
       if (m.k === 'typedef') { cls.scope.set(this.lastName(m.decl.name), { k: 'type', type: this.declType(m.specs, m.decl.derivs, cenv, m) }); continue; }
+      if (m.k === 'usingdecl') { this.usingMember(m, cls, cenv); continue; }
       if (m.k === 'func') { this.memberFunction(m, cls, cenv, m); continue; }
       if (m.k === 'decl') {
         const isFunc = m.decl.derivs.length && m.decl.derivs[m.decl.derivs.length - 1].k === 'func';
@@ -793,8 +1009,9 @@ export class Sema {
   /** A class used where it must be complete: an instance of a template is made now. */
   complete(cls, node) {
     if (cls.complete) return cls;
-    if (cls.pending) { const p = cls.pending; cls.pending = null; p(); }
-    if (!cls.complete) this.fail(`'${cls.name}' is incomplete here`, node);
+    if (cls.pending) { const p = cls.pending; cls.pending = null; try { p(); } catch (e) { cls.brokenBy ??= e; throw e; } }
+    // An instance whose making failed once (inside a substitution, where the error was taken for SFINAE) says why.
+    if (!cls.complete) this.fail(cls.brokenBy ? `'${cls.name}' could not be made: ${cls.brokenBy.message.split('\n')[0]}` : `'${cls.name}' is incomplete here`, node);
     return cls;
   }
 
@@ -902,23 +1119,26 @@ export class Sema {
       (ent.tmpl.partials ??= []).push({ params: it.template, patterns: it.specArgs, ast: it, env });
       return null;
     }
-    const args = this.withDefaults(ent.tmpl, it.specArgs.map((a) => this.templateArg(a, env, it)), it);
+    const args = this.withDefaults(ent.tmpl, this.templateArgList(it.specArgs, env, it), it);
     ent.tmpl.specs.set(args.map(T.mangle).join(','), { ast: it, env });
     return null;
   }
   /** The arguments of a template, its parameters' defaults filling those not given. */
   withDefaults(tmpl, args, node) {
-    if (args.length > tmpl.params.length) this.fail(`template ${tmpl.name} takes ${tmpl.params.length} argument(s)`, node);
+    const pack = tmpl.params.at(-1)?.pack;
+    if (args.length > tmpl.params.length && !pack) this.fail(`template ${tmpl.name} takes ${tmpl.params.length} argument(s)`, node);
     const out = [...args];
     for (let i = out.length; i < tmpl.params.length; i++) {
       const p = tmpl.params[i];
+      if (p.pack) break;                  // a pack given nothing is empty
       if (!p.def) this.fail(`template ${tmpl.name} takes ${tmpl.params.length} argument(s)`, node);
       // A default is read where the template was declared, the parameters before it bound.
-      const denv = { scope: tmpl.env.scope, cls: tmpl.env.cls ?? null, bind: new Map([...(tmpl.env.bind ?? []), ...tmpl.params.slice(0, i).map((q, j) => [q.name, out[j]])]) };
-      out.push(p.value ? this.templateArg({ expr: p.def }, denv, node) : this.declType(p.def.specs, p.def.derivs, denv, node));
+      const denv = { scope: tmpl.env.scope, cls: tmpl.env.cls ?? null, bind: new Map([...(tmpl.env.bind ?? []), ...bindParams(tmpl.params.slice(0, i), out)]) };
+      out.push(p.value ? this.templateArg({ expr: p.def }, denv, node) : this.templateArg(p.def, denv, node));
     }
-    tmpl.params.forEach((p, i) => {
-      if (p.value !== (out[i].k === 'tvalue')) this.fail(`template ${tmpl.name}: argument ${i + 1} must be a ${p.value ? 'value' : 'type'}`, node);
+    out.forEach((a, i) => {
+      const p = tmpl.params[Math.min(i, tmpl.params.length - 1)];
+      if (p.value !== (a.k === 'tvalue') || !!p.tt !== (a.k === 'ttemplate')) this.fail(`template ${tmpl.name}: argument ${i + 1} must be a ${p.value ? 'value' : p.tt ? 'class template' : 'type'}`, node);
     });
     return this.typedValues(tmpl.params, out, tmpl.env, node);
   }
@@ -938,13 +1158,20 @@ export class Sema {
   }
   instantiate(tmpl, args, node) {
     args = this.withDefaults(tmpl, args, node);
-    const key = `${tmpl.name}<${args.map(T.mangle).join(',')}>`;
+    // An alias template names its type-id with the arguments bound (14.5.7/2): no class of its own.
+    if (tmpl.ast.k === 'typedef') {
+      const env = { ...tmpl.env, bind: new Map([...(tmpl.env.bind ?? []), ...bindParams(tmpl.params, args)]) };
+      return this.declType(tmpl.ast.specs, tmpl.ast.decl.derivs, env, node);
+    }
+    // Keyed by the template itself, not its name: allocator<int>::rebind<int> and __alloc_traits<...>::rebind<int>
+    // are instances of two member templates that share a name.
+    const key = `${tmpl.uid ??= ++this.templateUid}:${tmpl.name}<${args.map(T.mangle).join(',')}>`;
     let cls = this.instances.get(key);
     if (cls) return { k: 'class', cls };
     let exact = tmpl.specs?.get(args.map(T.mangle).join(','));
     let partial = exact ? null : this.partialFor(tmpl, args, node);
     let spec = exact ?? partial;
-    const bind = new Map([...(tmpl.env.bind ?? []), ...(partial ? partial.bind : spec ? [] : tmpl.params.map((p, i) => [p.name, args[i]]))]);
+    const bind = new Map([...(tmpl.env.bind ?? []), ...(partial ? partial.bind : spec ? [] : bindParams(tmpl.params, args))]);
     cls = this.newClass(tmpl.name, tmpl.ast.key, tmpl.ast, tmpl.env);
     cls.name = `${tmpl.name}<${args.map(T.show).join(', ')}>`;
     cls.cname = `${this.scopedName(tmpl.name, tmpl.env)}I${args.map(T.mangle).join('')}E`;
@@ -971,7 +1198,7 @@ export class Sema {
       if (ast.k === 'fwdclass') this.fail(`${cls.name}: the template is declared and never defined`, node);
       const info = ast.info;
       // An instance named before the definition was seen binds the definition's parameter names too.
-      if (!spec && !partial) tmpl.params.forEach((p, i) => { if (!bind.has(p.name)) bind.set(p.name, args[i]); });
+      if (!spec && !partial) for (const [k, v] of bindParams(tmpl.params, args)) if (!bind.has(k)) bind.set(k, v);
       this.declareClass(ast, spec ? spec.env : tmpl.env, { cls, bind });
       ast.info = info;
       // The template's own name inside an instance is that instance.
@@ -997,6 +1224,11 @@ export class Sema {
    * counterpart is, with the enclosing class's own arguments still bound.
    */
   declareMemberTemplate(m, cls, cenv) {
+    if (m.k === 'typedef') {
+      const name = this.lastName(m.decl.name);
+      cls.scope.set(name, { k: 'template', tmpl: { name, ast: m, params: m.template, env: cenv, outOfLine: [], specs: new Map() } });
+      return;
+    }
     if (m.k === 'class' || m.k === 'fwdclass') {
       if (m.specArgs) this.fail(`${cls.name}::${m.name}: an explicit specialisation of a member template`, m);
       const prior = cls.scope.get(m.name);
@@ -1035,7 +1267,10 @@ export class Sema {
     const pos = new Map(it.template.map((p, i) => [p.name, `#${i}`]));
     // A parameter's own top-level const is no part of the signature (8.3.5/3): imgui_internal.h declares
     // DragBehaviorT(..., T v_min, ...) and imgui_widgets.cpp defines it with const TYPE v_min.
-    const sig = JSON.stringify([it.template.length, fd.params.map((p) => [p.specs.type, p.decl.derivs.length ? p.specs.cv : {}, p.decl.derivs]), fd.cv],
+    // The return type too (14.5.6.1/4): libstdc++'s SFINAE overloads differ in nothing else, `_Require<A> f(...)`
+    // beside `_Require<__not_<A>> f(...)`.
+    const sig = JSON.stringify([it.template.length, fd.params.map((p) => [p.specs.type, p.decl.derivs.length ? p.specs.cv : {}, p.decl.derivs, !!p.decl.pack]), fd.cv,
+      it.specs.type, it.decl.derivs.slice(0, -1), fd.trailing ?? null],
       (k, v) => (k === 'loc' ? undefined : k === 'name' && pos.has(v) ? pos.get(v) : v));
     let ft = list.find((t) => t.sig === sig);
     if (!ft) { ft = { name, params: it.template, nparams: fd.params.length, sig, ast: it, env, instances: new Map() }; list.push(ft); }
@@ -1050,38 +1285,73 @@ export class Sema {
   instanceEnv(ft, args) {
     const cls = ft.member?.cls ?? ft.env.cls ?? null;
     const typed = this.typedValues(ft.params, args, ft.env, null);
-    return { scope: ft.member ? cls.scope : ft.env.scope, cls, bind: new Map([...(ft.env.bind ?? []), ...ft.params.map((p, i) => [p.name, typed[i]])]) };
+    return { scope: ft.member ? cls.scope : ft.env.scope, cls, bind: new Map([...(ft.env.bind ?? []), ...bindParams(ft.params, typed)]) };
   }
   /** The instance of ft a call with these explicit template arguments and argument expressions makes, or null. */
   deduce(ft, explicit, args, env, node) {
     const names = ft.params.map((p) => p.name);
     const bind = new Map();
-    explicit.forEach((a, i) => { if (i < names.length) bind.set(names[i], this.templateArg(a, env, node)); });
-    if (explicit.length > names.length) return null;
+    const given = this.templateArgList(explicit, env, node);
+    // A pack given nothing explicitly is left to deduction (14.8.1/8), not bound empty.
+    for (const [k, v] of bindParams(ft.params, given)) if (v.k !== 'pack' || v.items.length) bind.set(k, v);
+    if (given.length > names.length && !ft.params.at(-1)?.pack) return null;
+    explicit = given;
     const fd = ft.ast.decl.derivs[ft.ast.decl.derivs.length - 1];
-    if (args.length > fd.params.length && !fd.variadic) return null;
+    if (args.length > fd.params.length && !fd.variadic && !fd.params.at(-1)?.decl.pack) return null;
     let ok = true;
     // A parameter given explicitly is not deduced: its arguments are converted to it.
     const open = names.slice(explicit.length);
-    fd.params.forEach((p, i) => { if (i < args.length && !this.deduceOne(p.specs, p.decl.derivs, args[i].t, bind, open)) ok = false; });
+    const packNames = new Set(ft.params.filter((p) => p.pack).map((p) => p.name));
+    fd.params.forEach((p, i) => {
+      // A parameter naming no template parameter left to deduce takes no part (14.8.2.1/4): its argument is only
+      // converted -- `0` to `_Wrap_type<typename _Up::iterator_category>*`, _Up given explicitly.
+      if (!p.decl.pack && !open.some((n) => mentions({ specs: p.specs, derivs: p.decl.derivs }, n))) return;
+      if (!p.decl.pack) { if (i < args.length && !this.deduceOne(p.specs, p.decl.derivs, args[i].t, bind, open, args[i].lv)) ok = false; return; }
+      /*
+       * A function parameter pack, `_Args&&... __args` (14.8.2.1/1): the pattern deduced from each argument left,
+       * alone, and each template pack it names bound to the list. Only a last parameter pack is deduced here.
+       */
+      if (i !== fd.params.length - 1) { ok = false; return; }
+      const mine = [...packNames].filter((n) => open.includes(n) && mentions({ specs: p.specs, derivs: p.decl.derivs }, n));
+      const items = new Map(mine.map((n) => [n, []]));
+      for (const a of args.slice(i)) {
+        const one = new Map([...bind].filter(([n]) => !items.has(n)));
+        if (!this.deduceOne(p.specs, p.decl.derivs, a.t, one, open, a.lv)) { ok = false; return; }
+        for (const n of mine) { if (!one.has(n)) { ok = false; return; } items.get(n).push(one.get(n)); }
+        for (const [n, v] of one) if (!items.has(n)) { if (bind.has(n) && !this.bindOne(bind, n, v)) { ok = false; return; } bind.set(n, v); }
+      }
+      for (const [n, list] of items) if (!this.bindOne(bind, n, { k: 'pack', items: list })) ok = false;
+    });
     if (!ok) return null;
     const out = [];
     for (const p of ft.params) {
-      if (bind.has(p.name)) { out.push(bind.get(p.name)); continue; }
+      const b = bind.get(p.name);
+      if (b?.k === 'pack') { out.push(...b.items); continue; }
+      if (b) { out.push(b); continue; }
+      if (p.pack) continue;               // deduced from nothing: empty
       if (!p.def) return null;
-      const denv = { scope: ft.env.scope, cls: null, bind: new Map(ft.params.slice(0, out.length).map((q, j) => [q.name, out[j]])) };
-      out.push(p.value ? this.templateArg({ expr: p.def }, denv, node) : this.declType(p.def.specs, p.def.derivs, denv, node));
+      // Read where the template was declared: a member template's enclosing class arguments still bound.
+      const denv = { scope: ft.env.scope, cls: null, bind: new Map([...(ft.env.bind ?? []), ...bindParams(ft.params.slice(0, out.length), out)]) };
+      // A default that fails to substitute is a deduction failure too (14.8.2/5): `typename = decltype(...)`.
+      try { out.push(p.value ? this.templateArg({ expr: p.def }, denv, node) : this.templateArg(p.def, denv, node)); } catch (e) { if (e instanceof CxxError) return null; throw e; }
     }
-    return this.instantiateFunction(ft, out, node);
+    // A substitution that fails -- `typename enable_if<false>::type`, a member the type has not -- makes no
+    // candidate rather than an error (14.8.2/8: SFINAE); libstdc++'s <type_traits> tests types by it.
+    try { return this.instantiateFunction(ft, out, node); } catch (e) { if (e instanceof CxxError) return null; throw e; }
   }
   /**
    * Deduce from one parameter written `specs derivs` and the type of its argument: T, T*, T&, const T&, T (&)[N].
    * False when the argument cannot match or contradicts an earlier deduction.
    */
-  deduceOne(specs, derivs, argT, bind, names) {
+  deduceOne(specs, derivs, argT, bind, names, lv = false) {
     const ds = [...derivs];
     let a = argT;
-    if (ds.length && ds[ds.length - 1].k === 'ref') ds.pop();
+    if (ds.length && ds[ds.length - 1].k === 'ref') {
+      const r = ds.pop();
+      // A forwarding reference, `T&&` of a parameter T itself (14.8.2.1/3): from an lvalue, T is a reference to it.
+      const st = specs.type, q = st?.k === 'named' && !st.qname.global && st.qname.parts.length === 1 ? st.qname.parts[0] : null;
+      if (r.rv && lv && !ds.length && !specs.cv?.const && !specs.cv?.volatile && q && !q.targs && names.includes(q.name)) return this.bindOne(bind, q.name, T.ref(a.k === 'ref' ? a.to : a));
+    }
     else { if (a.k === 'array') a = T.ptr(T.elemOf(a)); else if (a.k === 'func') a = T.ptr(a); a = T.uncst(a); }
     while (ds.length) {
       const d = ds.pop();
@@ -1140,22 +1410,44 @@ export class Sema {
    * partial ordering decides for the forms the STL uses; two equally specific ones are an ambiguity.
    */
   partialFor(tmpl, args, node) {
-    let best = null, bestScore = -1, tie = false;
+    let best = null, bestScore = -Infinity, tie = false;
     for (const p of tmpl.partials ?? []) {
-      const names = p.params.map((q) => q.name);
+      const names = paramNames(p.params);
       const bind = new Map();
-      if (p.patterns.length !== args.length) continue;
-      if (!p.patterns.every((pat, i) => this.matchArg(pat, args[i], bind, names))) continue;
+      if (!this.matchArgList(p.patterns, args, bind, names)) continue;
       if (!names.every((n) => bind.has(n))) continue;
       const penv = { scope: p.env.scope, cls: p.env.cls ?? null, bind: new Map([...(p.env.bind ?? []), ...bind]) };
       let same = false;
-      try { same = p.patterns.every((pat, i) => T.mangle(this.templateArg(pat, penv, node)) === T.mangle(args[i])); } catch { same = false; }
+      try { same = this.templateArgList(p.patterns, penv, node).map(T.mangle).join(',') === args.map(T.mangle).join(','); } catch { same = false; }
       if (!same) continue;
       const score = p.patterns.reduce((s, pat) => s + this.patternScore(pat, names), 0);
       if (score > bestScore) { best = { ...p, bind }; bestScore = score; tie = false; } else if (score === bestScore) tie = true;
     }
     if (best && tie) this.fail(`${tmpl.name}<${args.map(T.show).join(', ')}>: two partial specialisations match equally`, node);
     return best;
+  }
+  /**
+   * Match a list of template-argument patterns against arguments. A last pattern that is a pack expansion
+   * (`_Bn...`, `pair<K, Ts>...`) takes every argument left, each matched alone, and binds each pack it names to
+   * the list of what its element matched -- empty when no argument is left.
+   */
+  matchArgList(pats, args, bind, names) {
+    const last = pats.at(-1), fixed = last?.expand ? pats.slice(0, -1) : pats;
+    if (last?.expand ? args.length < fixed.length : args.length !== pats.length) return false;
+    if (!fixed.every((pat, i) => this.matchArg(pat, args[i], bind, names))) return false;
+    if (!last?.expand) return true;
+    const packs = [...names.packs ?? []].filter((n) => mentions(last, n));
+    const items = new Map(packs.map((n) => [n, []]));
+    for (const a of args.slice(fixed.length)) {
+      const one = new Map([...bind].filter(([k]) => !items.has(k)));
+      if (!this.matchArg(last, a, one, names)) return false;
+      for (const [k, v] of one) {
+        if (items.has(k)) items.get(k).push(v);
+        else if (!this.bindOne(bind, k, v)) return false;
+      }
+    }
+    for (const [k, list] of items) bind.set(k, { k: 'pack', items: list });
+    return true;
   }
   /** Match one template-argument pattern (a type-id or an expression) against an argument, binding parameters. */
   matchArg(pat, a, bind, names) {
@@ -1172,12 +1464,13 @@ export class Sema {
     const ds = [...derivs];
     while (ds.length) {
       const d = ds.pop();
-      if (d.k === 'ref') { if (a.k !== 'ref') return false; a = a.to; continue; }
+      if (d.k === 'ref') { if (a.k !== 'ref' || !!d.rv !== !!a.rv) return false; a = a.to; continue; }
       if (d.k === 'ptr') { if (a.k !== 'ptr' || !!d.cv?.const !== !!a.c) return false; a = a.to; continue; }
       if (d.k === 'array') { if (a.k !== 'array') return false; a = a.of; continue; }
       if (d.k === 'func') {
-        if (a.k !== 'func' || d.params.length !== a.params.length) return false;
-        if (!d.params.every((q, i) => this.matchType(q.specs, q.decl.derivs, a.params[i], bind, names))) return false;
+        if (a.k !== 'func' || !!d.variadic !== !!a.variadic || !!d.cv?.const !== !!a.thisConst || (d.refq ?? null) !== (a.refq ?? null)) return false;
+        const pats = d.params.map((q) => ({ specs: q.specs, derivs: q.decl.derivs, ...(q.decl.pack ? { expand: true } : {}) }));
+        if (!this.matchArgList(pats, a.params, bind, names)) return false;
         a = a.ret;
         continue;
       }
@@ -1188,13 +1481,19 @@ export class Sema {
     if (st?.k !== 'named' || st.qname.parts.length !== 1 || st.qname.global) return true;
     const part = st.qname.parts[0];
     if (!part.targs) return names.includes(part.name) ? this.bindOne(bind, part.name, a) : true;
-    // `pair<_T1, _T2>`, `reverse_iterator<_It>`: an instance of that template, its arguments matched in turn
-    if (a.k !== 'class' || !a.cls.targs || a.cls.template?.name !== part.name) return false;
+    // `pair<_T1, _T2>`, `reverse_iterator<_It>`: an instance of that template, its arguments matched in turn --
+    // `_SomePtr<_Tp, _Args...>`, _SomePtr a template template parameter, an instance of any template.
+    if (a.k !== 'class' || !a.cls.targs) return false;
+    if (names.includes(part.name)) { if (!this.bindOne(bind, part.name, { k: 'ttemplate', tmpl: this.cprefixed(a.cls.template) })) return false; }
+    else if (a.cls.template?.name !== part.name) return false;
+    if (part.targs.at(-1)?.expand) return this.matchArgList(part.targs, a.cls.targs, bind, names);
     if (part.targs.length > a.cls.targs.length) return false;
     return part.targs.every((q, i) => this.matchArg(q, a.cls.targs[i], bind, names));
   }
   /** How much a pattern says beyond a bare parameter: the measure partialFor orders candidates by. */
   patternScore(pat, names) {
+    // An expansion matches any number of arguments: less specialised than any fixed list (14.5.6.2/8).
+    if (pat.expand) return -1;
     if (pat.expr) return pat.expr.k === 'id' && names.includes(pat.expr.name.parts.at(-1)?.name) ? 0 : 1;
     let n = pat.derivs.length + (pat.specs.cv?.const ? 1 : 0);
     const st = pat.specs.type;
@@ -1208,6 +1507,7 @@ export class Sema {
   /** Bind template parameter n to type a, or check a against what an earlier argument bound. */
   bindOne(bind, n, a) {
     const prior = bind.get(n);
+    if (prior?.k === 'pack') return a.k === 'pack' && prior.items.length === a.items.length && prior.items.every((x, i) => T.mangle(x) === T.mangle(a.items[i]));
     if (prior) return prior.k === 'tvalue' ? a.k === 'tvalue' && prior.value === a.value : a.k !== 'tvalue' && T.same(prior, a);
     bind.set(n, a);
     return true;
@@ -1295,12 +1595,23 @@ export class Sema {
     } else type = this.declType(m.specs, derivs, cenv, m);
     const name = isCtor ? '<ctor>' : isDtor ? '<dtor>' : raw;
     const isStatic = m.specs.storage === 'static';
+    /*
+     * `= default` (8.4.2): the member the class would have had implicitly, so the implicit one. A defaulted
+     * default constructor is declared, as one the class gets only while it declares no other constructor.
+     */
+    if (m.defaulted) {
+      if (isDtor) return this.implicit(cls, 'dtor');
+      if (name === 'operator=') return this.implicit(cls, 'assign');
+      if (isCtor && !type.params.length) { const f = this.implicit(cls, 'ctor'); if (!cls.ctors.includes(f)) cls.ctors.push(f); return f; }
+      if (isCtor && type.params.length === 1) return this.implicit(cls, 'copy');
+      this.fail(`${cls.name}::${raw}: only a special member function can be defaulted`, m);
+    }
     // A redeclaration (a template's members are declared once per instance, never twice).
     let f = cls.methods.find((x) => x.name === name && !!x.conv === !!conv && this.sameSignature(x.type, type) && (!conv || T.same(x.conv, conv)));
     if (!f) {
       f = {
         k: 'func', name, display: `${cls.name}::${raw}`, cls, type, isStatic, isVirtual: !!m.specs.virtual, isCtor, isDtor, conv,
-        explicit: !!m.specs.explicit, pure: !!m.pure, cLink: false, inline: true, node: m,
+        explicit: !!m.specs.explicit, pure: !!m.pure, cLink: false, inline: true, node: m, deleted: !!m.deleted,
         params: this.paramInfo(derivs[derivs.length - 1], cenv),
       };
       f.cname = this.mangleName(name, cls, type, conv);
@@ -1321,7 +1632,10 @@ export class Sema {
       && a.params.every((p, i) => T.same(p, b.params[i], { top: false }));
   }
   paramInfo(fd, env) {
-    return fd.params.map((p) => ({ name: p.decl.name ? this.lastName(p.decl.name) : null, def: p.def, env }));
+    // A pack's elements are parameters __args0, __args1 ... of the C function; `args...` names them (exprArgs).
+    return this.expandParams(fd.params, env, fd).map(({ p, index }) => ({
+      name: p.decl.name ? `${index === undefined ? '' : '__'}${this.lastName(p.decl.name)}${index ?? ''}` : null, def: p.def, env, pack: index !== undefined && p.decl.name ? this.lastName(p.decl.name) : undefined,
+    }));
   }
   attachBody(f, def, env) {
     f.body = def.body;
@@ -1330,7 +1644,13 @@ export class Sema {
     f.defNode = def;
     // The definition's parameter names are the ones its body uses.
     const fd = def.decl.derivs[def.decl.derivs.length - 1];
-    fd.params.forEach((p, i) => { if (f.params[i]) { f.params[i].name = p.decl.name ? this.lastName(p.decl.name) : f.params[i].name; if (p.def && !f.params[i].def) { f.params[i].def = p.def; f.params[i].env = env; } } });
+    this.paramInfo(fd, env).forEach((p, i) => {
+      const q = f.params[i];
+      if (!q) return;
+      q.name = p.name ?? q.name;
+      q.pack = p.pack;
+      if (p.def && !q.def) { q.def = p.def; q.env = env; }
+    });
   }
 
   /** A function declared at namespace scope (or a friend): added to its overload set. */
@@ -1348,7 +1668,7 @@ export class Sema {
     if (!f) {
       const fd = it.decl.derivs[it.decl.derivs.length - 1];
       f = {
-        k: 'func', name, display: name, cls: null, type, isStatic: true, cLink, node: it, params: this.paramInfo(fd, typeEnv),
+        k: 'func', name, display: name, cls: null, type, isStatic: true, cLink, node: it, params: this.paramInfo(fd, typeEnv), deleted: !!it.deleted,
         inline: !!it.specs.inline, fileStatic: it.specs.storage === 'static' || !!nsOf(env.scope)?.internal,
       };
       f.cname = cLink ? name : this.mangleName(name, null, type, null, nsOf(env.scope));
@@ -1381,19 +1701,7 @@ export class Sema {
       if (ot.k !== 'class') this.fail(`'${ownerName}' is not a class`, it);
       this.complete(ot.cls, it);
       // A member template's definition: `template<bool noXor> void Screen::decode(...) { ... }`.
-      if (it.template?.length) {
-        const raw = this.lastName(it.decl.name);
-        const isCtor = raw === ot.cls.node.name;
-        const list = isCtor ? ot.cls.ctorTemplates : ot.cls.scope.get(raw)?.templates;
-        if (!list?.length) this.fail(`${ot.cls.name} declares no member template ${raw}`, it);
-        const n = it.decl.derivs[it.decl.derivs.length - 1].params.length;
-        const ft = list.find((t) => t.nparams === n && t.params.length === it.template.length);
-        if (!ft) this.fail(`${ot.cls.name}::${raw}: no member template declared as this one is defined`, it);
-        // The definition's parameter names are the ones its body uses; instances made before it get it now.
-        Object.assign(ft, { declAst: ft.declAst ?? ft.ast, ast: it, params: it.template });
-        for (const f of ft.instances.values()) if (!f.body) { this.attachBody(f, it, this.instanceEnv(ft, f.targs)); if (f.used) this.use(f); }
-        return null;
-      }
+      if (it.template?.length) return this.memberTemplateDefinition(it, ot.cls);
       const f = this.outOfLine(it, ot.cls);
       // Not inline: this unit defines it for the whole program.
       if (!it.specs.inline) { f.inline = false; (this.defined ??= []).push(f); }
@@ -1406,7 +1714,23 @@ export class Sema {
     return f;
   }
   /** Give the member of `cls` that this out-of-line definition defines its body. */
+  memberTemplateDefinition(it, cls) {
+    const raw = this.lastName(it.decl.name);
+    const isCtor = raw === cls.node.name || raw === cls.template?.name;
+    const list = isCtor ? cls.ctorTemplates : cls.scope.get(raw)?.templates;
+    if (!list?.length) this.fail(`${cls.name} declares no member template ${raw}`, it);
+    const n = it.decl.derivs[it.decl.derivs.length - 1].params.length;
+    const ft = list.find((t) => t.nparams === n && t.params.length === it.template.length);
+    if (!ft) this.fail(`${cls.name}::${raw}: no member template declared as this one is defined`, it);
+    // The definition's parameter names are the ones its body uses; instances made before it get it now.
+    Object.assign(ft, { declAst: ft.declAst ?? ft.ast, ast: it, params: it.template });
+    for (const f of ft.instances.values()) if (!f.body) { this.attachBody(f, it, this.instanceEnv(ft, f.targs)); if (f.used) this.use(f); }
+    return null;
+  }
   outOfLine(it, cls) {
+    // A member template of a class template, defined outside both: the member template of this instance. (The
+    // outer header's names are taken to be the class template's own, as the instance binds them.)
+    if (it.outerTemplate) return this.memberTemplateDefinition(it, cls);
     const cenv = cls.env;
     const f = this.memberFunction({ ...it, decl: { ...it.decl, name: { parts: [it.decl.name.parts[it.decl.name.parts.length - 1]], global: false } }, specs: { ...it.specs, storage: null } }, cls, cenv, null);
     // Declared static in the class, it stays static however it is defined.
@@ -1474,3 +1798,30 @@ export class Sema {
 }
 
 Object.assign(Sema.prototype, exprMethods, stmtMethods);
+
+/** A template's parameters bound to its arguments: a pack takes every argument from its position on. */
+function bindParams(params, args) {
+  return params.map((p, i) => [p.name, p.pack ? { k: 'pack', items: args.slice(i) } : args[i]]).filter(([, v]) => v !== undefined);
+}
+/** A template's parameter names, with the packs among them as `.packs`, for matching (matchArgList). */
+function paramNames(params) {
+  const names = params.map((q) => q.name);
+  names.packs = new Set(params.filter((q) => q.pack).map((q) => q.name));
+  return names;
+}
+/** Does a pattern's tree name `name` anywhere? */
+function mentions(ast, name) {
+  if (!ast || typeof ast !== 'object') return false;
+  if (ast.name === name) return true;
+  return Object.entries(ast).some(([k, v]) => k !== 'loc' && mentions(v, name));
+}
+/** The parameter packs bound in env that a pattern names: [name, { k: 'pack', items }]. */
+function packsIn(ast, env) {
+  return [...(env.bind ?? [])].filter(([name, v]) => v?.k === 'pack' && mentions(ast, name));
+}
+/** Does an expression tree contain a throw-expression? */
+function mentionsThrow(ast) {
+  if (!ast || typeof ast !== 'object') return false;
+  if (ast.k === 'throw') return true;
+  return Object.entries(ast).some(([k, v]) => k !== 'loc' && mentionsThrow(v));
+}

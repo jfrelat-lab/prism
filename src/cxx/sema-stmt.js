@@ -31,6 +31,11 @@ export const stmtMethods = {
       // A pinned class by value arrives by its address: the object is the caller's.
       scope.set(f.params[i]?.name ?? name, { k: 'var', name, type: p, cname: this.pinnedType(p) ? `(*${name})` : name });
     });
+    // A function parameter pack is bound as a pack of its element parameters: `__args...` expands to them.
+    const fpacks = new Map();
+    f.params.forEach((q) => { if (q?.pack) { if (!fpacks.has(q.pack)) fpacks.set(q.pack, []); fpacks.get(q.pack).push({ k: 'fparam', name: q.name }); } });
+    for (const p of f.node?.decl?.derivs?.at(-1)?.params ?? []) if (p.decl.pack && p.decl.name && !fpacks.has(this.lastName(p.decl.name))) fpacks.set(this.lastName(p.decl.name), []);
+    if (fpacks.size) env.bind = new Map([...(env.bind ?? []), ...[...fpacks].map(([k, items]) => [k, { k: 'pack', items }])]);
     const lines = [];
     // A parameter passed by value is the callee's object: destroyed when the function returns --
     // unless it is pinned, and the caller's.

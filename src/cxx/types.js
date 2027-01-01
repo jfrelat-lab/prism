@@ -21,24 +21,29 @@ export const INT = prim('int'), UINT = prim('unsigned int'), CHAR = prim('char')
 // i386 SysV's signed 32-bit int underneath, which is how C spells it (the MSVC dialect makes it
 // unsigned short before the parser sees it).
 export const WCHAR = prim('wchar_t');
+// C++11's char16_t and char32_t are types of their own too (3.9.1/5), unsigned as uint_least16_t/32_t are.
+export const CHAR16 = prim('char16_t'), CHAR32 = prim('char32_t');
 export const LONG = prim('long'), ULONG = prim('unsigned long'), FLOAT = prim('float'), DOUBLE = prim('double');
 export const ptr = (to) => ({ k: 'ptr', to });
 export const ref = (to) => ({ k: 'ref', to });
+/** C++11 `T&&`: a reference that binds rvalues. In C it is a pointer, as every reference is. */
+export const rref = (to) => ({ k: 'ref', to, rv: true });
 export const array = (of, n) => ({ k: 'array', of, n });
 export const func = (ret, params, variadic = false, thisConst = false) => ({ k: 'func', ret, params, variadic, thisConst });
 export const cst = (t) => (t.c || t.k === 'ref' ? t : { ...t, c: true });
 export const uncst = (t) => (t.c ? (({ c, ...rest }) => rest)(t) : t);
 
 const RANK = { bool: 0, char: 1, 'signed char': 1, 'unsigned char': 1, short: 2, 'unsigned short': 2, int: 3,
-  'unsigned int': 3, wchar_t: 3, long: 4, 'unsigned long': 4, 'long long': 5, 'unsigned long long': 5 };
-const FLOATS = new Set(['float', 'double', 'long double']);
+  'unsigned int': 3, wchar_t: 3, char16_t: 2, char32_t: 3, long: 4, 'unsigned long': 4, 'long long': 5, 'unsigned long long': 5 };
+// g++'s __float128, named by libstdc++'s trait specialisations. C here has no such type: a value of it is never lowered.
+const FLOATS = new Set(['float', 'double', 'long double', '__float128']);
 export const isFloat = (t) => t.k === 'prim' && FLOATS.has(t.name);
 export const isInteger = (t) => (t.k === 'prim' && !FLOATS.has(t.name)) || t.k === 'enum';
 export const isArith = (t) => t.k === 'prim' || t.k === 'enum';
 export const isClass = (t) => t.k === 'class';
 export const isPtr = (t) => t.k === 'ptr';
 export const isScalar = (t) => isArith(t) || isPtr(t);
-export const isUnsigned = (t) => t.k === 'prim' && (t.name.startsWith('unsigned') || t.name === 'bool');
+export const isUnsigned = (t) => t.k === 'prim' && (t.name.startsWith('unsigned') || t.name === 'bool' || t.name === 'char16_t' || t.name === 'char32_t');
 export const intRank = (t) => (t.k === 'enum' ? 3 : RANK[t.name] ?? 3);
 
 /** Identity, const included at every level unless `top` is false for the outermost. */
@@ -49,14 +54,16 @@ export function same(a, b, { top = true } = {}) {
   switch (a.k) {
     case 'void': return true;
     case 'prim': return a.name === b.name;
-    case 'ptr': case 'ref': return same(a.to, b.to);
+    case 'ptr': return same(a.to, b.to);
+    case 'ref': return !!a.rv === !!b.rv && same(a.to, b.to);
     case 'array': return same(a.of, b.of) && (a.n === b.n || a.n == null || b.n == null);
     case 'class': return a.cls === b.cls;
     case 'enum': return a.en === b.en;
     case 'tvalue': return a.value === b.value;
+    case 'ttemplate': return a.tmpl === b.tmpl;
     case 'memptr': return a.cls === b.cls && same(a.to, b.to);
     case 'func':
-      return same(a.ret, b.ret) && a.variadic === b.variadic && !!a.thisConst === !!b.thisConst && a.params.length === b.params.length
+      return same(a.ret, b.ret) && a.variadic === b.variadic && !!a.thisConst === !!b.thisConst && (a.refq ?? null) === (b.refq ?? null) && a.params.length === b.params.length
         && a.params.every((p, i) => same(p, b.params[i], { top: false }));
     default: return false;
   }
@@ -69,6 +76,7 @@ export function promote(t) {
   // C++11: one with a fixed underlying type promotes as that type does (4.5/4): an ImU8 to int.
   if (t.k === 'enum') return t.en.base ? promote(t.en.base) : t.en.fitsInt === false ? UINT : INT;
   if (isFloat(t)) return uncst(t);
+  if (t.name === 'char32_t') return UINT;         // 4.5/2: the first type holding every value
   return intRank(t) < 3 || t.name === 'wchar_t' ? INT : uncst(t);
 }
 export function usual(a, b) {
@@ -86,12 +94,13 @@ export function show(t) {
     case 'void': return `${c}void`;
     case 'prim': return c + t.name;
     case 'ptr': return `${show(t.to)} *${t.c ? ' const' : ''}`;
-    case 'ref': return `${show(t.to)} &`;
+    case 'ref': return `${show(t.to)} ${t.rv ? '&&' : '&'}`;
     case 'array': return `${show(t.of)} [${t.n ?? ''}]`;
     case 'class': return c + t.cls.name;
     case 'enum': return c + (t.en.name ?? 'enum');
-    case 'func': return `${show(t.ret)} (${t.params.map(show).join(', ')}${t.variadic ? ', ...' : ''})`;
+    case 'func': return `${show(t.ret)} (${t.params.map(show).join(', ')}${t.variadic ? ', ...' : ''})${t.thisConst ? ' const' : ''}${t.refq ? ` ${t.refq}` : ''}`;
     case 'tvalue': return String(t.value);
+    case 'ttemplate': return t.tmpl.name;
     case 'overload': return `&${t.display} (overloaded)`;
     case 'memptr': return `${show(t.to.ret)} (${t.cls.name}::*)(${t.to.params.map(show).join(', ')})`;
     default: return '?';
@@ -100,31 +109,35 @@ export function show(t) {
 
 const PRIM_CODE = { bool: 'b', char: 'c', 'signed char': 'a', 'unsigned char': 'h', short: 's', 'unsigned short': 't',
   int: 'i', 'unsigned int': 'j', long: 'l', 'unsigned long': 'm', 'long long': 'x', 'unsigned long long': 'y',
-  float: 'f', double: 'd', 'long double': 'e', wchar_t: 'w' };
+  float: 'f', double: 'd', 'long double': 'e', wchar_t: 'w', char16_t: 'Ds', char32_t: 'Di', __float128: 'g' };
 /** A type as part of a C identifier (the Itanium letters, which need no escaping). */
 export function mangle(t) {
   const c = t.c ? 'K' : '';
   switch (t.k) {
     case 'void': return `${c}v`;
-    case 'prim': return c + PRIM_CODE[t.name];
+    // A name with no letter of its own (partial ordering's synthesised __synthN): Itanium's vendor form, u<len><name>.
+    case 'prim': return c + (PRIM_CODE[t.name] ?? `u${t.name.length}${t.name}`);
     case 'ptr': return `${c}P${mangle(t.to)}`;
-    case 'ref': return `R${mangle(t.to)}`;
+    case 'ref': return `${t.rv ? 'O' : 'R'}${mangle(t.to)}`;
     // A length that is C text (see derive) is named by a digest of it: an identifier has no room for an expression.
     case 'array': return `A${typeof t.n === 'string' ? `x${[...t.n].reduce((h, ch) => (Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0), 0x811c9dc5).toString(36)}` : t.n ?? ''}_${mangle(t.of)}`;
     case 'class': return `${c}${t.cls.cname.length}${t.cls.cname}`;
     case 'enum': return `${c}${t.en.cname.length}${t.en.cname}`;
-    case 'func': return `F${mangle(t.ret)}${t.params.map(mangle).join('')}${t.variadic ? 'z' : ''}E`;
+    // Itanium: a const member function type is KF...E, a ref-qualified one ends R or O before the E.
+    case 'func': return `${t.thisConst ? 'K' : ''}F${mangle(t.ret)}${t.params.map(mangle).join('')}${t.variadic ? 'z' : ''}${t.refq === '&&' ? 'O' : t.refq === '&' ? 'R' : ''}E`;
     // A template's value argument: Itanium's L<value>E, a minus sign spelt n.
     // ...and an address argument L_Z<name>E, its name as C has it.
     // a C constant expression's (#text): named by a digest of it, as an array's length in C text is
     case 'tvalue': return typeof t.value === 'string' && t.value[0] === '#' ? `Lx${[...t.value].reduce((h, ch) => (Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0), 0x811c9dc5).toString(36)}E`
       : typeof t.value === 'string' ? `L_Z${t.value.length - 1}${t.value.slice(1).replace(/\W/g, '_')}E` : `Li${t.value < 0 ? `n${-t.value}` : t.value}E`;
     case 'memptr': return `${c}M${t.cls.cname.length}${t.cls.cname}${mangle(t.to)}`;
+    // A class template as a template template parameter's argument: named by its C prefix, as its instances are.
+    case 'ttemplate': return `${t.tmpl.cprefix.length}${t.tmpl.cprefix}`;
     default: throw new Error(`mangle: ${t.k}`);
   }
 }
 
-const C_PRIM = { bool: '_Bool', wchar_t: 'int' };
+const C_PRIM = { bool: '_Bool', wchar_t: 'int', char16_t: 'unsigned short', char32_t: 'unsigned int' };
 /**
  * A C declaration of `name` with this type: `int *a[3]`, `void (*f)(int)`. A reference is a pointer;
  * a class is `struct <cname>`; an enum is the integer type gcc gives it.

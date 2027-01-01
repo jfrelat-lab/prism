@@ -2864,6 +2864,262 @@ int main() {
 }
 `);
 
+// Parameter packs of class templates (14.5.3), as <type_traits> writes them: __or_ over any number of traits by
+// partial specialisations, the last ending in a pack; sizeof...; a pack expanded inside another template's arguments
+// (list<Ts*...>) and matched out of one (len<list<Ts...> >); a pack of values peeled one at a time.
+C11('cxx11-class-packs', `
+#include <stdio.h>
+struct false_type { static const bool value = false; };
+struct true_type { static const bool value = true; };
+template<bool C, typename A, typename B> struct conditional { typedef A type; };
+template<typename A, typename B> struct conditional<false, A, B> { typedef B type; };
+template<typename...> struct or_;
+template<> struct or_<> : false_type { };
+template<typename B1> struct or_<B1> : B1 { };
+template<typename B1, typename B2> struct or_<B1, B2> : conditional<B1::value, B1, B2>::type { };
+template<typename B1, typename B2, typename B3, typename... Bn>
+struct or_<B1, B2, B3, Bn...> : conditional<B1::value, B1, or_<B2, B3, Bn...> >::type { };
+template<typename... Ts> struct count { static const unsigned n = sizeof...(Ts); };
+template<typename T, typename... Rest> struct first { typedef T type; static const unsigned rest = sizeof...(Rest); };
+template<typename... Ts> struct list { };
+template<typename L> struct len;
+template<typename... Ts> struct len<list<Ts...> > { static const unsigned n = sizeof...(Ts); };
+template<typename T> struct ptrs;
+template<typename... Ts> struct ptrs<list<Ts...> > { typedef list<Ts*...> type; };
+template<int... N> struct sum;
+template<> struct sum<> { static const int v = 0; };
+template<int H, int... N> struct sum<H, N...> { static const int v = H + sum<N...>::v; };
+template<typename... Ts> struct pick { static const int v = 0; };
+template<typename T> struct pick<T> { static const int v = 1; };
+template<typename T, typename... R> struct pick<T, R...> { static const int v = 2; };
+int main() {
+  printf("%d %d %d %d %d\\n", or_<>::value, or_<true_type>::value, or_<false_type, false_type>::value,
+    or_<false_type, false_type, false_type, true_type>::value, or_<false_type, false_type, false_type, false_type, false_type>::value);
+  printf("%u %u %u %d\\n", count<>::n, count<int, char, double>::n, first<int, char, char>::rest, (int)sizeof(first<double, int>::type));
+  printf("%u %u %d\\n", len<list<> >::n, len<ptrs<list<int, char> >::type>::n, sum<1, 2, 3, 4>::v);
+  printf("%d %d %d\\n", pick<>::v, pick<int>::v, pick<int, char>::v);
+  return 0;
+}
+`);
+// Function parameter packs (14.5.3, 14.8.2.1): `Args&&... args` deduced from the trailing arguments, forwarding
+// references (an lvalue makes T a reference, collapsed), std::forward/move as <utility> writes them, a pack expanded
+// in a call, a trailing return type naming the parameters, sizeof... of an unnamed pack, xvalues binding to T&&.
+C11('cxx11-function-packs', `
+#include <stdio.h>
+template<typename T> struct remove_reference { typedef T type; };
+template<typename T> struct remove_reference<T&> { typedef T type; };
+template<typename T> struct remove_reference<T&&> { typedef T type; };
+template<typename T> T&& forward(typename remove_reference<T>::type& t) noexcept { return static_cast<T&&>(t); }
+template<typename T> typename remove_reference<T>::type&& move(T&& t) noexcept { return static_cast<typename remove_reference<T>::type&&>(t); }
+
+struct A { int v; void construct(int *p, const int &x) { *p = x + v; } };
+struct traits {
+  template<typename T, typename... Args>
+  static void S_construct(A &a, T *p, Args&&... args) { a.construct(p, forward<Args>(args)...); }
+  template<typename T, typename... Args>
+  static auto construct(A &a, T *p, Args&&... args) -> decltype(S_construct(a, p, forward<Args>(args)...))
+  { S_construct(a, p, forward<Args>(args)...); }
+};
+static int count() { return 0; }
+template<typename... Ts> static int count(int, Ts... ts) { return 1 + count(ts...); }
+template<typename... Ts> static unsigned n(Ts&&...) { return sizeof...(Ts); }
+static int take(int &&r) { return r * 2; }
+static int pick(const int &) { return 1; }
+static int pick(int &&) { return 2; }
+
+int main() {
+  A a = { 10 };
+  int slot = 0;
+  const int x = 5;
+  traits::construct(a, &slot, x);
+  int y = 7;
+  printf("%d %d %d %u %u\\n", slot, count(1, 2, 3), count(), n(y, x, 3.5), n());
+  printf("%d %d %d %d\\n", take(move(y)), pick(y), pick(3), pick(move(y)));
+  return 0;
+}
+`);
+// libstdc++'s alloc_traits: two function templates that differ only in their return type (_Require<...>), chosen
+// by SFINAE; an alias template over a pack; a default template argument that fails to substitute (a deduction
+// failure, not an error); a member template whose default names the enclosing instance's parameters.
+C11('cxx11-sfinae-overloads', `
+#include <stdio.h>
+template<typename T, T v> struct integral_constant { static constexpr T value = v; typedef integral_constant type; };
+typedef integral_constant<bool, true> true_type;
+typedef integral_constant<bool, false> false_type;
+template<bool, typename T = void> struct enable_if { };
+template<typename T> struct enable_if<true, T> { typedef T type; };
+template<typename...> struct and_;
+template<> struct and_<> : public true_type { };
+template<typename B1> struct and_<B1> : public B1 { };
+template<typename B1, typename B2> struct and_<B1, B2> : public integral_constant<bool, B1::value && B2::value> { };
+template<typename P> struct not_ : public integral_constant<bool, !P::value> { };
+template<typename... C> using Require = typename enable_if<and_<C...>::value>::type;
+template<typename T> T&& declval() noexcept;
+
+struct Alloc { void construct(int *p, int v) { *p = v; } };
+struct Traits {
+  template<typename T, typename... Args> struct helper {
+    template<typename A2, typename = decltype(declval<A2*>()->construct(declval<T*>(), declval<Args>()...))>
+    static true_type test(int);
+    template<typename> static false_type test(...);
+    using type = decltype(test<Alloc>(0));
+  };
+  template<typename T, typename... Args> using has_construct = typename helper<T, Args...>::type;
+  template<typename T, typename... Args>
+  static Require<has_construct<T, Args...>> S_construct(Alloc &a, T *p, Args&&... args) { a.construct(p, args...); }
+  template<typename T, typename... Args>
+  static Require<not_<has_construct<T, Args...>>> S_construct(Alloc &, T *p, Args&&... args) { *p = -1; }
+};
+
+int main() {
+  Alloc a; int x = 0; long y = 0;
+  Traits::S_construct(a, &x, 4);
+  printf("%d %d %d\\n", x, (int)Traits::has_construct<int, int>::value, (int)Traits::has_construct<long, int>::value);
+  Traits::S_construct(a, (int *)&y, 4);
+  return 0;
+}
+`);
+// _GLIBCXX_HAS_NESTED_TYPE: `__test<T>(0)` against `_Wrap_type<typename T::cat>*` -- a parameter with nothing
+// left to deduce takes no part in deduction, so the 0 converts to the pointer.
+C11('cxx11-nested-type-detector', `
+#include <stdio.h>
+struct true_type { static const bool value = true; };
+struct false_type { static const bool value = false; };
+template<typename T> class has_cat_helper {
+  template<typename U> struct Wrap { };
+  template<typename U> static true_type test(Wrap<typename U::cat>*);
+  template<typename U> static false_type test(...);
+public:
+  typedef decltype(test<T>(0)) type;
+};
+template<typename T> struct has_cat : public has_cat_helper<T>::type { };
+struct A { typedef int cat; };
+struct B { };
+template<typename I> struct wrap { typedef typename I::cat cat; };
+int main() {
+  printf("%d %d %d %d\\n", (int)has_cat<A>::value, (int)has_cat<B>::value, (int)has_cat<int *>::value, (int)has_cat<wrap<A> >::value);
+  return 0;
+}
+`);
+// __alloctr_rebind: a template template parameter (`template<typename, typename...> class A`) matched out of an
+// instance in a partial specialisation and instantiated again with other arguments; `A::template rebind<U>::other`.
+C11('cxx11-template-templates', `
+#include <stdio.h>
+struct true_type { static const bool value = true; };
+struct false_type { static const bool value = false; };
+template<typename T> struct alloc { template<typename U> struct rebind { typedef alloc<U> other; }; };
+template<typename T, typename... R> struct bare { };
+
+template<typename A, typename T> struct helper {
+  template<typename A2, typename T2> static true_type chk(typename A2::template rebind<T2>::other*);
+  template<typename, typename> static false_type chk(...);
+  using type = decltype(chk<A, T>(nullptr));
+};
+template<typename A, typename T, bool = helper<A, T>::type::value> struct rb;
+template<typename A, typename T> struct rb<A, T, true> { typedef typename A::template rebind<T>::other type; static const int k = 1; };
+template<template<typename, typename...> class A, typename T, typename U, typename... R>
+struct rb<A<U, R...>, T, false> { typedef A<T, R...> type; static const int k = 2; };
+
+int main() {
+  printf("%d %d\\n", (int)helper<alloc<int>, char>::type::value, (int)helper<bare<int>, char>::type::value);
+  printf("%d %d\\n", rb<alloc<int>, char>::k, rb<bare<int, long>, char>::k);
+  return 0;
+}
+`);
+// A value parameter's default that is a template-id ending in `>>` (`or2<isint<T>, isptr<T>>::value`): the `>>`
+// closes the inner list and the outer one, so `::value` qualifies or2<...>, not isptr<T>.
+C11('cxx11-value-defaults', `
+#include <stdio.h>
+template<typename T, T v> struct ic { static constexpr T value = v; };
+template<typename A, typename B> struct or2 : ic<bool, A::value || B::value> { };
+template<typename T> struct isint : ic<bool, false> { };
+template<> struct isint<int> : ic<bool, true> { };
+template<typename T> struct isptr : ic<bool, false> { };
+template<typename T> struct isptr<T*> : ic<bool, true> { };
+template<typename T, bool = or2<isint<T>, isptr<T>>::value, bool = true> struct safe;
+template<typename T> struct safe<T, true, true> { static const int k = 1; };
+template<typename T> struct safe<T, false, true> { static const int k = 2; };
+template<typename T, bool B> struct safe<T, B, false> { static const int k = 3; };
+int main() {
+  printf("%d %d %d %d\\n", safe<int>::k, safe<char *>::k, safe<double>::k, safe<short>::k);
+  return 0;
+}
+`);
+// `template<class T, class A> template<class... Args> void vec<T, A>::emplace_back(Args&&...)`: a member template
+// of a class template defined outside both, as vector.tcc defines emplace_back.
+C11('cxx11-outofline-member-templates', `
+#include <stdio.h>
+template<typename T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+template<typename T, typename A>
+struct vec {
+  T items[4]; int n;
+  template<typename... Args> void emplace_back(Args&&... args);
+  void push_back(T &&x) { emplace_back(static_cast<T&&>(x)); }
+  template<typename U> int twice(U u);
+};
+template<typename T, typename A>
+  template<typename... Args>
+    void vec<T, A>::emplace_back(Args&&... args) { items[n++] = T(args...); }
+template<typename T, typename A>
+  template<typename U>
+    int vec<T, A>::twice(U u) { return (int)(u * 2) + n; }
+int main() {
+  vec<int, char> v; v.n = 0;
+  v.push_back(4); v.emplace_back(5);
+  printf("%d %d %d %d\\n", v.n, v.items[0], v.items[1], v.twice(10));
+  return 0;
+}
+`);
+// Two member templates that share a name, allocator<T>::rebind and traits<A>::rebind: an instance of each is its
+// own class (instances were once keyed by the template's name, so rebind<int> was whichever came first).
+C11('cxx11-same-named-member-templates', `
+#include <stdio.h>
+template<typename T> struct alloc { template<typename U> struct rebind { typedef alloc<U> other; static const int k = 1; }; };
+template<typename A> struct traits { template<typename U> struct rebind { typedef typename A::template rebind<U>::other other; static const int k = 2; }; };
+int main() {
+  printf("%d %d %d\\n", traits<alloc<char> >::rebind<int>::k, alloc<char>::rebind<int>::k, (int)sizeof(traits<alloc<char> >::rebind<int>::other));
+  return 0;
+}
+`);
+// The rest of what <type_traits> and <bits/stl_vector.h> lean on: g++'s __is_*/__has_* intrinsics and
+// __underlying_type, the noexcept operator, = default / = delete, alias declarations and alias templates,
+// `using Base::g` beside an overload (the base's g then competes as a member of Sub, 13.3.1/4), char16_t/char32_t,
+// alignof.
+C11('cxx11-traits-and-declarations', `
+#include <stdio.h>
+struct Empty { };
+struct Poly { virtual ~Poly() { } };
+struct Abs { virtual void f() = 0; };
+struct Pod { int a; char b; };
+struct Dtor { ~Dtor() { } };
+struct Der : Pod { };
+enum E { e0, e1 = 7 };
+enum F { f0 = -1 };
+struct D { D() = default; D(int v) : x(v) { } int x; };
+struct NoCopy { NoCopy() { } NoCopy(const NoCopy &) = delete; };
+struct Base { int g(int v) { return v + 1; } };
+struct Sub : Base { using Base::g; int g(double) { return 100; } };
+using Int = int;
+template<typename T> using Ptr = T *;
+void may() { }
+void never() noexcept { }
+template<typename T> struct holder { typedef __underlying_type(T) U; static int neg() { U v = 0; v = v - 1; return v < 0; } };
+int main() {
+  printf("%d %d %d %d %d\\n", __is_empty(Empty), __is_empty(Pod), __is_polymorphic(Poly), __is_abstract(Abs), __is_abstract(Poly));
+  printf("%d %d %d %d %d\\n", __is_pod(Pod), __is_pod(Dtor), __has_trivial_destructor(Dtor), __is_base_of(Pod, Der), __is_base_of(Der, Pod));
+  printf("%d %d %d %d\\n", __is_enum(E), __is_enum(int), __is_class(Pod), __has_virtual_destructor(Poly));
+  printf("%d %d %d\\n", (int)noexcept(may()), (int)noexcept(never()), (int)noexcept(1 + 2));
+  D d; D d2(5);
+  (void)d;
+  Int i = 3; Ptr<int> p = &i;
+  Sub s;
+  char16_t c16 = 0xffff; char32_t c32 = 0x10ffff;
+  printf("%d %d %d %d %u %u\\n", d2.x, *p, s.g(4), s.g(1.5), (unsigned)c16, (unsigned)c32);
+  printf("%u %u %u %d %d\\n", (unsigned)sizeof(char16_t), (unsigned)alignof(short), (unsigned)__alignof__(Pod), holder<F>::neg(), holder<E>::neg());
+  return 0;
+}
+`);
+
 // What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
 // (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that
 // starts like a type (`__typeof__(_Tp2() + _Up2())`, ext/type_traits.h), and noexcept specifications.
