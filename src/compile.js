@@ -7,6 +7,7 @@ import { Preprocessor } from './cpp/cpp.js';
 import { cxxToC, cxxDefines, cxxStd11, MSVC_DEFINES, cxxCompiler, unitLanguage, checkCxxOption } from './cxx/index.js';
 import { parse } from './parse/parser.js';
 import * as T from './sema/types.js';
+import { C99_MATH_FORMS } from './libc/math-forms.js';
 import { Module, FUNC_TAG } from './link/module.js';
 import { makeMachine, finalizeHeap, fastRuntime, rtNamesOf, ExitCalled, Trap, vaReader } from './runtime/runtime.js';
 import { irPipeline } from './ir/index.js';
@@ -873,6 +874,11 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_fabsf: { ret: FLT, params: [FLT], impl: 'fabsf' },
   __builtin_sqrt: { ret: D, params: [D], impl: 'sqrt' },
   __builtin_sqrtf: { ret: FLT, params: [FLT], impl: 'sqrtf' },
+  // libstdc++'s hashtable_c++0x.cc sizes its buckets with __builtin_ceil.
+  __builtin_ceil: { ret: D, params: [D], impl: 'ceil' },
+  __builtin_ceilf: { ret: FLT, params: [FLT], impl: 'ceilf' },
+  __builtin_floor: { ret: D, params: [D], impl: 'floor' },
+  __builtin_floorf: { ret: FLT, params: [FLT], impl: 'floorf' },
   copysign: { ret: D, params: [D, D] },
   copysignf: { ret: FLT, params: [FLT, FLT] },
   signbit: { ret: I, params: [D], impl: '__builtin_signbit' },
@@ -914,6 +920,19 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_usubll_overflow: { ret: I, overflow: 'sub' },
   __builtin_umulll_overflow: { ret: I, overflow: 'mul' },
 }));
+
+// C99's float and long double forms and gcc's __builtin_ spellings, from the double entry (src/libc/math-forms.js).
+for (const name of C99_MATH_FORMS) {
+  const d = BUILTINS.get(name);
+  if (!d) throw new Error(`C99_MATH_FORMS: no double entry for ${name}`);
+  const toFloat = (t) => (t === D ? FLT : t);
+  if (!BUILTINS.has(`${name}f`)) BUILTINS.set(`${name}f`, { ret: toFloat(d.ret), params: d.params.map(toFloat) });
+  if (!BUILTINS.has(`${name}l`)) BUILTINS.set(`${name}l`, { ret: d.ret, params: d.params, impl: name });
+  for (const form of [name, `${name}f`, `${name}l`]) {
+    const e = BUILTINS.get(form);
+    if (!BUILTINS.has(`__builtin_${form}`)) BUILTINS.set(`__builtin_${form}`, { ret: e.ret, params: e.params, impl: e.impl ?? form });
+  }
+}
 
 /*
  * Allegro, SEAL and the DJGPP memory helpers: the libraries MAME 0.1's OWN src/msdos/msdos.c links

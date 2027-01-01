@@ -12,6 +12,7 @@ import { erf, erfc } from './erf.js';
 import { zoneAt, tzName } from './posix-tz.js';
 import { cformat, GLIBC } from '../libc/format.js';
 import { strtoFloat, strtoInt } from '../libc/scan.js';
+import { C99_MATH_FORMS, INTEGER_RESULT } from '../libc/math-forms.js';
 
 /*
  * The x87 at single precision (M.pcAdd and the rest): `s` is a double result and `e` the sign-bearing
@@ -2355,6 +2356,14 @@ function makeLibc(M) {
     lib[name] = under
       ? (a, b) => { const r = f(a, b); return r - r === 0 && r !== 0 ? r : lib.__mathErrno(r, a, b, 1); }
       : (a, b) => { const r = f(a, b); return r - r === 0 ? r : lib.__mathErrno(r, a, b, 0); };
+  }
+  // C99's forms not written above (src/libc/math-forms.js): a float one is the double one rounded to a float, a
+  // long double one the double one.
+  for (const name of C99_MATH_FORMS) {
+    const f = lib[name];
+    if (!f) continue;
+    lib[`${name}f`] ??= INTEGER_RESULT.has(name) ? f : (...a) => Math.fround(f(...a));
+    lib[`${name}l`] ??= f;
   }
   return lib;
 }

@@ -516,6 +516,17 @@ export const stmtMethods = {
       const loc = n.loc;
       const id = (name) => ({ k: 'id', name: { parts: [{ name }], global: false }, loc });
       const R = `__range${k}`, B = `__begin${k}`, E = `__end${k}`;
+      // Typed first, not lowered: a class range whose iterators are classes, or a class temporary, is the
+      // statements 6.5.4 spells (rangeForSpelt), lowered as such.
+      const typed = (e) => this.expr(e, { ...inner, fn: { ...inner.fn, temps: [], ntemp: inner.fn.ntemp }, pending: [], sizeofOnly: true });
+      const rt = typed(n.range);
+      if (rt.t.k === 'class') {
+        const beginT = typed({ k: 'call', fn: { k: 'member', obj: n.range, arrow: false, name: { parts: [{ name: 'begin' }], global: false }, loc }, args: [], loc }).t;
+        if ((!rt.lv && !rt.addr) || T.uncst(beginT.k === 'ref' ? beginT.to : beginT).k === 'class') {
+          cx.fn.cleanups.pop();
+          try { return this.rangeForSpelt(n, k, cx); } finally { cx.fn.cleanups.push(cl); }
+        }
+      }
       const { e: r, after } = this.full(n.range, inner);
       if (after.length) this.fail('a range-based for over a temporary that needs destroying', n);
       const lines = [];
@@ -525,7 +536,6 @@ export const stmtMethods = {
         bt = T.ptr(T.elemOf(r.t));
         lines.push(`${this.ct(bt, B)} = ${r.c};`, `${this.ct(bt, E)} = ${B} + ${r.t.n};`);
       } else if (r.t.k === 'class') {
-        if (!r.lv && !r.addr) this.fail('a range-based for over a class temporary', n);
         const rp = T.ptr(r.t);
         lines.push(`${this.ct(rp, R)} = ${this.addrOf(r, inner)};`);
         scope.set(R, { k: 'var', name: R, type: rp, cname: R, local: true });
@@ -544,6 +554,29 @@ export const stmtMethods = {
     } finally { cx.fn.cleanups.pop(); }
   },
 
+  /**
+   * The range-based for as 6.5.4/1 spells it, lowered as the statements it is -- for a range that is a class
+   * temporary (kept alive by __range, a reference) or whose iterators are classes (std::vector's
+   * __normal_iterator): { auto &&__range = range; for (auto __begin = __range.begin(), __end = __range.end();
+   * __begin != __end; ++__begin) { decl = *__begin; body } }.
+   */
+  rangeForSpelt(n, k, cx) {
+    const loc = n.loc;
+    const named = (name) => ({ parts: [{ name }], global: false });
+    const id = (name) => ({ k: 'id', name: named(name), loc });
+    const R = `__range${k}`, B = `__begin${k}`, E = `__end${k}`;
+    const autoSpecs = { storage: null, inline: false, virtual: false, friend: false, explicit: false, cv: {}, type: { k: 'auto', loc } };
+    const item = (name, derivs, init) => ({ k: 'decl', specs: autoSpecs, decl: { name: named(name), derivs }, init, loc });
+    const call = (m) => ({ k: 'call', fn: { k: 'member', obj: id(R), arrow: false, name: named(m), loc }, args: [], loc });
+    const loop = {
+      k: 'for', loc,
+      init: { k: 'decl', items: [item(B, [], call('begin')), item(E, [], call('end'))], loc },
+      c: { k: 'bin', op: '!=', a: id(B), b: id(E), loc },
+      step: { k: 'pre', op: '++', e: id(B), loc },
+      body: { k: 'block', stmts: [{ k: 'decl', items: [{ k: 'decl', specs: n.specs, decl: n.decl, init: { k: 'unary', op: '*', e: id(B), loc }, loc }], loc }, n.body], loc },
+    };
+    return this.stmt({ k: 'block', stmts: [{ k: 'decl', items: [item(R, [{ k: 'ref', rv: true }], n.range)], loc }, loop], loc }, cx);
+  },
   hasAuto(t) { return t.k === 'auto' || ((t.k === 'ref' || t.k === 'ptr') && this.hasAuto(t.to)); },
   /**
    * C++11 `auto x = e;` (7.1.6.4): the type deduced from the initialiser as a function template's parameter of
@@ -617,9 +650,21 @@ export const stmtMethods = {
       return done(`${this.ct(T.ptr(type.to), name)} = ${c};`);
     }
     const cls = type.k === 'class' ? this.complete(type.cls, it) : null;
+    // `std::initializer_list<int> l = {4, 5, 6};`: its array lives as long as l (8.5.4/6), as a temporary bound to a
+    // reference does -- its elements join this scope's objects.
+    if (cls && this.initListElem(cls) && it.init?.k === 'braces' && !isStatic) {
+      const saved = cx.pending;
+      cx.pending = [];
+      let c;
+      try { c = this.coerce(this.expr(it.init, cx), T.uncst(type), cx, it, 'initialisation'); for (const p of cx.pending) cl.vars.push({ c: p.name, cls: p.cls, guard: p.guard }); } finally { cx.pending = saved; }
+      return done(`${st}${this.ct(T.uncst(type), name)} = ${c};`);
+    }
     // C++11 list-initialisation of a class with constructors (8.5.4/3): `ImFontAtlasRect r = {};` is its default
     // constructor, `T x{a, b}` and `T x = {a, b}` the constructor a and b choose.
-    if (cls && cls.ctors.length && it.init?.k === 'braces' && !it.init.items.some((x) => x.k === 'braces')) it = { ...it, init: null, ctorArgs: it.init.items };
+    // A class with an initializer-list constructor takes a non-empty list whole (8.5.4/3): `std::vector<int> v = {1, 2};`.
+    const listCtor = cls && it.init?.k === 'braces' && (it.init.items.length || !cls.ctors.some((f) => !f.type.params.length)) && this.initListCtors(cls).length;
+    if (listCtor) it = { ...it, init: null, ctorArgs: [{ ...it.init, listInit: true }] };
+    else if (cls && cls.ctors.length && it.init?.k === 'braces' && !it.init.items.some((x) => x.k === 'braces')) it = { ...it, init: null, ctorArgs: it.init.items };
     if (cls) {
       const decl = `${st}${this.ct(T.uncst(type), name)}`;
       const d = this.dtorOf(cls);

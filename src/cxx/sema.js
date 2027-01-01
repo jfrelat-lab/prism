@@ -75,6 +75,17 @@ function intBits(t) {
   }
 }
 /** v as a value of integer type t: its width, its signedness. */
+/**
+ * A template value argument that a JavaScript number does not hold exactly: its value a BigInt wrapped to its type t,
+ * named by that value (`#` marks a value T.mangle names by a digest), read in C as a literal of t.
+ */
+function bigValue(v, t) {
+  const big = wrapInt(v, t);
+  const n = Number(big);
+  if (Number.isSafeInteger(n)) return { k: 'tvalue', value: n, vtype: t };
+  const lit = big < 0n ? `(-${-big - 1n}LL - 1)` : `${big}ULL`;
+  return { k: 'tvalue', value: `#${T.mangle(t)}:${big}`, big, vtype: t, ctext: t.k === 'prim' ? `((${t.name})${lit})` : `(${lit})` };
+}
 function wrapInt(v, t) {
   if (t.k === 'prim' && t.name === 'bool') return v ? 1n : 0n;
   const bits = intBits(t);
@@ -463,6 +474,10 @@ export class Sema {
     if (a.expr) {
       const v = this.constInt(a.expr, env);
       if (v !== null) return { k: 'tvalue', value: v };
+      // A constant past 2^53 (<random>'s mt19937_64, 0xb5026f5aa96619e9ULL): kept exact, as a BigInt with its type.
+      let r = null;
+      try { r = this.constTyped(a.expr, env); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+      if (r && T.isInteger(r.t)) return bigValue(r.v, T.uncst(r.t));
       const e = a.expr.k === 'unary' && a.expr.op === '&' ? a.expr.e : a.expr;
       const ent = e.k === 'id' ? this.lookupName(e.name, env) : null;
       // a constant C folds and this front end does not: offsetof (Doom 3's idQueueTemplate< pathNode_t, offsetof( pathNode_t, next ) >)
@@ -796,6 +811,7 @@ export class Sema {
       }
       case 'id': {
         const ent = this.lookupName(e.name, env)?.ent;
+        if (ent?.k === 'enumerator' && ent.big !== undefined) return I(ent.big, ent.type);
         if (ent?.k === 'enumerator' && ent.value !== null) return I(BigInt(ent.value), ent.type);
         if (ent?.k === 'var' && ent.constValue !== undefined) return I(BigInt(ent.constValue), T.uncst(ent.type));
         return null;
@@ -804,7 +820,15 @@ export class Sema {
         const x = this.constTyped(e.e, env);
         if (!x) return null;
         const t = T.uncst(this.declType(e.type.specs, e.type.derivs, env, e));
-        return T.isInteger(t) ? I(x.v, t) : null;
+        return T.isInteger(t) ? I(t.name === 'bool' ? (x.v ? 1n : 0n) : x.v, t) : null;
+      }
+      // `bool(_Sp::__value)`, a functional cast to an integer type (<bits/cpp_type_traits.h>'s __traitor): the cast.
+      case 'fcast': {
+        if (e.args.length !== 1) return null;
+        const x = this.constTyped(e.args[0], env);
+        if (!x) return null;
+        const t = T.uncst(this.declType(e.type.specs, e.type.derivs, env, e));
+        return T.isInteger(t) ? I(t.name === 'bool' ? (x.v ? 1n : 0n) : x.v, t) : null;
       }
       case 'unary': {
         const x = this.constTyped(e.e, env);
@@ -1218,6 +1242,14 @@ export class Sema {
       if (!p?.value || p.ptr || a.k !== 'tvalue' || a.vtype) return a;
       let t = null;
       try { t = this.declType(p.specs, [], env, node); } catch { return a; }
+      // Converted to the parameter's type (14.3.2/5): `template<bool> struct __truth_type` given an enumerator 2 is __truth_type<true>.
+      if (t.k === 'enum') return { ...a, vtype: T.uncst(t) };
+      if (T.isInteger(t) && a.big !== undefined) return bigValue(a.big, T.uncst(t));
+      if (T.isInteger(t) && typeof a.value === 'number') {
+        const u = T.uncst(t);
+        const v = u.name === 'bool' ? (a.value ? 1 : 0) : Number(wrapInt(BigInt(a.value), u));
+        return v === a.value ? a : { ...a, value: v };
+      }
       return t.k === 'enum' ? { ...a, vtype: T.uncst(t) } : a;
     });
   }
@@ -1566,8 +1598,12 @@ export class Sema {
     if (specs.cv?.volatile) return false;
     if (specs.cv?.const) { if (!a.c) return false; a = T.uncst(a); }
     const st = specs.type;
-    if (st?.k !== 'named' || st.qname.parts.length !== 1 || st.qname.global) return true;
-    const part = st.qname.parts[0];
+    if (st?.k !== 'named') return true;
+    // `std::pair<_Tp1, _Tp2>` (<utility>'s tuple_element) is matched as `pair<...>` is; a qualifier that depends
+    // on a parameter (`_Tp::template rebind<_Up>`) is a non-deduced context, left to substitution.
+    const quals = st.qname.parts.slice(0, -1);
+    if (quals.length && (quals.some((q) => q.targs || names.includes(q.name)) || !st.qname.parts.at(-1).targs)) return true;
+    const part = st.qname.parts.at(-1);
     if (!part.targs) return names.includes(part.name) ? this.bindOne(bind, part.name, a) : true;
     // `pair<_T1, _T2>`, `reverse_iterator<_It>`: an instance of that template, its arguments matched in turn --
     // `_SomePtr<_Tp, _Args...>`, _SomePtr a template template parameter, an instance of any template.

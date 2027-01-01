@@ -90,8 +90,22 @@ export const exprMethods = {
     const specsOf = (type) => ({ storage: null, inline: false, virtual: false, friend: false, explicit: false, cv: {}, type });
     const named = (id) => ({ parts: [{ name: id }], global: false });
     const args = [], fields = [], params = [], inits = [];
+    let self = null;
     n.captures.forEach((c, i) => {
       if (n.captures.findIndex((d) => d.name === c.name) !== i) this.fail(`'${c.name}' is captured twice`, n);
+      // [this]: a pointer to the enclosing object, member __prism_self, which the body's `this` and its
+      // unqualified members read (thisObject).
+      if (c.self) {
+        const o = this.thisObject(cx, n);
+        self = o.t;
+        bind.set(`__prism_cap${i}`, T.ptr(o.t));
+        const spec = specsOf({ k: 'named', qname: named(`__prism_cap${i}`) });
+        fields.push({ k: 'decl', specs: spec, decl: { name: named('__prism_self'), derivs: [] }, cLink: false, access: 'public' });
+        params.push({ specs: spec, decl: { name: named(`__prism_arg${i}`), derivs: [] }, def: null });
+        inits.push({ name: named('__prism_self'), args: [{ k: 'id', name: named(`__prism_arg${i}`), loc: n.loc }] });
+        args.push({ c: o.addr, t: T.ptr(o.t), lv: false });
+        return;
+      }
       const x = this.expr({ k: 'id', name: named(c.name), loc: n.loc }, cx);
       if (x.t.k === 'func') this.fail(`'${c.name}' is not a variable`, n);
       const t = x.t.k === 'ref' ? x.t.to : x.t;
@@ -116,6 +130,7 @@ export const exprMethods = {
     };
     const node = { k: 'class', key: 'struct', name, bases: [], members: [...fields, ctor, call], cLinkage: false, pack: null, loc: n.loc };
     const cls = this.declareClass(node, { scope: cx.env.scope, cls: null, bind }, { bind });
+    if (self) cls.capturedThis = self;
     const op = cls.methods.find((f) => f.name === 'operator()');
     const hasValue = (s) => {
       if (!s || typeof s !== 'object') return false;
@@ -418,6 +433,7 @@ export const exprMethods = {
     // A pointer parameter's: the array it was given (which decays), or the address `&name` gave, a constant.
     if (bound?.k === 'tvalue' && bound.sym) return bound.decays ? { ent: bound.sym, path: [], owner: null }
       : { ent: { k: 'enumerator', value: 0, ctext: `(&${bound.sym.cname})`, type: T.ptr(bound.sym.type) }, path: [], owner: null };
+    if (bound?.k === 'tvalue' && bound.big !== undefined) return { ent: { k: 'enumerator', value: 0, big: bound.big, ctext: bound.ctext, type: bound.vtype }, path: [], owner: null };
     if (bound?.k === 'tvalue' && bound.ctext) return { ent: { k: 'enumerator', value: 0, ctext: `((int)${bound.ctext})`, type: bound.vtype ?? T.INT }, path: [], owner: null };
     if (bound?.k === 'tvalue') return { ent: { k: 'enumerator', value: bound.value, type: bound.vtype ?? T.INT }, path: [], owner: null };
     for (let s = env.scope; s; s = s.parent) {
@@ -431,8 +447,14 @@ export const exprMethods = {
     }
     return null;
   },
-  thisObject(cx, node) {
+  /** *this -- in a lambda that captures this, the enclosing object's, unless `owner` (a member's class) is the closure. */
+  thisObject(cx, node, owner = null) {
     if (!cx.fn?.f.cls || cx.fn.f.isStatic) this.fail('a non-static member used without an object', node);
+    const outer = cx.fn.f.cls.capturedThis;
+    if (outer && owner !== cx.fn.f.cls) {
+      const p = `(this->__prism_self)`;
+      return { c: `(*${p})`, t: outer, lv: true, addr: p };
+    }
     const t = { k: 'class', cls: cx.fn.f.cls };
     return { c: '(*this)', t: cx.fn.f.type.thisConst ? T.cst(t) : t, lv: true, addr: 'this' };
   },
@@ -1004,6 +1026,12 @@ export const exprMethods = {
   /** The constructor of cls for these arguments and its converted arguments. */
   pickCtor(cls, args, cx, node) {
     this.complete(cls, node);
+    // List-initialisation (8.5.4/3): the initializer-list constructors alone take the braces whole.
+    if (args.length === 1 && args[0].braceList?.listInit) {
+      const r = this.resolve(this.initListCtors(cls), args, null, cx, node, `constructor of ${cls.name}`);
+      if (!r) this.fail(`${cls.name} has no initializer-list constructor taking this list`, node);
+      return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, 1, cx)] };
+    }
     // A constructor template competes through the instance its arguments deduce (infogrames' Instruments(T)).
     if (cls.ctorTemplates?.length) {
       const insts = cls.ctorTemplates.map((ft) => this.deduce(ft, [], args, cx.env, node)).filter(Boolean);
@@ -1192,7 +1220,7 @@ export const exprMethods = {
         return { c, t: T.VOID };
       }
       case 'paren': { const e = this.expr(n.e, cx); return { ...e, c: `(${e.c})` }; }
-      case 'this': { const o = this.thisObject(cx, n); return { c: 'this', t: T.ptr(o.t), lv: false }; }
+      case 'this': { const o = this.thisObject(cx, n); return { c: o.addr, t: T.ptr(o.t), lv: false }; }
       case 'id': return this.idExpr(n, cx);
       case 'member': return this.memberExpr(n, cx);
       case 'call': return this.callExpr(n, cx);
@@ -1414,7 +1442,7 @@ export const exprMethods = {
             const p = `((${this.ct(T.ptr({ k: 'class', cls }))})0)`;
             return this.fieldOf({ c: `(*${p})`, t: { k: 'class', cls }, lv: true, addr: p }, ent, r.path, cx);
           }
-          return this.fieldOf(this.thisObject(cx, n), ent, r.path, cx);
+          return this.fieldOf(this.thisObject(cx, n, r.cls ?? ent.field), ent, r.path, cx);
         }
         return this.varExpr(ent, cx);
       case 'funcs': {
@@ -1564,7 +1592,7 @@ export const exprMethods = {
       let obj = fn.obj ?? null;
       if (isMember && !obj && fn.funcs.some((f) => !f.isStatic)) {
         // An unqualified (or A::) call of a member from inside a member: on *this.
-        if (cx.fn?.f.cls && !cx.fn.f.isStatic) obj = this.thisObject(cx, n);
+        if (cx.fn?.f.cls && !cx.fn.f.isStatic) obj = this.thisObject(cx, n, first.cls);
       }
       const r = this.resolve(fn.funcs, args, obj, cx, n, `call of ${first.display}`);
       if (!r) this.fail(`no ${first.display} takes (${args.map((a) => T.show(a.t)).join(', ')})`, n);
@@ -1794,6 +1822,12 @@ export const exprMethods = {
 
   /** An explicit conversion of e to `to` (a cast in any spelling). */
   castExpr(to, e, cx, node) {
+    // reinterpret_cast<T&>(x) and const_cast<T&>(x) name the object x is, at its address, as a T (5.2.10/11,
+    // 5.2.11/4): never a converted copy. std::__addressof is `&const_cast<char&>(reinterpret_cast<const volatile char&>(r))`.
+    if (to.k === 'ref' && (node?.named === 'reinterpret_cast' || node?.named === 'const_cast') && (e.lv || e.addr)) {
+      const p = `((${this.ct(T.ptr(to.to))})${this.addrOf(e, cx)})`;
+      return { c: `(*${p})`, t: to.to, lv: !to.rv, addr: p };
+    }
     if (to.k === 'ref') {
       // static_cast<T&&>(x), std::move's: an xvalue of x, even of an lvalue (5.2.9/3).
       const v = this.convert(e, to.rv ? T.ref(to.to) : to, cx) ?? (to.rv ? this.convert(e, to, cx) : null);
@@ -1927,11 +1961,75 @@ export const exprMethods = {
    * Ranked as the user-defined conversion it is (13.3.3.1.5). The elements are lowered once, however
    * many candidates are tried.
    */
+  /** std::initializer_list<E>'s element type E when cls is an instance of it, else null. */
+  initListElem(cls) {
+    return cls?.template?.name === 'initializer_list' && /^std_/.test(cls.cname ?? '') && cls.targs?.length === 1 ? cls.targs[0] : null;
+  },
+  /** The constructors of cls whose first parameter is an initializer_list, by value or reference, and the rest defaulted (8.5.4/2). */
+  initListCtors(cls) {
+    return cls.ctors.filter((f) => {
+      const p = f.type.params;
+      if (!p.length || f.params?.slice(1).some((q) => !q.def)) return false;
+      const t = T.uncst(p[0].k === 'ref' ? p[0].to : p[0]);
+      return t.k === 'class' && !!this.initListElem(t.cls);
+    });
+  },
+  /**
+   * A braced list as a std::initializer_list<E> (8.5.4/5): an array E[n] in a temporary, each element
+   * copy-initialised from its item, and the list object made by the class's (private) constructor
+   * from the array and n. The array lives to the end of the full expression, as the temporaries do.
+   */
+  initListConv(b, V, E, cx) {
+    const items = b.items.map((x) => this.expr(x, cx));
+    const convs = items.map((x) => this.convert(x, E, cx));
+    if (convs.some((v) => !v)) return null;
+    const rank = convs.reduce((r, v) => Math.max(r, v.rank), EXACT);
+    return {
+      rank, gen: () => {
+        const n = items.length;
+        const elemCls = this.isClassy(E);
+        const arr = n ? this.temp(cx, T.array(T.uncst(E), n)) : null;
+        // A class element is built in place by the constructor its item picks (copy-initialisation), never copied
+        // out of a temporary: each one constructed and destroyed once.
+        const sets = convs.map((v, i) => {
+          const at = `${arr}[${i}]`;
+          if (!elemCls) return `${at} = ${v.gen()}`;
+          const x = items[i];
+          const args = x.braceList ? (x.items ??= x.braceList.items.map((y) => this.expr(y, cx))) : [x];
+          const pick = this.pickCtor(elemCls, args, cx, cx.node ?? b);
+          if (this.dtorOf(elemCls)) cx.pending.push({ name: at, cls: elemCls });
+          if (pick.copy) return `${at} = ${this.copyOf(pick.copy, elemCls, cx)}`;
+          if (!pick.f) return `${at} = ${v.gen()}`;
+          this.use(pick.f);
+          return `${pick.f.cname}(${[`&${at}`, ...pick.cArgs].join(', ')})`;
+        });
+        const ptr = { c: arr ?? '0', t: T.ptr(T.cst(T.uncst(E))), lv: false };
+        const len = { c: String(n), t: T.UINT, lv: false };
+        const list = this.classTemp(V, [ptr, len], cx, cx.node ?? b);
+        return sets.length ? `(${sets.join(', ')}, ${list.c})` : list.c;
+      },
+    };
+  },
   braceConv(e, V, cx) {
     const b = e.braceList;
     if (V.k === 'class') {
       if (!V.cls.complete && !V.cls.pending) return null;
       const cls = this.complete(V.cls, b);
+      const E = this.initListElem(cls);
+      if (E) return this.initListConv(b, V, E, cx);
+      // A class with an initializer-list constructor takes a non-empty list whole, through it, first (8.5.4/3).
+      const listCtors = b.items.length || !cls.ctors.some((f) => !f.type.params.length) ? this.initListCtors(cls) : [];
+      if (listCtors.length) {
+        const r = this.resolve(listCtors, [e], null, cx, cx.node ?? b, `constructor of ${cls.name}`);
+        if (r) return {
+          rank: USER, gen: () => {
+            const name = this.temp(cx, V);
+            if (this.dtorOf(cls)) cx.pending.push({ name, cls });
+            this.use(r.f);
+            return `(*(${r.f.cname}(${[`&${name}`, ...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, 1, cx)].join(', ')}), &${name}))`;
+          },
+        };
+      }
       if (cls.ctors.length) {
         if (b.items.some((x) => x.k === 'braces')) return null;
         e.items ??= b.items.map((x) => this.expr(x, cx));
@@ -1984,6 +2082,11 @@ export const exprMethods = {
   },
   functionalCast(n, cx) {
     const t = T.uncst(this.declType(n.type.specs, n.type.derivs, cx.env, n));
+    if (n.braces) {
+      const v = this.convert({ c: null, t: { k: 'void', initList: true }, lv: false, braceList: n.braces }, t, cx, { explicit: true });
+      if (!v) this.fail(`${T.show(t)}{...}: the braces do not initialise a ${T.show(t)}`, n);
+      return { c: v.gen(), t, lv: false };
+    }
     const args = this.exprArgs(n.args, cx);
     if (t.k !== 'class') {
       if (args.length === 0) return { c: `((${this.ct(t)})0)`, t, lv: false, zero: T.isInteger(t) };

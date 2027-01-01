@@ -632,7 +632,8 @@ class CxxParser {
     for (;;) {
       if (this.skipAttributes11()) continue;
       const t = this.peek();
-      if (t.k !== ID) break;
+      // `::ns::box<char> c;`: a type named from the global namespace (startsType reads the leading ::).
+      if (t.k !== ID && !(t.k === PUNCT && t.v === '::' && !s.type && !words.length && this.isTypeName())) break;
       const v = t.v;
       // C++11 `auto`: a type deduced from the initialiser, or given after the parameters (-> T). No storage class.
       if (v === 'auto' && this.std11) { this.next(); s.type = { k: 'auto', loc: t.loc }; continue; }
@@ -774,7 +775,10 @@ class CxxParser {
     // C++11's class-virt-specifier, `struct F final { ... }` (9/1): an identifier with a meaning only here.
     const finalAhead = () => this.std11 && this.isIdent() && this.peek().v === 'final' && (this.isP('{', 1) || this.isP(':', 1));
     const defines = this.isP('{') || this.isP(':') || finalAhead() || (this.isP('<') && this.isTemplate(name));
-    if (name && !owner && !this.isTemplate(name) && this.scope.names.get(name) !== 'func' && this.scope.names.get(name) !== 'var' && (defines || this.isP(';') || !this.scope.find(name))) {
+    // A class defined here hides a template of the name from an enclosing scope: std::__detail::_Select1st, a
+    // struct, beside the template std::_Select1st.
+    const hides = defines && !this.isP('<') && !this.scope.tparams && this.scope.names.get(name) !== 'template';
+    if (name && !owner && (!this.isTemplate(name) || hides) && this.scope.names.get(name) !== 'func' && this.scope.names.get(name) !== 'var' && (defines || this.isP(';') || !this.scope.find(name))) {
       // A first mention anywhere else -- `class GenMaterial *Material;` as a member, which .kkrieger's
       // geneffect.hpp relies on for genoverlay.hpp -- declares the class in the nearest enclosing
       // namespace or block, not in the class it is mentioned in ([basic.scope.pdecl]).
@@ -1636,8 +1640,8 @@ class CxxParser {
   }
   /**
    * A lambda: `[](int a, int b) { return a < b; }`, `[]() -> int { ... }`, and one that captures
-   * variables by name, `[&i]`, `[p]` (sema-expr.js closure). A capture-default (`[&]`, `[=]`) and
-   * `this` are refused by name: they need the body's free variables, which nothing here collects.
+   * variables by name, `[&i]`, `[p]`, or `[this]` (sema-expr.js closure). A capture-default (`[&]`, `[=]`)
+   * is refused by name: it needs the body's free variables, which nothing here collects.
    */
   lambda() {
     const loc = this.loc();
@@ -1645,7 +1649,7 @@ class CxxParser {
     const captures = [];
     while (!this.isP(']')) {
       if ((this.isP('&') || this.isP('=')) && (this.isP(',', 1) || this.isP(']', 1))) this.fail(`a lambda capture-default [${this.peek().v}] is not supported (name the captured variables)`);
-      if (this.isKw('this')) this.fail('a lambda that captures this is not supported');
+      if (this.isKw('this')) { this.next(); captures.push({ name: 'this', self: true }); if (!this.eatP(',')) break; continue; }
       const byRef = this.eatP('&');
       if (!this.isIdent()) this.fail(`expected a captured variable's name, found '${this.peek().v}'`);
       captures.push({ name: this.next().v, byRef });
@@ -1738,6 +1742,8 @@ class CxxParser {
       // In an expression `A(...)` is a temporary even inside A, where a declaration would read a constructor.
       if (BUILTIN.has(t.v) || this.startsType()) {
         const specs = this.declSpecifiers({ allowNone: false, inExpr: true });
+        // C++11 `T{a, b}` (5.2.3/3): a temporary list-initialised from the braces.
+        if (this.std11 && this.isP('{')) return { k: 'fcast', type: { specs, derivs: [] }, args: [], braces: this.braceInit(), loc };
         if (!this.isP('(')) this.fail('expected ( after a type in an expression');
         this.next();
         const args = this.isP(')') ? [] : this.exprList();

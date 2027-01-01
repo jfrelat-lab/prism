@@ -9,6 +9,7 @@
 // would show up as a wrong argument width in a printf and be blamed on the emitter.
 
 import { DJGPP_HEADERS } from './headers-djgpp.js';
+import { C99_MATH_FORMS } from '../libc/math-forms.js';
 import { WATCOM_HEADERS, WATCOM_DOS_H, WATCOM_I86_H } from './headers-watcom.js';
 import { SVGALIB_HEADERS } from './headers-svgalib.js';
 import { WIN32_HEADERS } from './headers-win32.js';
@@ -541,7 +542,7 @@ int strncasecmp(const char *a, const char *b, size_t n);
 #endif
 `;
 
-const MATH = `
+const MATH_BASE = `
 /* libstdc++ wraps <stdlib.h> and <math.h> in C++ (they include <cstdlib>, <cmath>), so std is declared: a
    unit may say "using namespace std;" with nothing else (Chromium B.S.U.'s TextFTGL.cpp). */
 #ifdef __cplusplus
@@ -551,6 +552,12 @@ namespace std {}
 #define NAN (INFINITY - INFINITY)
 #define HUGE_VAL INFINITY
 #define HUGE 3.40282347e+38F
+/* C99's evaluation types (7.12/2): PRISM computes a float as a float and a double as a double (FLT_EVAL_METHOD 0),
+   so they are the types themselves. libstdc++ 4.9's <cmath> names ::double_t in C++11. */
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) || (defined(__cplusplus) && __cplusplus >= 201103L)
+typedef float float_t;
+typedef double double_t;
+#endif
 
 /*
  * The M_ constants. Not ISO C -- they are X/Open, and glibc hides them behind _USE_MATH_DEFINES on
@@ -700,6 +707,31 @@ int __signbit(double x);
 #define signbit(x) __signbit(x)
 #endif
 `;
+
+/*
+ * C99's float and long double forms (src/libc/math-forms.js) that MATH_BASE does not declare, written from its
+ * double declaration. lgamma and tgamma are declared for <cmath>'s `using ::lgamma;` and have no implementation:
+ * a call to one fails to link, by name.
+ */
+const MATH_FORMS = (() => {
+  const lines = [];
+  const declared = (n) => new RegExp(`\\b${n}\\(`).test(MATH_BASE);
+  for (const name of C99_MATH_FORMS) {
+    const m = MATH_BASE.match(new RegExp(`^(.*)\\b${name}\\((.*)\\);$`, 'm'));
+    if (!m) throw new Error(`headers.js: <math.h> declares no ${name}`);
+    const realmode = name === 'llrint' || name === 'llround';
+    for (const [suffix, type] of [['f', 'float'], ['l', 'long double']]) {
+      if (declared(name + suffix)) continue;
+      const line = `${m[1].replace(/\bdouble\b/g, type)}${name}${suffix}(${m[2].replace(/\bdouble\b/g, type)});`;
+      lines.push(realmode ? `#ifndef __PRISM_REALMODE__\n${line}\n#endif` : line);
+    }
+  }
+  lines.push('double lgamma(double x);', 'float lgammaf(float x);', 'long double lgammal(long double x);',
+    'double tgamma(double x);', 'float tgammaf(float x);', 'long double tgammal(long double x);');
+  return lines.join('\n');
+})();
+const MATH = MATH_BASE.replace(/#endif\n$/, () => `${MATH_FORMS}\n#endif\n`);
+if (MATH === MATH_BASE) throw new Error('headers.js: <math.h> lost its closing #endif');
 
 /* C99's <fenv.h>: one rounding mode, to nearest, and no exception flags; what asks for another is told no. */
 const FENV = `

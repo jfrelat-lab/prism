@@ -3525,6 +3525,202 @@ struct holder : empty {
 int main() { holder a(5); holder b(mv(a)); printf("%d %d\\n", a.v, b.v); return 0; }
 `);
 
+// A lambda that captures this (hashtable.h's operator=): `this` and the unqualified members of the enclosing object
+// in its body are that object's, while the captures stay the closure's own.
+C11('cxx11-lambda-this', `
+#include <stdio.h>
+template<typename F> int apply(F f, int x) { return f(x); }
+struct Acc {
+  int base, hits;
+  Acc() : base(10), hits(0) { }
+  int bump(int v) { ++hits; return base + v; }
+  int run(int k) const;
+  int all(int k) {
+    int scale = 3;
+    int a = apply([this](int v) { return this->bump(v); }, k);
+    int b = apply([this, scale](int v) { return bump(v) * scale + base; }, k);
+    int c = apply([&scale, this](int v) { scale = hits; return v + base; }, k);
+    return a * 10000 + b * 100 + c + scale * 1000000;
+  }
+};
+int Acc::run(int k) const { return apply([this](int v) { return base * v; }, k); }
+int main() { Acc a; int x = a.all(2); printf("%d %d %d\\n", x, a.run(4), a.hits); return 0; }
+`);
+
+// A class defined in a namespace hides a template of its name from an enclosing one: std::__detail::_Select1st
+// beside the template std::_Select1st.
+C11('cxx11-class-hides-outer-template', `
+#include <stdio.h>
+namespace sd {
+  template<typename P> struct sel { int f() const { return 1; } };
+  namespace det { struct sel { int f() const { return 2; } }; }
+  template<typename S> struct tab { int go() { return S().f(); } };
+  namespace det { typedef tab<sel> T2; }
+  typedef tab<det::sel> T1;
+  typedef tab<sel<int> > T0;
+}
+int main() { printf("%d %d %d\\n", sd::T0().go(), sd::T1().go(), sd::det::T2().go()); return 0; }
+`);
+
+// <bits/cpp_type_traits.h>'s __traitor: a functional cast bool(X::v) folds as a constant, and a value given to a
+// bool template parameter is converted to it (2 is true).
+C11('cxx11-fcast-constant-bool-param', `
+#include <stdio.h>
+template<bool> struct tt { typedef int type; };
+template<> struct tt<true> { typedef char type; };
+struct A { enum { v = 2 }; }; struct B { enum { v = 0 }; };
+template<class S, class T> struct tr { enum { v = bool(S::v) || bool(T::v) }; typedef typename tt<v>::type type; };
+template<class S> struct tr1 { enum { v = S::v }; typedef typename tt<v>::type type; };
+int main() { printf("%d %d %d %d %d %d\\n", (int)sizeof(tr<A, B>::type), (int)sizeof(tr<B, B>::type), (int)tr<A, B>::v, (int)sizeof(tr1<A>::type), (int)bool(A::v), (int)(bool)A::v); return 0; }
+`);
+
+// <random>'s mt19937_64: template value arguments past 2^53, kept exact with their type, matched against an explicit
+// specialisation, folded in the instance.
+C11('cxx11-template-values-64bit', `
+#include <stdio.h>
+template<typename U, U a, U b> struct E { static U lo() { return a; } static U hi() { return b ^ a; } enum { top = (int)(a >> 60) }; };
+typedef E<unsigned long long, 0xb5026f5aa96619e9ULL, 0x5555555555555555ULL> E64;
+template<long long v> struct S { static long long get() { return v; } };
+template<unsigned long long v> struct W { static int same() { return 1; } };
+template<> struct W<0xffffffffffffffffULL> { static int same() { return 2; } };
+int main() {
+  printf("%llx %llx %d %lld %d %d %d\\n", E64::lo(), E64::hi(), (int)E64::top, S<-9007199254740993LL>::get(), W<-1ULL>::same(), W<0xffffffffffffffffULL>::same(), W<5>::same());
+  return 0;
+}
+`);
+
+// std::__addressof: reinterpret_cast and const_cast to a reference name the object at its address, never a converted copy.
+C11('cxx11-reference-casts-in-place', `
+#include <stdio.h>
+template<typename T> T *addr1(T &r) { return reinterpret_cast<T *>(&const_cast<char &>(reinterpret_cast<const volatile char &>(r))); }
+template<typename T> T *addr2(T &r) { return reinterpret_cast<T *>(&const_cast<char &>(reinterpret_cast<const char &>(r))); }
+template<typename T> T *addr3(T &r) { return reinterpret_cast<T *>(&reinterpret_cast<char &>(r)); }
+int main() {
+  int x = 1, y = 2, z = 3;
+  *addr1(x) = 10; *addr2(y) = 20; *addr3(z) = 30;
+  printf("%d %d %d %d\\n", x, y, z, (int)(addr1(x) == &x));
+  return 0;
+}
+`);
+
+// The range-based for over class iterators and over a class temporary, lowered as 6.5.4 spells it out.
+C11('cxx11-range-for-class-iterators', `
+#include <stdio.h>
+struct It { int *p; int &operator*() const { return *p; } It &operator++() { ++p; return *this; } bool operator!=(const It &o) const { return p != o.p; } };
+struct Box { int a[4]; It begin() { It i = {a}; return i; } It end() { It i = {a + 4}; return i; } };
+struct Tmp { int a[3]; static int dead; ~Tmp() { ++dead; } int *begin() { return a; } int *end() { return a + 3; } };
+int Tmp::dead = 0;
+static Tmp make() { Tmp t = {{4, 5, 6}}; return t; }
+int main() {
+  Box b = {{1, 2, 3, 4}};
+  int s = 0;
+  for (int &x : b) x *= 2;
+  for (auto x : b) s += x;
+  int u = 0, seen = -1;
+  for (int x : make()) { if (seen < 0) seen = Tmp::dead; u += x; }
+  int arr[3] = {7, 8, 9}, w = 0;
+  for (const auto &x : arr) w += x;
+  printf("%d %d %d %d %d\\n", s, u, seen, Tmp::dead, w);
+  return 0;
+}
+`);
+
+// std::initializer_list: list constructors first, defaulted extra parameters, elements built in place and destroyed
+// once, a variable's array living as long as it, T{...} expressions.
+C11('cxx11-initializer-list', `
+#include <stdio.h>
+namespace std {
+  typedef unsigned int size_t;
+  template<class E> class initializer_list {
+    const E *_M_array; size_t _M_len;
+    initializer_list(const E *a, size_t l) : _M_array(a), _M_len(l) { }
+  public:
+    initializer_list() : _M_array(0), _M_len(0) { }
+    size_t size() const { return _M_len; }
+    const E *begin() const { return _M_array; }
+    const E *end() const { return _M_array + _M_len; }
+  };
+}
+struct Str { char c; static int live; Str(char x) : c(x) { ++live; } Str(const Str &o) : c(o.c) { ++live; } ~Str() { --live; } };
+int Str::live = 0;
+struct Vec {
+  int n, sum;
+  Vec(int a, int b) : n(-a), sum(b) { }
+  Vec(std::initializer_list<int> l, int bias = 1000) : n((int)l.size()), sum(bias) { for (const int *p = l.begin(); p != l.end(); ++p) sum += *p; }
+};
+struct Pt { int x, y; };
+struct Strs { int n; char first; Strs(std::initializer_list<Str> l) : n((int)l.size()), first(l.begin()->c) { } };
+static int total(std::initializer_list<double> l) { double s = 0; for (const double *p = l.begin(); p != l.end(); ++p) s += *p; return (int)(s * 10); }
+int main() {
+  Vec a = {1, 2, 3}; Vec b{4, 5}; Vec c(4, 5); Vec d = Vec{7};
+  Pt p = Pt{3, 4};
+  int during = 0;
+  { Strs s = {'x', 'y'}; during = Str::live; printf("%d %c ", s.n, s.first); }
+  int kept = 0;
+  { std::initializer_list<Str> ls = {'a', 'b', 'c'}; kept = Str::live * 10 + (int)ls.size(); }
+  printf("kept %d after %d ", kept, Str::live);
+  std::initializer_list<int> l = {9, 8, 7};
+  int l2 = 0; for (const int *q = l.begin(); q != l.end(); ++q) l2 = l2 * 10 + *q;
+  printf("%d %d | %d %d | %d %d | %d %d | %d %d | %d %d %d %d\\n", a.n, a.sum, b.n, b.sum, c.n, c.sum, d.n, d.sum, p.x, p.y, total({1.5, 2.5}), l2, during, Str::live);
+  return 0;
+}
+`);
+
+// <utility>'s tuple_element<0, std::pair<...>>: a partial specialisation whose pattern is a qualified template-id,
+// and a type spelt from the global namespace (::ns::pr) in a declaration.
+C11('cxx11-qualified-patterns', `
+#include <stdio.h>
+namespace ns {
+  template<class A, class B> struct pr { A a; B b; };
+  template<unsigned i, class T> struct el;
+  template<class A, class B> struct el<0, ns::pr<A, B> > { typedef A type; };
+  template<class A, class B> struct el<1, ::ns::pr<A, B> > { typedef B type; };
+}
+int main() {
+  ns::el<0, ns::pr<char, double> >::type x = 'q';
+  ns::el<1, ns::pr<char, double> >::type y = 2.5;
+  printf("%c %g %d %d\\n", x, y, (int)sizeof(x), (int)sizeof(y));
+  return 0;
+}
+`);
+
+// A global-qualified type beginning a declaration statement.
+C11('cxx11-global-qualified-declaration', `
+#include <stdio.h>
+namespace ns { template<class A> struct box { A a; }; }
+template<class T> struct id { typedef T type; };
+int main() { id< ::ns::box<int> >::type b; b.a = 3; ::ns::box<char> c; c.a = 'z'; printf("%d %c %d\\n", b.a, c.a, (int)sizeof(id< ::ns::box<double> >::type)); return 0; }
+`);
+
+// C99's <math.h> forms <cmath> names: __builtin_ceil/floor, float forms derived from the double ones, double_t.
+C11('cxx11-c99-math-forms', `
+#include <stdio.h>
+#include <math.h>
+int main() {
+  double_t d = 2.75; float_t f = 1.25f;
+  printf("%g %g %g %g %g %g %g %d %ld\\n", __builtin_ceil(d), __builtin_floor(-d), (double)__builtin_ceilf(f), (double)acoshf(2.0f), (double)hypotf(3.0f, 4.0f),
+         (double)__builtin_sqrtf(2.0f), (double)expm1f(1e-3f), ilogbf(1024.0f), lroundf(2.5f));
+  printf("%g %g %d\\n", (double)__builtin_hypotf(5.0f, 12.0f), __builtin_trunc(-2.5), (int)__builtin_lround(3.5));
+  return 0;
+}
+`);
+
+// Two overloads of fill chosen by enable_if on a trait (<bits/stl_algobase.h>'s __fill_n_a).
+C11('cxx11-enable-if-overloads', `
+#include <stdio.h>
+namespace gx { template<bool, typename> struct en { }; template<typename T> struct en<true, T> { typedef T type; }; }
+struct yes_ { }; struct no_ { };
+template<typename T> struct is_ar { enum { v = 0 }; };
+template<> struct is_ar<int> { enum { v = 1 }; };
+template<typename T> struct is_sc { enum { v = is_ar<T>::v }; };
+template<typename O, typename S, typename T>
+inline typename gx::en<!is_sc<T>::v, O>::type fill(O f, S n, const T &x) { for (__decltype(n + 0) i = n; i > 0; --i, ++f) *f = x; return f; }
+template<typename O, typename S, typename T>
+inline typename gx::en<is_sc<T>::v, O>::type fill(O f, S n, const T &x) { const T t = x; for (__decltype(n + 0) i = n; i > 0; --i, ++f) *f = t + 1; return f; }
+template<typename O, typename S, typename T> O fill_n(O f, S n, const T &x) { return fill(f, n, x); }
+int main() { int a[3]; const int nine = 9; fill_n(a, 3u, nine); double b[2]; fill_n(b, 2u, 1.5); printf("%d %d %g\\n", a[0], a[2], b[1]); return 0; }
+`);
+
 // What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
 // (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that
 // starts like a type (`__typeof__(_Tp2() + _Up2())`, ext/type_traits.h), and noexcept specifications.
