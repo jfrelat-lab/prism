@@ -11,7 +11,7 @@
 import { ID, NUM, STR, CHR, PUNCT, EOF, tok } from '../cpp/token.js';
 import * as T from '../sema/types.js';
 import { charValue } from '../cpp/expr.js';
-import { literalUnits } from '../util/charset.js';
+import { literalUnits, literalPrefix, stringWidth } from '../util/charset.js';
 import { tokenize } from '../cpp/lexer.js';
 import { compileAux, AuxError } from '../asm/pragma-aux.js';
 
@@ -1714,12 +1714,15 @@ export class Parser {
       while (this.peek().k === STR) parts.push(this.next());       // adjacent literals concatenate
       // `L"…"` is an array of wchar_t, which is `int` on i386 — the element type, not just the
       // bytes, has to be right or `sizeof(L"ab")` and pointer arithmetic on it are both wrong.
-      const wide = parts.some(p => p.v[0] === 'L');
+      // C11's u"…" is char16_t (unsigned short here) and U"…" char32_t (unsigned int); u8"…" is plain char.
+      const width = stringWidth(parts), wide = width > 1;
+      const unsigned32 = parts.some((p) => literalPrefix(p.v) === 'U');
+      const elem = width === 2 ? this.ty.USHORT : width === 4 ? (unsigned32 ? this.ty.UINT : this.ty.INT) : this.ty.CHAR;
       // A string literal's type is a COMPLETE array — `sizeof("ab")` is 3 — so it must carry its
       // length here rather than being left incomplete.
       let n = 0;
-      for (const p of parts) n += stringLiteralLength(p.v);
-      return { n: 'str', parts, wide, type: T.array(wide ? this.ty.INT : this.ty.CHAR, n + 1) };
+      for (const p of parts) n += literalUnits(p.v, width).length;
+      return { n: 'str', parts, wide, type: T.array(elem, n + 1) };
     }
     if (t.k === CHR) return { n: 'char', value: charValue(t.v), type: this.ty.INT };
     if (t.k === PUNCT && t.v === '(') {

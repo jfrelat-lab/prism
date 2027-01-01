@@ -56,10 +56,10 @@ export const KEYWORDS = new Set([...BUILTIN, ...CV, ...STORAGE, ...FUNCSPEC, 'cl
   'public', 'private', 'protected', 'operator', 'template', 'typename', 'this', 'new', 'delete',
   'true', 'false', 'sizeof', 'return', 'if', 'else', 'while', 'do', 'for', 'switch', 'case', 'default',
   'break', 'continue', 'goto', 'namespace', 'using', 'try', 'catch', 'throw', 'static_cast',
-  'dynamic_cast', 'const_cast', 'reinterpret_cast', 'typeid', '__attribute__', '__extension__',
+  'dynamic_cast', 'const_cast', 'reinterpret_cast', 'typeid', '__attribute__', '__extension__', '__thread',
   '__asm__', 'asm', '__typeof__', '__typeof', 'typeof']);
 // What C++11 makes a keyword: only under std11, so a C++98 program may still name a variable so.
-const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert', 'decltype', 'noexcept', 'alignof']);
+const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert', 'decltype', 'noexcept', 'alignof', 'thread_local']);
 const REFUSED = new Set();
 /* g++'s type-trait intrinsics, which libstdc++'s <type_traits> is built on: each a compile-time bool over types. */
 export const TRAITS = new Set(['__is_trivial', '__is_empty', '__is_pod', '__is_final', '__is_union', '__is_class', '__is_enum',
@@ -88,7 +88,7 @@ class PScope {
   constructor(parent = null, cls = null) { this.parent = parent; this.names = new Map(); this.cls = cls; this.inner = new Map(); this.usings = []; }
   set(name, kind) { this.names.set(name, kind); }
   /** This scope's own entry for name (its using-directives included), or null. */
-  own(name, field = 'names', seen = new Set()) {
+  own(name, field = 'names', seen = new Set(), viaBase = false) {
     let k = this[field].get(name);
     // A typedef's scope found when it is asked for: the class it names may be defined after it.
     if (k?.lazy) { k = k.lazy(); if (k) this[field].set(name, k); else return null; }
@@ -96,8 +96,12 @@ class PScope {
     seen.add(this);
     for (const u of this.usings) {
       if (seen.has(u.scope)) continue;
+      // Looked up in a base, a class is its members and its bases' (10.2), never the scope it was declared in:
+      // locale::facet, defined out of locale, is a base of __numpunct_cache, where `ctype` is still the template
+      // and not locale's category constant.
+      if (viaBase && u.enclosing) continue;
       // A member function's body sees its class AND what encloses the class: a deep using.
-      for (let s = u.scope; s; s = u.deep ? s.parent : null) { const r = s.own(name, field, seen); if (r) return r; }
+      for (let s = u.scope; s; s = u.deep ? s.parent : null) { const r = s.own(name, field, seen, viaBase || !!u.base); if (r) return r; }
     }
     return null;
   }
@@ -273,6 +277,8 @@ class CxxParser {
     if (this.isKw('template') && !this.isP('<', 1)) return this.explicitInstantiation();
     if (this.isKw('template')) return this.templateDecl();
     if (this.isKw('namespace')) return this.namespaceDecl();
+    // C++11 `inline namespace _V2 { ... }` (7.3.1/8): its members are members of the enclosing namespace too.
+    if (this.std11 && this.isKw('inline') && this.isKw('namespace', 1)) { this.next(); return this.namespaceDecl({ inline: true }); }
     if (this.isKw('using')) return this.usingDecl();
     if (this.std11 && this.isKw('static_assert')) return this.staticAssert();
     if (t.k === ID && REFUSED.has(t.v)) this.fail(`C++ '${t.v}' is not supported`);
@@ -283,7 +289,7 @@ class CxxParser {
    * `namespace N { ... }`, reopened as often as a program likes (each opening adds to one scope);
    * `namespace { ... }`, whose names are its unit's alone and visible around it; `namespace A = B;`.
    */
-  namespaceDecl() {
+  namespaceDecl({ inline = false } = {}) {
     const loc = this.loc();
     this.next();
     const name = this.isIdent() ? this.ident() : null;
@@ -302,7 +308,7 @@ class CxxParser {
       ns = new PScope(this.scope);
       this.scope.inner.set(key, ns);
       if (name) this.scope.set(name, 'namespace');
-      else this.scope.usings.push({ scope: ns, deep: false });
+      if (!name || inline) this.scope.usings.push({ scope: ns, deep: false });
     }
     this.expectP('{');
     const saved = this.scope;
@@ -312,7 +318,7 @@ class CxxParser {
       while (!this.isP('}') && !this.done) { const it = this.topItem(); if (it) items.push(...[].concat(it)); }
     } finally { this.scope = saved; }
     this.expectP('}');
-    return { k: 'namespace', name, items, loc };
+    return { k: 'namespace', name, items, loc, ...(inline ? { inline } : {}) };
   }
   /** C++11 `using X = type-id;` (7.1.3/2), an alias template's too: at `using`. */
   isAliasAhead() { return this.std11 && this.isKw('using') && this.isIdent(1) && this.isP('=', 2); }
@@ -447,6 +453,15 @@ class CxxParser {
         params.push(p);
       } else {
         const specs = this.declSpecifiers({ allowNone: false, inExpr: true });
+        // A pointer to a function, `template <void (*fp)(void)>` (AngelScript's aswrappedcall.hpp): its argument a function.
+        if (this.isP('(') && this.isP('*', 1)) {
+          const d = this.declarator({});
+          const p = { name: d.name?.parts[0]?.name ?? `__prism_tparam${params.length}`, value: true, specs, ptr: 1, derivs: d.derivs, def: null };
+          if (this.eatP('=')) p.def = this.templateValue();
+          params.push(p);
+          if (!this.eatP(',')) break;
+          continue;
+        }
         // a pointer (`template<const char **strings>`: Doom 3's argument completion), its argument a global's address
         let ptr = 0;
         while (this.eatP('*')) { ptr++; this.eatKw('const'); }
@@ -560,7 +575,8 @@ class CxxParser {
       } else {
         // `_Alloc::template rebind<_Tp>` (14.2p4): after `::` of a dependent qualifier, the keyword says
         // the name is a template, so the `<` that follows opens its arguments. STLport's _alloc.h.
-        const forced = parts.length > 0 && this.eatKw('template');
+        // ...and after `.` or `->`: `this->template _M_are_all<_Nb>()` in <bitset>.
+        const forced = (parts.length > 0 || member) && this.eatKw('template');
         // g++ before 3.4 needed no keyword: a member of a qualifier whose members it could not see (a
         // template parameter's) followed by `<` was a template-id. STLport 4.6.2 writes for those
         // compilers (config/stl_gcc.h defines _STLP_NO_MEMBER_TEMPLATE_KEYWORD): `_Alloc:: rebind<_Tp>`.
@@ -638,6 +654,9 @@ class CxxParser {
       // C++11 `auto`: a type deduced from the initialiser, or given after the parameters (-> T). No storage class.
       if (v === 'auto' && this.std11) { this.next(); s.type = { k: 'auto', loc: t.loc }; continue; }
       if (STORAGE.has(v)) { this.next(); if (v === 'mutable') s.mutable = true; else if (v !== 'register' && v !== 'auto') s.storage = v; continue; }
+      // Thread-local storage, as the C parser reads it (src/parse/parser.js): PRISM's target has one thread, where
+      // such an object is an ordinary static one. <mutex> declares `extern __thread void* __once_callable;`.
+      if (v === '__thread' || (this.std11 && v === 'thread_local')) { this.next(); continue; }
       if (CV.has(v)) { this.next(); const c = v.replace(/^__|__$/g, ''); if (c === 'const' || c === 'volatile') s.cv[c] = true; continue; }
       if (v === 'inline' || v === '__inline' || v === '__inline__') { this.next(); s.inline = true; continue; }
       // C++11 constexpr: a constexpr function is inline (7.1.5/2), and what it promises a constant
@@ -724,15 +743,21 @@ class CxxParser {
   enumSpecifier() {
     this.next();
     const loc = this.loc();
+    // C++11 `enum class errc { ... }` (7.2/2): its enumerators are in its own scope, `errc::address_in_use`.
+    const scoped = this.std11 && (this.eatKw('class') || this.eatKw('struct'));
+    // An elaborated name may be qualified: `enum video::E_VERTEX_TYPE tp` (Irrlicht's types in SuperTuxKart's glwrap.hpp).
+    if (!scoped && ((this.isIdent() && this.isP('::', 1)) || this.isP('::'))) return { k: 'named', qname: this.qualName({ allowOperator: false }), enumRef: true };
     let name = null;
     if (this.isIdent()) name = this.ident();
     if (name) this.scope.set(name, 'type');
+    let own = null;
+    if (scoped && name) { own = this.scope.inner.get(name) ?? new PScope(this.scope); this.scope.inner.set(name, own); }
     // C++11: `enum E : ImU8 { ... }` lays E out as its underlying type; `enum E : int;` declares it
     // opaque, to be defined later (Dear ImGui forward-declares its key and direction enums so).
     let base = null;
     if (this.std11 && this.isP(':')) { this.next(); base = this.typeId(); }
     if (!this.eatP('{')) {
-      if (base) return { k: 'enum', name, values: null, base, loc };
+      if (base || scoped) return { k: 'enum', name, values: null, base, loc, ...(scoped ? { scoped } : {}) };
       return { k: 'named', qname: { parts: [{ name }], global: false }, enumRef: true };
     }
     const values = [];
@@ -740,14 +765,15 @@ class CxxParser {
       const n = this.ident();
       // An enumerator hides a type of its name from an enclosing scope: idRegister's FLOAT over windows.h's typedef
       // float FLOAT, so `case FLOAT:` in its member functions is the value.
-      if (this.scope.find(n) === 'type' && !this.scope.names.has(n)) this.scope.set(n, 'var');
+      if (own) own.set(n, 'var');
+      else if (this.scope.find(n) === 'type' && !this.scope.names.has(n)) this.scope.set(n, 'var');
       let e = null;
       if (this.eatP('=')) e = this.assignment();
       values.push({ name: n, e });
       if (!this.eatP(',')) break;
     }
     this.expectP('}');
-    return { k: 'enum', name, values, base, loc };
+    return { k: 'enum', name, values, base, loc, ...(scoped ? { scoped } : {}) };
   }
 
   classSpecifier() {
@@ -760,7 +786,9 @@ class CxxParser {
     let name = null, owner = null, ownerScope = null;
     // An elaborated name may be qualified: `friend class Common::Singleton<NewGui>;` -- and so may a
     // nested class defined outside its class: `struct ScummNESFile::Resource { ... };`.
-    if ((this.isIdent() && this.isP('::', 1)) || this.isP('::')) {
+    // ...and a nested class of a class template, `template<...> class basic_ostream<_CharT, _Traits>::sentry { ... }`.
+    const templateOwner = () => this.isIdent() && this.isP('<', 1) && this.isTemplate(this.peek().v) && this.isP('::', this.skipAngles(1));
+    if ((this.isIdent() && this.isP('::', 1)) || this.isP('::') || templateOwner()) {
       const q = this.qualName({ allowOperator: false });
       if (!this.isP('{') && !this.isP(':')) return { k: 'named', qname: q, elaborated: key };
       owner = { parts: q.parts.slice(0, -1), global: q.global };
@@ -819,9 +847,9 @@ class CxxParser {
     }
     this.expectP('{');
     const scope = new PScope(this.scope, name);
-    for (const b of baseScopes ?? []) scope.usings.push({ scope: b, deep: false });
+    for (const b of baseScopes ?? []) scope.usings.push({ scope: b, deep: false, base: true });
     // Defined outside its class, a nested class still sees that class's names.
-    if (ownerScope) { scope.usings.push({ scope: ownerScope, deep: true }); ownerScope.inner.set(name, scope); }
+    if (ownerScope) { scope.usings.push({ scope: ownerScope, deep: true, enclosing: true }); ownerScope.inner.set(name, scope); }
     else if (name) {
       scope.set(name, this.typeKind(name) === 'template' ? 'template' : 'type');
       // Opened from the scope the class is declared in -- not from a template's parameter list.
@@ -908,6 +936,39 @@ class CxxParser {
     const first = toks.findIndex((t) => t.k === ID && !['public', 'private', 'protected', 'friend', 'static', 'mutable', 'virtual', 'inline'].includes(t.v));
     if (first < 0) return;
     const t0 = toks[first];
+    // A member function template, `template <typename T> static void populate(std::vector<T> &v)`: a template to the
+    // bodies of the members before it too (SuperTuxKart's Util::createVector calls populate<T>(v, args...)).
+    if (t0.v === 'template' && toks[first + 1]?.v === '<') {
+      let depth = 0, k = first + 1;
+      for (; k < toks.length; k++) {
+        const v = toks[k].k === PUNCT ? toks[k].v : null;
+        if (v === '<') depth++;
+        else if (v === '>') { if (--depth === 0) break; }
+        else if (v === '>>') { depth -= 2; if (depth <= 0) break; }
+      }
+      const rest = toks.slice(k + 1);
+      if (rest.some((t) => t.k === ID && ['struct', 'class', 'union', 'typedef', 'using', 'operator'].includes(t.v) && t === rest[0])) return;
+      let angles = 0;
+      const open = rest.findIndex((t) => {
+        if (t.k !== PUNCT) return false;
+        if (t.v === '<') angles++; else if (t.v === '>') angles--; else if (t.v === '>>') angles -= 2;
+        return t.v === '(' && angles <= 0;
+      });
+      const n = open > 0 ? rest[open - 1] : null;
+      if (n?.k === ID && rest[open - 2]?.v !== '::' && rest[open - 2]?.v !== '~' && n.v !== scope.cls && !scope.names.has(n.v)) scope.set(n.v, 'ftemplate');
+      return;
+    }
+    // A data member over a type of an enclosing scope, for the bodies above it too: Irrlicht's CDynamicMeshBuffer
+    // returns `Material` from getMaterial() and declares `video::SMaterial Material;` below it, beside
+    // SuperTuxKart's class Material. What the declaration then reads is settled in order, as before.
+    if (!opening && !['typedef', 'using', 'friend', 'template', 'operator', 'struct', 'class', 'union', 'enum', 'static_assert'].includes(t0.v)
+      && !toks.some((t) => t.k === PUNCT && (t.v === '(' || t.v === '{'))) {
+      const end = toks.findIndex((t, k) => k > first && t.k === PUNCT && (t.v === '=' || t.v === '[' || t.v === ':'));
+      const upto = end >= 0 ? end : toks.length;
+      const n = toks[upto - 1];
+      if (upto - 1 > first && n?.k === ID && toks[upto - 2]?.v !== '::' && scope.find(n.v) === 'type' && !scope.names.has(n.v)) scope.set(n.v, 'var');
+      return;
+    }
     if (['struct', 'class', 'union', 'enum'].includes(t0.v)) {
       const n = toks[first + 1];
       // A definition, a declaration on its own, or a base list: `struct Node {`, `class X;`, `struct Y : Z {`.
@@ -920,7 +981,16 @@ class CxxParser {
       // The declarator's name. A pointer to function or member: the last identifier of the first
       // parenthesised group, `(*X)`, `(T::*X)`. A function type: the identifier before its '('.
       // Otherwise the last identifier before any '[' -- never a parameter's name.
-      const open = toks.findIndex((t, k) => k > first && t.k === PUNCT && t.v === '(');
+      // ...outside template angle brackets: `typedef ratio<__safe_multiply<(_R1::num / __gcd1), ...>::value, ...> type;`
+      // has a group in its arguments, which is an expression.
+      let angles = 0;
+      const open = toks.findIndex((t, k) => {
+        if (k <= first || t.k !== PUNCT) return false;
+        if (t.v === '<') angles++;
+        else if (t.v === '>') angles = Math.max(0, angles - 1);
+        else if (t.v === '>>') angles = Math.max(0, angles - 2);
+        return t.v === '(' && angles === 0;
+      });
       let n = null;
       if (open >= 0) {
         let depth = 0, close = open;
@@ -930,7 +1000,8 @@ class CxxParser {
         }
         const group = toks.slice(open + 1, close);
         // A declarator group starts with * or &, or names a class first (`T::*`); a parameter list does not.
-        const starts = group[0]?.k === PUNCT ? group[0].v === '*' || group[0].v === '&' : group[0]?.k === ID && group[1]?.v === '::';
+        const starts = group[0]?.k === PUNCT ? group[0].v === '*' || group[0].v === '&'
+          : group[0]?.k === ID && group[1]?.v === '::' && group.some((t, k) => t.v === '*' && group[k - 1]?.v === '::');
         if (starts) n = [...group].reverse().find((t) => t.k === ID) ?? null;
         else if (toks[open - 1]?.k === ID) n = toks[open - 1];
       } else {
@@ -946,6 +1017,14 @@ class CxxParser {
    * One declaration: a function definition, or specifiers and a comma list of declarators. Returns
    * an array of items; a class or enum defined in the specifiers comes first, as its own item.
    */
+  /**
+   * A function's name, in the scope it is declared in. A template's stays one after a plain function of its name:
+   * <bitset>'s `to_string() const` calls its overload `to_string<char, ...>()`.
+   */
+  hideAsFunction(name, template) {
+    if (template?.length) this.scope.set(name, 'ftemplate');
+    else if (this.scope.names.get(name) !== 'ftemplate') this.scope.set(name, 'func');
+  }
   declaration({ top = false, member = false, cls = null, template = null } = {}) {
     if (this.isAliasAhead()) return this.aliasDecl({ template });
     const loc = this.loc();
@@ -971,7 +1050,8 @@ class CxxParser {
       // A constructor's member initialisers, then a body.
       if (isFunc && (this.isP('{') || this.isP(':'))) {
         // Hiding a type of its name, as a declaration does below -- before the body, which may call it.
-        if (member && specs.storage !== 'typedef' && d.name?.parts.length === 1 && d.name.parts[0].name !== cls) this.scope.set(d.name.parts[0].name, 'func');
+        // A function template's name stays one in its own body: populate<T>(v, args...) recurses.
+        if (member && specs.storage !== 'typedef' && d.name?.parts.length === 1 && d.name.parts[0].name !== cls) this.hideAsFunction(d.name.parts[0].name, template);
         out.push(this.functionDefinition(specs, d, { loc, cLink, cls, member }));
         return out;
       }
@@ -979,7 +1059,7 @@ class CxxParser {
       // A function hides a class of its name in its scope: `stat(path, &st)` is a call, not a cast. A
       // member function in its class too -- Cube's pool::string(s, l) beside `typedef char string[260]`
       // -- but not a constructor, whose name is the class's.
-      if (isFunc && specs.storage !== 'typedef' && d.name?.parts.length === 1 && (!member || d.name.parts[0].name !== cls)) this.scope.set(d.name.parts[0].name, 'func');
+      if (isFunc && specs.storage !== 'typedef' && d.name?.parts.length === 1 && (!member || d.name.parts[0].name !== cls)) this.hideAsFunction(d.name.parts[0].name, template);
       // So does a variable, in its scope: after Cube's `mitem &mitem = ...;`, `mitem.text` is the variable's.
       // A data member too, over a type of an enclosing scope: in .kkrieger's EngMesh::Job, the member
       // `EngMesh::SVCache SVCache[MAXSVCACHE];` makes `SVCache[i].Init()` in Job's constructor an
@@ -1040,6 +1120,19 @@ class CxxParser {
         this.expectP(')');
       }
       if (member && this.eatP(':')) item.bits = this.conditional();
+      /*
+       * `inline thread::_Impl_base::~_Impl_base() = default;` (<thread>): a member defaulted outside its class is
+       * defined there, as the implicit one would be -- for a destructor or a default constructor, an empty body,
+       * the bases and members being the prologue's and the epilogue's.
+       */
+      if (item.defaulted && !member && d.name?.parts.length > 1) {
+        const last = d.name.parts[d.name.parts.length - 1].name, owner = d.name.parts[d.name.parts.length - 2].name;
+        const params = d.derivs[d.derivs.length - 1].params ?? [];
+        if (!last.startsWith('~') && !(last === owner && !params.length)) this.fail(`${owner}::${last} defaulted outside its class: only a destructor or a default constructor is`);
+        out.push({ k: 'func', specs, decl: d, inits: [], body: { k: 'block', stmts: [], loc }, loc, cLink, inClass: null });
+        this.expectP(';');
+        return out;
+      }
       out.push(item);
       if (this.eatP(',')) continue;
       this.expectP(';');
@@ -1087,6 +1180,8 @@ class CxxParser {
       if (this.eatP(':')) {
         for (;;) {
           const name = this.qualName({ allowOperator: false });
+          // C++11 `: __atomic_flag_base{ _S_init(__i) }` (12.6.2/3): the member or base list-initialised.
+          if (this.std11 && this.isP('{')) { inits.push({ name, args: [{ ...this.braceInit(), listInit: true }] }); if (!this.eatP(',')) break; continue; }
           this.expectP('(');
           const args = this.isP(')') ? [] : this.exprList();
           this.expectP(')');
@@ -1216,7 +1311,14 @@ class CxxParser {
       if (t.k !== ID) return j;
       if (CV.has(t.v) || t.v === 'typename') { j++; continue; }
       if (BUILTIN.has(t.v)) { j++; sawType = true; continue; }
-      if (['class', 'struct', 'union', 'enum'].includes(t.v)) { j += 2; sawType = true; continue; }
+      if (['class', 'struct', 'union', 'enum'].includes(t.v)) {
+        // ...and its name, qualified or not: `enum video::E_VERTEX_TYPE tp`.
+        j++;
+        if (this.isP('::', j)) j++;
+        while (this.peek(j).k === ID && this.isP('::', j + 1)) j += 2;
+        if (this.peek(j).k === ID) j++;
+        sawType = true; continue;
+      }
       if (sawType) return j;
       if (this.isTypeName(j)) { j = this.resolvePath(j).end; sawType = true; continue; }
       return j;
@@ -1443,6 +1545,7 @@ class CxxParser {
     if (t.k === PUNCT && t.v === '::' && this.isTypeName()) { const j = this.resolvePath(0).end; return !this.isP('(', j) && !this.isP('.', j) && !this.isP('->', j); }
     if (t.k !== ID) return false;
     if (STORAGE.has(t.v) || (CV.has(t.v)) || t.v === 'class' || t.v === 'struct' || t.v === 'union' || t.v === 'enum') return true;
+    if (t.v === '__thread' || (this.std11 && t.v === 'thread_local')) return true;
     // `typename iterator_traits<_I>::difference_type __n = 0;` (STLport's _iterator_base.h): a statement that
     // starts with `typename` names a dependent type, and 6.8 settles what follows as a declaration.
     if (t.v === 'typename') return true;
@@ -1640,15 +1743,19 @@ class CxxParser {
   }
   /**
    * A lambda: `[](int a, int b) { return a < b; }`, `[]() -> int { ... }`, and one that captures
-   * variables by name, `[&i]`, `[p]`, or `[this]` (sema-expr.js closure). A capture-default (`[&]`, `[=]`)
-   * is refused by name: it needs the body's free variables, which nothing here collects.
+   * variables by name, `[&i]`, `[p]`, or `[this]`, or by a capture-default, `[&]`, `[=, &x]` (sema-expr.js closure).
    */
   lambda() {
     const loc = this.loc();
     this.expectP('[');
     const captures = [];
+    let captureDefault = null;
     while (!this.isP(']')) {
-      if ((this.isP('&') || this.isP('=')) && (this.isP(',', 1) || this.isP(']', 1))) this.fail(`a lambda capture-default [${this.peek().v}] is not supported (name the captured variables)`);
+      if (!captures.length && !captureDefault && (this.isP('&') || this.isP('=')) && (this.isP(',', 1) || this.isP(']', 1))) {
+        captureDefault = this.next().v;
+        if (!this.eatP(',')) break;
+        continue;
+      }
       if (this.isKw('this')) { this.next(); captures.push({ name: 'this', self: true }); if (!this.eatP(',')) break; continue; }
       const byRef = this.eatP('&');
       if (!this.isIdent()) this.fail(`expected a captured variable's name, found '${this.peek().v}'`);
@@ -1661,7 +1768,7 @@ class CxxParser {
     let ret = null;
     if (this.eatP('->')) ret = this.typeId();
     const body = this.compound();
-    return { k: 'lambda', params: fn.params, variadic: fn.variadic, ret, body, captures, mutable, loc };
+    return { k: 'lambda', params: fn.params, variadic: fn.variadic, ret, body, captures, mutable, loc, ...(captureDefault ? { captureDefault } : {}) };
   }
   /** C++11 static_assert( constant-expression , string-literal ) ; -- at namespace, class or block scope. */
   staticAssert() {

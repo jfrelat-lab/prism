@@ -137,6 +137,14 @@ export function lex(text, { file = '<input>', lineOf = null, keepNewlines = true
       push(text[i + 1] === '"' ? STR : CHR, text.slice(i, r), start);
       i = r; continue;
     }
+    // C11's and C++11's encoding prefixes: u8"...", u"...", U"...", u'x', U'x' (C11 6.4.4.4, 6.4.5).
+    const pre = c === 'u' && text[i + 1] === '8' && text[i + 2] === '"' ? 2 : (c === 'u' || c === 'U') && (text[i + 1] === '"' || text[i + 1] === "'") ? 1 : 0;
+    if (pre) {
+      const q = text[i + pre];
+      const r = scanQuoted(text, i + pre, q, file, lineAt, errors);
+      push(q === '"' ? STR : CHR, text.slice(i, r), start);
+      i = r; continue;
+    }
     if (c === '"' || c === "'") {
       const r = scanQuoted(text, i, c, file, lineAt, errors);
       push(c === '"' ? STR : CHR, text.slice(i, r), start);

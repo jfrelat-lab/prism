@@ -21,7 +21,7 @@ import * as T from '../sema/types.js';
 import { findField, constEval } from '../parse/parser.js';
 import { FUNC_TAG } from '../link/module.js';
 import { argShape } from '../sema/abi.js';
-import { isWideLiteral, literalBytes, literalUnits } from '../util/charset.js';
+import { isWideLiteral, literalBytes, literalUnits, stringWidth } from '../util/charset.js';
 import { needsFlattening, flattenGotos } from './flatten.js';
 import { structureGotos, caseKey } from './structure.js';
 import { switchComputedGotos } from './cgoto.js';
@@ -1315,10 +1315,9 @@ export class FunctionEmitter {
         while (type.k === 'array' && str.n === 'cast') str = str.expr;      // a member's string comes converted to its type
         if (str.n === 'str') {
           const src = this.#stringAddr(str);
-          const wideAll = str.parts.some(pp => isWideLiteral(pp.v));
-          const elem = wideAll ? 4 : 1;
+          const elem = stringWidth(str.parts);
           let n = 0;
-          for (const part of str.parts) n += literalBytes(part.v, wideAll).bytes.length;
+          for (const part of str.parts) n += literalBytes(part.v, elem).bytes.length;
           const len = Math.min(n + elem, type.size);
           // What the string leaves of the array is zero, as a brace leaves it (C99 6.7.8p21).
           if (len < type.size && !zeroed) this.out.push(`${zeroDone(`(${addr}+${len}|0)`, type.size - len)};`);
@@ -1586,10 +1585,9 @@ export class FunctionEmitter {
     // what a program writes when it stores a literal into a typed pointer.
     while (expr.n === 'cast' && expr.expr?.n === 'str') expr = expr.expr;
     if (expr.n === 'str') {
-      const wideAll = expr.parts.some(pp => isWideLiteral(pp.v));
-      const elem = wideAll ? 4 : 1;
+      const elem = stringWidth(expr.parts);
       const bytes = [];
-      for (const part of expr.parts) bytes.push(...literalBytes(part.v, wideAll).bytes);
+      for (const part of expr.parts) bytes.push(...literalBytes(part.v, elem).bytes);
       if (type.k === 'array') {
         // The array holds the literal's bytes, plus a full-width terminator only if it fits.
         const n = Math.min(bytes.length, type.size);
@@ -3021,11 +3019,11 @@ export class FunctionEmitter {
     // `L"a" "b"` is ONE wide string: the wideness of the concatenation is decided first, and every
     // part is then encoded at that width. Encoding each part at its own width put a 1-byte 'b' after
     // a 4-byte 'a' (20010325-1.c).
-    const wide = e.parts.some(p => isWideLiteral(p.v));
+    const elem = stringWidth(e.parts);
     const bytes = [];
-    for (const part of e.parts) bytes.push(...literalBytes(part.v, wide).bytes);
-    // Module.intern appends ONE NUL byte; a wide string needs a full 4-byte terminator.
-    for (let k = 1; k < (wide ? 4 : 1); k++) bytes.push(0);
+    for (const part of e.parts) bytes.push(...literalBytes(part.v, elem).bytes);
+    // Module.intern appends ONE NUL byte; a wide string needs a full-width terminator (4 bytes, or char16_t's 2).
+    for (let k = 1; k < elem; k++) bytes.push(0);
     return this.mod.intern(bytes);
   }
 

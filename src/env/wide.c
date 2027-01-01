@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <inttypes.h>
 
 size_t wcslen(const wchar_t *s)
 {
@@ -127,6 +128,48 @@ int iswprint(wint_t c)
 int iswspace(wint_t c)
 {
     return c == 0x20 || (c >= 0x09 && c <= 0x0D);
+}
+
+/* The rest of C95's classes, the C locale's: ASCII, nothing above it (glibc's "C" LC_CTYPE). */
+int iswupper(wint_t c) { return c >= 'A' && c <= 'Z'; }
+int iswlower(wint_t c) { return c >= 'a' && c <= 'z'; }
+int iswalpha(wint_t c) { return iswupper(c) || iswlower(c); }
+int iswdigit(wint_t c) { return c >= '0' && c <= '9'; }
+int iswalnum(wint_t c) { return iswalpha(c) || iswdigit(c); }
+int iswxdigit(wint_t c) { return iswdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+int iswblank(wint_t c) { return c == ' ' || c == '\t'; }
+int iswcntrl(wint_t c) { return c < 0x20 || c == 0x7F; }
+int iswgraph(wint_t c) { return c > 0x20 && c < 0x7F; }
+int iswpunct(wint_t c) { return iswgraph(c) && !iswalnum(c); }
+
+/* wctype(name): the class's number, 1 to 12 in C99's order (7.25.2.2.2), 0 for an unknown name. */
+static const char *const class_names[] = { "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit" };
+wctype_t wctype(const char *name)
+{
+    for (unsigned i = 0; i < sizeof class_names / sizeof class_names[0]; i++)
+        if (strcmp(name, class_names[i]) == 0) return i + 1;
+    return 0;
+}
+int iswctype(wint_t c, wctype_t t)
+{
+    switch (t) {
+    case 1: return iswalnum(c); case 2: return iswalpha(c); case 3: return iswblank(c); case 4: return iswcntrl(c);
+    case 5: return iswdigit(c); case 6: return iswgraph(c); case 7: return iswlower(c); case 8: return iswprint(c);
+    case 9: return iswpunct(c); case 10: return iswspace(c); case 11: return iswupper(c); case 12: return iswxdigit(c);
+    }
+    return 0;
+}
+/* wctrans: "tolower" and "toupper" (7.25.3.2.2), a handle the library alone reads. */
+static const int trans_lower = 1, trans_upper = 2;
+wctrans_t wctrans(const char *name)
+{
+    if (strcmp(name, "tolower") == 0) return &trans_lower;
+    if (strcmp(name, "toupper") == 0) return &trans_upper;
+    return 0;
+}
+wint_t towctrans(wint_t c, wctrans_t t)
+{
+    return t == &trans_lower ? towlower(c) : t == &trans_upper ? towupper(c) : c;
 }
 
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n)
@@ -410,6 +453,8 @@ T name                                                                       \
 WIDE_NUMBER(unsigned long, wcstoul(const wchar_t *s, wchar_t **end, int base), strtoul(b, &e, base))
 WIDE_NUMBER(long long, wcstoll(const wchar_t *s, wchar_t **end, int base), strtoll(b, &e, base))
 WIDE_NUMBER(unsigned long long, wcstoull(const wchar_t *s, wchar_t **end, int base), strtoull(b, &e, base))
+WIDE_NUMBER(intmax_t, wcstoimax(const wchar_t *s, wchar_t **end, int base), strtoll(b, &e, base))
+WIDE_NUMBER(uintmax_t, wcstoumax(const wchar_t *s, wchar_t **end, int base), strtoull(b, &e, base))
 WIDE_NUMBER(double, wcstod(const wchar_t *s, wchar_t **end), strtod(b, &e))
 WIDE_NUMBER(float, wcstof(const wchar_t *s, wchar_t **end), strtof(b, &e))
 /* Only where long double is a double: a unit in x87's layout cannot compute in it (compile.longDouble). */

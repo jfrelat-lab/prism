@@ -3705,6 +3705,265 @@ int main() {
 }
 `);
 
+// A parenthesised group inside a typedef's template arguments is an expression, not a declarator (<ratio>'s __safe_multiply<(_R1::num / __gcd1), ...>).
+C11('cxx11-typedef-group-in-template-args', `
+#include <stdio.h>
+template<long a, long b> struct mul { static const long value = a * b; };
+template<long n, long d> struct rat { static const long num = n, den = d; };
+template<class R1, class R2> struct rmul {
+  static const long g = 1;
+  typedef rat<mul<(R1::num / g), (R2::num / g)>::value, mul<(R1::den), R2::den>::value> type;
+};
+int main() { typedef rmul<rat<2, 3>, rat<5, 7> >::type T; printf("%ld %ld\\n", T::num, T::den); return 0; }
+`);
+
+// Bases and members list-initialised in a mem-initialiser list, `: Flag{ init(b) }, n{4}, arr{5, 6}` (<atomic>'s atomic_flag).
+C11('cxx11-braced-mem-initialisers', `
+#include <stdio.h>
+struct Flag { int v; };
+struct Pt { int x, y; Pt(int a, int b) : x(a * 10), y(b) { } };
+struct AtomicFlag : Flag {
+  int n; Pt p; int arr[3]; double d;
+  static int init(bool b) { return b ? 7 : 3; }
+  AtomicFlag(bool b) : Flag{ init(b) }, n{4}, p{1, 2}, arr{5, 6}, d{} { }
+};
+int main() { AtomicFlag f(true), g(false); printf("%d %d %d %d %d %d %d %g %d\\n", f.v, f.n, f.p.x, f.p.y, f.arr[0], f.arr[1], f.arr[2], f.d, g.v); return 0; }
+`);
+
+// An inline namespace's members are the enclosing namespace's too (<chrono>'s inline namespace _V2).
+C11('cxx11-inline-namespace', `
+#include <stdio.h>
+namespace lib {
+  inline namespace v2 { struct clock { static int now() { return 42; } }; template<class T> T twice(T x) { return x + x; } int ver = 2; }
+  namespace v1 { int ver = 1; }
+}
+int main() { printf("%d %d %d %d %d\\n", lib::clock::now(), lib::v2::clock::now(), lib::twice(4), lib::ver, lib::v1::ver); return 0; }
+`);
+
+// A base's lookup does not reach the scope the base was declared in (locale::facet's locale::ctype beside the ctype template).
+C11('cxx11-base-lookup-stays-in-base', `
+#include <stdio.h>
+namespace sd {
+  template<typename C> struct ct { C v; ct() : v(9) { } };
+  class loc {
+  public:
+    static const int ct = 1;
+    class facet;
+  };
+  class loc::facet { public: int f; };
+  template<typename C> struct cache : public loc::facet { int fill(); };
+  template<typename C> int cache<C>::fill() { const ct<C> &c = ct<C>(); return c.v; }
+}
+int main() { sd::cache<int> c; printf("%d %d\\n", c.fill(), sd::loc::ct); return 0; }
+`);
+
+// `template<> np<char>::~np();` and `template<> int np<char>::get() const;` make those members the instance's own, defined later.
+C11('cxx11-explicit-member-specialisation', `
+#include <stdio.h>
+template<typename C> struct np { int *d; np() : d(new int(1)) { } ~np(); int get() const; };
+template<> np<char>::~np();
+template<> int np<char>::get() const;
+template<typename C> np<C>::~np() { printf("generic\\n"); delete d; }
+template<typename C> int np<C>::get() const { return 1; }
+int main() { { np<char> a; printf("%d\\n", a.get()); } { np<int> b; printf("%d\\n", b.get()); } return 0; }
+template<> np<char>::~np() { printf("char\\n"); delete d; }
+template<> int np<char>::get() const { return 2; }
+`);
+
+// enum class: its own scope, int by default or its base, no implicit conversion to an integer, overloads told apart.
+C11('cxx11-scoped-enums', `
+#include <stdio.h>
+enum class errc { a = 3, b, c = 10 };
+enum class small : unsigned char { x = 200, y };
+enum struct fwd;
+enum struct fwd { p = -1, q };
+enum plain { a = 7, b };
+void show(int v) { printf("int %d\\n", v); }
+void show(errc e) { printf("errc %d\\n", static_cast<int>(e)); }
+const char *pick(int) { return "int"; }
+const char *pick(...) { return "ellipsis"; }
+struct W { enum class K { one = 1, two } k; W() : k(K::two) { } };
+int main() {
+  errc e = errc::b;
+  small s = small::y;
+  show(e); show(a); show(plain::b);
+  switch (e) { case errc::a: printf("A\\n"); break; case errc::b: printf("B\\n"); break; default: break; }
+  W w;
+  printf("%d %d %d %d %d\\n", (int)sizeof(errc), (int)sizeof(small), (int)s, static_cast<int>(fwd::p), (int)w.k);
+  printf("%d %d\\n", e == errc::b, e < errc::c);
+  printf("%s %s\\n", pick(errc::a), pick(a));
+  return 0;
+}
+`);
+
+// A nested class of a class template defined outside it, `class os<C, Tr>::sentry { ... }`, made in each instance (<ostream>).
+C11('cxx11-nested-class-of-template-out-of-line', `
+#include <stdio.h>
+template<typename C, typename Tr> class os {
+public:
+  int state;
+  class sentry;
+  friend class sentry;
+  os() : state(5) { }
+  int put(C c);
+};
+template<typename C, typename Tr> class os<C, Tr>::sentry {
+  bool ok; os<C, Tr> &o;
+public:
+  explicit sentry(os<C, Tr> &s) : ok(s.state > 0), o(s) { o.state++; }
+  ~sentry() { o.state += 10; }
+  operator bool() const { return ok; }
+};
+template<typename C, typename Tr> int os<C, Tr>::put(C c) { sentry s(*this); if (s) return c + state; return -1; }
+struct tr { };
+int main() { os<char, tr> o; int r = o.put(1); printf("%d %d\\n", r, o.state); return 0; }
+`);
+
+// A class's own members named by qualified name in its body, `clk::duration`, `sizeof(clk::rep)` (<chrono>'s system_clock).
+C11('cxx11-lookup-into-class-being-defined', `
+#include <stdio.h>
+struct dur { static int min() { return -5; } };
+struct clk {
+  typedef dur duration;
+  typedef int rep;
+  static int lo() { return clk::duration::min(); }
+  static clk::rep now() { return 42; }
+  clk::rep field;
+  char pad[sizeof(clk::rep) * 2];
+  static const int N = 3;
+  char more[clk::N + 1];
+};
+int main() { clk c; c.field = clk::now(); printf("%d %d %d %d\\n", c.field, clk::lo(), (int)sizeof(c.pad), (int)sizeof(c.more)); return 0; }
+`);
+
+// `enum video::E_VT tp` as a parameter (Irrlicht's types in SuperTuxKart's glwrap.hpp).
+C11('cxx11-qualified-elaborated-enum', `
+#include <stdio.h>
+namespace video { enum E_VT { STD = 0, TWO, TAN }; }
+struct U { static int bind(enum video::E_VT tp) { return tp == video::TAN ? 7 : (int)tp; } };
+int main() { enum video::E_VT v = video::TWO; printf("%d %d\\n", U::bind(v), U::bind(video::TAN)); return 0; }
+`);
+
+// A data member declared below the bodies that use it hides an outer type of its name there too (Irrlicht's Material, Color).
+C11('cxx11-member-hides-outer-type-above-it', `
+#include <stdio.h>
+class Material { public: int m; };
+class Color { public: int c; };
+namespace video { struct SMaterial { int id; }; struct SColor { int v; SColor(int x) : v(x) { } }; }
+struct Buf {
+  const video::SMaterial &getMaterial() const { return Material; }
+  int col() const { return Color.v * 2; }
+  Buf() : Color(21) { Material.id = 5; }
+  video::SMaterial Material;
+  video::SColor Color;
+};
+int main() { Buf b; Material m; m.m = 1; printf("%d %d %d\\n", b.getMaterial().id, b.col(), m.m); return 0; }
+`);
+
+// A destructor and a default constructor defaulted outside the class (<thread>'s _Impl_base).
+C11('cxx11-defaulted-outside-class', `
+#include <stdio.h>
+struct Str { int n; Str() : n(3) { } ~Str() { printf("~Str %d\\n", n); } };
+struct Base { virtual ~Base(); Str s; Base(); };
+inline Base::~Base() = default;
+Base::Base() = default;
+struct D : Base { ~D() { printf("~D\\n"); } };
+int main() { { D d; printf("%d\\n", d.s.n); } Base *b = new D; delete b; return 0; }
+`);
+
+// u8, u and U literals and universal character names: element types, sizes, surrogate pairs, UTF-8.
+C11('cxx11-unicode-literals', `
+#include <stdio.h>
+#include <string.h>
+static const char32_t *empty() { return U""; }
+int main() {
+  const char32_t *s = U"h\\u00e9\\U0001F600!";
+  const char16_t *t = u"a\\u00e9\\U0001F600";
+  const char *e = u8"caf\\u00e9";
+  char16_t c = u'x'; char32_t d = U'\\u00e9';
+  printf("%d %d %d %d\\n", (int)sizeof(U"ab"), (int)sizeof(u"ab"), (int)sizeof(u8"ab"), (int)sizeof(u"\\U0001F600"));
+  printf("%x %x %x %x %x | %x %x %x %x %x\\n", s[0], s[1], s[2], s[3], s[4], t[0], t[1], t[2], t[3], t[4]);
+  printf("%d %d %d %d\\n", (int)strlen(e), (unsigned char)e[3], c, d);
+  printf("%d %d\\n", empty()[0], (int)sizeof(L"h\\u00e9"));
+  return 0;
+}
+`);
+
+// `template <void (*fp)(void)>` given a function, with and without &, called in the instance (AngelScript's wrappers).
+C11('cxx11-function-pointer-template-parameter', `
+#include <stdio.h>
+static void hello() { printf("hello\\n"); }
+static int twice(int x) { return 2 * x; }
+template <typename T> struct Wrapper { };
+template <> struct Wrapper<void (*)(void)> {
+  template <void (*fp)(void)> static void f(int gen) { printf("gen %d: ", gen); fp(); }
+};
+template <int (*g)(int)> int call(int v) { return g(v) + 1; }
+int main() { Wrapper<void (*)(void)>::f<&hello>(3); Wrapper<void (*)(void)>::f<hello>(4); printf("%d\\n", call<twice>(20)); return 0; }
+`);
+
+// A member function template called with explicit arguments from bodies above it and from its own (SuperTuxKart's Util::createVector).
+C11('cxx11-member-template-called-above-declaration', `
+#include <stdio.h>
+struct Bag { int v[8]; int n; Bag() : n(0) { } void push(int x) { v[n++] = x; } };
+class Util {
+public:
+    template <typename T, typename... Args>
+    static Bag make(T t, Args... args) { Bag b; populate<T>(b, t, args...); return b; }
+private:
+    template <typename T>
+    static void populate(Bag &b) { }
+    template <typename T, typename... Args>
+    static void populate(Bag &b, T t, Args... args) { b.push(t); populate<T>(b, args...); }
+};
+int main() { Bag b = Util::make(3, 4, 5); printf("%d %d %d %d\\n", b.n, b.v[0], b.v[1], b.v[2]); return 0; }
+`);
+
+// `auto cp = [x, y] { ... };`: one closure class, though the initialiser is typed twice.
+C11('cxx11-auto-capturing-lambda', `
+#include <stdio.h>
+int main() { int x = 1, y = 2; auto cp = [x, y]() { return x + y; }; x = 100; printf("%d %d\\n", cp(), x); return 0; }
+`);
+
+// [&], [=], [=, &local] with mutable: the variables the body names, and the enclosing object for its members.
+C11('cxx11-lambda-capture-defaults', `
+#include <stdio.h>
+
+static int g = 100;
+struct Obj {
+  int m = 7;
+  int run(int k) {
+    int local = 3;
+    auto f = [&]() { local += k; m += 1; return local + m + g; };
+    auto h = [=]() { return local * 10 + m + k; };
+    int a = f();
+    int b = h();
+    local = 50;
+    int c = h();
+    auto mix = [=, &local](int z) mutable { local += z; k += 1; return k; };
+    int d = mix(5);
+    return a * 1000000 + b * 1000 + c + d * 0 + local * 0;
+  }
+};
+int main() {
+  Obj o; int r = o.run(4);
+  int x = 1, y = 2;
+  auto f = [&](int v) { x += v; return x * y; };
+  int s = f(3) + f(1);
+  auto cp = [=]() { return x + y; };
+  x = 100;
+  printf("%d %d %d %d %d\\n", r, s, x, cp(), o.m);
+  return 0;
+}
+`);
+
+// A capturing lambda in a function template: a closure class per instance.
+C11('cxx11-capturing-lambda-in-function-template', `
+#include <stdio.h>
+template<typename T> T apply(T v) { T k = v; auto f = [k](T z) { return k + z; }; auto g = [&k]() { k = k * 2; }; g(); return f(v) + k; }
+int main() { printf("%d %g %d\\n", apply(3), apply(1.5), apply<char>(2)); return 0; }
+`);
+
 // Two overloads of fill chosen by enable_if on a trait (<bits/stl_algobase.h>'s __fill_n_a).
 C11('cxx11-enable-if-overloads', `
 #include <stdio.h>

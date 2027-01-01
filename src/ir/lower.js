@@ -12,7 +12,7 @@
 import * as T from '../sema/types.js';
 import { findField, constEval } from '../parse/parser.js';
 import { argShape } from '../sema/abi.js';
-import { isWideLiteral, literalBytes } from '../util/charset.js';
+import { isWideLiteral, literalBytes, stringWidth } from '../util/charset.js';
 import { caseKey } from '../backend/structure.js';
 import * as P64 from '../backend/pair64.js';
 import { PSEUDO, PSEUDO_REFUSED } from '../asm/borland.js';
@@ -1042,10 +1042,10 @@ export class Lower {
     let str = init.expr;
     while (type.k === 'array' && str.n === 'cast') str = str.expr;
     if (str.n === 'str') {
-      const src = this.str(str), wide = str.parts.some((p) => isWideLiteral(p.v));
+      const src = this.str(str), elem = stringWidth(str.parts);
       let n = 0;
-      for (const part of str.parts) n += literalBytes(part.v, wide).bytes.length;
-      const len = Math.min(n + (wide ? 4 : 1), type.size);
+      for (const part of str.parts) n += literalBytes(part.v, elem).bytes.length;
+      const len = Math.min(n + elem, type.size);
       if (len < type.size && !zeroed) this.do(zero(off(addr, len), type.size - len));
       this.do(copyCall(addr, src, len));
       return;

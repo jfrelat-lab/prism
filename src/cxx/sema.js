@@ -30,6 +30,7 @@
 
 import * as T from './types.js';
 import { CxxError } from './parse.js';
+import { charConstValue } from '../util/charset.js';
 import { SCALARS, layoutStruct, layoutUnion } from '../sema/abi.js';
 import { exprMethods } from './sema-expr.js';
 import { stmtMethods } from './sema-stmt.js';
@@ -160,6 +161,16 @@ export class Sema {
         if (it.specArgs) return this.declareSpecialisation(it, env);
         // `struct ScummNESFile::Resource { ... }`: completes the class its owner declared.
         if (it.owner) {
+          // `template<...> class basic_ostream<_CharT, _Traits>::sentry { ... }`: kept on the class template, and
+          // defined in each instance when that instance's sentry is first needed complete (complete()).
+          const last = it.owner.parts[it.owner.parts.length - 1];
+          if (it.template?.length && last.targs) {
+            const owner = this.qualified({ parts: [...it.owner.parts.slice(0, -1), { name: last.name }], global: it.owner.global }, env, it);
+            if (owner?.k === 'template') {
+              (owner.tmpl.nestedClassDefs ??= new Map()).set(it.name, { ...it, owner: null, defEnv: env });
+              return null;
+            }
+          }
           const ot = this.namedType(it.owner, env, it);
           if (ot.k !== 'class') this.fail(`a class defined in ${it.owner.parts.map((p) => p.name).join('::')}, which is not a class`, it);
           return this.declareClass(it, this.complete(ot.cls, it).env);
@@ -198,7 +209,7 @@ export class Sema {
         if (it.template?.length && it.decl.name.parts.length === 1) return this.declareFunctionTemplate(it, env);
         return it.k === 'decl' ? this.declaration(it, env) : this.functionDefinition(it, env);
       case 'namespace': {
-        const ns = this.namespace(it.name, env);
+        const ns = this.namespace(it.name, env, !!it.inline);
         const inner = { scope: ns.scope, cls: null, bind: env.bind };
         for (const x of it.items) this.item(x, inner);
         return null;
@@ -250,7 +261,7 @@ export class Sema {
    * The namespace `name` declared in env's scope, made the first time it is opened. An anonymous
    * one is its unit's own -- named after the unit, its names internal -- and visible around it.
    */
-  namespace(name, env) {
+  namespace(name, env, inline = false) {
     const key = name ?? '<anonymous>';
     const prior = env.scope.get(key);
     if (prior?.k === 'namespace') return prior.ns;
@@ -259,7 +270,7 @@ export class Sema {
     const ns = { name: key, cname: outer ? `${outer.cname}_${own}` : own, internal: !name || !!outer?.internal };
     ns.scope = new Scope(env.scope, { ns });
     env.scope.set(key, { k: 'namespace', ns });
-    if (!name) env.scope.usings.push(ns.scope);
+    if (!name || inline) env.scope.usings.push(ns.scope);
     return ns;
   }
   /** `using namespace N;` adds N to the scope's directives; `using N::x;` declares x here as N's x. */
@@ -307,7 +318,10 @@ export class Sema {
       const p = q.parts[i];
       if (i === 0) ent = q.global ? this.global.find(p.name) : this.lookupAny(p.name, env);
       else if (ent.k === 'namespace') ent = ent.ns.scope.find(p.name);
-      else if (ent.k === 'type' && ent.type.k === 'class') { this.complete(ent.type.cls, node); ent = this.memberEntity(ent.type.cls, p.name)?.ent; }
+      else if (ent.k === 'type' && ent.type.k === 'enum') ent = ent.type.en.scope?.get(p.name);
+      // A class being defined is looked into for what it has declared so far (3.4.3.1): <chrono>'s system_clock
+      // names system_clock::duration in its own body.
+      else if (ent.k === 'type' && ent.type.k === 'class') { if (!ent.type.cls.defining) this.complete(ent.type.cls, node); ent = this.memberEntity(ent.type.cls, p.name)?.ent; }
       else return null;
       if (!ent) return null;
       if (i + 1 < q.parts.length && ent.k === 'template' && p.targs) {
@@ -483,6 +497,13 @@ export class Sema {
       // a constant C folds and this front end does not: offsetof (Doom 3's idQueueTemplate< pathNode_t, offsetof( pathNode_t, next ) >)
       if (a.expr.k === 'offsetof') { const e = this.expr(a.expr, { env, fn: null, pending: [], constOnly: true, node }); return { k: 'tvalue', value: `#${e.ctext}`, ctext: e.ctext }; }
       if (ent?.ent?.k === 'var' && ent.ent.global) return { k: 'tvalue', value: `&${ent.ent.cname ?? e.name.parts.map((x) => x.name).join('::')}`, sym: ent.ent, decays: e === a.expr };
+      // A function, for a parameter that points to one (14.3.2/1): `Wrapper<...>::f<&hello>`. Of several overloads,
+      // the one whose type the parameter's is -- when the caller says it (a.want); otherwise none is guessed.
+      if (ent?.ent?.k === 'funcs' && !ent.owner) {
+        const want = a.want ? T.uncst(a.want) : null;
+        const f = ent.ent.list.length === 1 ? ent.ent.list[0] : want?.k === 'ptr' ? ent.ent.list.find((x) => this.sameSignature(x.type, want.to)) : null;
+        if (f) { this.use(f); return { k: 'tvalue', value: `&${f.cname}`, func: f }; }
+      }
       this.fail('a template argument that is not a constant', node);
     }
     return this.declType(a.specs, a.derivs, env, node);
@@ -892,6 +913,8 @@ export class Sema {
    * alone made `case MKID('SMAP')` never match, and Monkey Island's rooms had no z-buffers.
    */
   charValue(lit) {
+    // u'x', U'x': the code point, as the C front end reads it.
+    if (/^[uU]'/.test(lit)) return Number(charConstValue(lit));
     const body = lit.replace(/^L?'|'$/g, '');
     const esc = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '\\': 92, "'": 39, '"': 34, '?': 63 };
     const units = [];
@@ -912,10 +935,14 @@ export class Sema {
      * C++11: `enum E : int;` declares E opaque -- complete, of its underlying type, with no
      * enumerators yet -- and `enum E : int { ... }` later defines that same type (7.2/3).
      */
-    const prior = it.name && it.base ? env.scope.get(it.name) : null;
+    const prior = it.name && (it.base || it.scoped) ? env.scope.get(it.name) : null;
     const reuse = prior?.k === 'type' && prior.type.k === 'enum' && prior.type.en.opaque ? prior.type.en : null;
     const cname = reuse?.cname ?? this.scopedName(it.name ?? `__enum${++this.anon}`, env);
     const en = reuse ?? { k: 'enuminfo', name: it.name, cname, unsigned: true, values: new Map() };
+    // Its enumerators are in its own scope as well -- `E::x` names one of either kind in C++11 (7.2/10) -- and a scoped
+    // enumeration's in that scope alone; it is an int unless it says otherwise (7.2/5).
+    en.scope ??= new Scope(env.scope);
+    if (it.scoped) { en.scoped = true; if (!it.base && !en.base) en.base = T.INT; }
     if (it.base && !en.base) {
       const bt = T.uncst(this.declType(it.base.specs, it.base.derivs, env, it));
       if (!T.isInteger(bt) || bt.k === 'enum') this.fail(`an enumeration's underlying type must be an integer type, not ${T.show(bt)}`, it);
@@ -947,7 +974,9 @@ export class Sema {
         if (next < 0) en.unsigned = false;
         if (next > 0x7fffffff) en.fitsInt = false;
       }
-      env.scope.set(v.name, typeof next === 'number' ? { k: 'enumerator', type, value: next } : { k: 'enumerator', type, value: null, ctext: next.text });
+      const ent = typeof next === 'number' ? { k: 'enumerator', type, value: next } : { k: 'enumerator', type, value: null, ctext: next.text };
+      en.scope.set(v.name, ent);
+      if (!en.scoped) env.scope.set(v.name, ent);
       next = typeof next === 'number' ? next + 1 : { text: `(${next.text} + 1)` };
     }
     return en;
@@ -963,6 +992,10 @@ export class Sema {
     if (v !== null) return '';
     const cx = { env, fn: null, pending: [], constOnly: true, node: n };
     const e = this.expr(n.e, cx);
+    // A call of a constexpr function, which this front end does not evaluate (<chrono>'s
+    // `system_clock::duration::min() < system_clock::duration::zero()`), leaves nothing for the C compiler to
+    // check either. An assertion changes nothing at run time, so it goes unchecked.
+    if (cx.dynamic) return '';
     // Whether it is a constant at all is the C compiler's to say: an array size must be one.
     return `typedef char __prism_static_assert_${++this.anon}[(${e.c}) ? 1 : -1];`;
   }
@@ -1099,6 +1132,12 @@ export class Sema {
   complete(cls, node) {
     if (cls.complete) return cls;
     if (cls.pending) { const p = cls.pending; cls.pending = null; try { p(); } catch (e) { cls.brokenBy ??= e; throw e; } }
+    // A nested class its class template defines outside itself, made for this instance now.
+    const def = !cls.complete && !cls.defining && cls.outer?.template ? cls.outer.template.nestedClassDefs?.get(cls.name) : null;
+    if (def && !cls.outer.specialised) {
+      const denv = this.definitionEnv(def.template, cls.outer);
+      this.declareClass(def, denv, { cls, bind: denv.bind });
+    }
     // An instance whose making failed once (inside a substitution, where the error was taken for SFINAE) says why.
     if (!cls.complete) this.fail(cls.brokenBy ? `'${cls.name}' could not be made: ${cls.brokenBy.message.split('\n')[0]}` : `'${cls.name}' is incomplete here`, node);
     return cls;
@@ -1805,6 +1844,27 @@ export class Sema {
     return f;
   }
 
+  /**
+   * `template<> numpunct<char>::~numpunct();` (14.7.3): the member of that instance is defined apart -- later in the
+   * unit, or in another (libstdc++'s numpunct.cc) -- and the class template's own definition of it is not used for
+   * it. True when `it` declares such a member of a class template's instance.
+   */
+  explicitMember(it, env) {
+    const q = it.decl.name.parts;
+    const ownerName = { parts: q.slice(0, -1), global: it.decl.name.global };
+    let owner = null;
+    try { owner = this.qualified(ownerName, env, it); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+    if (!owner || owner.k === 'namespace') return false;
+    const ot = this.namedType(ownerName, env, it);
+    if (ot.k !== 'class' || !ot.cls.template) return false;
+    this.complete(ot.cls, it);
+    const f = this.memberFunction({ ...it, decl: { ...it.decl, name: { parts: [q[q.length - 1]], global: false } }, specs: { ...it.specs, storage: null } }, ot.cls, this.definitionEnv(it.template, ot.cls), null);
+    f.explicitSpec = true;
+    // A body the class template's definition gave it already is not this member's.
+    if (f.body && f.defNode?.template?.length) { f.body = null; f.defNode = null; }
+    return true;
+  }
+
   functionDefinition(it, env) {
     const q = it.decl.name.parts;
     // A member function of a class nested in a class template, `basic_string<...>::_Rep::_M_destroy`: kept on the
@@ -1955,6 +2015,8 @@ export class Sema {
     if (it.outerTemplate) return this.memberTemplateDefinition(it, cls);
     const cenv = this.definitionEnv(it.template, cls);
     const f = this.memberFunction({ ...it, decl: { ...it.decl, name: { parts: [it.decl.name.parts[it.decl.name.parts.length - 1]], global: false } }, specs: { ...it.specs, storage: null } }, cls, cenv, null);
+    // An explicit specialisation declared for this instance's member is its definition, not the template's.
+    if (f.explicitSpec && it.template?.length) return f;
     // Declared static in the class, it stays static however it is defined.
     this.attachBody(f, it, cenv);
     return f;
@@ -1965,6 +2027,7 @@ export class Sema {
     const d = it.decl;
     if (!d.name) return null;                             // `struct X;` and the like
     const isFunc = d.derivs.length && d.derivs[d.derivs.length - 1].k === 'func';
+    if (isFunc && it.template && !it.template.length && d.name.parts.length > 1 && this.explicitMember(it, env)) return null;
     if (isFunc) return this.declareFunction(it, env);
     const q = d.name.parts;
     const name = this.lastName(d.name);

@@ -1178,8 +1178,12 @@ export const stmtMethods = {
        * declares `struct MergeGroup { ImRect ClipRect; int ChannelsCount = 0; ... } merge_groups[4];`
        * and counted on the zero.
        */
-      if (!init && fld.def) {
-        const d = fld.def;
+      // `n{4}`, `arr{5, 6}` in the list (12.6.2/3): a scalar or an array of them list-initialised, as its default
+      // member initialiser in braces would be.
+      const listed = init?.args.length === 1 && init.args[0].listInit && fld.type.k !== 'class' ? init.args[0] : null;
+      if (listed) init = null;
+      if (listed || (!init && fld.def)) {
+        const d = listed ?? fld.def;
         if (fld.type.k === 'array' && !c) {
           const items = d.k === 'braces' && !(d.items.length === 1 && d.items[0].k === 'str') ? d.items : null;
           const str = d.k === 'str' ? d : d.k === 'braces' && d.items[0]?.k === 'str' ? d.items[0] : null;

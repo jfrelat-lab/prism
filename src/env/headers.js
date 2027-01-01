@@ -47,6 +47,13 @@ typedef unsigned int wint_t;
 #endif
 #endif
 #define offsetof(t, m) __builtin_offsetof(t, m)
+/* C11's and C++11's, as gcc 4.9's <stddef.h> declares it. */
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || (defined(__cplusplus) && __cplusplus >= 201103L)
+typedef struct {
+  long long __max_align_ll __attribute__((__aligned__(__alignof__(long long))));
+  long double __max_align_ld __attribute__((__aligned__(__alignof__(long double))));
+} max_align_t;
+#endif
 #endif
 `;
 
@@ -100,6 +107,14 @@ const INTTYPES = `
 #define SCNxPTR  "x"
 intmax_t strtoimax(const char *nptr, char **endptr, int base);
 uintmax_t strtoumax(const char *nptr, char **endptr, int base);
+/* imaxdiv returns a structure, which the runtime's calls cannot: here, in the header, as <stdlib.h>'s div is. */
+typedef struct { intmax_t quot, rem; } imaxdiv_t;
+static __inline__ intmax_t imaxabs(intmax_t n) { return n < 0 ? -n : n; }
+static __inline__ imaxdiv_t imaxdiv(intmax_t n, intmax_t d) { imaxdiv_t r; r.quot = n / d; r.rem = n % d; return r; }
+/* The wide ones are src/env/wide.c's, for a target that lists it. */
+#include <stddef.h>
+intmax_t wcstoimax(const wchar_t *nptr, wchar_t **endptr, int base);
+uintmax_t wcstoumax(const wchar_t *nptr, wchar_t **endptr, int base);
 #endif
 `;
 
@@ -188,6 +203,23 @@ int iswprint(wint_t c);
 int iswspace(wint_t c);
 wint_t towupper(wint_t c);
 wint_t towlower(wint_t c);
+/* The rest of C95's <wctype.h>, in src/env/wide.c; the types as glibc spells them on i386. */
+typedef unsigned long wctype_t;
+typedef const int *wctrans_t;
+int iswalnum(wint_t c);
+int iswalpha(wint_t c);
+int iswblank(wint_t c);
+int iswcntrl(wint_t c);
+int iswdigit(wint_t c);
+int iswgraph(wint_t c);
+int iswlower(wint_t c);
+int iswpunct(wint_t c);
+int iswupper(wint_t c);
+int iswxdigit(wint_t c);
+wctype_t wctype(const char *name);
+int iswctype(wint_t c, wctype_t t);
+wctrans_t wctrans(const char *name);
+wint_t towctrans(wint_t c, wctrans_t t);
 #endif
 `;
 
@@ -1069,6 +1101,8 @@ const STDARG = `
  * slot size and returns the old position, which is exactly what a dereference wants.
  */
 typedef char *va_list;
+/* gcc's <stdarg.h> name for it, which glibc's headers and SuperTuxKart's log.hpp spell when __GLIBC__ is defined. */
+typedef va_list __gnuc_va_list;
 char *__prism_va_start(void);
 char *__prism_va_next(va_list *ap, unsigned size);
 #define va_start(ap, last) ((ap) = __prism_va_start())
@@ -1266,6 +1300,30 @@ int errno;
 #define ECONNREFUSED    111
 #define EALREADY        114
 #define EINPROGRESS     115
+/*
+ * The rest of what C++11's <system_error> names (std::errc), read off the oracle's asm-generic/errno-base.h and
+ * errno.h; ENOTSUP is glibc's bits/errno.h alias.
+ */
+#define ENOTBLK         15
+#define EIDRM           43
+#define ENOSTR          60
+#define ETIME           62
+#define ENOSR           63
+#define ENOLINK         67
+#define EPROTO          71
+#define EBADMSG         74
+#define EDESTADDRREQ    89
+#define EPROTOTYPE      91
+#define ENOPROTOOPT     92
+#define ENETRESET       102
+#define ENOBUFS         105
+#define EHOSTUNREACH    113
+#define ECANCELED       125
+#define EOWNERDEAD      130
+#define ENOTRECOVERABLE 131
+#define ENOMSG          42
+#define ENODATA         61
+#define ENOTSUP         EOPNOTSUPP
 #define EDEADLK 35
 #define ENAMETOOLONG 36
 #define ENOLCK  37

@@ -15,6 +15,7 @@
 
 import * as T from './types.js';
 import { Scope } from './sema.js';
+import { literalPrefix, literalUnits, stringWidth, charConstValue } from '../util/charset.js';
 
 /** A type as g++'s terminate message names it: `char const*`, `int`. */
 const throwName = (t) => {
@@ -53,6 +54,11 @@ export const exprMethods = {
    * const; C++11 asks for a single return statement, g++ for returns of one type), else void.
    */
   lambda(n, cx) {
+    if (n.captureDefault) {
+      // A capture-default that finds nothing to capture leaves a lambda that captures nothing: a function.
+      const implicit = this.implicitCaptures(n, cx);
+      if (n.captures.length || implicit.length) return this.closure({ ...n, captures: [...n.captures, ...implicit], captureDefault: null, origin: n }, cx);
+    }
     if (n.captures?.length) return this.closure(n, cx);
     const env = { ...cx.env, cls: null };
     const fd = { k: 'func', params: n.params, variadic: n.variadic };
@@ -85,6 +91,12 @@ export const exprMethods = {
    * so a deduced return type is known before anything calls it.
    */
   closure(n, cx) {
+    // One class per lambda in each function written, however often its expression is typed there: `auto f = [x] { ... };`
+    // types it to deduce f's type, then to initialise f. (A function template's instances share the lambda's node,
+    // each with its own class.) The captured values are this use's.
+    const key = n.origin ?? n, home = cx.fn?.f ?? null;
+    const made = key.closures?.get(home);
+    if (made) return this.classTemp({ k: 'class', cls: made }, this.closureArgs(n, cx), cx, n);
     const name = `__prism_closure${++this.anon}_${T.cIdent(String(this.tag ?? 'unit')).replace(/[^A-Za-z0-9_]/g, '_')}`;
     const bind = new Map(cx.env.bind ?? []);
     const specsOf = (type) => ({ storage: null, inline: false, virtual: false, friend: false, explicit: false, cv: {}, type });
@@ -130,6 +142,7 @@ export const exprMethods = {
     };
     const node = { k: 'class', key: 'struct', name, bases: [], members: [...fields, ctor, call], cLinkage: false, pack: null, loc: n.loc };
     const cls = this.declareClass(node, { scope: cx.env.scope, cls: null, bind }, { bind });
+    (key.closures ??= new Map()).set(home, cls);
     if (self) cls.capturedThis = self;
     const op = cls.methods.find((f) => f.name === 'operator()');
     const hasValue = (s) => {
@@ -142,6 +155,43 @@ export const exprMethods = {
     this.writeFunction(op);
     this.use(op);
     return this.classTemp({ k: 'class', cls }, args, cx, n);
+  },
+  /** The values a closure is built from, in its constructor's order: the enclosing object's address, or each variable. */
+  closureArgs(n, cx) {
+    return n.captures.map((c) => {
+      if (c.self) { const o = this.thisObject(cx, n); return { c: o.addr, t: T.ptr(o.t), lv: false }; }
+      return this.expr({ k: 'id', name: { parts: [{ name: c.name }], global: false }, loc: n.loc }, cx);
+    });
+  },
+  /**
+   * What a capture-default captures (5.1.2/11-12): each variable of automatic storage of the enclosing function that the
+   * body names -- by reference for [&], by copy for [=] -- and the enclosing object when the body uses `this` or one of
+   * its members. A name the body declares again is captured too, which a reference makes harmless; statics, globals
+   * and members are reached as they are, not captured.
+   */
+  implicitCaptures(n, cx) {
+    const named = new Set(n.captures.map((c) => c.name));
+    const names = new Set();
+    let usesThis = false;
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (Array.isArray(x)) { x.forEach(walk); return; }
+      if (x.k === 'this') usesThis = true;
+      if (x.k === 'id' && x.name?.parts?.length === 1 && !x.name.global) names.add(x.name.parts[0].name);
+      for (const [key, v] of Object.entries(x)) if (key !== 'loc' && v && typeof v === 'object') walk(v);
+    };
+    walk(n.body);
+    const out = [];
+    for (const name of names) {
+      if (named.has(name)) continue;
+      const r = this.lookupName({ parts: [{ name }], global: false }, cx.env);
+      if (!r) continue;
+      if (r.owner) { usesThis = true; continue; }
+      const e = r.ent;
+      if (e.k === 'var' && !e.global && !e.field && !e.isStatic && !e.staticMember) out.push({ name, byRef: n.captureDefault === '&' });
+    }
+    if (usesThis && !named.has('this') && cx.fn?.f.cls && !cx.fn.f.isStatic) out.push({ name: 'this', self: true });
+    return out;
   },
   ct(t, name = '') { this.needType(t, true); return T.cDecl(this.abiType(t), name); },
   /**
@@ -421,9 +471,13 @@ export const exprMethods = {
         const ent = pre.ns.scope.find(last);
         return ent ? { ent, path: [], owner: null, qualified: true } : null;
       }
+      if (pre?.k === 'type' && pre.type.k === 'enum') {
+        const ent = pre.type.en.scope?.get(last);
+        return ent ? { ent, path: [], owner: null, qualified: true } : null;
+      }
       const ot = this.namedType({ parts: q.parts.slice(0, -1), global: q.global }, env);
       if (ot.k !== 'class') return null;
-      this.complete(ot.cls);
+      if (!ot.cls.defining) this.complete(ot.cls);
       const m = this.memberEntity(ot.cls, last);
       return m ? { ent: m.ent, path: m.path, owner: ot.cls, qualified: true, found: m.cls } : null;
     }
@@ -431,6 +485,8 @@ export const exprMethods = {
     // A template's value parameter, bound in an instance: a constant, as an enumerator is.
     const bound = env.bind?.get(last);
     // A pointer parameter's: the array it was given (which decays), or the address `&name` gave, a constant.
+    // A function a pointer parameter was given: that function, called or decaying as its name would.
+    if (bound?.k === 'tvalue' && bound.func) return { ent: { k: 'funcs', name: last, list: [bound.func] }, path: [], owner: null };
     if (bound?.k === 'tvalue' && bound.sym) return bound.decays ? { ent: bound.sym, path: [], owner: null }
       : { ent: { k: 'enumerator', value: 0, ctext: `(&${bound.sym.cname})`, type: T.ptr(bound.sym.type) }, path: [], owner: null };
     if (bound?.k === 'tvalue' && bound.big !== undefined) return { ent: { k: 'enumerator', value: 0, big: bound.big, ctext: bound.ctext, type: bound.vtype }, path: [], owner: null };
@@ -523,6 +579,7 @@ export const exprMethods = {
     if (T.same(F, V, { top: false })) return { rank: EXACT, gen: () => from.c };
     if (T.isArith(V) && T.isArith(F)) {
       if (V.k === 'enum') return null;                       // nothing converts implicitly TO an enum
+      if (F.k === 'enum' && F.en.scoped) return null;        // ...nor FROM a scoped one (7.2/9)
       const promo = T.same(T.promote(F), V, { top: false }) || (F.k === 'prim' && F.name === 'float' && V.name === 'double');
       return { rank: promo ? PROMO : CONV, gen: () => `((${T.cDecl(T.uncst(V))})${from.c})` };
     }
@@ -1028,9 +1085,17 @@ export const exprMethods = {
     this.complete(cls, node);
     // List-initialisation (8.5.4/3): the initializer-list constructors alone take the braces whole.
     if (args.length === 1 && args[0].braceList?.listInit) {
-      const r = this.resolve(this.initListCtors(cls), args, null, cx, node, `constructor of ${cls.name}`);
-      if (!r) this.fail(`${cls.name} has no initializer-list constructor taking this list`, node);
-      return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, 1, cx)] };
+      const b = args[0].braceList;
+      const hasDefault = cls.ctors.some((f) => !f.type.params.length);
+      const listCtors = b.items.length || !hasDefault ? this.initListCtors(cls) : [];
+      const r = listCtors.length ? this.resolve(listCtors, args, null, cx, node, `constructor of ${cls.name}`) : null;
+      if (r) return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, 1, cx)] };
+      // Then the constructors, given the items (8.5.4/3); an aggregate takes them member by member.
+      if (cls.ctors.length) return this.pickCtor(cls, b.items.map((x) => this.expr(x, cx)), cx, node);
+      const V = { k: 'class', cls };
+      const v = this.braceConv({ ...args[0], braceList: { ...b, listInit: false } }, V, cx);
+      if (!v) this.fail(`${cls.name}: the braces do not initialise it`, node);
+      return { copy: { c: v.gen(), t: V, lv: false } };
     }
     // A constructor template competes through the instance its arguments deduce (infogrames' Instruments(T)).
     if (cls.ctorTemplates?.length) {
@@ -1186,10 +1251,10 @@ export const exprMethods = {
       // A braced list has no type of its own: what it initialises gives it one (convert, braceConv).
       case 'braces': return { c: null, t: { k: 'void', initList: true }, lv: false, braceList: n };
       // '\0' is an integral constant of value 0, so a null pointer constant (C++03 4.10): Doom 3's classname != '\0'
-      case 'chr': return { c: n.v, t: /^L/.test(n.v) ? T.WCHAR : T.CHAR, lv: false, zero: this.charValue(n.v) === 0 };
+      case 'chr': return { c: n.v, t: this.literalElem([n.v]), lv: false, zero: this.charValue(n.v) === 0 };
       // `false` is an integral constant 0, so a null pointer constant in C++98: `if (_fd == false)` (animation_he.cpp).
       case 'bool': return { c: n.v ? '1' : '0', t: T.BOOL, lv: false, zero: !n.v };
-      case 'str': return { c: n.parts.join(' '), t: T.array(T.cst(/^L/.test(n.parts[0]) ? T.WCHAR : T.CHAR), this.stringLength(n) + 1), lv: true, str: true };
+      case 'str': return { c: n.parts.join(' '), t: T.array(T.cst(this.literalElem(n.parts)), this.stringLength(n) + 1), lv: true, str: true };
       /*
        * throw: the exception object's type is the operand's, decayed and without its top-level const
        * (15.1/3): a string literal is thrown as const char *. Copied by the runtime, which longjmps
@@ -1401,17 +1466,18 @@ export const exprMethods = {
     const p = `(${c} ? (${name} = ${a}, &${name}) : (${name} = ${b}, &${name}))`;
     return { c: `(*${p})`, t: T.uncst(t), lv: false, addr: p, temporary: true, tempName: name };
   },
+  /** Elements, as the C front end counts them (src/util/charset.js): bytes, or the wide units a prefix asks for. */
   stringLength(n) {
-    let len = 0;
-    for (const p of n.parts) {
-      const body = p.replace(/^L?"|"$/g, '');
-      for (let i = 0; i < body.length; i++) {
-        if (body[i] !== '\\') { len++; continue; }
-        const m = /^\\(x[0-9a-fA-F]+|[0-7]{1,3}|.)/.exec(body.slice(i));
-        i += m[0].length - 1; len++;
-      }
-    }
-    return len;
+    const width = stringWidth(n.parts);
+    return n.parts.reduce((len, p) => len + literalUnits(p, width).length, 0);
+  },
+  /** The element type of literals with these prefixes: L wchar_t, u char16_t, U char32_t; u8 and none char. */
+  literalElem(parts) {
+    const prefixes = parts.map(literalPrefix);
+    if (prefixes.includes('U')) return T.CHAR32;
+    if (prefixes.includes('L')) return T.WCHAR;
+    if (prefixes.includes('u')) return T.CHAR16;
+    return T.CHAR;
   },
 
   idExpr(n, cx) {
