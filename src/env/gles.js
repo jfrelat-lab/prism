@@ -205,12 +205,13 @@ function common(es, guest, at, error, words, answers) {
   return es;
 }
 
-const EXTENSIONS2 = ['GL_OES_compressed_ETC1_RGB8_texture', 'GL_OES_element_index_uint', 'GL_OES_rgb8_rgba8', 'GL_OES_texture_npot', 'GL_OES_depth24', 'GL_EXT_texture_format_BGRA8888'];
+const EXTENSIONS2 = ['GL_OES_compressed_ETC1_RGB8_texture', 'GL_IMG_texture_compression_pvrtc', 'GL_OES_element_index_uint', 'GL_OES_rgb8_rgba8', 'GL_OES_texture_npot', 'GL_OES_depth24', 'GL_EXT_texture_format_BGRA8888'];
 /*
- * What OpenGL ES 2.0 can be asked that gl.js does not answer as ES: the compressed formats (ETC1, which gl.js
- * decodes), the colour read glReadPixels takes besides RGBA bytes (the same), the core framebuffer bindings.
+ * What OpenGL ES 2.0 can be asked that gl.js does not answer as ES: the compressed formats gl.js decodes (ETC1,
+ * PVRTC1, and ES 3.0's ETC2 RGBA8, which a program may send an ES 2.0 context when the list names it), the colour read glReadPixels takes besides RGBA bytes (the same), the core framebuffer bindings.
  */
-const LIMITS2 = { 0x86a2: [1], 0x86a3: [0x8d64], 0x8b9a: [0x1401], 0x8b9b: [0x1908] };
+const COMPRESSED2 = [0x8d64, 0x8c00, 0x8c01, 0x8c02, 0x8c03, 0x9278];
+const LIMITS2 = { 0x86a2: [COMPRESSED2.length], 0x86a3: COMPRESSED2, 0x8b9a: [0x1401], 0x8b9b: [0x1908] };
 
 /**
  * ES 2.0's entries over OpenGL's (`gl`, { name: [signature, fn] }, as gles1's): gl.js's own programs, shaders,

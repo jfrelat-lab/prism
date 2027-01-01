@@ -11,7 +11,7 @@
 //   same    Mesa's, to the character (limits glsl.js does not have, state, errors);
 //   form    the strings: Mesa says ES 3.2 for an ES 2.0 context; PRISM must say "OpenGL ES 2.0" and "GLSL ES 1.00";
 //   own     what PRISM itself does, at least ES 2.0's minimum (Table 6.18): its texture units, its compressed formats
-//           (each one etc.js decodes), the read type glReadPixels gives, and the precisions -- glsl.js and WebGL compute
+//           (each one etc.js or pvrtc.js decodes), the read type glReadPixels gives, and the precisions -- glsl.js and WebGL compute
 //           every kind in 32 bits, so lowp and mediump answer highp's (Mesa's own are half floats).
 //   es2     the blend colour: Mesa's ES 3.2 keeps it as given, ES 2.0 clamps it (4.1.6), so Mesa's clamped.
 //
@@ -27,6 +27,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTarget } from '../src/target.js';
 import { ETC_FORMATS } from '../src/env/etc.js';
+import { PVRTC_FORMATS } from '../src/env/pvrtc.js';
 import { up, sh } from './oracle.mjs';
 import { refCached } from './ref-cache.mjs';
 
@@ -82,7 +83,7 @@ function wrong(text) {
     else if (k === 'num_compressed_texture_formats') good = ok0(got) && num(got) >= 0;
     else if (k === 'compressed_texture_formats') {
       const list = got.split(' ').slice(0, -1).map(Number);
-      good = ok0(got) && list.length === num(g.get('num_compressed_texture_formats')) && list.every((f) => ETC_FORMATS[f]);
+      good = ok0(got) && list.length === num(g.get('num_compressed_texture_formats')) && list.every((f) => ETC_FORMATS[f] || PVRTC_FORMATS[f]);
     } else if (k.startsWith('precision ')) {
       // highp as Mesa's; lowp and mediump as highp of the same stage and type
       const [stage, kind] = k.split(' ').slice(1).map(Number), high = `precision ${stage} ${kind < 3 ? 2 : 5}`;

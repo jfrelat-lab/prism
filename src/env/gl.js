@@ -32,6 +32,7 @@ import { GL_H } from './headers-gl.js';
 import { makeGLSL, makeGLSLWebGL, gpuSlot, WIDE_B } from './glsl.js';
 import { makeArbPrograms } from './glarb.js';
 import { ETC_FORMATS, decodeEtc, etcSize } from './etc.js';
+import { PVRTC_FORMATS, decodePvrtc, pvrtcSize } from './pvrtc.js';
 
 const MODELVIEW = 0x1700, PROJECTION = 0x1701, TEXTURE_MATRIX = 0x1702;
 const CAP = {
@@ -3121,8 +3122,10 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
   // Array arguments are read at CALL time, so a display list keeps the values (the spec's copy rule).
   const read = (p, n, size, get) => Array.from({ length: n }, (_, k) => G[READER[get]](p + size * k));
   /** The texels of a compressed image of `size` bytes at `p`, or the GL error that refuses it. */
-  const compressed = (format, w, h, size, p) => (!ETC_FORMATS[format] ? 0x0500 : size !== etcSize(format, w, h) || w < 0 || h < 0 ? 0x0501
-    : decodeEtc(format, w, h, bytesAt(p, size)));
+  const compressed = (format, w, h, size, p) => {
+    if (PVRTC_FORMATS[format]) return size !== pvrtcSize(format, w, h) || w < 0 || h < 0 ? 0x0501 : decodePvrtc(format, w, h, bytesAt(p, size));
+    return !ETC_FORMATS[format] ? 0x0500 : size !== etcSize(format, w, h) || w < 0 || h < 0 ? 0x0501 : decodeEtc(format, w, h, bytesAt(p, size));
+  };
   const ARRAYS = {
     glLightfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
     glMaterialfv: (a) => [a[0], a[1], f32(a[2], a[1] === PNAME.SHININESS ? 1 : 4)],
@@ -3479,17 +3482,19 @@ export function installGL(M, { onFrame = null, backend = 'soft', version = '1.1 
       t.dirty = true; gpuCache = null;
     },
     /*
-     * An ETC1, ETC2 or EAC image (etc.js), its texels worked out from the blocks the program gave and stored as
-     * GL_RGB8 or GL_RGBA8. Another compressed format is GL_INVALID_ENUM, a size that is not the image's
-     * GL_INVALID_VALUE, as GL answers them.
+     * An ETC1, ETC2, EAC (etc.js) or PVRTC1 (pvrtc.js) image, its texels worked out from the blocks the program
+     * gave and stored as GL_RGB8 or GL_RGBA8. Another compressed format is GL_INVALID_ENUM, a size that is not the
+     * image's GL_INVALID_VALUE, as GL answers them.
      */
     glCompressedTexImage2D: (target, level, internal, w, h, border, size, ptr) => {
       const texels = compressed(internal, w, h, size, ptr);
       if (!(texels instanceof Uint8Array)) { s.error ||= texels; return; }
-      const f = ETC_FORMATS[internal];
+      const f = ETC_FORMATS[internal] ?? PVRTC_FORMATS[internal];
       exec.glTexImage2D(target, level, f.stored, w, h, border, f.alpha ? FMT.RGBA : FMT.RGB, 0x1401, texels);
     },
     glCompressedTexSubImage2D: (target, level, x, y, w, h, format, size, ptr) => {
+      // A PVRTC texel depends on its neighbouring words: IMG_texture_compression_pvrtc takes only a whole level.
+      if (PVRTC_FORMATS[format] && (x || y || w !== texture().levels[level]?.w || h !== texture().levels[level]?.h)) { s.error ||= 0x0502; return; }
       const texels = compressed(format, w, h, size, ptr);
       if (!(texels instanceof Uint8Array)) { s.error ||= texels; return; }
       api.glTexSubImage2D(target, level, x, y, w, h, FMT.RGBA, 0x1401, texels);
