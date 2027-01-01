@@ -16,6 +16,7 @@
 import { decodePng, isPng } from './png.js';
 import { PIXELFORMAT } from './sdl2-surface.js';
 import { guestOf } from '../runtime/guest.js';
+import { sdl2Layout, ptrs } from './sdl2-layout.js';
 
 /** The surface SDL_image would make of these bytes: { format, width, height, pixels, palette, colorKey }. */
 export function pngToSurface(bytes) {
@@ -98,13 +99,13 @@ export function imageApi(M, state, { surfaces, setErr, readStream, closeStream, 
     let img;
     try { img = pngToSurface(bytes); } catch (e) { setErr(e.message); return 0; }
     const p = surfaces.createSurface(img.width, img.height, img.format);
-    const s = surfaces.surf(p), G = guestOf(M);
+    const s = surfaces.surf(p), G = guestOf(M), Lp = sdl2Layout(G).palette, { getP } = ptrs(G, sdl2Layout(G));
     for (let y = 0; y < img.height; y++) {
       G.copyOut(s.pixels + y * s.pitch, img.pixels.subarray(y * img.width * img.bytes, (y + 1) * img.width * img.bytes));
     }
     if (img.palette) {
-      const n = img.palette.length / 3, colors = G.get32(s.fmt.palette + 4);
-      G.set32(s.fmt.palette, n);                  // ncolors: the file's count, as SDL_image sets it
+      const n = img.palette.length / 3, colors = getP(s.fmt.palette + Lp.colors);
+      G.set32(s.fmt.palette + Lp.ncolors, n);     // ncolors: the file's count, as SDL_image sets it
       for (let i = 0; i < n; i++) G.copyOut(colors + 4 * i, img.palette.subarray(3 * i, 3 * i + 3));
     }
     if (img.colorKey !== null) M.rt.SDL_SetColorKey(p, 1, img.colorKey);

@@ -508,7 +508,7 @@ typedef struct SDL_Surface {
     void *pixels;
     void *userdata;
     int locked;
-    void *lock_data;
+    void *list_blitmap;
     SDL_Rect clip_rect;
     struct SDL_BlitMap *map;
     int refcount;

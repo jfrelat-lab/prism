@@ -17,20 +17,8 @@
 
 const NULLPTR = 0;
 
-/** SDL_Surface, in the layout src/env/headers-sdl2.js declares. The two are one thing, twice. */
-const S_FLAGS = 0, S_FORMAT = 4, S_W = 8, S_H = 12, S_PITCH = 16, S_PIXELS = 20,
-      S_USERDATA = 24, S_LOCKED = 28, S_LOCKDATA = 32, S_CLIP = 36, S_MAP = 52, S_REFCOUNT = 56,
-      S_SIZE = 60;
-
-/** SDL_PixelFormat: format, palette, BitsPerPixel, BytesPerPixel, padding[2], masks… */
-const F_FORMAT = 0, F_PALETTE = 4, F_BITS = 8, F_BYTES = 9, F_RMASK = 12, F_GMASK = 16,
-      F_BMASK = 20, F_AMASK = 24, F_SIZE = 56;
-
-/** SDL_AudioSpec: freq, format(u16), channels(u8), silence(u8), samples(u16), padding(u16), size… */
-const A_FREQ = 0, A_FORMAT = 4, A_CHANNELS = 6, A_SILENCE = 7, A_SAMPLES = 8, A_PADDING = 10,
-      A_SIZE_ = 12, A_CALLBACK = 16, A_USERDATA = 20, A_SIZE = 24;
-
 import { guestOf, perSpace } from '../runtime/guest.js';
+import { sdl2Layout, ptrs } from './sdl2-layout.js';
 import { format } from '../runtime/runtime.js';
 import { freeRunningClock } from './clock.js';
 import { surfaceApi, surfaceBuiltins } from './sdl2-surface.js';
@@ -44,6 +32,12 @@ import { renderApi } from './sdl2-render.js';
 export const SDL2_RULES = { flushOnSetFilter: true, pollSentinel: true };
 
 /*
+ * The structures it fills and reads in the program's memory are where the program's SDL 2 headers put them:
+ * i386's, or x86-64's when the host's guest says `layout: 'lp64'` (src/env/sdl2-layout.js, held to SDL 2.30's
+ * headers by tools/gate-sdl2-abi.mjs). Not covered by the layout: the calls into the program (M.icall), printf's
+ * va_list (M.rt.vsnprintf), and SDL_AllocRW below, which is C compiled with the program -- a host running another
+ * binary brings those.
+ *
  * display:  the one display's size, [w, h] (a desktop of 1024x768 unless the host says otherwise).
  * windowIsDisplay: every window IS the display, whatever size it was asked for -- SDL's Android driver.
  * prefPath: what SDL_GetPrefPath answers, before the organisation and application.
@@ -59,6 +53,9 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
                                 clock = freeRunningClock(), display = [1024, 768], windowIsDisplay = false,
                                 prefPath = './', assets = null, vsync = 0, renderer = 'software' } = {}) {
   const G = guestOf(M);
+  // The structures where the program's SDL headers put them: i386, or LP64 for an x86-64 program (src/env/sdl2-layout.js).
+  const L = sdl2Layout(G), { getP, setP } = ptrs(G, L);
+  const A = L.audioSpec, CVT = L.audioCVT, DM = L.displayMode, RI = L.rendererInfo;
   const bytesAt = (p, n) => G.view(p, n) ?? G.copyIn(p, n);      // guest bytes, to read now
   const enc = new TextEncoder();
   const POLLSENTINEL = 0x7f00;
@@ -95,7 +92,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
    */
   const enqueue = (e) => {
     if (state.filter) {
-      state.filterEvent ||= M.rt.malloc(56);
+      state.filterEvent ||= G.malloc(56);
       G.copyOut(state.filterEvent, e);
       if (!M.icall(state.filter, [state.filterData, state.filterEvent])) return 0;
       e = G.copyIn(state.filterEvent, 56);
@@ -128,8 +125,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
    * pointer that is not one of these handles. Its functions are at the head of SDL_RWops.
    */
   const own = (rw) => rw !== 0 && !streams.has(rw);
-  const RW_SIZE = 0, RW_SEEK = 4, RW_READ = 8, RW_WRITE = 12, RW_CLOSE = 16;
-  const fn = (rw, at) => G.get32(rw + at);
+  const { size: RW_SIZE, seek: RW_SEEK, read: RW_READ, write: RW_WRITE, close: RW_CLOSE } = L.rwops;
+  const fn = (rw, at) => getP(rw + at);
   const streamBytes = (st) => (st.data ? st.data : G.view(st.mem, st.size) ?? G.copyIn(st.mem, st.size));
   /* A named file whole: stdio's in-memory store, or, under the kernel environment, its files. */
   const fileBytes = (name) => {
@@ -151,7 +148,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   /* The keyboard as SDL_GetKeyboardState shows it, and the modifiers a key event reports. */
   const KEYS = 512;
   let modState = 0;
-  const keyArray = () => { if (!state.keyState) { state.keyState = M.rt.malloc(KEYS); G.fill(state.keyState, KEYS, 0); } return state.keyState; };
+  const keyArray = () => { if (!state.keyState) { state.keyState = G.malloc(KEYS); G.fill(state.keyState, KEYS, 0); } return state.keyState; };
 
   /* Timers. SDL runs them on a thread; here the due ones run where the program yields to SDL. */
   const timers = new Map();
@@ -177,7 +174,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     if (!a || a.locks || a.paused || !a.callback || !a.spec.freq || !a.spec.samples) return;
     const due = Math.floor(((state.clock.now() - a.t0) * a.spec.freq) / (1000 * a.spec.samples)) + 1;
     while (a.done < due) {
-      if (!a.buffer) a.buffer = M.rt.malloc(a.size);
+      if (!a.buffer) a.buffer = G.malloc(a.size);
       G.fill(a.buffer, a.size, a.silence);
       a.done++;
       M.icall(a.callback, [a.userdata, a.buffer, a.size]);
@@ -226,8 +223,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     prism_SDL_SetErrorText: (text) => { state.error = intern(cstr(text)); },
     // One display, the page: a 1024x768 desktop at 60 Hz, 32-bit, unless the host gave another size.
     SDL_GetDesktopDisplayMode: (_i, mode) => {
-      G.set32(mode, 0x16161804); G.set32(mode + 4, display[0]); G.set32(mode + 8, display[1]);
-      G.set32(mode + 12, 60); G.set32(mode + 16, 0);
+      G.set32(mode + DM.format, 0x16161804); G.set32(mode + DM.w, display[0]); G.set32(mode + DM.h, display[1]);
+      G.set32(mode + DM.refresh_rate, 60); setP(mode + DM.driverdata, 0);
       return 0;
     },
     /*
@@ -266,7 +263,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     },
     SDL_GetKeyFromName: (p) => keyFromName(cstr(p)),
     SDL_GetVersion: (ver) => { G.copyOut(ver, Uint8Array.of(2, 0, 22)); },   // headers-sdl2.js's own
-    SDL_free: (p) => M.rt.free(p),
+    SDL_free: (p) => G.free(p),
     SDL_memset: (p, c, n) => M.rt.memset(p, c, n),
     SDL_strlen: (p) => M.rt.strlen(p),
     SDL_AddTimer: (interval, callback, param) => {
@@ -327,13 +324,13 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_GetWindowWMInfo: () => { state.error = intern("Video driver doesn't support window manager information"); return 0; },
     SDL_Vulkan_GetDrawableSize: (w, wp, hp) => api.SDL_GetWindowSize(w, wp, hp),
     // The cursor: one object per system cursor, the one set kept (the page draws its own pointer).
-    SDL_CreateSystemCursor: (id) => { state.cursors ??= new Map(); if (!state.cursors.has(id)) state.cursors.set(id, M.rt.malloc(4)); return state.cursors.get(id); },
+    SDL_CreateSystemCursor: (id) => { state.cursors ??= new Map(); if (!state.cursors.has(id)) state.cursors.set(id, G.malloc(4)); return state.cursors.get(id); },
     SDL_SetCursor: (c) => { if (c) state.cursor = c; },
     // No cursor until one is set: what SDL reports with no default cursor of the driver's.
     SDL_GetCursor: () => state.cursor,
     // A cursor from a bitmap and mask, or from a surface: the page draws its own, so only its identity counts.
-    SDL_CreateCursor: () => M.rt.malloc(4),
-    SDL_CreateColorCursor: () => M.rt.malloc(4),
+    SDL_CreateCursor: () => G.malloc(4),
+    SDL_CreateColorCursor: () => G.malloc(4),
     SDL_FreeCursor: () => 0,
     // No pointer beyond the window: the global state is the window's, and capture is not available.
     SDL_GetGlobalMouseState: (xp, yp) => api.SDL_GetMouseState(xp, yp),
@@ -343,7 +340,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     // The clipboard is the program's own (a copy, as SDL_GetClipboardText gives one, freed with SDL_free).
     SDL_SetClipboardText: (p) => { state.clipboard = p ? cstr(p) : ''; return 0; },
     SDL_GetClipboardText: () => {
-      const s = state.clipboard ?? '', p = M.rt.malloc(s.length + 1);      // the bytes it was given, one a character
+      const s = state.clipboard ?? '', p = G.malloc(s.length + 1);      // the bytes it was given, one a character
       G.copyOut(p, Uint8Array.from({ length: s.length + 1 }, (_, i) => (i < s.length ? s.charCodeAt(i) : 0)));
       return p;
     },
@@ -362,11 +359,11 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     /* One renderer, which can draw into a texture: software, or accelerated under the platform's name. */
     SDL_GetRendererInfo: (_r, info) => {
       if (!info) return -1;
-      G.fill(info, 84, 0);
-      G.set32(info, intern(renderer));
-      G.set32(info + 4, (renderer === 'software' ? 0x1 : 0x2) | 0x8 | (state.vsync ? 0x4 : 0));  // SOFTWARE or ACCELERATED, TARGETTEXTURE, PRESENTVSYNC
-      G.set32(info + 8, 1);
-      G.set32(info + 12, 0x16161804);          // SDL_PIXELFORMAT_RGB888
+      G.fill(info, RI.sizeof, 0);
+      setP(info + RI.name, intern(renderer));
+      G.set32(info + RI.flags, (renderer === 'software' ? 0x1 : 0x2) | 0x8 | (state.vsync ? 0x4 : 0));  // SOFTWARE or ACCELERATED, TARGETTEXTURE, PRESENTVSYNC
+      G.set32(info + RI.num_texture_formats, 1);
+      G.set32(info + RI.texture_formats, 0x16161804);          // SDL_PIXELFORMAT_RGB888
       return 0;
     },
     SDL_GetRendererOutputSize: (_r, wp, hp) => {
@@ -423,7 +420,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_CreateTexture: (_r, format, _access, w, h) => {
       const bpp = bytesPerPixel(format >>> 0);
       const pitch = (w | 0) * bpp;
-      const pixels = M.rt.malloc(pitch * (h | 0));
+      const pixels = G.malloc(pitch * (h | 0));
       G.fill(pixels, pitch * (h | 0), 0);
       const t = handle();
       state.textures.set(t, { w: w | 0, h: h | 0, format: format >>> 0, bpp, pixels, pitch });
@@ -431,7 +428,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     },
     SDL_DestroyTexture: (t) => {
       const tx = state.textures.get(t);
-      if (tx) { M.rt.free(tx.pixels); state.textures.delete(t); }
+      if (tx) { G.free(tx.pixels); state.textures.delete(t); }
     },
     SDL_QueryTexture: (t, fp, ap, wp, hp) => {
       const tx = state.textures.get(t);
@@ -450,7 +447,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       const tx = state.textures.get(t);
       if (!tx) return setErr('invalid texture');
       tx.argb = null;                       // the renderer's decoded copy (sdl2-render.js) is stale from here
-      if (pixelsOut) G.set32(pixelsOut, tx.pixels >>> 0);
+      if (pixelsOut) setP(pixelsOut, tx.pixels);
       if (pitchOut) G.set32(pitchOut, tx.pitch);
       return 0;
     },
@@ -507,8 +504,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       state.window = handle();
       state.winW = w | 0; state.winH = h | 0;
       state.renderer = handle();
-      if (winOut) G.set32(winOut, state.window);
-      if (rendOut) G.set32(rendOut, state.renderer);
+      if (winOut) setP(winOut, state.window);
+      if (rendOut) setP(rendOut, state.renderer);
       return 0;
     },
     SDL_RenderSetLogicalSize: (_r, w, h) => { state.logicalW = w | 0; state.logicalH = h | 0; return 0; },
@@ -580,7 +577,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_PushEvent: (evt) => (evt ? enqueue(G.copyIn(evt, 56)) : 0),
     // A new filter empties the queue -- what was waiting is gone, not filtered (tests/sdl2/filter.c).
     SDL_SetEventFilter: (filter, userdata) => {
-      state.filter = filter >>> 0; state.filterData = userdata >>> 0;
+      state.filter = filter || 0; state.filterData = userdata || 0;   // addresses: no 32-bit cut (an x86-64 program's)
       if (SDL2_RULES.flushOnSetFilter) { state.events.length = 0; state.sentinelPending = false; }
     },
     // Numbers for a program's own events, from SDL_USEREVENT up to SDL_LASTEVENT; (Uint32)-1 when none.
@@ -592,8 +589,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       return state.userEvents - n;
     },
     SDL_GetEventFilter: (fp, up) => {
-      if (fp) G.set32(fp, state.filter);
-      if (up) G.set32(up, state.filterData);
+      if (fp) setP(fp, state.filter);
+      if (up) setP(up, state.filterData);
       return state.filter ? 1 : 0;
     },
     SDL_GetKeyboardState: (numkeys) => {
@@ -704,8 +701,8 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
       // With no `obtained`, SDL writes what it computed back into `desired`: the program reads
       // the silence value and the buffer size from there.
       if (!obtained) {
-        G.set32(desired + A_SIZE_, state.audio.size);
-        G.set8(desired + A_SILENCE, state.audio.silence);
+        G.set32(desired + A.size, state.audio.size);
+        G.set8(desired + A.silence, state.audio.silence);
       }
       return 0;
     },
@@ -715,19 +712,19 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_OpenAudioDevice: (_dev, _capture, desired, obtained) => {
       if (!desired) return 0;
       const spec = {
-        freq: G.gets32(desired + A_FREQ),
-        format: G.get16(desired + A_FORMAT),
-        channels: G.get8(desired + A_CHANNELS),
-        samples: G.get16(desired + A_SAMPLES),
+        freq: G.gets32(desired + A.freq),
+        format: G.get16(desired + A.format),
+        channels: G.get8(desired + A.channels),
+        samples: G.get16(desired + A.samples),
       };
-      const callback = G.get32(desired + A_CALLBACK);
-      const userdata = G.get32(desired + A_USERDATA);
+      const callback = getP(desired + A.callback);
+      const userdata = getP(desired + A.userdata);
       const size = spec.samples * spec.channels * (spec.format & 0xff) / 8;
       const silence = (spec.format & 0xff) === 8 && !(spec.format & 0x8000) ? 0x80 : 0;
       if (obtained) {
-        G.move(obtained, desired, A_SIZE);
-        G.set32(obtained + A_SIZE_, size);
-        G.set8(obtained + A_SILENCE, silence);
+        G.move(obtained, desired, A.sizeof);
+        G.set32(obtained + A.size, size);
+        G.set8(obtained + A.silence, silence);
       }
       state.audio = { callback, userdata, spec, size, silence, paused: true, buffer: 0, t0: 0, done: 0 };
       if (state.onAudioOpen) state.onAudioOpen(spec);
@@ -759,22 +756,22 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
        * OpenTyrian asked malloc for 4,294,550,356 bytes -- which is -416,940 read as unsigned. The
        * struct is packed, so these offsets are SDL's exactly; see headers-sdl2.js.
        */
-      G.set32(cvt + 0, 0);                       // needed
-      G.set16(cvt + 4, srcFormat & 0xffff);     // src_format
-      G.set16(cvt + 6, dstFormat & 0xffff);     // dst_format
-      G.setf64(cvt + 8, (dstRate | 0) && (srcRate | 0) ? dstRate / srcRate : 1);
-      G.set32(cvt + 16, 0);                     // buf
-      G.set32(cvt + 20, 0);                      // len
-      G.set32(cvt + 24, 0);                      // len_cvt
-      G.set32(cvt + 28, 1);                      // len_mult
-      G.setf64(cvt + 32, 1);                    // len_ratio
-      G.set32(cvt + 80, 0);                      // filter_index
+      G.set32(cvt + CVT.needed, 0);
+      G.set16(cvt + CVT.src_format, srcFormat & 0xffff);
+      G.set16(cvt + CVT.dst_format, dstFormat & 0xffff);
+      G.setf64(cvt + CVT.rate_incr, (dstRate | 0) && (srcRate | 0) ? dstRate / srcRate : 1);
+      setP(cvt + CVT.buf, 0);
+      G.set32(cvt + CVT.len, 0);
+      G.set32(cvt + CVT.len_cvt, 0);
+      G.set32(cvt + CVT.len_mult, 1);
+      G.setf64(cvt + CVT.len_ratio, 1);
+      G.set32(cvt + CVT.filter_index, 0);
       return 0;
     },
     /** needed was 0, so the data is already in shape: len_cvt is len, unchanged. */
     SDL_ConvertAudio: (cvt) => {
       if (!cvt) return -1;
-      G.set32(cvt + 24, G.gets32(cvt + 20));
+      G.set32(cvt + CVT.len_cvt, G.gets32(cvt + CVT.len));
       return 0;
     },
   };
@@ -788,7 +785,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_CreateTextureFromSurface: (_r, sp) => {
       const s = state.surfaces.get(sp);
       if (!s) { setErr('Parameter \'surface\' is invalid'); return 0; }
-      const fmt = G.get32(G.get32(sp + 4)) >>> 0, keep = bytesPerPixel(fmt) === 4;
+      const fmt = G.get32(getP(sp + L.surface.format)) >>> 0, keep = bytesPerPixel(fmt) === 4;
       const from = keep ? sp : api.SDL_ConvertSurfaceFormat(sp, 0x16362004, 0);
       if (!from) return 0;
       const f = state.surfaces.get(from), format = keep ? fmt : 0x16362004;
@@ -806,7 +803,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
     SDL_GetTicks64: () => { pump(); return BigInt(Math.floor(state.clock.now())); },
     /* The directory a program keeps its files in, made by SDL: a copy, which the program frees with SDL_free. */
     SDL_GetPrefPath: (org, app) => {
-      const path = enc.encode(`${prefPath}${org ? cstr(org) + '/' : ''}${cstr(app)}/\0`), p = M.rt.malloc(path.length);
+      const path = enc.encode(`${prefPath}${org ? cstr(org) + '/' : ''}${cstr(app)}/\0`), p = G.malloc(path.length);
       G.copyOut(p, path);
       return p;
     },
@@ -844,7 +841,7 @@ export function installSDL2(M, { width = 0, height = 0, onPresent = null, keyboa
   function pumpAudio() {
     const a = state.audio;
     if (!a || a.paused || !a.callback) return null;
-    if (!a.buffer) a.buffer = M.rt.malloc(a.size);
+    if (!a.buffer) a.buffer = G.malloc(a.size);
     G.fill(a.buffer, a.size, 0);
     M.icall(a.callback, [a.userdata, a.buffer, a.size]);
     return G.copyIn(a.buffer, a.size);
