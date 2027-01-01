@@ -304,8 +304,25 @@ export class Sema {
     if (!s) this.fail('a declaration with no type', node);
     if (s.k === 'builtin') t = this.builtin(s.words, node);
     else if (s.k === 'named') t = s.defined?.info ? this.typeOfInfo(s.defined.info) : this.namedType(s.qname, env, node, s.elaborated);
+    else if (s.k === 'decltype') t = this.decltypeOf(s.e, env, node);
+    else if (s.k === 'typeof') {
+      t = s.type ? this.declType(s.type.specs, s.type.derivs, env, node)
+        : this.expr(s.e, { env, fn: null, pending: [], constOnly: true, sizeofOnly: true, node }).t;
+      if (t.k === 'ref') t = t.to;
+    }
     else this.fail(`type specifier ${s.k}`, node);
     return specs.cv?.const ? T.cst(t) : t;
+  }
+  /*
+   * decltype(e), 7.1.6.2/4: an unparenthesised name or member access is the type it was declared with;
+   * any other expression that is an lvalue is a reference to its type, and a prvalue is its type. The
+   * operand is never evaluated, as sizeof's is not.
+   */
+  decltypeOf(e, env, node) {
+    const r = this.expr(e, { env, fn: null, pending: [], constOnly: true, sizeofOnly: true, node });
+    const named = e.k === 'id' || e.k === 'member';   // `(x)` is a 'paren' node, so an lvalue: a reference
+    if (named) return r.declT ?? r.t;
+    return r.lv && r.t.k !== 'ref' ? T.ref(r.t) : r.t;
   }
   typeOfInfo(info) { return info.k === 'enuminfo' ? { k: 'enum', en: info } : { k: 'class', cls: info }; }
   builtin(words, node) {

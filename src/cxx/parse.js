@@ -24,6 +24,9 @@
 // functions (sema-expr.js lambda); a braced list as an operand, `push_back({ a, b })` (sema-expr.js
 // braceConv); and attributes `[[gnu::artificial]]`, read and dropped as
 // __attribute__ is (none of them changes what a program means).
+// Toward libstdc++ 4.9 (SuperTuxKart 1.4): decltype (sema.js decltypeOf) and noexcept specifications, kept on the
+// function type's suffix. In every mode, g++'s __typeof__ of a type or an expression, attributes after a namespace's
+// name, and template parameters with no name.
 
 import { ID, NUM, STR, CHR, PUNCT, EOF } from '../cpp/token.js';
 
@@ -56,7 +59,7 @@ export const KEYWORDS = new Set([...BUILTIN, ...CV, ...STORAGE, ...FUNCSPEC, 'cl
   'dynamic_cast', 'const_cast', 'reinterpret_cast', 'typeid', '__attribute__', '__extension__',
   '__asm__', 'asm', '__typeof__', 'typeof']);
 // What C++11 makes a keyword: only under std11, so a C++98 program may still name a variable so.
-const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert']);
+const KEYWORDS11 = new Set([...KEYWORDS, 'nullptr', 'constexpr', 'static_assert', 'decltype', 'noexcept']);
 const REFUSED = new Set();
 const NAMED_CASTS = new Set(['static_cast', 'const_cast', 'reinterpret_cast', 'dynamic_cast']);
 const ALT_TOKENS = { and: '&&', or: '||', not: '!', bitand: '&', bitor: '|', xor: '^', compl: '~',
@@ -206,6 +209,8 @@ class CxxParser {
     if (t.k === PUNCT && t.v === '::') return this.isTypeName(k);
     if (t.k !== ID) return false;
     if (BUILTIN.has(t.v) || CV.has(t.v) || ['class', 'struct', 'union', 'enum', 'typename'].includes(t.v)) return true;
+    if (t.v === 'decltype' && this.std11) return true;
+    if (t.v === '__typeof__' || t.v === 'typeof') return true;
     // A qualified type: A::B where A is a class or a namespace and B a type inside it.
     return this.isTypeName(k);
   }
@@ -277,6 +282,8 @@ class CxxParser {
       if (sc) { this.scope.inner.set(name, sc); this.scope.set(name, 'namespace'); }
       return { k: 'nsalias', name, target, loc };
     }
+    // g++'s `namespace std __attribute__ ((__visibility__ ("default")))` (libstdc++'s _GLIBCXX_VISIBILITY): read and dropped.
+    while (this.isKw('__attribute__')) this.skipAttribute();
     const key = name ?? '<anonymous>';
     let ns = this.scope.inner.get(key);
     if (!ns) {
@@ -385,9 +392,11 @@ class CxxParser {
     const outer = this.scope;
     this.scope = scope;
     try {
+    // A parameter may have no name (`template<bool> struct __truth_type`, 14.1): it still takes an argument.
+    const paramName = () => (this.isIdent() ? this.ident() : `__prism_tparam${params.length}`);
     while (!this.isP('>')) {
       if (this.eatKw('class') || this.eatKw('typename')) {
-        const p = { name: this.ident(), value: false, def: null };
+        const p = { name: paramName(), value: false, def: null };
         scope.set(p.name, 'type');
         if (this.eatP('=')) p.def = this.typeId();
         params.push(p);
@@ -398,7 +407,7 @@ class CxxParser {
         while (this.eatP('*')) { ptr++; this.eatKw('const'); }
         // an integer, an enumeration (`template< declType_t type >`, by its name) or a pointer
         if (!ptr && specs.type?.k !== 'builtin' && specs.type?.k !== 'name' && specs.type?.k !== 'named') this.fail(`a template parameter that is a value must be of an integer, enumeration or pointer type (${specs.type?.k})`);
-        const p = { name: this.ident(), value: true, specs, ptr, def: null };
+        const p = { name: paramName(), value: true, specs, ptr, def: null };
         if (this.eatP('=')) p.def = this.binary(7);
         params.push(p);
       }
@@ -560,6 +569,18 @@ class CxxParser {
       if (v === 'class' || v === 'struct' || v === 'union') { s.type = this.classSpecifier(); continue; }
       if (v === 'enum') { s.type = this.enumSpecifier(); continue; }
       if (v === 'typename') { this.next(); s.type = { k: 'named', qname: this.qualName({ allowOperator: false }) }; continue; }
+      // C++11 decltype(e): the type of an unevaluated expression, which sema decides (7.1.6.2/4).
+      if (v === 'decltype' && this.std11) { const loc = this.loc(); this.next(); this.expectP('('); const e = this.expression(); this.expectP(')'); s.type = { k: 'decltype', e, loc }; continue; }
+      // g++'s __typeof__(e) or __typeof__(type): the type, never a reference to it.
+      if (v === '__typeof__' || v === 'typeof') {
+        const loc = this.loc(); this.next(); this.expectP('(');
+        // A type-id when the whole operand reads as one, else an expression: `__typeof__(_Tp2() + _Up2())`.
+        const at = this.i;
+        let type = null;
+        if (this.startsType()) { try { type = this.typeId(); } catch (e) { if (!(e instanceof CxxError)) throw e; } if (!this.isP(')')) { type = null; this.i = at; } }
+        s.type = type ? { k: 'typeof', type, loc } : { k: 'typeof', e: this.expression(), loc };
+        this.expectP(')'); continue;
+      }
       if (this.startsType()) {
         // A constructor declaration `A(` / `A::A(` inside its own class is not a type specifier.
         if (!inExpr && this.isConstructorAhead()) break;
@@ -1017,7 +1038,13 @@ class CxxParser {
       if (this.isP('(') && (name || inner || abstract) && this.parenIsParams()) {
         const f = this.paramList();
         f.cv = this.cvList();
-        if (this.isKw('throw')) { this.next(); this.expectP('('); while (!this.eatP(')')) this.next(); }
+        // `throw()` promises nothing is thrown, as `noexcept` and `noexcept(true)` do; `throw(X)` and
+        // `noexcept(e)` are kept as what they are -- the noexcept operator (sema-expr.js) reads them.
+        if (this.isKw('throw')) { this.next(); this.expectP('('); f.noexcept = this.isP(')'); while (!this.eatP(')')) this.next(); }
+        else if (this.std11 && this.isKw('noexcept')) {
+          this.next();
+          if (this.eatP('(')) { f.noexcept = { e: this.conditional() }; this.expectP(')'); } else f.noexcept = true;
+        }
         suffixes.push(f);
         continue;
       }
@@ -1294,6 +1321,9 @@ class CxxParser {
     // `typename iterator_traits<_I>::difference_type __n = 0;` (STLport's _iterator_base.h): a statement that
     // starts with `typename` names a dependent type, and 6.8 settles what follows as a declaration.
     if (t.v === 'typename') return true;
+    // `decltype(e) x`: only a declaration starts so (`decltype(e)(x)` would be a cast, which no code here writes).
+    if (t.v === 'decltype' && this.std11) return true;
+    if (t.v === '__typeof__' || t.v === 'typeof') return true;
     // `int(x)` is a cast; `void (*proc)(void)` declares (Doom 3's GLimp_ExtensionPointer)
     if (BUILTIN.has(t.v)) return !this.isP('(', 1) || this.isP('*', 2) || this.isP('&', 2);
     if (!this.startsType()) return false;

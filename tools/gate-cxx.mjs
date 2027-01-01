@@ -2836,6 +2836,60 @@ int main() {
 }
 `);
 
+// decltype (7.1.6.2/4), which libstdc++'s <bits/c++config.h> opens with (`typedef decltype(nullptr) nullptr_t`): a
+// name is its declared type, `(g)` and any other lvalue a reference to it, a prvalue its type. Which one is seen by a
+// partial specialisation on T& and by assigning through the declared variable.
+C11('cxx11-decltype', `
+#include <stdio.h>
+typedef decltype(nullptr) np_t;
+struct S { int m; double d; };
+int g = 5;
+int &gr = g;
+int f(int x) { return x * 2; }
+template <class T> struct Is { static const int v = 0; };
+template <class T> struct Is<T &> { static const int v = 1; };
+int main() {
+  decltype(g) a = 3;
+  decltype((g)) b = g;
+  decltype(gr) c = g;
+  decltype(f(1)) d = 7;
+  S s = { 1, 2.5 };
+  decltype(s.d) e = s.d;
+  decltype(s.m + 1) h = 9;
+  np_t p = nullptr;
+  b = 11; c += 1; a += 1;
+  printf("%d %d %d %d %g %d %d %d\\n", a, g, d, (int)sizeof(e), e, h, p == 0, (int)sizeof(decltype(s)));
+  printf("%d %d %d %d %d\\n", Is<decltype(g)>::v, Is<decltype((g))>::v, Is<decltype(gr)>::v, Is<decltype(a + 1)>::v, Is<decltype(s.m)>::v);
+  return 0;
+}
+`);
+
+// What libstdc++ 4.9's first headers write before any C++11 library code: a template parameter with no name
+// (`template<bool> struct __truth_type`), g++'s attribute after a namespace's name, __typeof__ of an expression that
+// starts like a type (`__typeof__(_Tp2() + _Up2())`, ext/type_traits.h), and noexcept specifications.
+C11('cxx11-libstdcxx-preamble', `
+#include <stdio.h>
+namespace lib __attribute__ ((__visibility__ ("default"))) {
+  struct yes { static const int v = 1; };
+  struct no { static const int v = 0; };
+  template<bool> struct truth { typedef no type; };
+  template<> struct truth<true> { typedef yes type; };
+  template<typename T, int = 8> struct size_of { static const int v = 8; };
+  template<typename A, typename B> struct promote { typedef __typeof__(A() + B()) type; };
+  inline int twice(int x) noexcept { return 2 * x; }
+  inline int thrice(int x) noexcept(true) { return 3 * x; }
+  inline int once(int x) throw() { return x; }
+}
+int main() {
+  lib::promote<int, double>::type d = 7.5;
+  lib::promote<char, char>::type i = 300;
+  __typeof__(lib::twice(1)) t = 4;
+  printf("%d %d %d %g %d %d %d %d %d\\n", lib::truth<true>::type::v, lib::truth<false>::type::v, lib::size_of<double>::v,
+    d, i, (int)sizeof(t), lib::twice(3), lib::thrice(3), lib::once(3));
+  return 0;
+}
+`);
+
 // Arithmetic on a pointer steps by the pointee's size, so the pointee's struct must be defined even when no object of
 // the class is ever made in the unit. SuperTuxKart's race_gui.cpp only calls std::vector<RemoteKartInfo>::size(): the
 // C had `struct RemoteKartInfo;` alone, and `_M_finish - _M_start` divided by 1, not 44.

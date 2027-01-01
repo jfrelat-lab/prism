@@ -425,10 +425,10 @@ export const exprMethods = {
     // `static const uint32 _builtinCapacity = 32;` is defined by no unit at all (common/str.h; read as
     // a variable, memcpy copied whatever nothing held). Its address is still the variable's:
     // `doOutput(&newline_character, 1)` (agos's charset.cpp).
-    if (ent.constValue !== undefined) return { c: String(ent.constValue), t: T.uncst(ent.type), lv: false, constAddr: { c: `(&${ent.cname})`, t: T.ptr(ent.type), ent } };
-    if (ent.constText !== undefined) return { c: ent.constText, t: T.uncst(ent.type), lv: false, constAddr: { c: `(&${ent.cname})`, t: T.ptr(ent.type), ent } };
+    if (ent.constValue !== undefined) return { c: String(ent.constValue), t: T.uncst(ent.type), declT: ent.type, lv: false, constAddr: { c: `(&${ent.cname})`, t: T.ptr(ent.type), ent } };
+    if (ent.constText !== undefined) return { c: ent.constText, t: T.uncst(ent.type), declT: ent.type, lv: false, constAddr: { c: `(&${ent.cname})`, t: T.ptr(ent.type), ent } };
     if (ent.global) this.useGlobal(ent);
-    if (ent.type.k === 'ref') return { c: `(*${ent.cname})`, t: ent.type.to, lv: true, addr: ent.cname };
+    if (ent.type.k === 'ref') return { c: `(*${ent.cname})`, t: ent.type.to, declT: ent.type, lv: true, addr: ent.cname };
     return { c: ent.cname, t: ent.type, lv: true, known: true, constValue: ent.constValue };
   },
 
