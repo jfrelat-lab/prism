@@ -4137,6 +4137,59 @@ int main(void) {
 }
 `);
 
+// What std::bind needs of templates: member pointers in partial specialisations, nested pack expansions,
+// a member class template's partial specialisation.
+C11('cxx11-bind-machinery', `
+#include <stdio.h>
+
+template <typename T> T &&declval();
+template <typename... T> struct tuple {};
+
+// 1. \`T C::*\` matches a pointer to a member function, beside the forms that spell its parameters.
+template <typename T> struct Wrap { static const int k = 0; };
+template <typename T, typename C> struct Wrap<T C::*> { static const int k = 1; typedef T type; };
+template <typename T> struct is_fn { static const int k = 0; };
+template <typename R, typename... A> struct is_fn<R(A...)> { static const int k = 1; };
+template <typename R, typename... A> struct is_fn<R(A...) const> { static const int k = 2; };
+
+// 2. A volatile-qualified member function pattern does not tie with the unqualified one (<functional>'s _Mem_fn).
+template <typename T> struct MemFn;
+template <typename R, typename C, typename... A> struct MemFn<R (C::*)(A...)> { static const int k = 10; };
+template <typename R, typename C, typename... A> struct MemFn<R (C::*)(A...) const> { static const int k = 20; };
+template <typename R, typename C, typename... A> struct MemFn<R (C::*)(A...) volatile> { static const int k = 30; };
+template <typename R, typename C> struct MemFn<R C::*> { static const int k = 40; };
+
+// 3. The outer \`...\` expands Bound only: Args is expanded inside tuple<Args...> (14.5.3/5).
+template <typename... T> int take(T...);
+template <typename B> struct Mu { template <typename T> int operator()(B, T &) const { return 1; } };
+template <typename... Bound> struct Binder {
+  template <typename... Args, typename R = decltype(take(Mu<Bound>()(declval<Bound &>(), declval<tuple<Args...> &>())...))>
+  static int count(Args...) { return sizeof...(Args) * 10 + sizeof...(Bound); }
+};
+static int sum() { return 0; }
+template <typename T, typename... U> int sum(T v, U... rest) { return v + sum(rest...); }
+template <typename... Bound> struct Binder2 {
+  template <typename... Args> static int run(Args... a) { return sum(Mu<Bound>()(Bound(), *new tuple<Args...>())...) + sizeof...(a); }
+};
+
+// 4. A partial specialisation of a member class template.
+template <typename A> struct Outer {
+  template <typename S> struct result { static const int k = 0; };
+  template <typename M, typename X> struct result<M(X, A)> { typedef X type; static const int k = 1; };
+};
+
+struct N { int v; void run() {} int get(int) const { return 1; } };
+
+int main() {
+  printf("%d %d %d %d\\n", Wrap<void (N::*)()>::k, is_fn<Wrap<void (N::*)()>::type>::k, is_fn<Wrap<int (N::*)(int) const>::type>::k, Wrap<int>::k);
+  printf("%d %d\\n", MemFn<void (N::*)()>::k, MemFn<int (N::*)(int) const>::k);
+  printf("%d %d\\n", Binder<int, char>::count(1, 2, 3), Binder2<int, long, char>::run(5, 6));
+  Outer<long>::result<N(short, long)>::type s = 7;
+  printf("%d %d %d\\n", Outer<long>::result<N(short, long)>::k, Outer<long>::result<N(short, int)>::k, (int)sizeof(s));
+  return 0;
+}
+`);
+
 // Default template arguments of a member template defined out of line (<functional>'s function(_Functor)).
 C11('cxx11-member-template-default-from-declaration', `
 #include <stdio.h>

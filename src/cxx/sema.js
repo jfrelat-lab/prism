@@ -1372,8 +1372,11 @@ export class Sema {
       return;
     }
     if (m.k === 'class' || m.k === 'fwdclass') {
-      if (m.specArgs) this.fail(`${cls.name}::${m.name}: an explicit specialisation of a member template`, m);
       const prior = cls.scope.get(m.name);
+      // A partial specialisation of a member class template (<functional>'s _Mu<_Arg, false, false>::result<_CVMu(_CVArg, _Tuple)>),
+      // matched as a namespace-scope one is, the enclosing class's arguments still bound.
+      if (m.specArgs && m.template?.length && prior?.k === 'template') { (prior.tmpl.partials ??= []).push({ params: m.template, patterns: m.specArgs, ast: m, env: cenv }); return; }
+      if (m.specArgs) this.fail(`${cls.name}::${m.name}: an explicit specialisation of a member template`, m);
       if (prior?.k === 'template') { if (m.k === 'class') Object.assign(prior.tmpl, { ast: m, params: m.template, env: cenv }); return; }
       cls.scope.set(m.name, { k: 'template', tmpl: { name: m.name, ast: m, params: m.template, env: cenv, outOfLine: [], specs: new Map() } });
       return;
@@ -1636,7 +1639,19 @@ export class Sema {
       if (d.k === 'ref') { if (a.k !== 'ref' || !!d.rv !== !!a.rv) return false; a = a.to; continue; }
       if (d.k === 'ptr') { if (a.k !== 'ptr' || !!d.cv?.const !== !!a.c) return false; a = a.to; continue; }
       if (d.k === 'array') { if (a.k !== 'array') return false; a = a.of; continue; }
+      // `_Tp _Class::*` (<functional>'s _Maybe_wrap_member_pointer): the class, then the member's type -- a function
+      // type for a pointer to a member function, the only kind there is here.
+      if (d.k === 'memptr') {
+        if (a.k !== 'memptr' || !!d.cv?.const !== !!a.c) return false;
+        const q = d.qname.parts;
+        if (q.length === 1 && !q[0].targs && names.includes(q[0].name) && !this.bindOne(bind, q[0].name, { k: 'class', cls: a.cls })) return false;
+        a = a.to;
+        continue;
+      }
       if (d.k === 'func') {
+        // No function type here is volatile-qualified: `_Mem_fn<_Res (_Class::*)(_ArgTypes...) volatile>` matches none,
+        // rather than tying with the unqualified one.
+        if (d.cv?.volatile) return false;
         if (a.k !== 'func' || !!d.variadic !== !!a.variadic || !!d.cv?.const !== !!a.thisConst || (d.refq ?? null) !== (a.refq ?? null)) return false;
         const pats = d.params.map((q) => ({ specs: q.specs, derivs: q.decl.derivs, ...(q.decl.pack ? { expand: true } : {}) }));
         if (!this.matchArgList(pats, a.params, bind, names)) return false;
@@ -2123,9 +2138,20 @@ function mentions(ast, name) {
   if (ast.name === name) return true;
   return Object.entries(ast).some(([k, v]) => k !== 'loc' && mentions(v, name));
 }
+/**
+ * Does a pack expansion's pattern name `name` outside the expansions nested in it? A pack is expanded by the
+ * innermost expansion around it (14.5.3/5): in <functional>'s `_Mu<_Bound_args>()(..., declval<tuple<_Args...>&>())...`
+ * the outer `...` expands _Bound_args only.
+ */
+function mentionsUnexpanded(ast, name, root = true) {
+  if (!ast || typeof ast !== 'object') return false;
+  if (!root && (ast.k === 'expand' || ast.expand === true)) return false;
+  if (ast.name === name) return true;
+  return Object.entries(ast).some(([k, v]) => k !== 'loc' && mentionsUnexpanded(v, name, false));
+}
 /** The parameter packs bound in env that a pattern names: [name, { k: 'pack', items }]. */
 function packsIn(ast, env) {
-  return [...(env.bind ?? [])].filter(([name, v]) => v?.k === 'pack' && mentions(ast, name));
+  return [...(env.bind ?? [])].filter(([name, v]) => v?.k === 'pack' && mentionsUnexpanded(ast, name));
 }
 /** Does an expression tree contain a throw-expression? */
 function mentionsThrow(ast) {
