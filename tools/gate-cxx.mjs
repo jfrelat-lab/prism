@@ -4364,6 +4364,39 @@ int main() {
 }
 `);
 
+// `new T{...}` list-initialises the object (5.3.4/17): an aggregate, a constructor, the initializer-list one first.
+C11('cxx11-new-braces', `
+#include <stdio.h>
+namespace std {
+  typedef unsigned int size_t;
+  template<class E> class initializer_list {
+    const E *_M_array; size_t _M_len;
+    initializer_list(const E *a, size_t l) : _M_array(a), _M_len(l) { }
+  public:
+    initializer_list() : _M_array(0), _M_len(0) { }
+    size_t size() const { return _M_len; }
+    const E *begin() const { return _M_array; }
+    const E *end() const { return _M_array + _M_len; }
+  };
+}
+
+struct Info { int v, w; };
+struct Pair { int a, b; Pair(int x, int y) : a(x), b(y * 2) {} };
+struct Bag { int n, sum; Bag(int count, int value) : n(count), sum(-1) { (void)value; }
+  Bag(std::initializer_list<int> l) : n((int)l.size()), sum(0) { for (const int *p = l.begin(); p != l.end(); ++p) sum += *p; } };
+
+int main() {
+  Info *i = new Info{7, 8};
+  Info *z = new Info{};
+  Pair *p = new Pair{3, 4};
+  Bag *b = new Bag{3, 4};
+  int *k = new int{5};
+  printf("%d %d / %d %d / %d %d / %d %d / %d\\n", i->v, i->w, z->v, z->w, p->a, p->b, b->n, b->sum, *k);
+  delete i; delete z; delete p; delete b; delete k;
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>

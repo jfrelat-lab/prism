@@ -1724,6 +1724,8 @@ class CxxParser {
       if (dims.length) type = { ...type, derivs: [...type.derivs, ...dims.reverse()] };
     }
     if (this.eatP('(')) { args = this.isP(')') ? [] : this.exprList(); this.expectP(')'); }
+    // C++11 `new Info{7}`: the object list-initialised (5.3.4/17), as a declarator's braces are.
+    else if (this.std11 && !count && this.isP('{')) args = [{ ...this.braceInit(), listInit: true }];
     return { k: 'new', type, count, args, place, loc };
   }
   postfix(e) {
