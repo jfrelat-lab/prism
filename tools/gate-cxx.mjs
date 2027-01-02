@@ -4397,6 +4397,226 @@ int main() {
 }
 `);
 
+// gcc's predefined float/double macros and its infinity and NaN builtins, which libstdc++'s <limits> returns.
+C11('cxx11-gcc-float-macros', `
+#include <stdio.h>
+
+// What libstdc++'s <limits> reads: gcc's predefined float and double macros, and its infinity and NaN builtins.
+constexpr float fmax_() { return __FLT_MAX__; }
+int main() {
+  float inf = __builtin_huge_valf(), finf = __builtin_inff();
+  double dinf = __builtin_huge_val(), qn = __builtin_nan(""), sn = __builtin_nans("");
+  float fqn = __builtin_nanf("");
+  printf("%g %g %g %g %d %d %d %d %d\\n", fmax_(), __FLT_MIN__, __FLT_EPSILON__, __FLT_DENORM_MIN__, __FLT_DIG__,
+         __FLT_MIN_EXP__, __FLT_MAX_10_EXP__, __FLT_RADIX__, __FLT_DECIMAL_DIG__);
+  printf("%.17g %.17g %.17g %g %d %d %d\\n", __DBL_MAX__, __DBL_MIN__, __DBL_EPSILON__, __DBL_DENORM_MIN__, __DBL_DIG__,
+         __DBL_MAX_EXP__, __DBL_MIN_10_EXP__);
+  printf("%g %g %g %d %d %d %d\\n", inf, finf, dinf, qn != qn, sn != sn, fqn != fqn, __FLT_HAS_INFINITY__ + __DBL_HAS_QUIET_NAN__ + __FLT_HAS_DENORM__);
+  return 0;
+}
+`);
+
+// nullptr's type is std::nullptr_t, not void *: it converts to any pointer even as a variable, picks its own
+// overload, and T * deduces nothing from it (make_tuple(0u, 0u, nullptr) into a tuple<..., Material *> in STK).
+C11('cxx11-nullptr-t', `
+#include <stdio.h>
+
+typedef decltype(nullptr) nullptr_t;
+struct Material { int id; };
+
+template <class A, class B> struct Pair {
+  A a; B b;
+  Pair(A x, B y) : a(x), b(y) {}
+  // tuple's converting constructor: each element converted as it is.
+  template <class C, class D> Pair(const Pair<C, D> &o) : a(o.a), b(o.b) {}
+};
+template <class A, class B> Pair<A, B> make(A a, B b) { return Pair<A, B>(a, b); }
+
+template <class T> const char *kind(T) { return "value"; }
+template <class T> const char *kind(T *) { return "pointer"; }
+const char *which(int) { return "int"; }
+const char *which(void *) { return "void *"; }
+const char *which(nullptr_t) { return "nullptr_t"; }
+const char *arg(Material *) { return "Material *"; }
+
+int main() {
+  Pair<unsigned, Material *> p = make(3u, nullptr);
+  nullptr_t n = nullptr;
+  Material *m = n;
+  void (*fp)(int) = n;
+  bool same = make(1, nullptr).b == nullptr;
+  printf("%u %d %d %d %d\\n", p.a, p.b == 0, m == 0, fp == 0, (int)same);
+  printf("%s %s %s %s %s %d\\n", which(nullptr), which((void *)0), which(0), kind(nullptr), arg(n), (int)sizeof(nullptr_t));
+  return 0;
+}
+`);
+
+// Partial ordering compares only the parameters the call has arguments for (14.8.2.4/3), a trailing pack made up
+// empty: tuple's converting _Tuple_impl constructor over its forwarding one.
+C11('cxx11-partial-order-call-arguments', `
+#include <stdio.h>
+
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { typedef T type; };
+template <class T> struct remove_reference { typedef T type; };
+template <class T> struct remove_reference<T &> { typedef T type; };
+template <class T> T &&forward(typename remove_reference<T>::type &t) { return static_cast<T &&>(t); }
+
+// tuple's _Tuple_impl: a forwarding constructor beside a converting one; for one argument, the second is more
+// specialised on the one parameter the call has an argument for.
+template <int I, class... E> struct Impl;
+template <int I, class H> struct Impl<I, H> {
+  H head; int how;
+  Impl(const H &h) : head(h), how(0) {}
+  template <class U, class... Us, class = typename enable_if<sizeof...(Us) == 0>::type>
+  explicit Impl(U &&u, Us &&...) : head(forward<U>(u)), how(1) {}
+  template <class U> Impl(Impl<I, U> &&o) : head(o.head), how(2) {}
+};
+
+// A free pair of the same shape: f(U &&, Us &&...) against f(Impl<0, U> &&).
+template <class U, class... Us> int f(U &&, Us &&...) { return 10 + (int)sizeof...(Us); }
+template <class U> int f(Impl<0, U> &&) { return 20; }
+
+int main() {
+  Impl<0, long> a(Impl<0, int>(7));
+  Impl<0, long> b(5);
+  printf("%ld %d / %ld %d / %d %d %d\\n", a.head, a.how, b.head, b.how, f(Impl<0, int>(1)), f(1), f(1, 2));
+  return 0;
+}
+`);
+
+// sizeof and __alignof__ of a class with bit-fields as constants (a template argument), laid out by gcc's rule:
+// Irrlicht's SMaterial in <ext/aligned_buffer.h>'s aligned_storage<sizeof(_Tp), ...>.
+C11('cxx-bitfield-class-size-constant', `
+#include <stdio.h>
+
+template <unsigned N, unsigned A> struct Storage { char data[N]; unsigned align() const { return A; } };
+
+// Irrlicht's SMaterial in small: bool and unsigned bit-fields beside plain members.
+struct Mat { unsigned char type; bool wire : 1; bool fog : 1; unsigned layers : 5; unsigned zbuf : 3; float shine; };
+struct Bits { char a : 3; char b : 6; };
+struct Wide { int x; unsigned long long big : 40; short s : 9; };
+struct Mixed { Mat m; Bits b; char tail; };
+union U { int i : 7; unsigned short h; };
+template <class T> struct Buf : Storage<sizeof(T), __alignof__(T)> { };
+
+int main() {
+  Buf<Mat> a; Buf<Bits> b; Buf<Wide> c; Buf<Mixed> d; Buf<U> e;
+  printf("%u %u %u %u %u\\n", (unsigned)sizeof(a.data), (unsigned)sizeof(b.data), (unsigned)sizeof(c.data), (unsigned)sizeof(d.data), (unsigned)sizeof(e.data));
+  printf("%u %u %u %u %u\\n", a.align(), b.align(), c.align(), d.align(), e.align());
+  printf("%u %u %u %u %u\\n", (unsigned)sizeof(Mat), (unsigned)sizeof(Bits), (unsigned)sizeof(Wide), (unsigned)sizeof(Mixed), (unsigned)sizeof(U));
+  return 0;
+}
+`);
+
+// A local (and a static) array of arrays of objects from its rows' braces, short rows default-constructed, every
+// element destroyed (STK's bounding_box_3d.hpp, `Vec3 box_faces[6][4] = { { ... }, ... }`).
+C11('cxx-array-of-arrays-of-objects-braces', `
+#include <stdio.h>
+
+static int live = 0, made = 0;
+struct V { float x, y; V() : x(-1), y(-1) { ++live; ++made; } V(float a, float b) : x(a), y(b) { ++live; ++made; }
+  V(const V &o) : x(o.x), y(o.y) { ++live; ++made; } ~V() { --live; } V operator+(const V &o) const { return V(x + o.x, y + o.y); } };
+
+float sum(int k) {
+  V c[3] = { V(1, 2), V(3, 4), V(5, 6) };
+  // STK's bounding_box_3d.hpp: rows of copies, the last row short and the last row missing.
+  V faces[3][3] = { { c[0], c[1], c[2] }, { c[2] + c[0], c[1] }, };
+  static V once[2][2] = { { V(7, 8), V(9, 10) }, { V(11, 12) } };
+  float s = 0;
+  for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) s += faces[i][j].x * (i + 1) + faces[i][j].y;
+  return s + once[k][k].x + once[1][1].y;
+}
+
+int main() {
+  float a = sum(0), b = sum(1);
+  printf("%g %g live %d made %d\\n", a, b, live, made);
+  return 0;
+}
+`);
+
+// pair's constructors, each behind an unnamed defaulted template parameter: partial ordering ignores it, and a
+// folded const int is an lvalue to a forwarding reference -- (const T1 &, U2 &&) wins, as under g++.
+C11('cxx11-pair-constructor-order', `
+#include <stdio.h>
+
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { typedef T type; };
+
+// libstdc++ 4.9's pair: each perfect-forwarding constructor guarded by an unnamed defaulted template parameter.
+// With an lvalue T1, (const T1 &, U2 &&) is more specialised than (U1 &&, U2 &&).
+template <class T1, class T2> struct Pair {
+  T1 first; T2 second; int how;
+  template <class U2, class = typename enable_if<true>::type> Pair(const T1 &x, U2 &&y) : first(x), second(y), how(1) {}
+  template <class U1, class U2, class = typename enable_if<true>::type> Pair(U1 &&x, U2 &&y) : first(x), second(y), how(2) {}
+};
+
+int main() {
+  int kk = 4;
+  const int &k = kk;  // a const lvalue: both constructors bind it exactly
+  const int n = 6;    // ...and so is a const int with a constant initialiser
+  float f = 2.5f;
+  unsigned short u = 9;
+  Pair<int, float> a(k, f);
+  Pair<int, int> b(k, u);
+  Pair<long, int> c(k, u);
+  Pair<int, int> d(n, u);
+  printf("%d %g %d / %d %d %d / %ld %d / %d %d\\n", a.first, a.second, a.how, b.first, b.second, b.how, c.first, c.how, d.first, d.how);
+  return 0;
+}
+`);
+
+// A namespace-scope using-declaration of functions joins the overloads already there, in a set of its own
+// (7.3.3/13): <cmath>'s std::abs(float) beside <cstdlib>'s `using ::abs;`, and ::abs gains nothing.
+C11('cxx-using-declaration-merges-overloads', `
+#include <stdio.h>
+
+// <cstdlib> and <cmath> in both orders: a using-declaration joins the overloads a namespace already has, and
+// what the namespace declares afterwards does not reach the global function.
+int mag(int x) { return x < 0 ? -x : x; }
+namespace A {
+  inline double mag(double x) { return x < 0 ? -x : x; }
+  using ::mag;
+  inline long mag(long x) { return x < 0 ? -x : x; }
+}
+namespace B {
+  using ::mag;
+  inline float mag(float x) { return x < 0 ? -x : x; }
+}
+const char *kind(int) { return "int"; }
+const char *kind(long) { return "long"; }
+const char *kind(float) { return "float"; }
+const char *kind(double) { return "double"; }
+
+int main() {
+  printf("%s %s %s / %s %s / %s\\n", kind(A::mag(-2.5)), kind(A::mag(-3)), kind(A::mag(-4L)), kind(B::mag(-1.5f)), kind(B::mag(-5)),
+         kind(mag(-6)));
+  printf("%g %d %ld %g %d\\n", A::mag(-2.5), A::mag(-3), A::mag(-4L), B::mag(-1.5f), B::mag(-5));
+  return 0;
+}
+`);
+
+// Partial ordering with a template parameter pack, made up as an empty pack: <tuple>'s swap over <bits/move.h>'s.
+C11('cxx11-partial-order-pack', `
+#include <stdio.h>
+
+// <bits/move.h>'s swap(_Tp &, _Tp &) against <tuple>'s swap(tuple<_Elements...> &, tuple<_Elements...> &): the
+// second is more specialised, its pack made up as an empty one when the two are ordered.
+template <class... E> struct Tup { int tag; };
+template <class T> const char *sw(T &, T &) { return "generic"; }
+template <class... E> const char *sw(Tup<E...> &, Tup<E...> &) { return "tuple"; }
+template <class T, class... E> const char *first(T, E...) { return "T, E..."; }
+template <class T> const char *first(T *) { return "T *"; }
+
+int main() {
+  Tup<int, char> a, b;
+  Tup<> e, f;
+  int x = 1, y = 2;
+  printf("%s %s %s / %s %s\\n", sw(a, b), sw(e, f), sw(x, y), first(&x), first(x, 'c'));
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>

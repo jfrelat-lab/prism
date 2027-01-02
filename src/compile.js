@@ -102,6 +102,25 @@ export const TARGET_DEFINES = {
   __INTMAX_MAX__: '9223372036854775807LL', __SIZE_MAX__: '4294967295U',
   __WCHAR_MAX__: '2147483647', __WCHAR_MIN__: '(-2147483647 - 1)',
   __FLT_MANT_DIG__: '24', __DBL_MANT_DIG__: '53',
+  // The rest of gcc 4.9 i386's float and double ones, which <limits> and <cfloat> read (its C++ mode spells the
+  // double ones double(...L): the same values). long double's follow compile.longDouble (longDoubleDefines).
+  __FLT_RADIX__: '2', __FLT_DIG__: '6', __FLT_DECIMAL_DIG__: '9', __FLT_MIN_EXP__: '(-125)', __FLT_MAX_EXP__: '128',
+  __FLT_MIN_10_EXP__: '(-37)', __FLT_MAX_10_EXP__: '38', __FLT_MAX__: '3.40282346638528859812e+38F',
+  __FLT_MIN__: '1.17549435082228750797e-38F', __FLT_EPSILON__: '1.19209289550781250000e-7F',
+  __FLT_DENORM_MIN__: '1.40129846432481707092e-45F', __FLT_HAS_DENORM__: '1', __FLT_HAS_INFINITY__: '1', __FLT_HAS_QUIET_NAN__: '1',
+  __DBL_DIG__: '15', __DBL_DECIMAL_DIG__: '17', __DBL_MIN_EXP__: '(-1021)', __DBL_MAX_EXP__: '1024',
+  __DBL_MIN_10_EXP__: '(-307)', __DBL_MAX_10_EXP__: '308', __DBL_MAX__: '1.79769313486231570815e+308',
+  __DBL_MIN__: '2.22507385850720138309e-308', __DBL_EPSILON__: '2.22044604925031308085e-16',
+  __DBL_DENORM_MIN__: '4.94065645841246544177e-324', __DBL_HAS_DENORM__: '1', __DBL_HAS_INFINITY__: '1', __DBL_HAS_QUIET_NAN__: '1',
+  // gcc's infinities and NaNs, as <math.h>'s INFINITY and NAN are made. A signalling NaN is a quiet one here: a JS
+  // number keeps no signalling bit.
+  '__builtin_huge_val()': '(1.0e308 * 10.0)', '__builtin_huge_valf()': '((float)(1.0e308 * 10.0))',
+  '__builtin_huge_vall()': '((long double)(1.0e308 * 10.0))',
+  '__builtin_inf()': '(1.0e308 * 10.0)', '__builtin_inff()': '((float)(1.0e308 * 10.0))', '__builtin_infl()': '((long double)(1.0e308 * 10.0))',
+  '__builtin_nan(s)': '((1.0e308 * 10.0) - (1.0e308 * 10.0))', '__builtin_nanf(s)': '((float)((1.0e308 * 10.0) - (1.0e308 * 10.0)))',
+  '__builtin_nanl(s)': '((long double)((1.0e308 * 10.0) - (1.0e308 * 10.0)))',
+  '__builtin_nans(s)': '((1.0e308 * 10.0) - (1.0e308 * 10.0))', '__builtin_nansf(s)': '((float)((1.0e308 * 10.0) - (1.0e308 * 10.0)))',
+  '__builtin_nansl(s)': '((long double)((1.0e308 * 10.0) - (1.0e308 * 10.0)))',
 
   // Endianness. Leaving these out is not neutral: `#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`
   // with both macros undefined compares 0 == 0 and takes the BIG-endian branch (widechar-3.c).
@@ -2238,7 +2257,18 @@ export function stdDefines(std) {
 }
 
 export function longDoubleDefines(longDouble) {
-  return longDouble === 64 ? { __SIZEOF_LONG_DOUBLE__: '8' } : {};
+  // gcc's __LDBL_*__: -mlong-double-64's doubles, or i386's x87 extended type.
+  return longDouble === 64 ? {
+    __SIZEOF_LONG_DOUBLE__: '8', __LDBL_MANT_DIG__: '53', __LDBL_DIG__: '15', __LDBL_MIN_EXP__: '(-1021)', __LDBL_MAX_EXP__: '1024',
+    __LDBL_MIN_10_EXP__: '(-307)', __LDBL_MAX_10_EXP__: '308', __LDBL_MAX__: '1.79769313486231570815e+308L',
+    __LDBL_MIN__: '2.22507385850720138309e-308L', __LDBL_EPSILON__: '2.22044604925031308085e-16L',
+    __LDBL_DENORM_MIN__: '4.94065645841246544177e-324L', __LDBL_HAS_DENORM__: '1', __LDBL_HAS_INFINITY__: '1', __LDBL_HAS_QUIET_NAN__: '1',
+  } : {
+    __LDBL_MANT_DIG__: '64', __LDBL_DIG__: '18', __LDBL_MIN_EXP__: '(-16381)', __LDBL_MAX_EXP__: '16384',
+    __LDBL_MIN_10_EXP__: '(-4931)', __LDBL_MAX_10_EXP__: '4932', __LDBL_MAX__: '1.18973149535723176502e+4932L',
+    __LDBL_MIN__: '3.36210314311209350626e-4932L', __LDBL_EPSILON__: '1.08420217248550443401e-19L',
+    __LDBL_DENORM_MIN__: '3.64519953188247460253e-4951L', __LDBL_HAS_DENORM__: '1', __LDBL_HAS_INFINITY__: '1', __LDBL_HAS_QUIET_NAN__: '1',
+  };
 }
 
 /**

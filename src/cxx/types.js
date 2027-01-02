@@ -25,6 +25,12 @@ export const WCHAR = prim('wchar_t');
 export const CHAR16 = prim('char16_t'), CHAR32 = prim('char32_t');
 export const LONG = prim('long'), ULONG = prim('unsigned long'), FLOAT = prim('float'), DOUBLE = prim('double');
 export const ptr = (to) => ({ k: 'ptr', to });
+/*
+ * std::nullptr_t, nullptr's type (2.14.7): laid out and lowered as a void *, and a type of its own -- to any
+ * pointer it converts (4.10), so make_tuple(0u, 0u, nullptr) becomes a tuple<unsigned, unsigned, Material *>,
+ * which a tuple<..., void *> cannot.
+ */
+export const NULLPTR = { k: 'ptr', to: VOID, nullptrT: true };
 export const ref = (to) => ({ k: 'ref', to });
 /** C++11 `T&&`: a reference that binds rvalues. In C it is a pointer, as every reference is. */
 export const rref = (to) => ({ k: 'ref', to, rv: true });
@@ -54,7 +60,7 @@ export function same(a, b, { top = true } = {}) {
   switch (a.k) {
     case 'void': return true;
     case 'prim': return a.name === b.name;
-    case 'ptr': return same(a.to, b.to);
+    case 'ptr': return !!a.nullptrT === !!b.nullptrT && same(a.to, b.to);
     case 'ref': return !!a.rv === !!b.rv && same(a.to, b.to);
     case 'array': return same(a.of, b.of) && (a.n === b.n || a.n == null || b.n == null);
     case 'class': return a.cls === b.cls;
@@ -94,7 +100,7 @@ export function show(t) {
   switch (t.k) {
     case 'void': return `${c}void`;
     case 'prim': return c + t.name;
-    case 'ptr': return `${show(t.to)} *${t.c ? ' const' : ''}`;
+    case 'ptr': return t.nullptrT ? `${c}nullptr_t` : `${show(t.to)} *${t.c ? ' const' : ''}`;
     case 'ref': return `${show(t.to)} ${t.rv ? '&&' : '&'}`;
     case 'array': return `${show(t.of)} [${t.n ?? ''}]`;
     case 'class': return c + t.cls.name;
@@ -119,7 +125,7 @@ export function mangle(t) {
     case 'void': return `${c}v`;
     // A name with no letter of its own (partial ordering's synthesised __synthN): Itanium's vendor form, u<len><name>.
     case 'prim': return c + (PRIM_CODE[t.name] ?? `u${t.name.length}${t.name}`);
-    case 'ptr': return `${c}P${mangle(t.to)}`;
+    case 'ptr': return t.nullptrT ? `${c}Dn` : `${c}P${mangle(t.to)}`;
     case 'ref': return `${t.rv ? 'O' : 'R'}${mangle(t.to)}`;
     // A length that is C text (see derive) is named by a digest of it: an identifier has no room for an expression.
     case 'array': return `A${typeof t.n === 'string' ? `x${[...t.n].reduce((h, ch) => (Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0), 0x811c9dc5).toString(36)}` : t.n ?? ''}_${mangle(t.of)}`;

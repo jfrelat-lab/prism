@@ -282,7 +282,21 @@ export class Sema {
       return null;
     }
     const r = this.lookupName(it.qname, env) ?? this.fail(`'${this.qualText(it.qname)}' is not declared`, it);
-    scope.set(this.lastName(it.qname), r.ent);
+    const name = this.lastName(it.qname), mine = scope.get(name);
+    /*
+     * Functions join the overload set this scope has under the name (7.3.3/13), in a set of its own: <cmath>'s
+     * std::abs(float) and abs(double) stay beside <cstdlib>'s `using ::abs;`, whichever came first -- and an abs
+     * std declares later is not added to ::abs.
+     */
+    if (r.ent.k === 'funcs') {
+      const own = mine?.k === 'funcs' ? mine : null;
+      const list = [...(own?.list ?? [])], templates = [...(own?.templates ?? [])];
+      for (const f of r.ent.list) if (!list.includes(f)) list.push(f);
+      for (const ft of r.ent.templates ?? []) if (!templates.includes(ft)) templates.push(ft);
+      scope.set(name, { ...(own ?? r.ent), list, ...(templates.length ? { templates } : {}) });
+      return null;
+    }
+    scope.set(name, r.ent);
     return null;
   }
   /**
@@ -785,17 +799,20 @@ export class Sema {
   classLayout(cls) {
     if (cls.layout !== undefined) return cls.layout;
     try { this.complete(cls, cls.node); } catch (e) { if (e instanceof CxxError) return null; throw e; }
-    if (!cls.complete || cls.vbases.length || cls.node?.pack || cls.fields.some((f) => f.bits != null)) return (cls.layout = null);
+    // Bit-fields are laid out as the C compiler lays out the struct (abi.js, gcc's rule): Irrlicht's SMaterial, whose
+    // sizeof <ext/aligned_buffer.h> takes. An unnamed one (`int :3;`) is not among the fields, so no size is claimed.
+    if (!cls.complete || cls.vbases.length || cls.node?.pack || cls.node?.members?.some((m) => m.bits && !m.decl?.name)) return (cls.layout = null);
     cls.layout = null;                       // a class reached again while being laid out has no layout yet
     const members = [];
     if (cls.ownVptr) members.push(SCALARS.pointer);
     const order = cls.bases.map((_, i) => i);
     if (cls.primaryBase > 0) order.splice(order.indexOf(cls.primaryBase), 1), order.unshift(cls.primaryBase);
     for (const i of order) members.push(cls.virt[i] ? SCALARS.pointer : this.classLayout(cls.bases[i]));
-    for (const f of cls.fields) members.push(this.layoutOf(f.type));
+    const bits = members.map(() => undefined);
+    for (const f of cls.fields) { members.push(this.layoutOf(f.type)); bits.push(f.bits ?? undefined); }
     if (members.some((m) => !m)) return null;
     if (!members.length) members.push(SCALARS.char);
-    const fields = members.map((m, i) => ({ name: `m${i}`, type: { size: m.size, align: m.align } }));
+    const fields = members.map((m, i) => ({ name: `m${i}`, type: { size: m.size, align: m.align }, ...(bits[i] !== undefined ? { bits: bits[i] } : {}) }));
     const l = cls.key === 'union' ? layoutUnion(fields) : layoutStruct(fields);
     return (cls.layout = { size: l.size, align: l.align });
   }
@@ -1471,6 +1488,9 @@ export class Sema {
   }
   /** The instance of ft a call with these explicit template arguments and argument expressions makes, or null. */
   deduce(ft, explicit, args, env, node) {
+    // A const integer folded to its value is still the variable, an lvalue (5.1.1/8): `const int n = 6;` given to a
+    // forwarding reference makes it const int &, as g++ deduces -- then pair's (const T1 &, U2 &&) ties and wins.
+    const lvOf = (a) => (a.constAddr && !a.lv ? { t: a.declT ?? T.cst(a.t), lv: true } : a);
     const names = ft.params.map((p) => p.name);
     const bind = new Map();
     const given = this.templateArgList(explicit, env, node);
@@ -1489,7 +1509,7 @@ export class Sema {
       // A parameter naming no template parameter left to deduce takes no part (14.8.2.1/4): its argument is only
       // converted -- `0` to `_Wrap_type<typename _Up::iterator_category>*`, _Up given explicitly.
       if (!p.decl.pack && !open.some((n) => mentions({ specs: p.specs, derivs: p.decl.derivs }, n))) return;
-      if (!p.decl.pack) { if (i < args.length && !this.deduceOne(p.specs, p.decl.derivs, args[i].t, bind, open, args[i].lv)) ok = false; return; }
+      if (!p.decl.pack) { if (i < args.length && !this.deduceOne(p.specs, p.decl.derivs, lvOf(args[i]).t, bind, open, lvOf(args[i]).lv)) ok = false; return; }
       /*
        * A function parameter pack, `_Args&&... __args` (14.8.2.1/1): the pattern deduced from each argument left,
        * alone, and each template pack it names bound to the list. Only a last parameter pack is deduced here.
@@ -1499,7 +1519,7 @@ export class Sema {
       const items = new Map(mine.map((n) => [n, []]));
       for (const a of args.slice(i)) {
         const one = new Map([...bind].filter(([n]) => !items.has(n)));
-        if (!this.deduceOne(p.specs, p.decl.derivs, a.t, one, open, a.lv)) { ok = false; return; }
+        if (!this.deduceOne(p.specs, p.decl.derivs, lvOf(a).t, one, open, lvOf(a).lv)) { ok = false; return; }
         for (const n of mine) { if (!one.has(n)) { ok = false; return; } items.get(n).push(one.get(n)); }
         for (const [n, v] of one) if (!items.has(n)) { if (bind.has(n) && !this.bindOne(bind, n, v)) { ok = false; return; } bind.set(n, v); }
       }
@@ -1573,7 +1593,7 @@ export class Sema {
         continue;
       }
       if (d.k !== 'ptr') return true;          // not a form deduced from: left to the instance's conversions
-      if (a.k !== 'ptr') return false;
+      if (a.k !== 'ptr' || a.nullptrT) return false;
       a = a.to;
     }
     const st = specs.type;
@@ -1677,7 +1697,8 @@ export class Sema {
     while (ds.length) {
       const d = ds.pop();
       if (d.k === 'ref') { if (a.k !== 'ref' || !!d.rv !== !!a.rv) return false; a = a.to; continue; }
-      if (d.k === 'ptr') { if (a.k !== 'ptr' || !!d.cv?.const !== !!a.c) return false; a = a.to; continue; }
+      // T * deduces nothing from a nullptr_t (14.8.2.1): it is no pointer to anything.
+      if (d.k === 'ptr') { if (a.k !== 'ptr' || a.nullptrT || !!d.cv?.const !== !!a.c) return false; a = a.to; continue; }
       if (d.k === 'array') { if (a.k !== 'array') return false; a = a.of; continue; }
       // `_Tp _Class::*` (<functional>'s _Maybe_wrap_member_pointer): the class, then the member's type -- a function
       // type for a pointer to a member function, the only kind there is here.

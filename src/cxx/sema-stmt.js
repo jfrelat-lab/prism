@@ -729,7 +729,8 @@ export const stmtMethods = {
     const elem = this.isClassy(type);
     if (type.k === 'array' && elem && it.init?.k === 'braces' && this.isAggregate(elem)) return done(`${st}${this.ct(type, name)} = ${this.bracesInit(it.init, type, cx)};`);
     if (type.k === 'array' && elem) {
-      if (type.of.k !== 'class' && it.init) this.fail('an initialised array of arrays of objects', it);
+      // An array of arrays from its rows' braces is built row by row (arrayFromBraces): STK's `Vec3 box_faces[6][4]`.
+      if (type.of.k !== 'class' && it.init && it.init.k !== 'braces') this.fail('an initialised array of arrays of objects', it);
       const flat = this.flatObjects(name, type);
       const d = this.dtorOf(elem);
       if (it.init?.k === 'braces') {
@@ -745,11 +746,11 @@ export const stmtMethods = {
           this.out.vars.push(`static ${this.ct(T.array(T.uncst(type.of), type.n), ent.cname)};`, `static int ${g};`);
           const fini = `__fini_${ent.cname}`;
           this.out.protos.push(`static void ${fini}(void);`);
-          this.out.bodies.push(`static void ${fini}(void) {\n${this.destroy([{ c: ent.cname, cls: elem, count: type.n }], this.initContext(cx.env)).map((l) => `  ${l}`).join('\n')}\n}`);
+          this.out.bodies.push(`static void ${fini}(void) {\n${this.destroy([{ c: this.flatObjects(ent.cname, type).at, cls: elem, count: flat.n }], this.initContext(cx.env)).map((l) => `  ${l}`).join('\n')}\n}`);
           this.needAtexit = true;
           return done(`if (!${g}) {\n  ${g} = 1;\n${this.arrayFromBraces(ent.cname, type, it.init.items, cx, it).map((l) => `  ${l}`).join('\n')}\n  atexit(${fini});\n}`);
         }
-        if (d) cl.vars.push({ c: name, cls: elem, count: type.n });
+        if (d) cl.vars.push({ c: flat.at, cls: elem, count: flat.n });
         return done([decl, ...this.arrayFromBraces(name, type, it.init.items, cx, it)].join('\n'));
       }
       const ctor = this.defaultCtor(elem, it);

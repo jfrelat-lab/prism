@@ -593,6 +593,9 @@ export const exprMethods = {
     }
     if (V.k === 'ptr') {
       if (e.zero) return { rank: CONV, gen: () => `((${this.ct(T.uncst(V))})0)` };
+      // To nullptr_t only a null pointer constant converts; from one, any value of it, to any pointer (4.10/1).
+      if (V.nullptrT) return null;
+      if (F.nullptrT) return { rank: CONV, gen: () => `((${this.ct(T.uncst(V))})(${from.c}))` };
       if (F.k !== 'ptr') return null;
       // g++ 2.x: a string literal is a char[], as before the standard made it const (GCC2_RULES).
       const dropsConst = F.to.c && !V.to.c && !(e.str && this.gcc2);
@@ -939,7 +942,7 @@ export const exprMethods = {
     // Between instances of two templates, the more specialised template's (partial ordering):
     // touche's saveOrLoadCommonArray(Common::WriteStream &, A &) over its (S &, A &).
     if (winners.length > 1 && winners.every((w) => w.f.ft)) {
-      const less = (w) => winners.some((o) => o !== w && this.atLeastAsSpecialised(o.f.ft, w.f.ft) && !this.atLeastAsSpecialised(w.f.ft, o.f.ft));
+      const less = (w) => winners.some((o) => o !== w && this.atLeastAsSpecialised(o.f.ft, w.f.ft, args.length) && !this.atLeastAsSpecialised(w.f.ft, o.f.ft, args.length));
       const kept = winners.filter((w) => !less(w));
       if (kept.length) winners = kept;
     }
@@ -956,19 +959,29 @@ export const exprMethods = {
    * template parameters replaced by types made up for the purpose, are taken as arguments: b's
    * parameters must deduce from them and then be exactly those types.
    */
-  atLeastAsSpecialised(a, b) {
+  atLeastAsSpecialised(a, b, n = null) {
     const fdOf = (ft) => ft.ast.decl.derivs[ft.ast.decl.derivs.length - 1];
-    const fa = fdOf(a), fb = fdOf(b);
+    /*
+     * Only the parameters the call has arguments for are compared (14.8.2.4/3): for one argument, tuple's
+     * _Tuple_impl(_UHead&&, _UTail&&...) is ordered against _Tuple_impl(_Tuple_impl<_Idx, _UHead, _UTails...>&&)
+     * on its first parameter. A pack within those stays whole.
+     */
+    const cut = (ps) => (n != null && ps.length > n && !ps.slice(0, n).some((p) => p.decl?.pack) ? ps.slice(0, n) : ps);
+    const fa = { params: cut(fdOf(a).params) }, fb = { params: cut(fdOf(b).params) };
     if (fa.params.length !== fb.params.length) return false;
     const envOf = (ft, bind) => ({ scope: ft.member ? ft.member.cls.scope : ft.env.scope, cls: ft.member?.cls ?? ft.env.cls ?? null, bind: new Map([...(ft.env.bind ?? []), ...bind]) });
-    const synth = a.params.map((p, i) => [p.name, p.value ? { k: 'tvalue', value: `__synth${i}` } : { k: 'prim', name: `__synth${i}` }]);
+    // A template parameter pack is made up as an empty one.
+    const synth = a.params.map((p, i) => [p.name, p.pack ? { k: 'pack', items: [] } : p.value ? { k: 'tvalue', value: `__synth${i}` } : { k: 'prim', name: `__synth${i}` }]);
     const strip = (t) => (t.k === 'ref' ? t.to : t);
     try {
       const argTs = fa.params.map((p) => strip(this.declType(p.specs, p.decl.derivs, envOf(a, synth), a.ast)));
       const bind = new Map();
       const names = b.params.map((p) => p.name);
       if (!fb.params.every((p, i) => this.deduceOne(p.specs, p.decl.derivs, argTs[i], bind, names))) return false;
-      if (!b.params.every((p) => bind.has(p.name))) return false;
+      // b's parameters all deduced -- but a pack left with no argument is an empty one, and one with a default
+      // (enable_if's unnamed `typename = ...`) is not deduced at all.
+      for (const p of b.params) if (!bind.has(p.name) && p.pack) bind.set(p.name, { k: 'pack', items: [] });
+      if (!b.params.every((p) => bind.has(p.name) || p.def)) return false;
       return fb.params.every((p, i) => T.same(T.uncst(strip(this.declType(p.specs, p.decl.derivs, envOf(b, bind), b.ast))), T.uncst(argTs[i])));
     } catch { return false; }
   },
@@ -1222,7 +1235,7 @@ export const exprMethods = {
     // (14.5.5.2): STLport's operator<<(basic_ostream<char, _Traits>&, char) over its <_CharT, _Traits> one.
     if (winners.length > 1) winners = winners.filter((w, i) => winners.findIndex((o) => o.f.cname === w.f.cname) === i);
     if (winners.length > 1 && winners.every((w) => w.f.ft)) {
-      const less = (w) => winners.some((o) => o !== w && this.atLeastAsSpecialised(o.f.ft, w.f.ft) && !this.atLeastAsSpecialised(w.f.ft, o.f.ft));
+      const less = (w) => winners.some((o) => o !== w && this.atLeastAsSpecialised(o.f.ft, w.f.ft, w.args.length) && !this.atLeastAsSpecialised(w.f.ft, o.f.ft, w.args.length));
       const kept = winners.filter((w) => !less(w));
       if (kept.length) winners = kept;
     }
@@ -1267,7 +1280,7 @@ export const exprMethods = {
       case 'stmtexpr': return this.stmtExpr(n, cx);
       case 'trait': { const v = this.trait(n, cx.env) ? 1 : 0; return { c: String(v), t: T.BOOL, lv: false, ctext: String(v) }; }
       case 'sizeofpack': { const v = this.constInt(n, cx.env); return { c: `${v}u`, t: T.UINT, lv: false, ctext: `${v}u` }; }
-      case 'nullptr': return { c: '((void *)0)', t: T.ptr(T.VOID), lv: false, zero: true };
+      case 'nullptr': return { c: '((void *)0)', t: T.NULLPTR, lv: false, zero: true };
       case 'lambda': return this.lambda(n, cx);
       // A braced list has no type of its own: what it initialises gives it one (convert, braceConv).
       case 'braces': return { c: null, t: { k: 'void', initList: true }, lv: false, braceList: n };
