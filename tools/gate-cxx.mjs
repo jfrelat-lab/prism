@@ -4137,6 +4137,52 @@ int main(void) {
 }
 `);
 
+// Move members beside defaulted copy ones (shared_ptr's): a T&& member is no copy member.
+C11('cxx11-move-beside-defaulted-copy', `
+#include <stdio.h>
+
+template <typename T> struct Base {
+  T *p; int n;
+  Base() : p(0), n(0) {}
+  Base(const Base &o) : p(o.p), n(o.n + 1) {}
+  Base &operator=(const Base &o) { p = o.p; n = o.n + 10; return *this; }
+};
+
+// shared_ptr's shape: defaulted copy members beside user move members.
+template <typename T> struct Ptr : Base<T> {
+  Ptr() {}
+  Ptr(const Ptr &) = default;
+  Ptr &operator=(const Ptr &) = default;
+  Ptr(Ptr &&o) : Base<T>(o) { this->n += 1000; }
+  Ptr &operator=(Ptr &&o) { this->Base<T>::operator=(o); this->n += 2000; return *this; }
+};
+
+// Only move members: the copy ones are deleted in g++, so only rvalues are passed.
+struct Mov {
+  int v;
+  Mov() : v(1) {}
+  Mov(Mov &&o) : v(o.v + 100) {}
+  Mov &operator=(Mov &&o) { v = o.v + 200; return *this; }
+};
+
+struct G { unsigned index; Ptr<int> s; };
+
+static Ptr<int> make() { Ptr<int> r; r.n = 7; return r; }
+
+int main() {
+  G g; g.index = 1; g.s.n = 5;
+  G h; h = g;                                    // implicit copy of G -> defaulted copy of Ptr
+  G k(g);
+  Ptr<int> a; const Ptr<int> b = g.s; a = b;     // copies from an lvalue
+  Ptr<int> c; c = static_cast<Ptr<int> &&>(a);   // an xvalue: the move
+  Ptr<int> d(static_cast<Ptr<int> &&>(c));
+  Ptr<int> e; e = make();                        // a prvalue: the move
+  Mov m; Mov m2(static_cast<Mov &&>(m)); m = Mov();
+  printf("%u %d %u %d %d %d %d %d %d %d %d\\n", h.index, h.s.n, k.index, k.s.n, b.n, a.n, c.n, d.n, e.n, m2.v, m.v);
+  return 0;
+}
+`);
+
 // A restrict-qualified reference, a g++ extension that cxxabi.h's __do_upcast uses.
 C11('cxx11-restrict-reference', `
 #include <stdio.h>

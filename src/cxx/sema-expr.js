@@ -295,7 +295,7 @@ export const exprMethods = {
     if (!cls.complete && !cls.pending) return false;
     this.complete(cls, cls.node);
     cls.pinnedMemo = false;               // a class may hold a pointer to itself; never itself
-    return (cls.pinnedMemo = !!this.userCopyCtor(cls) || cls.bases.some((b) => this.pinned(b))
+    return (cls.pinnedMemo = !!this.userCopyCtor(cls) || !!this.userMoveCtor(cls) || cls.bases.some((b) => this.pinned(b))
       || cls.fields.some((f) => { const c = this.isClassy(f.type); return !!c && this.pinned(c); }));
   },
   pinnedType(t) { return t?.k === 'class' && this.pinned(t.cls); },
@@ -303,23 +303,29 @@ export const exprMethods = {
   sret(f) { return !f.isCtor && !f.isDtor && this.pinnedType(f.type.ret); },
   /** A parameter's C type: a pinned class by value is passed by its address. */
   cParamType(p) { return p.k === 'ref' ? T.ptr(p.to) : this.pinnedType(p) ? T.ptr(T.uncst(p)) : p; },
-  userCopyCtor(cls) {
-    return cls.ctors.find((f) => f.type.params.length >= 1 && f.type.params[0].k === 'ref' && f.type.params[0].to.k === 'class'
-      && f.type.params[0].to.cls === cls && f.params.slice(1).every((p) => p.def));
+  /*
+   * A user copy constructor takes an lvalue reference; a move constructor (T&&) is no copy constructor
+   * (12.8/2-3), and taking it for one hid the copy that `shared_ptr(const shared_ptr &) = default` stands for.
+   */
+  userCopyCtor(cls, rv = false) {
+    return cls.ctors.find((f) => f.type.params.length >= 1 && f.type.params[0].k === 'ref' && !!f.type.params[0].rv === rv
+      && f.type.params[0].to.k === 'class' && f.type.params[0].to.cls === cls && f.params.slice(1).every((p) => p.def));
   },
+  userMoveCtor(cls) { return this.userCopyCtor(cls, true); },
   needsCopy(cls) {
     this.complete(cls, cls.node);
-    return !!this.userCopyCtor(cls) || cls.hasVptr || cls.vbases.length > 0 || cls.bases.some((b) => this.needsCopy(b))
+    return !!this.userCopyCtor(cls) || !!this.userMoveCtor(cls) || cls.hasVptr || cls.vbases.length > 0 || cls.bases.some((b) => this.needsCopy(b))
       || cls.fields.some((f) => { const c = this.isClassy(f.type); return c && this.needsCopy(c); });
   },
-  userAssign(cls) {
+  /** The user copy assignment (by lvalue reference or by value); with rv, the move assignment (T&&). */
+  userAssign(cls, rv = false) {
     const set = cls.scope.get('operator=');
-    return set?.list.find((f) => f.type.params.length === 1 && ((f.type.params[0].k === 'ref' && f.type.params[0].to.k === 'class' && f.type.params[0].to.cls === cls)
-      || (f.type.params[0].k === 'class' && f.type.params[0].cls === cls)));
+    return set?.list.find((f) => f.type.params.length === 1 && ((f.type.params[0].k === 'ref' && !!f.type.params[0].rv === rv
+      && f.type.params[0].to.k === 'class' && f.type.params[0].to.cls === cls) || (!rv && f.type.params[0].k === 'class' && f.type.params[0].cls === cls)));
   },
   needsAssign(cls) {
     this.complete(cls, cls.node);
-    return !!this.userAssign(cls) || cls.hasVptr || cls.vbases.length > 0 || cls.bases.some((b) => this.needsAssign(b))
+    return !!this.userAssign(cls) || !!this.userAssign(cls, true) || cls.hasVptr || cls.vbases.length > 0 || cls.bases.some((b) => this.needsAssign(b))
       || cls.fields.some((f) => { const c = this.isClassy(f.type); return c && this.needsAssign(c); });
   },
   /** The implicitly declared member of this kind, made once. */
@@ -1837,7 +1843,9 @@ export const exprMethods = {
        * idStr &) and operator=(const char *) only, so `*token = idLexer::token` copies type, line and the
        * rest memberwise; taking the idStr one dropped them, and every unread token lost its type.
        */
-      const sameClass = n.op === '=' && b.t.k === 'class' && b.t.cls === a.t.cls && !this.userAssign(a.t.cls);
+      // A user move assignment takes a non-const rvalue only; an lvalue still gets the implicit (or defaulted) copy.
+      const sameClass = n.op === '=' && b.t.k === 'class' && b.t.cls === a.t.cls && !this.userAssign(a.t.cls)
+        && !(this.userAssign(a.t.cls, true) && !b.lv && !b.t.c);
       const o = sameClass ? null : this.overloaded(n.op, [a, b], cx, n);
       if (o) return o;
       if (n.op !== '=') this.fail(`no operator${n.op} for ${T.show(a.t)}`, n);
