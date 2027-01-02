@@ -4313,6 +4313,57 @@ int main() {
 }
 `);
 
+// Argument-dependent lookup through an enumeration's namespace (3.4.2/2), and a class's for the enumeration it
+// declares: Irrlicht's getVertexPitchFromType(vType).
+C11('cxx-adl-enum-namespace', `
+#include <stdio.h>
+
+namespace irr { namespace video {
+  enum E_VERTEX_TYPE { EVT_STANDARD = 0, EVT_2TCOORDS, EVT_TANGENTS };
+  inline unsigned getVertexPitchFromType(E_VERTEX_TYPE t) { return t == EVT_STANDARD ? 36 : t == EVT_2TCOORDS ? 44 : 60; }
+  struct Mesh { enum Kind { K_SOLID = 3, K_WIRE }; };
+  int weight(Mesh::Kind k) { return k * 10; }
+} }
+
+unsigned pitch(irr::video::E_VERTEX_TYPE v) { return 2 * getVertexPitchFromType(v); }
+
+int main() {
+  printf("%u %u %d\\n", pitch(irr::video::EVT_2TCOORDS), pitch(irr::video::EVT_TANGENTS), weight(irr::video::Mesh::K_WIRE));
+  return 0;
+}
+`);
+
+// A template parameter that points to a member function, and &C::f as its argument, virtual ones through the
+// object's table (AngelScript's aswrappedcall.hpp, which SuperTuxKart's script engine includes).
+C11('cxx-member-function-template-argument', `
+#include <stdio.h>
+
+// aswrappedcall.hpp's shape: a wrapper per callable type, whose nested template takes the callable itself.
+template <typename T> struct Wrapper {};
+template <typename R> struct Wrapper<R (*)(void)> {
+  template <R (*fp)(void)> static R call() { return fp(); }
+};
+template <typename T> struct Wrapper<void (T::*)(void)> {
+  template <void (T::*fp)(void)> static void call(T *o) { (o->*fp)(); }
+};
+template <typename T, typename R> struct Wrapper<R (T::*)(void)> {
+  template <R (T::*fp)(void)> static R call(T *o) { return (o->*fp)(); }
+};
+
+int seven() { return 7; }
+struct Counter { int n; Counter(int x) : n(x) {} void bump() { n += 10; } int get() { return n; } virtual int twice() { return 2 * n; } };
+struct Loud : Counter { Loud() : Counter(5) {} int twice() { return 1000 + n; } };
+
+int main() {
+  Counter c(1);
+  Loud l;
+  Wrapper<void (Counter::*)(void)>::call<&Counter::bump>(&c);
+  printf("%d %d %d %d\\n", Wrapper<int (*)(void)>::call<seven>(), Wrapper<int (Counter::*)(void)>::call<&Counter::get>(&c),
+         Wrapper<int (Counter::*)(void)>::call<&Counter::twice>(&c), Wrapper<int (Counter::*)(void)>::call<&Counter::twice>(&l));
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>

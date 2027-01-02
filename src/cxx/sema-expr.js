@@ -493,6 +493,8 @@ export const exprMethods = {
     // A pointer parameter's: the array it was given (which decays), or the address `&name` gave, a constant.
     // A function a pointer parameter was given: that function, called or decaying as its name would.
     if (bound?.k === 'tvalue' && bound.func) return { ent: { k: 'funcs', name: last, list: [bound.func] }, path: [], owner: null };
+    // A member function a pointer-to-member parameter was given: the value `&C::f` has anywhere else.
+    if (bound?.k === 'tvalue' && bound.mfunc) { const m = this.memberPointer({ funcs: [bound.mfunc] }, null); return { ent: { k: 'enumerator', value: 0, ctext: m.c, type: m.t }, path: [], owner: null }; }
     if (bound?.k === 'tvalue' && bound.sym) return bound.decays ? { ent: bound.sym, path: [], owner: null }
       : { ent: { k: 'enumerator', value: 0, ctext: `(&${bound.sym.cname})`, type: T.ptr(bound.sym.type) }, path: [], owner: null };
     if (bound?.k === 'tvalue' && bound.big !== undefined) return { ent: { k: 'enumerator', value: 0, big: bound.big, ctext: bound.ctext, type: bound.vtype }, path: [], owner: null };
@@ -1140,8 +1142,12 @@ export const exprMethods = {
     for (const a of args) {
       let t = a.t;
       while (t.k === 'ptr' || t.k === 'ref') t = t.to;
-      if (t.k !== 'class') continue;
-      const e = this.homeScope(t.cls).find(name);
+      // An enumeration's namespace is associated too (3.4.2/2): Irrlicht's getVertexPitchFromType(vType), vType an
+      // irr::video::E_VERTEX_TYPE. One a class declares has that class's namespace.
+      const home = t.k === 'class' ? this.homeScope(t.cls) : t.k === 'enum' && t.en.scope?.parent
+        ? (t.en.scope.parent.cls ? this.homeScope(t.en.scope.parent.cls) : t.en.scope.parent) : null;
+      if (!home) continue;
+      const e = home.find(name);
       if (e?.k !== 'funcs') continue;
       for (const f of e.list) if (!list.includes(f)) list.push(f);
       for (const ft of e.templates ?? []) if (!templates.includes(ft)) templates.push(ft);

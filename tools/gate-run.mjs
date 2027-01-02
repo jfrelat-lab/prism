@@ -154,6 +154,38 @@ int main(void) {
 }
 `);
 /*
+ * getifaddrs: the loopback interface every glibc system lists, field by field (its AF_INET entry; a container's
+ * other interfaces are the host's business). SuperTuxKart's socket_address.cpp walks it for its LAN addresses.
+ */
+C('glibc-getifaddrs-loopback', `
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+
+int main(void) {
+    struct ifaddrs *list = NULL, *p;
+    int lo = 0, err = getifaddrs(&list);
+    printf("getifaddrs %d %s\\n", err, list ? "list" : "NULL");
+    for (p = list; p; p = p->ifa_next) {
+        const unsigned char *a, *m;
+        if (strcmp(p->ifa_name, "lo") || !p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+        a = (const unsigned char *)&((struct sockaddr_in *)p->ifa_addr)->sin_addr;
+        m = (const unsigned char *)&((struct sockaddr_in *)p->ifa_netmask)->sin_addr;
+        const unsigned char *d = p->ifa_dstaddr ? (const unsigned char *)&((struct sockaddr_in *)p->ifa_dstaddr)->sin_addr : NULL;
+        printf("%s flags %x %d.%d.%d.%d/%d.%d.%d.%d dst %d.%d.%d.%d fam %d data %s\\n", p->ifa_name, p->ifa_flags,
+               a[0], a[1], a[2], a[3], m[0], m[1], m[2], m[3], d ? d[0] : -1, d ? d[1] : -1, d ? d[2] : -1, d ? d[3] : -1, p->ifa_dstaddr ? p->ifa_dstaddr->sa_family : -1, p->ifa_data ? "set" : "NULL");
+        lo++;
+    }
+    printf("lo inet entries %d\\n", lo);
+    freeifaddrs(list);
+    return 0;
+}
+`);
+/*
  * getaddrinfo with nothing to resolve -- numeric IPv4 and no node at all -- and the refusals
  * glibc gives before it would look anything up; getline/getdelim growing a buffer from NULL, over
  * lines that cross glibc's 4096-byte stdio blocks. No node with AF_UNSPEC is not asked: glibc

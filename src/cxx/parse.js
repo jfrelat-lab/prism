@@ -453,8 +453,9 @@ class CxxParser {
         params.push(p);
       } else {
         const specs = this.declSpecifiers({ allowNone: false, inExpr: true });
-        // A pointer to a function, `template <void (*fp)(void)>` (AngelScript's aswrappedcall.hpp): its argument a function.
-        if (this.isP('(') && this.isP('*', 1)) {
+        // A pointer to a function, `template <void (*fp)(void)>` (AngelScript's aswrappedcall.hpp): its argument a function;
+        // or to a member function, `template <void (T::*fp)(void)>`, beside it.
+        if (this.isP('(') && (this.isP('*', 1) || this.isMemberPointerAhead(1))) {
           const d = this.declarator({});
           const p = { name: d.name?.parts[0]?.name ?? `__prism_tparam${params.length}`, value: true, specs, ptr: 1, derivs: d.derivs, def: null };
           if (this.eatP('=')) p.def = this.templateValue();

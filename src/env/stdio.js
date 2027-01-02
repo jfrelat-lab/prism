@@ -1002,8 +1002,33 @@ export function installStdio(M, {
   }
   api.getdelim = getdelim;
   api.getline = (linePP, nP, fp) => getdelim(linePP, nP, 10, fp);
+  /*
+   * getifaddrs on that same host: the loopback interface alone, lo at 127.0.0.1/8, up and running -- the one
+   * every glibc system lists, where getaddrinfo's loopback lives. glibc lists lo's AF_PACKET entry too; a host with
+   * no link layer has none to give. One block holds the list, as glibc allocates it: freeifaddrs frees it once.
+   */
+  function getifaddrs(ifapP) {
+    const dv = M.mod.dv;
+    const e = M.rt.malloc(28 + 4 + 3 * 16);
+    if (!e) return -1;
+    M.u8.fill(0, e, e + 80);
+    const name = e + 28, addr = e + 32, mask = e + 48, dst = e + 64;
+    M.u8.set([108, 111, 0], name);                                                // "lo"
+    dv.setUint32(e + 4, name, true);
+    dv.setUint32(e + 8, 0x1 | 0x8 | 0x40 | 0x10000, true);                        // UP | LOOPBACK | RUNNING | LOWER_UP
+    dv.setUint32(e + 12, addr, true); dv.setUint32(e + 16, mask, true);
+    // glibc points a loopback's ifa_dstaddr at its own copy of the address.
+    dv.setUint32(e + 20, dst, true);
+    for (const [at, bytes] of [[addr, [127, 0, 0, 1]], [mask, [255, 0, 0, 0]], [dst, [127, 0, 0, 1]]]) {
+      dv.setUint16(at, 2, true); M.u8.set(bytes, at + 4);
+    }
+    dv.setUint32(ifapP, e, true);
+    return 0;
+  }
   api.getaddrinfo = getaddrinfo;
   api.freeaddrinfo = freeaddrinfo;
+  api.getifaddrs = getifaddrs;
+  api.freeifaddrs = (p) => { if (p) M.rt.free(p); };
   api.gai_strerror = (code) => staticString(GAI_TEXT[code | 0] ?? 'Unknown error');
 
   /*

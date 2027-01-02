@@ -201,6 +201,7 @@ export const BUILTINS = new Map(Object.entries({
   fgets: { ret: P, params: [P, I, P] },
   getdelim: { ret: I, params: [P, P, I, P] }, getline: { ret: I, params: [P, P, P] },
   getaddrinfo: { ret: I, params: [P, P, P, P] }, freeaddrinfo: { ret: V, params: [P] }, gai_strerror: { ret: P, params: [I] },
+  getifaddrs: { ret: I, params: [P] }, freeifaddrs: { ret: V, params: [P] },
   putc: { ret: I, params: [I, P] },
   feof: { ret: I, params: [P] },
   ferror: { ret: I, params: [P] },

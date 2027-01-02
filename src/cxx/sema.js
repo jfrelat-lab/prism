@@ -502,6 +502,14 @@ export class Sema {
       if (ent?.ent?.k === 'var' && ent.ent.global) return { k: 'tvalue', value: `&${ent.ent.cname ?? e.name.parts.map((x) => x.name).join('::')}`, sym: ent.ent, decays: e === a.expr };
       // A function, for a parameter that points to one (14.3.2/1): `Wrapper<...>::f<&hello>`. Of several overloads,
       // the one whose type the parameter's is -- when the caller says it (a.want); otherwise none is guessed.
+      // `&C::f`, for a parameter that points to a member function (AngelScript's `template <void (T::*fp)(void)>`):
+      // of several overloads, the one whose type the parameter's is.
+      if (ent?.ent?.k === 'funcs' && ent.owner && a.expr.k === 'unary' && a.expr.op === '&' && e.name.parts.length > 1) {
+        const fs = ent.ent.list.filter((f) => !f.isStatic);
+        const want = a.want ? T.uncst(a.want) : null;
+        const f = fs.length === 1 ? fs[0] : want?.k === 'memptr' ? fs.find((x) => T.same(this.memberPointerType(x), want)) : null;
+        if (f) return { k: 'tvalue', value: `&${f.cname}`, mfunc: f };
+      }
       if (ent?.ent?.k === 'funcs' && !ent.owner) {
         const want = a.want ? T.uncst(a.want) : null;
         const f = ent.ent.list.length === 1 ? ent.ent.list[0] : want?.k === 'ptr' ? ent.ent.list.find((x) => this.sameSignature(x.type, want.to)) : null;
