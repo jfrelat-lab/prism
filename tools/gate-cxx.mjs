@@ -4137,6 +4137,58 @@ int main(void) {
 }
 `);
 
+// gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
+C11('cxx11-gcc-abs-builtins', `
+#include <stdio.h>
+int main() {
+  long long a = -5000000001LL;
+  printf("%lld %ld %d %lld\\n", __builtin_llabs(a), __builtin_labs(-3L), __builtin_abs(-2), __builtin_llabs(7LL));
+  return 0;
+}
+`);
+
+// Calls of constexpr functions folded where a constant is required (stl_vector.h's __move_storage).
+C11('cxx11-constexpr-call-constant', `
+#include <stdio.h>
+
+template <bool B> struct bool_c { static const bool value = B; };
+struct Traits {
+  static constexpr bool propagate() { return false; }
+  static constexpr bool equal() { return true; }
+};
+template <typename A> struct Traits2 {
+  static constexpr bool propagate() { return A::value; }
+  static constexpr bool equal() { return !A::value; }
+};
+
+template <typename Tr> int pick() {
+  // A local constexpr from constexpr calls, then a template argument (stl_vector.h's __move_storage).
+  constexpr bool move_storage = Tr::propagate() || Tr::equal();
+  return bool_c<move_storage>::value ? 1 : 0;
+}
+
+int main() {
+  constexpr bool m = Traits::propagate() || Traits::equal();
+  printf("%d %d %d %d\\n", (int)bool_c<m>::value, pick<Traits>(), pick<Traits2<bool_c<true> > >(), pick<Traits2<bool_c<false> > >());
+  return 0;
+}
+`);
+
+// <sys/time.h> twice (SuperTuxKart: <curl/curl.h>, then its own time.hpp): one struct timezone, one gettimeofday.
+C11('cxx11-sys-time-twice', `
+#include <sys/time.h>
+#include <stdio.h>
+#include <sys/time.h>
+int main() {
+  struct timeval a, b;
+  int r = gettimeofday(&a, NULL);
+  b = a; b.tv_usec += 1;
+  struct timezone z = { 0, 0 };
+  printf("%d %d %d\\n", r, timercmp(&a, &b, <) ? 1 : 0, z.tz_dsttime);
+  return 0;
+}
+`);
+
 // What std::bind needs of templates: member pointers in partial specialisations, nested pack expansions,
 // a member class template's partial specialisation.
 C11('cxx11-bind-machinery', `

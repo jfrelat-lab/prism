@@ -888,8 +888,37 @@ export class Sema {
         }
       }
       case 'cond': { const c = this.constTyped(e.c, env); if (!c) return null; return this.constTyped(c.v ? e.a : e.b, env); }
+      case 'call': return this.constCall(e, env);
       default: return null;
     }
+  }
+  /**
+   * A call of a C++11 constexpr function with constant arguments: its body is one return statement (7.1.5/3), read
+   * with the parameters bound to the arguments' values -- stl_vector.h's `constexpr bool __move_storage =
+   * _Alloc_traits::_S_propagate_on_move_assign() || ...`, then a template argument. Only a name that leaves one
+   * non-template candidate of that arity is evaluated; anything else is not folded here.
+   */
+  constCall(e, env) {
+    if (e.fn.k !== 'id' || (this.constDepth ?? 0) > 256) return null;
+    const set = this.lookupName(e.fn.name, env)?.ent;
+    if (set?.k !== 'funcs') return null;
+    const cands = set.list.filter((f) => f.node?.specs?.constexpr && !f.type.variadic && f.type.params.length === e.args.length);
+    if (cands.length !== 1) return null;
+    const f = cands[0];
+    const stmts = f.body?.stmts ?? (Array.isArray(f.body) ? f.body : null);
+    const ret = stmts?.filter((x) => x.k === 'return');
+    if (ret?.length !== 1 || !ret[0].e || !f.bodyEnv || !T.isInteger(T.uncst(f.type.ret))) return null;
+    const args = e.args.map((a) => this.constTyped(a, env));
+    if (args.some((a) => !a || !f.type.params[args.indexOf(a)] || !T.isInteger(T.uncst(f.type.params[args.indexOf(a)])))) return null;
+    const scope = new Scope(f.bodyEnv.scope);
+    f.params.forEach((q, i) => { if (q.name) scope.set(q.name, { k: 'var', type: T.cst(T.uncst(f.type.params[i])), constValue: Number(wrapInt(args[i].v, T.uncst(f.type.params[i]))) }); });
+    this.constDepth = (this.constDepth ?? 0) + 1;
+    try {
+      const r = this.constTyped(ret[0].e, { ...f.bodyEnv, scope });
+      if (!r) return null;
+      const rt = T.uncst(f.type.ret);
+      return { v: rt.name === 'bool' ? (r.v ? 1n : 0n) : wrapInt(r.v, rt), t: rt };
+    } finally { this.constDepth--; }
   }
   parseNumber(text) {
     const s = text.toLowerCase();
@@ -1550,6 +1579,9 @@ export class Sema {
       if (u.k !== 'class') return true;
       // Each base that is an instance is tried in turn, a pack expansion last among the pattern's arguments taking
       // the rest: std::get<1> deduces __get_helper's _Tuple_impl<__i, _Head, _Tail...> from tuple's second base.
+      // Its bases are known once it is instantiated (14.7.1/6): a tuple named only through a reference so far --
+      // `std::get<2>(deque.back())` before anything built one -- has none yet.
+      if (!u.cls.complete && u.cls.targs) { try { this.complete(u.cls, u.cls.node); } catch (e) { if (!(e instanceof CxxError)) throw e; } }
       const insts = [u.cls, ...this.allBases(u.cls)].filter((c) => c.targs && c.template?.name === lastPart.name);
       if (!insts.length) return true;
       const expand = !!lastPart.targs.at(-1)?.expand;

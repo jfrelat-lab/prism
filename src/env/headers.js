@@ -4136,6 +4136,10 @@ int pthread_once(pthread_once_t *once, void (*init)(void));
 #endif
 `,
   'sys/time.h': `
+#ifndef _PRISM_SYS_TIME_H
+#define _PRISM_SYS_TIME_H
+/* Guarded whole: a second struct timezone is a second type in C++, and gettimeofday an ambiguous overload
+   (SuperTuxKart's time.hpp includes <sys/time.h> after <curl/curl.h> has). */
 #include <sys/types.h>
 #ifndef _PRISM_TIMEVAL_DEFINED
 #define _PRISM_TIMEVAL_DEFINED
@@ -4166,6 +4170,7 @@ int getitimer(int which, struct itimerval *val);
 #define ITIMER_REAL 0
 #define ITIMER_VIRTUAL 1
 #define ITIMER_PROF 2
+#endif
 `,
   'signal.h': `
 #ifndef _PRISM_SIGNAL_H

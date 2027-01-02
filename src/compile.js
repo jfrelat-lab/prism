@@ -846,6 +846,7 @@ export const BUILTINS = new Map(Object.entries({
   __builtin_calloc: { ret: P, params: [U, U], impl: 'calloc' },
   __builtin_realloc: { ret: P, params: [P, U], impl: 'realloc' },
   __builtin_labs: { ret: T.LONG, params: [T.LONG], impl: 'labs' },
+  __builtin_llabs: { ret: T.LLONG, params: [T.LLONG], impl: 'llabs' },
   __builtin_trap: { ret: V, params: [], impl: 'abort' },
   /* mempcpy is memcpy that returns the END of the copy -- a GNU extension, not an alias. */
   mempcpy: { ret: P, params: [P, P, U], impl: 'mempcpy' },
