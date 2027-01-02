@@ -469,7 +469,8 @@ export const stmtMethods = {
       if (cx.fn.nrvo && x?.k === 'id' && x.name.parts.length === 1 && x.name.parts[0].name === cx.fn.nrvo && this.lookupName(x.name, cx.env)?.ent?.cname === '(*__sret)') {
         return [...this.unwind(cx, 'fn'), 'return;'].join('\n');
       }
-      const { e, after } = this.full(n.e, cx, (m, c) => ({ c: this.constructAt('(*__sret)', ret.cls, [this.expr(m, c)], c, m) }));
+      // `return { ... };` list-initialises the result (6.6.3/2): the initializer-list constructors first.
+      const { e, after } = this.full(n.e, cx, (m, c) => ({ c: this.constructAt('(*__sret)', ret.cls, [this.expr(m.k === 'braces' ? { ...m, listInit: true } : m, c)], c, m) }));
       return [e.c, ...after, ...this.unwind(cx, 'fn'), 'return;'].join('\n');
     }
     // Returning a local object by name hands it over: no copy, and it is not destroyed here.

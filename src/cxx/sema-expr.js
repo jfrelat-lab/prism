@@ -809,6 +809,8 @@ export const exprMethods = {
       this.complete(e.t.cls);
       for (const f of [...this.allConversions(e.t.cls), ...this.deducedConversions(e.t.cls, V, cx)]) {
         if (e.t.c && !f.type.thisConst) continue;
+        // `explicit operator bool` converts only where a condition or a cast asks for it (12.3.2/2).
+        if (f.explicit && !explicit) continue;
         const res = f.conv.k === 'ref' ? { t: f.conv.to, lv: true } : { t: f.conv, lv: false };
         const call = () => this.callMember(f, e, [], cx);
         // The second standard conversion is ranked on the function's result type.
@@ -876,7 +878,8 @@ export const exprMethods = {
   /** e as a condition: a scalar, a class having been converted by its conversion function. */
   condition(e, cx, node) {
     if (e.t.k === 'class') {
-      const v = this.userConv(e, T.BOOL, cx, false);
+      // Contextually converted, as `bool t(e);` is (4/4): an explicit conversion function counts.
+      const v = this.userConv(e, T.BOOL, cx, true);
       if (!v) this.fail(`${T.show(e.t)} is not a condition`, node);
       return v.gen();
     }
@@ -1198,7 +1201,13 @@ export const exprMethods = {
     if (!viable.length) return null;
     // Compare on the operands in order: a member's object rank stands for its first operand.
     const key = (v) => (v.member ? v.full : v.full.slice(1));
-    const better = (a, b) => key(a).every((r, i) => r <= (key(b)[i] ?? 0)) && key(a).some((r, i) => r < (key(b)[i] ?? 0));
+    const refq = (v) => (v.member ? v.refq : v.refq.slice(1));
+    // As in resolve (13.3.3.2/3): the const a reference binding adds -- a const member's object among them --
+    // decides only against another reference binding. Against a parameter by value it is a tie, and then the
+    // plain member beats a template's instance: Quat::operator*(const V3 &) const over Irrlicht's
+    // operator*(const S, const vector3d<T> &).
+    const rankOf = (a, b, i) => (key(a)[i] ?? 0) - (refq(a)[i] != null && refq(b)[i] == null ? refq(a)[i] : 0);
+    const better = (a, b) => key(a).every((_r, i) => rankOf(a, b, i) <= rankOf(b, a, i)) && key(a).some((_r, i) => rankOf(a, b, i) < rankOf(b, a, i));
     let winners = viable.filter((a) => !viable.some((b) => b !== a && better(b, a)));
     // As in resolve: between a plain function and a template's instance as good, the plain one
     // (reverse_iterator's operator=(const _Self&) over its operator=<_Iter> of the same type).
@@ -1417,6 +1426,24 @@ export const exprMethods = {
         const va = side(pa, () => this.copyOf(a, a.t.cls, cx)), vb = side(pb, () => this.copyOf(b, b.t.cls, cx));
         return done(this.classChoice(c, va, vb, a.t, cx));
       }
+      // Classes one of which derives from the other meet only at the base (5.16/3): a Vec3 and a btVector3 give a
+      // btVector3 -- Vec3's constructor from btVector3 is no way to the other side -- an lvalue if both are.
+      const rel = a.t.k === 'class' && b.t.k === 'class' ? (this.basePath(a.t.cls, b.t.cls) ? 'b' : this.basePath(b.t.cls, a.t.cls) ? 'a' : null) : null;
+      if (rel) {
+        const [d, base] = rel === 'b' ? [a, b] : [b, a];
+        // The base must be as qualified as the derived side: a const Derived and a Base do not meet.
+        if (d.t.c && !base.t.c) this.fail(`?: between ${T.show(a.t)} and ${T.show(b.t)}`, n);
+        const t = base.t;
+        if (a.lv && b.lv) {
+          const up = (e) => { const p = this.addrOf(e, cx); return e === d ? this.scalarConv({ c: p, t: T.ptr(d.t), lv: false }, T.ptr(t)).gen() : p; };
+          const ac = side(pa, () => up(a)), bc = side(pb, () => up(b));
+          const p = `(${c} ? ${ac} : ${bc})`;
+          return done({ c: `(*${p})`, t, lv: true, addr: p });
+        }
+        const V = T.uncst(base.t);
+        const va = side(pa, () => this.coerce(a, V, cx, n)), vb = side(pb, () => this.coerce(b, V, cx, n));
+        return done(this.choice(c, va, vb, V, cx));
+      }
       // One side converts to the other's type.
       const toA = this.convert(b, T.uncst(a.t), cx), toB = this.convert(a, T.uncst(b.t), cx);
       const pinnedTo = toA && !toB && a.t.k === 'class' && this.pinned(a.t.cls) ? a.t : toB && !toA && b.t.k === 'class' && this.pinned(b.t.cls) ? b.t : null;
@@ -1628,6 +1655,19 @@ export const exprMethods = {
     // Not found by ordinary lookup, an unqualified name is looked for in the namespaces of its
     // arguments' classes (argument-dependent lookup): Scumm's debugger calls
     // `enableSpecialDebugLevel(option)` with a Common::String, and the function is Common's.
+    // `Base::operator=(x)` in a member, Base's assignment being the implicit one: this object's Base part assigned
+    // (hashtable.h's `__hashtable_base::operator=(__ht)`).
+    if (n.fn.k === 'id' && n.fn.name.parts.length > 1 && this.lastName(n.fn.name) === 'operator=' && args.length === 1 && !this.lookupName(n.fn.name, cx.env)) {
+      const pre = this.qualified({ parts: n.fn.name.parts.slice(0, -1), global: n.fn.name.global }, cx.env);
+      if (pre?.k === 'type' && pre.type.k === 'class') {
+        const self = this.thisObject(cx, n);
+        const base = this.convert(self, T.ref(self.t.c ? T.cst(pre.type) : pre.type), cx, { user: false });
+        if (!base) this.fail(`${T.show(pre.type)} is not a base of ${T.show(self.t)}`, n);
+        const part = base.gen();
+        const obj = { c: `(*${part})`, t: self.t.c ? T.cst(pre.type) : pre.type, lv: true, addr: part };
+        return this.assignValues(obj, args[0], { ...n, op: '=' }, cx);
+      }
+    }
     const adl = n.fn.k === 'id' && n.fn.name.parts.length === 1 && !n.fn.name.global && !this.lookupName(n.fn.name, cx.env) ? this.adlLookup(this.lastName(n.fn.name), args) : null;
     let fn = adl ?? (n.fn.k === 'id' && !this.lookupName(n.fn.name, cx.env) ? this.fail(`'${this.qualText(n.fn.name)}' is not declared`, n.fn) : this.expr(n.fn, cx));
     /*
@@ -1784,6 +1824,8 @@ export const exprMethods = {
         return { c: `(*${v.c})`, t: v.t.to, lv: true, addr: v.c };
       case '!': return { c: `(!${v.c})`, t: T.BOOL, lv: false };
       case '-': case '+': case '~':
+        // Unary + takes a pointer too, an array decayed to one (5.3.1/7): STK's `tab =+ "    ";`.
+        if (n.op === '+' && (v.t.k === 'ptr' || v.t.k === 'array')) { const d = this.decay(v); return { c: d.c, t: d.t, lv: false }; }
         if (!T.isArith(v.t)) this.fail(`${n.op} of ${T.show(e.t)}`, n);
         // `-0` is still an integral constant zero, so a null pointer constant (kyra's menu tables).
         return { c: `(${n.op}${v.c})`, t: T.promote(v.t), lv: false, zero: n.op !== '~' && !!v.zero };
@@ -1834,7 +1876,9 @@ export const exprMethods = {
   },
 
   assignExpr(n, cx) {
-    const a = this.expr(n.a, cx), b = this.expr(n.b, cx);
+    return this.assignValues(this.expr(n.a, cx), this.expr(n.b, cx), n, cx);
+  },
+  assignValues(a, b, n, cx) {
     if (a.t.k === 'class') {
       /*
        * The IMPLICIT copy assignment is a candidate whenever the class declares none of its own, beside
@@ -1920,6 +1964,10 @@ export const exprMethods = {
      * one block to two strings.
      */
     if (V.k === 'class' && e.t.k !== 'class') return this.classTemp(V, [e], cx, node);
+    // From the class itself or one derived from it, T(x) is overload resolution too: an xvalue is moved, and a
+    // class whose copy is deleted (unique_ptr, in <type_traits>' `noexcept(static_cast<_Tp>(declval<_Arg>()))`) is
+    // never copied.
+    if (V.k === 'class' && e.t.k === 'class' && !e.lv && e.addr && (e.t.cls === V.cls || this.basePath(e.t.cls, V.cls))) return this.classTemp(V, [e], cx, node);
     const v = this.convert(e, V, cx, { explicit: true });
     // C's NULL is ((void *)0): still a null pointer constant here, though void * converts to nothing in C++.
     if (v) return { c: v.gen(), t: V, lv: false, zero: !!e.zero && V.k === 'ptr' && V.to.k === 'void' };
@@ -2102,7 +2150,8 @@ export const exprMethods = {
           const at = `${arr}[${i}]`;
           if (!elemCls) return `${at} = ${v.gen()}`;
           const x = items[i];
-          const args = x.braceList ? (x.items ??= x.braceList.items.map((y) => this.expr(y, cx))) : [x];
+          // An item in braces list-initialises its element (8.5.4/5): {2, 2, 2} is a vector<int> of three, not vector(2, 2, 2).
+          const args = x.braceList ? [{ ...x, braceList: { ...x.braceList, listInit: true } }] : [x];
           const pick = this.pickCtor(elemCls, args, cx, cx.node ?? b);
           if (this.dtorOf(elemCls)) cx.pending.push({ name: at, cls: elemCls });
           if (pick.copy) return `${at} = ${this.copyOf(pick.copy, elemCls, cx)}`;

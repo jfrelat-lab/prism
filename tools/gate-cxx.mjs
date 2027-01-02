@@ -4137,6 +4137,182 @@ int main(void) {
 }
 `);
 
+// ?: between classes: an explicit operator bool is no way to int (shared_ptr and NULL meet at shared_ptr), and a
+// derived class meets its base at the base, an lvalue if both are (Vec3 and btVector3).
+C11('cxx11-conditional-class-operands', `
+#include <stdio.h>
+
+typedef decltype(nullptr) nullptr_t;
+struct Info { int v; };
+struct Ptr {
+  Info *p;
+  Ptr() : p(0) {}
+  Ptr(nullptr_t) : p(0) {}
+  explicit Ptr(Info *q) : p(q) {}
+  explicit operator bool() const { return p != 0; }
+};
+struct Base { float x, y; Base(float a, float b) : x(a), y(b) {} };
+struct Derived : Base { Derived(const Base &b) : Base(b) {} };
+
+Ptr pick(bool on, const Ptr &p) { return on ? p : 0; }
+const Derived &red() { static Derived d(Base(1, 2)); return d; }
+const Base &held() { static Base b(3, 4); return b; }
+Derived where(int h) { Derived pos = h == -1 ? red() : held(); return pos; }
+const Base *addr(int h) { return &(h ? red() : held()); }
+
+int main() {
+  Info i = { 7 };
+  Ptr p(&i);
+  Ptr a = pick(true, p), b = pick(false, p);
+  Derived w1 = where(-1), w2 = where(0);
+  printf("%d %d %d / %g %g %g %g / %d %d\\n", a ? a.p->v : -1, b ? 1 : 0, !b, w1.x, w1.y, w2.x, w2.y,
+         addr(1) == &red(), addr(0) == &held());
+  return 0;
+}
+`);
+
+// `Base::operator=(x)` calling a base's implicit assignment (hashtable.h's __hashtable_base::operator=).
+C11('cxx11-base-implicit-assign-call', `
+#include <stdio.h>
+
+struct Counted { int n; Counted() : n(0) {} Counted &operator=(const Counted &o) { n = o.n + 100; return *this; } };
+struct Part { int a, b; Counted c; };
+struct Plain { int x; };
+struct Whole : Plain, Part {
+  int own;
+  Whole &operator=(const Whole &o) {
+    Part::operator=(o);
+    Plain::operator=(o).x += 1;
+    own = -1;
+    return *this;
+  }
+};
+
+int main() {
+  Whole w, v;
+  v.x = 4; v.a = 5; v.b = 6; v.c.n = 7; v.own = 8;
+  w.own = 0;
+  w = v;
+  printf("%d %d %d %d %d\\n", w.x, w.a, w.b, w.c.n, w.own);
+  return 0;
+}
+`);
+
+// `return { {..}, {..} };`: the result and each braced item list-initialised, the initializer-list constructors
+// first (vector<vector<int>> in STK's emoji keyboard).
+C11('cxx11-nested-list-return', `
+#include <stdio.h>
+namespace std {
+  typedef unsigned int size_t;
+  template<class E> class initializer_list {
+    const E *_M_array; size_t _M_len;
+    initializer_list(const E *a, size_t l) : _M_array(a), _M_len(l) { }
+  public:
+    initializer_list() : _M_array(0), _M_len(0) { }
+    size_t size() const { return _M_len; }
+    const E *begin() const { return _M_array; }
+    const E *end() const { return _M_array + _M_len; }
+  };
+}
+// vector's shape: a count-and-value constructor beside the list one, and a move constructor.
+struct Row {
+  int n, sum;
+  Row() : n(0), sum(0) {}
+  Row(int count, int value) : n(count), sum(count * value) {}
+  Row(std::initializer_list<int> l) : n((int)l.size()), sum(0) { for (const int *p = l.begin(); p != l.end(); ++p) sum += *p; }
+  Row(const Row &o) : n(o.n), sum(o.sum) {}
+  Row(Row &&o) : n(o.n), sum(o.sum) { o.n = -1; }
+};
+struct Grid {
+  int rows, cells, total;
+  Grid(std::initializer_list<Row> l) : rows((int)l.size()), cells(0), total(0) {
+    for (const Row *r = l.begin(); r != l.end(); ++r) { cells += r->n; total += r->sum; }
+  }
+  Grid(const Grid &o) : rows(o.rows), cells(o.cells), total(o.total) {}
+  Grid(Grid &&o) : rows(o.rows), cells(o.cells), total(o.total) { o.rows = -1; }
+};
+Grid layout() { return { {2, 2, 2}, {1, 5}, {3} }; }
+Row pair() { return {4, 9}; }
+
+int main() {
+  Grid g = layout();
+  Row r = pair();
+  printf("%d %d %d / %d %d\\n", g.rows, g.cells, g.total, r.n, r.sum);
+  return 0;
+}
+`);
+
+// static_cast<T>(xvalue of T) is T(x): the move constructor, the copy being deleted (unique_ptr in <type_traits>).
+C11('cxx11-cast-of-xvalue-moves', `
+#include <stdio.h>
+
+struct M {
+  int v;
+  M(int x) : v(x) {}
+  M(const M &) = delete;
+  M(M &&o) noexcept : v(o.v) { o.v = 0; }
+};
+template <class T> T &&declval_();
+M &&moved(M &m) { return static_cast<M &&>(m); }
+
+int main() {
+  M a(5);
+  M b = static_cast<M>(moved(a));
+  printf("%d %d %d\\n", (int)noexcept(static_cast<M>(declval_<M>())), b.v, a.v);
+  return 0;
+}
+`);
+
+// Unary + of a pointer or an array (5.3.1/7): STK's `tab =+ "    ";`, a typo that is still C++.
+C11('cxx-unary-plus-pointer', `
+#include <stdio.h>
+#include <string.h>
+
+struct Str {
+  char buf[32];
+  Str() { buf[0] = 0; }
+  Str &operator=(const char *s) { strcpy(buf, s); return *this; }
+};
+
+int main() {
+  Str tab;
+  for (int i = 0; i < 3; i++) tab =+ "    ";
+  int arr[3] = { 4, 5, 6 };
+  int *p = +arr;
+  const char *q = +"xyz" + 1;
+  printf("[%s] %u %d %s %d\\n", tab.buf, (unsigned)strlen(tab.buf), p[2], q, +*p);
+  return 0;
+}
+`);
+
+// A const member operator on a non-const object against an operator template taking its operand by value: a tie
+// on ranks, so the member wins (Irrlicht's quaternion * vector3df beside its scalar * vector3d<T>).
+C11('cxx-member-operator-over-template', `
+#include <stdio.h>
+
+template <class T> struct V3 {
+  T x, y, z;
+  V3(T a, T b, T c) : x(a), y(b), z(c) {}
+  V3<T> operator*(const T v) const { return V3<T>(x * v, y * v, z * v); }
+};
+// Irrlicht's scalar * vector, whose body only a number can instantiate.
+template <class S, class T> V3<T> operator*(const S scalar, const V3<T> &vector) { return vector * scalar; }
+
+struct Quat {
+  float w;
+  Quat(float a) : w(a) {}
+  V3<float> operator*(const V3<float> &v) const { return V3<float>(v.x + w, v.y + w, v.z + w); }
+};
+
+int main() {
+  Quat q(10);
+  V3<float> d(1, 2, 3);
+  V3<float> a = q * d, b = 2 * d, c = Quat(100) * (d * 2.0f);
+  printf("%g %g %g / %g %g %g / %g\\n", a.x, a.y, a.z, b.x, b.y, b.z, c.z);
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>
