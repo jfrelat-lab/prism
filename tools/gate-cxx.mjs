@@ -4923,6 +4923,131 @@ int main() {
 }
 `);
 
+// An array's bound binds a template parameter (is_array<T[N]>, so std::decay), and a function template's explicit
+// specialisations are its instances for their arguments -- given, or deduced -- each a function of its own.
+C('cxx-array-bound-and-function-explicit-specialisation', `
+#include <stdio.h>
+
+template <class T> struct Decay { typedef T type; };
+template <class T, unsigned N> struct Decay<T[N]> { typedef T *type; };
+template <class T> struct Decay<T &> { typedef typename Decay<T>::type type; };
+template <class T> struct IsArray { static const int value = 0; };
+template <class T, unsigned N> struct IsArray<T[N]> { static const int value = 1; };
+template <class T> struct IsArray<T[]> { static const int value = 2; };
+
+template <class T> const char *name() { return "other"; }
+template <> const char *name<const char *>() { return "const char *"; }
+template <> const char *name<char *>() { return "char *"; }
+
+struct Foo { int v; };
+template <class T> int swapv(T &a, T &b) { T t = a; a = b; b = t; return 1; }
+template <> int swapv<Foo>(Foo &a, Foo &b);  // declared, then defined below
+template <class T> int kind(T) { return 0; }
+template <> int kind(double) { return 2; }  // its argument deduced: an overload, as before
+
+int main() {
+  printf("%d %d %d %d\\n", IsArray<const char[4]>::value, IsArray<int[]>::value, IsArray<int>::value, IsArray<int *>::value);
+  printf("%s %s %s %s\\n", name<Decay<const char (&)[4]>::type>(), name<Decay<char[9]>::type>(), name<const char *>(), name<int>());
+  Foo a = { 1 }, b = { 2 };
+  int x = 3, y = 4;
+  int s1 = swapv(a, b), s2 = swapv<Foo>(a, b), s3 = swapv(x, y);
+  printf("%d %d %d %d / %d %d %d\\n", s1, s2, s3, a.v * 10 + b.v, kind(1.0), kind(1), kind<double>(2.0));
+  return 0;
+}
+template <> int swapv<Foo>(Foo &a, Foo &b) { int t = a.v; a.v = b.v + 100; b.v = t; return 7; }
+`);
+
+// An array new list-initialised, and a placement new whose type-id is parenthesised.
+C11('cxx11-array-new-braces-and-parenthesised-placement', `
+#include <stdio.h>
+#include <stddef.h>
+
+inline void *operator new(size_t, void *p) { return p; }
+
+struct Vec { float x, y, z; Vec(float a, float b, float c) : x(a), y(b), z(c) {} };
+
+int main() {
+  // STK's script_track.cpp: an array new with its elements in braces.
+  double *d = new double[3] { 1.5, 2.5 };
+  int *n = new int[2] {};
+  // STK's scriptvec3.cpp: placement new of a parenthesised type-id.
+  double memory[2];
+  Vec *v = new (memory)(Vec)(Vec(4, 5, 6));
+  printf("%g %g %g %d %d / %g %g\\n", d[0], d[1], d[2], n[0], n[1], v->y, v->z);
+  delete[] d;
+  delete[] n;
+  return 0;
+}
+`);
+
+// An operator of an enumeration is found in the enumeration's namespace (argument-dependent lookup).
+C('cxx-enum-operator-found-by-its-namespace', `
+#include <stdio.h>
+
+// <bits/ios_base.h>: openmode's bits are static consts of an enum that has its own operator|.
+namespace N {
+enum Mode { M_in = 1 << 3, M_bin = 1 << 2, M_end = 1 << 16 };
+inline Mode operator|(Mode a, Mode b) { return Mode(static_cast<int>(a) | static_cast<int>(b)); }
+struct Base {
+  typedef Mode openmode;
+  static const openmode in = M_in;
+  static const openmode binary = M_bin;
+};
+}
+
+int take(N::Mode m) { return (int)m; }
+int take(int) { return -1; }
+
+int main() {
+  N::Base::openmode m = N::Base::in | N::Base::binary;
+  printf("%d %d %d\\n", (int)m, take(N::Base::in | N::Base::binary), take(N::M_in | N::M_bin));
+  return 0;
+}
+`);
+
+// The out-of-line member of a partial specialisation over a value parameter: the specialisation's, not the primary's.
+C('cxx-partial-specialisation-value-parameter-member', `
+#include <stdio.h>
+
+// A partial specialisation over a value parameter whose member is defined out of line, the value used as a
+// template argument (as <tuple>'s _Tuple_impl<_Idx, ...> members are).
+template <class T, int N> struct A { int f() const; };
+template <int N> struct A<char, N> { int f() const; };
+template <class T, int N> int A<T, N>::f() const { return N; }
+template <int N> int A<char, N>::f() const { return N * 100; }
+
+template <bool B, int N> struct Sel { int g() const; };
+template <int N> struct Sel<true, N> { int g() const; };
+template <bool B, int N> int Sel<B, N>::g() const { return -N; }
+template <int N> int Sel<true, N>::g() const { return N + 1000; }
+
+int main() {
+  A<int, 3> a; A<char, 4> b; Sel<false, 5> c; Sel<true, 6> d;
+  printf("%d %d %d %d\\n", a.f(), b.f(), c.g(), d.g());
+  return 0;
+}
+`);
+
+// GNU designated initialisers in C++: the members named in order, none skipped (what g++ 4.9 accepts).
+C('cxx-gnu-designated-initialisers', `
+#include <stdio.h>
+#include <string.h>
+
+// GNU C++ designated initialisers, naming the members in order from the first (SuperTuxKart's rich_presence.cpp).
+struct Addr { unsigned short family; char path[6]; int port; };
+struct Pair { Addr a; double w; };
+
+int main() {
+  struct Addr x = { .family = 7 };
+  struct Pt { int u, v; double w; } y = { .u = 1, .v = 80, .w = 0.25 };
+  Pt z = { .u = 2 };
+  Pair p = { .a = { .family = 9 }, .w = 1.5 };
+  printf("%d %d %d / %d %d %g / %d %d / %d %d %g\\n", x.family, x.path[0], x.port, y.u, y.v, y.w,
+         z.u, z.v, p.a.family, p.a.port, p.w);
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>

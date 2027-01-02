@@ -224,6 +224,11 @@ export class Sema {
       case 'decl': case 'func':
         // A function template: `template<typename T> T MIN(T a, T b)`, not a member of a class template.
         if (it.template?.length && it.decl.name.parts.length === 1) return this.declareFunctionTemplate(it, env);
+        if (it.template && !it.template.length && it.decl.name.parts.length === 1) {
+          const r = it.k === 'decl' ? this.declaration(it, env) : this.functionDefinition(it, env);
+          this.explicitSpecialisation(it, env);
+          return r;
+        }
         return it.k === 'decl' ? this.declaration(it, env) : this.functionDefinition(it, env);
       case 'namespace': {
         const ns = this.namespace(it.name, env, !!it.inline);
@@ -516,6 +521,10 @@ export class Sema {
       if (tmpl) return { k: 'ttemplate', tmpl };
     }
     if (a.expr) {
+      // A value parameter bound to a name (definitionSpec's `__synth1`) stands for itself, so the partial
+      // specialisation whose member an out-of-line definition defines is matched by its patterns.
+      const p0 = a.expr.k === 'id' && a.expr.name.parts.length === 1 && !a.expr.name.global ? env.bind?.get(a.expr.name.parts[0].name) : null;
+      if (p0?.k === 'tvalue' && typeof p0.value === 'string' && p0.value.startsWith('__synth')) return p0;
       const v = this.constInt(a.expr, env);
       if (v !== null) return { k: 'tvalue', value: v };
       // A constant past 2^53 (<random>'s mt19937_64, 0xb5026f5aa96619e9ULL): kept exact, as a BigInt with its type.
@@ -873,6 +882,8 @@ export class Sema {
       case 'id': {
         const ent = this.lookupName(e.name, env)?.ent;
         if (ent?.k === 'enumerator' && ent.big !== undefined) return I(ent.big, ent.type);
+        // A value parameter bound to a name (definitionSpec's `__synth1`) is no constant.
+        if (ent?.k === 'enumerator' && typeof ent.value === 'string' && !/^-?\d+$/.test(ent.value)) return null;
         if (ent?.k === 'enumerator' && ent.value !== null) return I(BigInt(ent.value), ent.type);
         if (ent?.k === 'var' && ent.constValue !== undefined) return I(BigInt(ent.constValue), T.uncst(ent.type));
         return null;
@@ -1720,7 +1731,15 @@ export class Sema {
       if (d.k === 'ref') { if (a.k !== 'ref' || !!d.rv !== !!a.rv) return false; a = a.to; continue; }
       // T * deduces nothing from a nullptr_t (14.8.2.1): it is no pointer to anything.
       if (d.k === 'ptr') { if (a.k !== 'ptr' || a.nullptrT || !!d.cv?.const !== !!a.c) return false; a = a.to; continue; }
-      if (d.k === 'array') { if (a.k !== 'array') return false; a = a.of; continue; }
+      // An array's bound binds a parameter that names it: <type_traits>' is_array<_Tp[_Size]> (and so std::decay,
+      // make_tuple("...")); `_Tp[]` is an array of unknown bound only.
+      if (d.k === 'array') {
+        if (a.k !== 'array') return false;
+        const sz = d.size, q = sz?.k === 'id' && sz.name?.parts?.length === 1 ? sz.name.parts[0].name : null;
+        if (!sz) { if (a.n != null) return false; }
+        else if (q && names.includes(q)) { if (typeof a.n !== 'number' || !this.bindOne(bind, q, { k: 'tvalue', value: a.n, vtype: T.UINT })) return false; }
+        a = a.of; continue;
+      }
       // `_Tp _Class::*` (<functional>'s _Maybe_wrap_member_pointer): the class, then the member's type -- a function
       // type for a pointer to a member function, the only kind there is here.
       if (d.k === 'memptr') {
@@ -1785,9 +1804,38 @@ export class Sema {
     bind.set(n, a);
     return true;
   }
+  /**
+   * `template<> const char *name<const char *>() { ... }` (14.7.3): the function this declares stands for the template's
+   * instance with those arguments -- found for `name<const char *>()`, which names the template, not the overload
+   * it is otherwise. Its arguments given in full, or deduced from its parameters (`template<> int kind(double)`).
+   */
+  explicitSpecialisation(it, env) {
+    const part = it.decl.name.parts[0];
+    const set = env.scope.get(part.name);
+    if (set?.k !== 'funcs') return;
+    // Deduced: matched when an instance is asked for (instantiateFunction), by its type -- deducing here would
+    // instantiate the template's declaration too early (<basic_string.h>'s getline<char> before basic_istream exists).
+    if (!part.targs) {
+      const f = set.list.find((x) => !x.specKey && (x.node === it || x.defNode === it));
+      if (!f) return;
+      for (const ft of set.templates ?? []) if (!ft.member && (ft.deducedSpecs ??= []).indexOf(f) < 0) ft.deducedSpecs.push(f);
+      return;
+    }
+    let args;
+    try { args = this.templateArgList(part.targs, env, it); } catch (e) { if (e instanceof CxxError) return; throw e; }
+    const key = args.map(T.mangle).join(',');
+    const f = set.list.find((x) => x.specKey === key && (x.node === it || x.defNode === it));
+    if (!f) return;
+    for (const ft of set.templates ?? []) {
+      if (args.length !== ft.params.length || ft.params.some((q) => q.pack)) continue;
+      let type;
+      try { type = this.declType(ft.ast.specs, ft.ast.decl.derivs, this.instanceEnv(ft, args), ft.ast); } catch (e) { if (e instanceof CxxError) continue; throw e; }
+      if (T.same(T.uncst(type.ret), T.uncst(f.type.ret)) && this.sameSignature(type, f.type)) (ft.explicitSpecs ??= new Map()).set(key, f);
+    }
+  }
   instantiateFunction(ft, args, node) {
     const key = args.map(T.mangle).join(',');
-    let f = ft.instances.get(key);
+    let f = ft.explicitSpecs?.get(key) ?? ft.instances.get(key);
     if (f) return f;
     const it = ft.ast;
     const env = this.instanceEnv(ft, args);
@@ -1811,6 +1859,8 @@ export class Sema {
       return f;
     }
     const type = this.declType(it.specs, it.decl.derivs, env, it);
+    const sp = ft.deducedSpecs?.find((g) => T.same(T.uncst(g.type.ret), T.uncst(type.ret)) && this.sameSignature(g.type, type));
+    if (sp) { ft.instances.set(key, sp); return sp; }
     const ns = nsOf(ft.env.scope);
     f = {
       k: 'func', name: ft.name, display: `${ft.name}<${args.map(T.show).join(', ')}>`, cls: null, type, isStatic: true, cLink: false,
@@ -1940,14 +1990,23 @@ export class Sema {
     // A function named as a class is: the class stays reachable by its tag.
     if (set?.k === 'type' && set.type.k === 'class') env.scope.set(`struct ${name}`, set);
     if (set && set.k !== 'funcs') set = null;
-    let f = set?.list.find((x) => this.sameSignature(x.type, type));
+    // An explicit specialisation, `template<> const char *name<const char *>()`, is its own function: two of them may
+    // have one type. Its C name is the instance's (instantiateFunction), so a unit declaring it links to the one
+    // that defines it.
+    let spec = null;
+    if (it.template && !it.template.length && part.targs) {
+      try { spec = this.templateArgList(part.targs, typeEnv, it); } catch (e) { if (!(e instanceof CxxError)) throw e; }
+    }
+    const specKey = spec ? spec.map(T.mangle).join(',') : null;
+    let f = set?.list.find((x) => this.sameSignature(x.type, type) && (x.specKey ?? null) === specKey);
     if (!f) {
       const fd = it.decl.derivs[it.decl.derivs.length - 1];
       f = {
         k: 'func', name, display: name, cls: null, type, isStatic: true, cLink, node: it, params: this.paramInfo(fd, typeEnv), deleted: !!it.deleted,
         inline: !!it.specs.inline, fileStatic: it.specs.storage === 'static' || !!nsOf(env.scope)?.internal,
       };
-      f.cname = cLink ? name : this.mangleName(name, null, type, null, nsOf(env.scope));
+      f.cname = cLink ? name : this.mangleName(name, null, type, null, nsOf(env.scope)) + (spec ? `_I${spec.map(T.mangle).join('')}E` : '');
+      if (spec) { f.specKey = specKey; f.display = `${name}<${spec.map(T.show).join(', ')}>`; }
       if (set) set.list.push(f); else env.scope.set(name, { k: 'funcs', name, list: [f] });
     } else {
       const fd = it.decl.derivs[it.decl.derivs.length - 1];

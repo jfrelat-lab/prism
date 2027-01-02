@@ -599,6 +599,15 @@ export class Preprocessor {
         // A `##` with nothing to its left in the body is invalid and rejected at #define time.
         const rhs = body[i + 1];
         if (!rhs) break;
+        // `L ## #name` -- `L###name` (SuperTuxKart's screen_loader.cpp): the operand is the parameter stringised.
+        if (rhs.k === PUNCT && rhs.v === '#' && body[i + 2] && paramIndex(body[i + 2]) >= 0) {
+          const str = tok(STR, stringize(argOf(paramIndex(body[i + 2]))), { ws: false });
+          const last = out.length ? out.pop() : PM;
+          if (last.k === PMK) out.push(str);
+          else { const joined = paste(last, str, t.loc, this.lenientPaste); if (joined) out.push(clone(joined, { ws: last.ws })); else { out.push(last); out.push(str); } }
+          i += 2;
+          continue;
+        }
         const pi = paramIndex(rhs);
         // An empty argument becomes a PLACEMARKER, not nothing. Dropping it instead lets the `##`
         // reach the token before the parameter and paste THAT — which is how `zz p0 ## p1` with an

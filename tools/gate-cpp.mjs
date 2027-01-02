@@ -458,6 +458,15 @@ C('include-computed', `
 FROM_H1
 `, { 'd0/h1.h': '#define FROM_H1 111\n' });
 
+// `##` whose right operand is `#param`: the parameter stringised, then pasted -- `L###name` is the wide string
+// L"name" (SuperTuxKart's screen_loader.cpp).
+C('paste-stringised-operand', `
+#define WIDE(name) L###name
+#define WIDE2(name) L ## #name
+#define GLUE(a, b) a ## #b
+WIDE(width) WIDE2(height) GLUE(L, x y) GLUE(, z)
+`);
+
 // ---------------------------------------------------------------- generated cases
 //
 // The hand cases above test the rules I know about. The generator does not think: it walks the

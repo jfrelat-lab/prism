@@ -1168,7 +1168,14 @@ class CxxParser {
     this.expectP('{');
     const items = [];
     while (!this.isP('}')) {
-      items.push(this.isP('{') ? this.braceInit() : this.assignment());
+      // GNU C++: `{ .sun_family = AF_UNIX }` (SuperTuxKart's rich_presence.cpp), the members named in their order.
+      if (this.isP('.') && this.peek(1).k === ID && this.isP('=', 2)) {
+        const loc = this.loc();
+        this.next();
+        const name = this.next().v;
+        this.next();
+        items.push({ k: 'designated', name, value: this.isP('{') ? this.braceInit() : this.assignment(), loc });
+      } else items.push(this.isP('{') ? this.braceInit() : this.assignment());
       if (!this.eatP(',')) break;
     }
     this.expectP('}');
@@ -1726,10 +1733,11 @@ class CxxParser {
         const where = this.exprList();
         this.expectP(')');
         const t = this.peek();
-        if (t.k === ID && !this.isP('(')) place = where; else this.i = save;
+        // ...or by a parenthesised type-id: `new (memory)(SimpleVec3)(SimpleVec3(a, b, c))` (STK's scriptvec3.cpp).
+        if ((t.k === ID && !this.isP('(')) || (this.isP('(') && this.startsType(1))) place = where; else this.i = save;
       } catch { this.i = save; }
     }
-    if (!place && this.isP('(')) { this.next(); type = this.typeId(); this.expectP(')'); }
+    if (this.isP('(')) { this.next(); type = this.typeId(); this.expectP(')'); }
     else {
       const specs = this.declSpecifiers({ allowNone: false, inExpr: true });
       const derivs = [];
@@ -1746,7 +1754,8 @@ class CxxParser {
     }
     if (this.eatP('(')) { args = this.isP(')') ? [] : this.exprList(); this.expectP(')'); }
     // C++11 `new Info{7}`: the object list-initialised (5.3.4/17), as a declarator's braces are.
-    else if (this.std11 && !count && this.isP('{')) args = [{ ...this.braceInit(), listInit: true }];
+    // ...and `new double[1] { x }` (SuperTuxKart's script_track.cpp) the array, its elements from the braces.
+    else if (this.std11 && this.isP('{')) args = [{ ...this.braceInit(), listInit: true }];
     return { k: 'new', type, count, args, place, loc };
   }
   postfix(e) {

@@ -972,6 +972,7 @@ export const stmtMethods = {
     return { ...b, items: out };
   },
   bracesInit(b, type, cx, path = []) {
+    if (b.items.some((x) => x.k === 'designated')) b = this.undesignate(b, type, cx);
     if (type.k === 'array' && b.items.length === 1 && b.items[0].k === 'str') return this.initElem(b.items[0], type, cx, path);
     if (type.k === 'array' || (type.k === 'class' && !this.complete(type.cls, b).ctors.length)) b = this.nestBraces(b, type);
     if (type.k === 'array') {
@@ -997,6 +998,23 @@ export const stmtMethods = {
     if (b.items.length === 1) return this.initElem(b.items[0], type, cx, path);
     if (!b.items.length) return '0';
     this.fail('braces initialising a scalar', cx.node);
+  },
+  /**
+   * Braces with designators, `{ .sun_family = AF_UNIX }`, as the positional braces they stand for: g++ 4.9 takes
+   * them in C++ only naming the members in their order, none skipped ("non-trivial designated initializers").
+   */
+  undesignate(b, type, cx) {
+    const cls = type.k === 'class' && type.cls.key !== 'union' ? this.complete(type.cls, b) : null;
+    if (!cls) this.fail('designated initialisers of something other than a struct', cx.node);
+    const items = [];
+    for (const x of b.items) {
+      if (x.k !== 'designated') { items.push(x); continue; }
+      const at = cls.fields.findIndex((f) => f.name === x.name);
+      if (at < 0) this.fail(`${cls.name} has no member '${x.name}'`, cx.node);
+      if (at !== items.length) this.fail(`designated initialisers that skip or reorder members ('${x.name}')`, cx.node);
+      items.push(x.value);
+    }
+    return { ...b, items };
   },
   initElem(x, type, cx, path = []) {
     if (x.k === 'braces') return this.bracesInit(x, type, cx, path);

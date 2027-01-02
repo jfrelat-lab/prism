@@ -1235,6 +1235,12 @@ export const exprMethods = {
     };
     add(outward(cx.env.scope, (s) => (s.cls ? null : s.find(name) ?? null)));
     for (const o of operands) if (o.t.k === 'class') add(this.homeScope(o.t.cls).find(name));
+    // An enumeration's namespace too (3.4.2/2): <bits/ios_base.h>'s std::operator| for std::ios::out | std::ios::binary,
+    // written outside std.
+    for (const o of operands) {
+      const sc = o.t.k === 'enum' ? o.t.en.scope?.parent : null;
+      if (sc) add((sc.cls ? this.homeScope(sc.cls) : sc).find(name));
+    }
     add(this.global.find(name));
     /*
      * With no operand of class type, a non-member is a candidate only if a parameter is the type of an
@@ -2362,6 +2368,17 @@ export const exprMethods = {
       const count = countOf();
       const per = `(sizeof(${this.ct(t)}) / sizeof(${this.ct({ k: 'class', cls: inner })}))`;
       return { c: `((${this.ct(pt)})${this.arrayHelper(inner, 'new')}((${count}) * ${per}))`, t: pt, lv: false };
+    }
+    // `new double[1] { x }`: each element from its value, the rest zero (value-initialised, 8.5.4/3).
+    if (counted && n.args && !n.place) {
+      if (cls || t.k === 'array') this.fail(`new ${T.show(t)}[n] { ... } of objects`, n);
+      const k = fixed ?? this.constInt(n.count, cx.env);
+      if (typeof k !== 'number') this.fail('new T[n] { ... } whose count is not a constant', n);
+      const items = n.args[0]?.k === 'braces' ? n.args[0].items : n.args;
+      if (items.length > k) this.fail('too many initialisers', n);
+      const p = this.temp(cx, pt);
+      const sets = Array.from({ length: k }, (_, i) => `${p}[${i}] = ${i < items.length ? this.coerce(this.expr(items[i], cx), t, cx, n) : '0'}`);
+      return { c: `(${[`${p} = (${this.ct(pt)})malloc(${k} * sizeof(${this.ct(t)}))`, ...sets, p].join(', ')})`, t: pt, lv: false };
     }
     if (counted) {
       const count = countOf();
