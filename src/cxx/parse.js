@@ -628,6 +628,10 @@ class CxxParser {
     return { specs, derivs };
   }
 
+  skipRefRestrict() {
+    while (this.peek().k === ID && (this.peek().v === '__restrict' || this.peek().v === '__restrict__')) this.next();
+  }
+
   cvList() {
     const cv = {};
     while (this.peek().k === ID && CV.has(this.peek().v)) {
@@ -1213,8 +1217,9 @@ class CxxParser {
         continue;
       }
       if (this.eatP('*')) { ptrs.push({ k: 'ptr', cv: this.cvList() }); continue; }
-      if (this.eatP('&')) { ptrs.push({ k: 'ref' }); continue; }
-      if (this.std11 && this.eatP('&&')) { ptrs.push({ k: 'ref', rv: true }); continue; }
+      // g++ takes `T & __restrict r` (cxxabi.h's __do_upcast) and drops the qualifier.
+      if (this.eatP('&')) { ptrs.push({ k: 'ref' }); this.skipRefRestrict(); continue; }
+      if (this.std11 && this.eatP('&&')) { ptrs.push({ k: 'ref', rv: true }); this.skipRefRestrict(); continue; }
       if (this.isKw('__attribute__')) { this.skipAttribute(); continue; }
       if (this.peek().k === ID && MODEL_QUALS.has(this.peek().v)) { this.next(); continue; }   // `(__interrupt __far *f)()`
       break;

@@ -4137,6 +4137,19 @@ int main(void) {
 }
 `);
 
+// A restrict-qualified reference, a g++ extension that cxxabi.h's __do_upcast uses.
+C11('cxx11-restrict-reference', `
+#include <stdio.h>
+struct R { int a, b; };
+static void set(R & __restrict r, const int && __restrict__ v) { r.a = v; r.b = v * 2; }
+int main() {
+  R r;
+  set(r, 21);
+  printf("%d %d\\n", r.a, r.b);
+  return 0;
+}
+`);
+
 // Two overloads of fill chosen by enable_if on a trait (<bits/stl_algobase.h>'s __fill_n_a).
 C11('cxx11-enable-if-overloads', `
 #include <stdio.h>
