@@ -88,14 +88,14 @@ class PScope {
   constructor(parent = null, cls = null) { this.parent = parent; this.names = new Map(); this.cls = cls; this.inner = new Map(); this.usings = []; }
   set(name, kind) { this.names.set(name, kind); }
   /** This scope's own entry for name (its using-directives included), or null. */
-  own(name, field = 'names', seen = new Set(), viaBase = false) {
+  own(name, field = 'names', seen = new Set(), viaBase = false, skipBlock = false) {
     let k = this[field].get(name);
     // A typedef's scope found when it is asked for: the class it names may be defined after it.
     if (k?.lazy) { k = k.lazy(); if (k) this[field].set(name, k); else return null; }
     if (k) return k;
     seen.add(this);
     for (const u of this.usings) {
-      if (seen.has(u.scope)) continue;
+      if (seen.has(u.scope) || (skipBlock && u.block)) continue;
       // Looked up in a base, a class is its members and its bases' (10.2), never the scope it was declared in:
       // locale::facet, defined out of locale, is a base of __numpunct_cache, where `ctype` is still the template
       // and not locale's category constant.
@@ -105,7 +105,22 @@ class PScope {
     }
     return null;
   }
-  find(name, field = 'names') { for (let s = this; s; s = s.parent) { const k = s.own(name, field); if (k) return k; } return null; }
+  /**
+   * A block's using-directive makes its namespace's names visible as if declared in the nearest enclosing
+   * namespace (7.3.4/2), so the class of a member function body hides them: STK's `using namespace GUIEngine;`
+   * then Screen::getWidget<T>, beside the plain GUIEngine::getWidget.
+   */
+  find(name, field = 'names') {
+    const pending = [];
+    const late = () => { for (const u of pending.splice(0)) { const r = u.scope.own(name, field); if (r) return r; } return null; };
+    for (let s = this; s; s = s.parent) {
+      if (s.isNs && pending.length) { const r = late(); if (r) return r; }
+      const k = s.own(name, field, new Set(), false, true);
+      if (k) return k;
+      for (const u of s.usings) if (u.block) pending.push(u);
+    }
+    return late();
+  }
 }
 
 /**
@@ -144,6 +159,7 @@ class CxxParser {
     this.i = 0;
     this.cLinkage = cLinkage;
     this.scope = new PScope();
+    this.scope.isNs = true;
     this.root = this.scope;
     this.linkage = null;                   // 'C' inside extern "C" { }, 'C++' inside extern "C++" { }, in a C header too
     this.keywords = KEYWORDS;
@@ -306,6 +322,7 @@ class CxxParser {
     let ns = this.scope.inner.get(key);
     if (!ns) {
       ns = new PScope(this.scope);
+      ns.isNs = true;
       this.scope.inner.set(key, ns);
       if (name) this.scope.set(name, 'namespace');
       if (!name || inline) this.scope.usings.push({ scope: ns, deep: false });
@@ -345,7 +362,7 @@ class CxxParser {
       const q = this.qualName({ allowOperator: false });
       this.expectP(';');
       const sc = this.scopeOfParts(q.parts, q.global);
-      if (sc) this.scope.usings.push({ scope: sc, deep: false });
+      if (sc) this.scope.usings.push({ scope: sc, deep: false, ...(this.scope.isNs ? {} : { block: true }) });
       return { k: 'usingns', qname: q, loc };
     }
     this.eatKw('typename');
@@ -971,7 +988,9 @@ class CxxParser {
       const end = toks.findIndex((t, k) => k > first && t.k === PUNCT && (t.v === '=' || t.v === '[' || t.v === ':'));
       const upto = end >= 0 ? end : toks.length;
       const n = toks[upto - 1];
-      if (upto - 1 > first && n?.k === ID && toks[upto - 2]?.v !== '::' && scope.find(n.v) === 'type' && !scope.names.has(n.v)) scope.set(n.v, 'var');
+      // ...or over a template: Irrlicht's string<T, TAlloc> has `TAlloc allocator;` at its end, std::allocator in sight.
+      const k = upto - 1 > first && n?.k === ID && toks[upto - 2]?.v !== '::' ? scope.find(n.v) : null;
+      if ((k === 'type' || k === 'template' || k === 'ftemplate') && !scope.names.has(n.v)) scope.set(n.v, 'var');
       return;
     }
     if (['struct', 'class', 'union', 'enum'].includes(t0.v)) {
@@ -1170,13 +1189,15 @@ class CxxParser {
       this.scope = sc;
     }
     // The parameters are names of the body's scope: one named as a type hides it there (Doom 3's
-    // NET_IPSocket( const char *net_interface, ... ) beside its typedef struct { ... } net_interface).
+    // NET_IPSocket( const char *net_interface, ... ) beside its typedef struct { ... } net_interface) -- or as a
+    // template (STK's `int rect` beside Irrlicht's core::rect, under `using namespace core`).
     const fd = [...d.derivs].reverse().find((x) => x.k === 'func');
     if (fd?.params?.length) {
       const ps = new PScope(this.scope, this.scope.cls);
       for (const p of fd.params) {
         const n = p.decl?.name?.parts?.length === 1 ? p.decl.name.parts[0].name : null;
-        if (n && this.scope.find(n) === 'type') ps.set(n, 'var');
+        const k = n && this.scope.find(n);
+        if (k === 'type' || k === 'template' || k === 'ftemplate') ps.set(n, 'var');
       }
       this.scope = ps;
     }

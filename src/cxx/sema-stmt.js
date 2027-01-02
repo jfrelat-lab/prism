@@ -101,7 +101,7 @@ export const stmtMethods = {
         const init = inits.get(v.node?.name) ?? inits.get(v.template?.name) ?? inits.get(v.name);
         const { e, after } = this.full({ k: 'ctor' }, cx, (_m, c) => {
           // The implicit copy constructor copies them too, from the other object's.
-          const args = f.implicit === 'copy' ? [{ c: `(*${this.upcastPtr('__o', this.basePath(cls, v), v)})`, t: T.cst({ k: 'class', cls: v }), lv: true }]
+          const args = f.implicit === 'copy' || f.implicit === 'move' ? [{ c: `(*${this.upcastPtr('__o', this.basePath(cls, v), v)})`, t: T.cst({ k: 'class', cls: v }), lv: true }]
             : this.exprArgs(init?.args ?? [], c);
           const pick = this.pickCtor(v, args, c, f.defNode ?? f.node);
           if (pick.copy) return { c: this.pinned(v) ? this.constructAt(`(*(struct ${v.cname} *)&${vb(v)})`, v, args, c, f.defNode ?? f.node) : `${vb(v)} = ${this.copyOf(pick.copy, v, c)};` };
@@ -342,7 +342,10 @@ export const stmtMethods = {
       // C wants a statement after a label where C++ allows a declaration: an empty one goes between.
       case 'label': return `${n.name}: ${n.s.k === 'decl' ? ';\n' : ''}${this.stmt(n.s, cx)}`;
       case 'return': return this.returnStmt(n, cx);
-      case 'using': this.using(n.item, cx.env.scope, cx.env); return '';
+      // `using DrawCallPair = std::pair<...>;` in a block (SuperTuxKart's sp_base.cpp) is a typedef of the block.
+      case 'using':
+        if (n.item.k === 'typedef') { cx.env.scope.set(this.lastName(n.item.decl.name), { k: 'type', type: this.declType(n.item.specs, n.item.decl.derivs, cx.env, n.item) }); return ''; }
+        this.using(n.item, cx.env.scope, cx.env); return '';
       case 'static_assert': return this.staticAssert(n, cx.env);
       case 'rangefor': return this.rangeFor(n, cx);
       default: this.fail(`statement ${n.k}`, n);
@@ -927,6 +930,9 @@ export const stmtMethods = {
   },
   /** An element of braces assigned before main: a pinned object built in place, anything else assigned. */
   dynSet(dest, type, x, cx, node) {
+    // A member in braces of its own is built in place by the constructor they choose, as g++ builds it: no copy.
+    const u = T.uncst(type);
+    if (node?.k === 'braces' && u.k === 'class' && u.cls.ctors.length) return this.constructAt(dest, u.cls, node.items.map((y) => this.expr(y, cx)), cx, node);
     if (this.pinnedType(T.uncst(type))) return this.constructAt(dest, T.uncst(type).cls, [x], cx, node);
     return `${dest} = ${this.coerce(x, T.uncst(type), cx, node, 'initialisation')};`;
   },
@@ -969,14 +975,27 @@ export const stmtMethods = {
     if (type.k === 'array' && b.items.length === 1 && b.items[0].k === 'str') return this.initElem(b.items[0], type, cx, path);
     if (type.k === 'array' || (type.k === 'class' && !this.complete(type.cls, b).ctors.length)) b = this.nestBraces(b, type);
     if (type.k === 'array') {
+      if (!b.items.length) return '{ 0 }';
       return `{ ${b.items.map((x, i) => this.initElem(x, type.of, cx, [...path, `[${i}]`])).join(', ')} }`;
     }
     if (type.k === 'class') {
       const cls = this.complete(type.cls, b);
+      // C++11: a member of a class with constructors, in braces of its own, is list-initialised -- its constructor
+      // (8.5.4/3): STK's `{ { position }, { rotation }, { scale } }` for a struct of vector3df and quaternion. Empty
+      // braces, a member left out, value-initialise it in C++98 too.
+      // At file scope, or static, it runs code: built in the unit's initialisation, as initElem's are.
+      if ((this.std11 || !b.items.length) && path.length && cls.ctors.length) {
+        if (cx.dynFix) { cx.dynFix.push({ path, x: b, type }); return '{ 0 }'; }
+        return this.coerce(this.expr(b, cx), T.uncst(type), cx, cx.node, 'initialisation');
+      }
       if (cls.ctors.length || cls.bases.length || cls.hasVptr) this.fail(`${cls.name} is not an aggregate`, cx.node);
+      // A member the braces leave out is value-initialised (8.5.1/7): one with a constructor runs it.
+      const missing = cls.key === 'union' ? [] : cls.fields.slice(b.items.length).filter((f) => f.type.k === 'class' && this.needsCtor(this.complete(f.type.cls, b)));
+      if (missing.length) b = { ...b, items: [...b.items, ...cls.fields.slice(b.items.length, cls.fields.indexOf(missing[missing.length - 1]) + 1).map((f) => ({ k: 'braces', items: [], loc: b.loc }))] };
       return `{ ${b.items.map((x, i) => this.initElem(x, cls.fields[i]?.type ?? this.fail('too many initialisers', cx.node), cx, [...path, `.${cls.fields[i].cname}`])).join(', ')} }`;
     }
     if (b.items.length === 1) return this.initElem(b.items[0], type, cx, path);
+    if (!b.items.length) return '0';
     this.fail('braces initialising a scalar', cx.node);
   },
   initElem(x, type, cx, path = []) {
@@ -1262,7 +1281,10 @@ export const stmtMethods = {
   implicitBody(f, cx) {
     const cls = f.cls;
     const lines = [];
-    const o = f.implicit === 'copy' || f.implicit === 'assign' ? '__o' : null;
+    const o = f.implicit === 'copy' || f.implicit === 'move' || f.implicit === 'assign' ? '__o' : null;
+    // The constructor a base or member is built by: a move constructor moves a non-const one that has its own.
+    const cons = (c, isConst = false) => (f.implicit === 'move' && !isConst && this.userMoveCtor(c)) || this.copyCtorOf(c);
+    const copying = f.implicit === 'copy' || f.implicit === 'move';
     if (f.implicit === 'ctor') return this.ctorPrologue({ ...f, inits: [] }, cx);
     if (f.implicit === 'dtor') return this.dtorEpilogue(cls, cx);
     cls.bases.forEach((b, i) => {
@@ -1271,24 +1293,24 @@ export const stmtMethods = {
       if (cls.virt[i]) { if (f.implicit === 'assign') lines.push(this.assignStmt(b, `this->__vp${i}[0]`, `${o}->__vp${i}[0]`, cx)); return; }
       const st = `struct ${b.cname} *`;
       const src = `(${st})&${o}->__b${i}`, dst = `(${st})&this->__b${i}`;
-      if (f.implicit === 'copy') {
-        const cc = this.copyCtorOf(b);
+      if (copying) {
+        const cc = cons(b);
         if (cc) { this.use(cc); lines.push(`${this.baseName(cc)}(${[dst, src, ...this.defaultArgs(cc, 1, cx)].join(', ')});`); } else lines.push(`this->__b${i} = ${o}->__b${i};`);
       } else lines.push(this.assignStmt(b, b.vbases.length ? `(*${dst})` : `this->__b${i}`, b.vbases.length ? `(*${src})` : `${o}->__b${i}`, cx));
     });
-    if (f.implicit === 'copy') lines.push(...this.setVptr(cls));
+    if (copying) lines.push(...this.setVptr(cls));
     for (const fld of cls.fields) {
       const dst = `this->${fld.cname}`, src = `${o}->${fld.cname}`;
       const c = this.isClassy(fld.type);
       if (fld.type.k === 'array') {
-        if (c && (f.implicit === 'copy' ? this.copyCtorOf(c) : this.needsAssign(c))) {
+        if (c && (copying ? this.copyCtorOf(c) : this.needsAssign(c))) {
           if (fld.type.of.k !== 'class') this.fail('copying an array of arrays of objects', cls.node);
-          const cc = this.copyCtorOf(c);
-          const one = f.implicit === 'copy' ? (this.use(cc), `${cc.cname}(${[`&${dst}[__i]`, `&${src}[__i]`, ...this.defaultArgs(cc, 1, cx)].join(', ')});`) : this.assignStmt(c, `${dst}[__i]`, `${src}[__i]`, cx);
+          const cc = cons(c, !!fld.type.of.c);
+          const one = copying ? (this.use(cc), `${cc.cname}(${[`&${dst}[__i]`, `&${src}[__i]`, ...this.defaultArgs(cc, 1, cx)].join(', ')});`) : this.assignStmt(c, `${dst}[__i]`, `${src}[__i]`, cx);
           lines.push(`{ int __i; for (__i = 0; __i < ${fld.type.n}; __i++) ${one} }`);
         } else lines.push(`{ unsigned int __i; for (__i = 0; __i < sizeof(${dst}); __i++) ((char *)${dst})[__i] = ((const char *)${src})[__i]; }`);
-      } else if (c && f.implicit === 'copy') {
-        const cc = this.copyCtorOf(c);
+      } else if (c && copying) {
+        const cc = cons(c, !!fld.type.c);
         if (cc) { this.use(cc); lines.push(`${cc.cname}(${[`&${dst}`, `&${src}`, ...this.defaultArgs(cc, 1, cx)].join(', ')});`); } else lines.push(`${dst} = ${src};`);
       } else if (c) lines.push(this.assignStmt(c, dst, src, cx));
       else lines.push(`${dst} = ${src};`);

@@ -14,7 +14,7 @@
 // 2 conversion, 3 user-defined (plus a tenth of its second standard conversion), 4 ellipsis.
 
 import * as T from './types.js';
-import { Scope } from './sema.js';
+import { Scope, outward } from './sema.js';
 import { literalPrefix, literalUnits, stringWidth, charConstValue } from '../util/charset.js';
 
 /** A type as g++'s terminate message names it: `char const*`, `int`. */
@@ -333,10 +333,11 @@ export const exprMethods = {
     const key = `__implicit_${kind}`;
     if (cls[key]) return cls[key];
     const self = { k: 'class', cls };
-    const type = kind === 'copy' ? T.func(T.VOID, [T.ref(T.cst(self))]) : kind === 'assign' ? T.func(T.ref(self), [T.ref(T.cst(self))]) : T.func(T.VOID, []);
+    const type = kind === 'copy' ? T.func(T.VOID, [T.ref(T.cst(self))]) : kind === 'move' ? T.func(T.VOID, [T.rref(self)])
+      : kind === 'assign' ? T.func(T.ref(self), [T.ref(T.cst(self))]) : T.func(T.VOID, []);
     const name = kind === 'dtor' ? '<dtor>' : kind === 'assign' ? 'operator=' : '<ctor>';
     const f = {
-      k: 'func', name, display: `${cls.name}::<implicit ${kind}>`, cls, type, isStatic: false, isCtor: kind === 'ctor' || kind === 'copy',
+      k: 'func', name, display: `${cls.name}::<implicit ${kind}>`, cls, type, isStatic: false, isCtor: kind === 'ctor' || kind === 'copy' || kind === 'move',
       isDtor: kind === 'dtor', inline: true, implicit: kind, params: type.params.map(() => ({ name: '__o', def: null })),
     };
     f.cname = this.mangleName(name, cls, type, null);
@@ -500,16 +501,14 @@ export const exprMethods = {
     if (bound?.k === 'tvalue' && bound.big !== undefined) return { ent: { k: 'enumerator', value: 0, big: bound.big, ctext: bound.ctext, type: bound.vtype }, path: [], owner: null };
     if (bound?.k === 'tvalue' && bound.ctext) return { ent: { k: 'enumerator', value: 0, ctext: `((int)${bound.ctext})`, type: bound.vtype ?? T.INT }, path: [], owner: null };
     if (bound?.k === 'tvalue') return { ent: { k: 'enumerator', value: bound.value, type: bound.vtype ?? T.INT }, path: [], owner: null };
-    for (let s = env.scope; s; s = s.parent) {
+    return outward(env.scope, (s) => {
       if (s.cls) {
         const m = this.memberEntity(s.cls, last);
-        if (m) return { ent: m.ent, path: m.path, owner: s.cls, found: m.cls };
-      } else {
-        const ent = s.find(last);
-        if (ent) return { ent, path: [], owner: null };
+        return m ? { ent: m.ent, path: m.path, owner: s.cls, found: m.cls } : null;
       }
-    }
-    return null;
+      const ent = s.find(last);
+      return ent ? { ent, path: [], owner: null } : null;
+    });
   },
   /** *this -- in a lambda that captures this, the enclosing object's, unless `owner` (a member's class) is the closure. */
   thisObject(cx, node, owner = null) {
@@ -675,6 +674,17 @@ export const exprMethods = {
   copyOf(e, cls, cx) {
     const self = { k: 'class', cls };
     const path = this.basePath(e.t.cls, cls);
+    // An xvalue (std::move(x)) given by value to a class with a constructor from T&& is moved, as overload resolution
+    // picks it: libstdc++'s __push_heap takes its _Tp __value so, from _GLIBCXX_MOVE, for a unique_ptr.
+    if (this.std11 && !e.lv && e.addr && !e.temporary && cls.ctors.some((f) => f.type.params[0]?.k === 'ref' && f.type.params[0].rv)) {
+      const pick = this.pickCtor(cls, [e], cx, cx.node);
+      if (pick.f) {
+        this.useEvaluated(pick.f, cx);
+        const name = this.temp(cx, self);
+        if (this.dtorOf(cls)) cx.pending.push({ name, cls });
+        return `(*(${pick.f.cname}(${[`&${name}`, ...pick.cArgs].join(', ')}), &${name}))`;
+      }
+    }
     const cc = this.copyCtorOf(cls);
     if (this.pinned(cls)) {
       // Never moved by its bytes: a temporary of the class is the object itself, left to die at the
@@ -734,6 +744,25 @@ export const exprMethods = {
           // overloads on sgVec3& and sgVec4&). An unknown bound on either side is not compared.
           && (e.t.n == null || U.n == null || e.t.n === U.n)) {
           return { rank: EXACT, gen: () => `(&${e.c})` };
+        }
+      }
+      // A conversion function returning an lvalue reference the reference can bind to (13.3.1.6, 8.5.3/5): STK's
+      // `std::map<...>& addr = m_address_history;` through MapUserConfigParam's operator std::map<T, U>&().
+      if (user && e.t.k === 'class' && (e.t.cls.complete || e.t.cls.pending)) {
+        this.complete(e.t.cls);
+        const viable = [];
+        for (const f of [...this.allConversions(e.t.cls), ...this.deducedConversions(e.t.cls, to, cx)]) {
+          if ((e.t.c && !f.type.thisConst) || (f.explicit && !explicit) || f.conv.k !== 'ref' || f.conv.rv) continue;
+          const R = f.conv.to;
+          if (R.c && !U.c) continue;
+          const path = U.k === 'class' ? (R.k === 'class' ? this.derivedPath(R.cls, U.cls) : null) : (T.same(R, U, { top: false }) ? [] : null);
+          if (path) viable.push({ f, path });
+        }
+        // The nearest base wins; two as near are left to the other conversions (and fail there if nothing else does).
+        const best = viable.filter((v) => !viable.some((w) => w.path.length < v.path.length));
+        if (best.length === 1) {
+          const { f, path } = best[0];
+          return { rank: USER, gen: () => { const r = this.callMember(f, e, [], cx); return U.k === 'class' ? this.upcastPtr(this.addrOf(r, cx), path, U.cls) : this.addrOf(r, cx); } };
         }
       }
       // Visual C++ binds a reference to non-const to a temporary too (C4239, src/cxx/index.js):
@@ -1105,8 +1134,16 @@ export const exprMethods = {
     return `${pick.f.cname}(${[`&${dest}`, ...pick.cArgs].join(', ')});`;
   },
   /** The constructor of cls for these arguments and its converted arguments. */
-  pickCtor(cls, args, cx, node) {
+  pickCtor(cls, args, cx, node, listOne = false) {
     this.complete(cls, node);
+    /*
+     * The one item of a list-initialisation given to a constructor of cls taking a cls (or a reference to one) is not
+     * converted by a user-defined conversion (13.3.3.1/4): `std::map<...> m = {{ {k, v}, ... }}` is the
+     * initializer_list constructor's list, not a map copied or moved from a map the inner braces would make. (Braces
+     * become a cls, which has constructors, only through one of them: always user-defined.)
+     */
+    const self = (f) => { const p0 = f.type.params[0]; const u = p0 && (p0.k === 'ref' ? p0.to : p0); return u?.k === 'class' && u.cls === cls; };
+    const cands = (list) => (listOne && args.length === 1 ? list.filter((f) => !self(f) || (!args[0].braceList && this.convert(args[0], f.type.params[0], cx, { user: false }))) : list);
     // List-initialisation (8.5.4/3): the initializer-list constructors alone take the braces whole.
     if (args.length === 1 && args[0].braceList?.listInit) {
       const b = args[0].braceList;
@@ -1115,7 +1152,7 @@ export const exprMethods = {
       const r = listCtors.length ? this.resolve(listCtors, args, null, cx, node, `constructor of ${cls.name}`) : null;
       if (r) return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, 1, cx)] };
       // Then the constructors, given the items (8.5.4/3); an aggregate takes them member by member.
-      if (cls.ctors.length) return this.pickCtor(cls, b.items.map((x) => this.expr(x, cx)), cx, node);
+      if (cls.ctors.length) return this.pickCtor(cls, b.items.map((x) => this.expr(x, cx)), cx, node, b.items.length === 1);
       const V = { k: 'class', cls };
       const v = this.braceConv({ ...args[0], braceList: { ...b, listInit: false } }, V, cx);
       if (!v) this.fail(`${cls.name}: the braces do not initialise it`, node);
@@ -1124,7 +1161,7 @@ export const exprMethods = {
     // A constructor template competes through the instance its arguments deduce (infogrames' Instruments(T)).
     if (cls.ctorTemplates?.length) {
       const insts = cls.ctorTemplates.map((ft) => this.deduce(ft, [], args, cx.env, node)).filter(Boolean);
-      const r = this.resolve([...cls.ctors, ...insts], args, null, cx, node, `constructor of ${cls.name}`);
+      const r = this.resolve(cands([...cls.ctors, ...insts]), args, null, cx, node, `constructor of ${cls.name}`);
       // The implicit copy (and move) constructor is a candidate here too: <tuple>'s empty _Tuple_impl<_Idx>
       // declares only constructor templates, and its derived class moves it.
       if (args.length === 1 && args[0].t.k === 'class' && this.basePath(args[0].t.cls, cls) && !this.userCopyCtor(cls)
@@ -1142,7 +1179,7 @@ export const exprMethods = {
       const viaUser = this.resolve(cls.ctors, args, null, cx, node, `constructor of ${cls.name}`);
       if (!viaUser || viaUser.ranks.some((r) => r >= USER)) return { copy: args[0] };
     }
-    const r = this.resolve(cls.ctors, args, null, cx, node, `constructor of ${cls.name}`);
+    const r = this.resolve(cands(cls.ctors), args, null, cx, node, `constructor of ${cls.name}`);
     if (!r) this.fail(`${cls.name} has no constructor taking (${args.map((a) => T.show(a.t)).join(', ')})`, node);
     return { f: r.f, cArgs: [...r.convs.map((v) => v.gen()), ...this.defaultArgs(r.f, args.length, cx)] };
   },
@@ -1196,7 +1233,7 @@ export const exprMethods = {
         if (f && !seen.has(f)) { seen.add(f); cands.push({ f, member: false }); }
       }
     };
-    for (let s = cx.env.scope; s; s = s.parent) if (!s.cls) { const e = s.find(name); if (e) { add(e); break; } }
+    add(outward(cx.env.scope, (s) => (s.cls ? null : s.find(name) ?? null)));
     for (const o of operands) if (o.t.k === 'class') add(this.homeScope(o.t.cls).find(name));
     add(this.global.find(name));
     /*
@@ -2223,6 +2260,9 @@ export const exprMethods = {
         };
       }
       if (cls.bases.length || cls.hasVptr || b.items.length > cls.fields.length) return null;
+      // Braces an aggregate cannot take make no conversion, tried before it is chosen: std::map's
+      // initializer_list<pair> is not viable from `{ { {1, "A"} } }`, whose one element is no pair (13.3.3.1.5/4).
+      try { this.bracesInit(b, V, { ...cx, pending: [], dynFix: null }); } catch { return null; }
       return { rank: USER, gen: () => `((${this.ct(V)})${this.bracesInit(b, V, cx)})` };
     }
     if (V.k === 'array' || V.k === 'func' || V.k === 'void') return null;

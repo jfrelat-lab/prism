@@ -605,8 +605,11 @@ typedef struct SDL_Keysym {
 #define SDL_MOUSEBUTTONUP     0x402
 #define SDL_MOUSEWHEEL        0x403
 #define SDL_JOYAXISMOTION     0x600
+#define SDL_JOYHATMOTION      0x602
 #define SDL_JOYBUTTONDOWN     0x603
 #define SDL_JOYBUTTONUP       0x604
+#define SDL_JOYDEVICEADDED    0x605
+#define SDL_JOYDEVICEREMOVED  0x606
 #define SDL_CONTROLLERAXISMOTION    0x650
 #define SDL_CONTROLLERBUTTONDOWN    0x651
 #define SDL_CONTROLLERBUTTONUP      0x652
@@ -664,6 +667,9 @@ typedef struct { Uint32 type, timestamp; SDL_JoystickID which; Uint8 axis, paddi
                  Sint16 value; Uint16 padding4; } SDL_JoyAxisEvent;
 typedef struct { Uint32 type, timestamp; SDL_JoystickID which;
                  Uint8 button, state, padding1, padding2; } SDL_JoyButtonEvent;
+typedef struct { Uint32 type, timestamp; SDL_JoystickID which;
+                 Uint8 hat, value, padding1, padding2; } SDL_JoyHatEvent;
+typedef struct { Uint32 type, timestamp; Sint32 which; } SDL_JoyDeviceEvent;
 typedef struct { Uint32 type, timestamp; SDL_JoystickID which; Uint8 axis, padding1, padding2, padding3;
                  Sint16 value; Uint16 padding4; } SDL_ControllerAxisEvent;
 typedef struct { Uint32 type, timestamp; SDL_JoystickID which;
@@ -685,6 +691,8 @@ typedef union SDL_Event {
     SDL_TextInputEvent text;
     SDL_JoyAxisEvent jaxis;
     SDL_JoyButtonEvent jbutton;
+    SDL_JoyHatEvent jhat;
+    SDL_JoyDeviceEvent jdevice;
     SDL_ControllerAxisEvent caxis;
     SDL_ControllerButtonEvent cbutton;
     SDL_ControllerDeviceEvent cdevice;
@@ -970,7 +978,17 @@ typedef struct _SDL_Joystick SDL_Joystick;
 #define SDL_HAT_RIGHT    0x02
 #define SDL_HAT_DOWN     0x04
 #define SDL_HAT_LEFT     0x08
+#define SDL_HAT_RIGHTUP   (SDL_HAT_RIGHT|SDL_HAT_UP)
+#define SDL_HAT_RIGHTDOWN (SDL_HAT_RIGHT|SDL_HAT_DOWN)
+#define SDL_HAT_LEFTUP    (SDL_HAT_LEFT|SDL_HAT_UP)
+#define SDL_HAT_LEFTDOWN  (SDL_HAT_LEFT|SDL_HAT_DOWN)
+typedef enum {
+    SDL_JOYSTICK_POWER_UNKNOWN = -1, SDL_JOYSTICK_POWER_EMPTY, SDL_JOYSTICK_POWER_LOW, SDL_JOYSTICK_POWER_MEDIUM,
+    SDL_JOYSTICK_POWER_FULL, SDL_JOYSTICK_POWER_WIRED, SDL_JOYSTICK_POWER_MAX
+} SDL_JoystickPowerLevel;
 int SDL_NumJoysticks(void);
+Sint32 SDL_JoystickInstanceID(SDL_Joystick *joystick);
+SDL_JoystickPowerLevel SDL_JoystickCurrentPowerLevel(SDL_Joystick *joystick);
 SDL_Joystick *SDL_JoystickOpen(int device_index);
 void SDL_JoystickClose(SDL_Joystick *joystick);
 const char *SDL_JoystickName(SDL_Joystick *joystick);
@@ -998,7 +1016,10 @@ typedef enum {
     SDL_CONTROLLER_BUTTON_GUIDE, SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_LEFTSTICK,
     SDL_CONTROLLER_BUTTON_RIGHTSTICK, SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
     SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_DPAD_UP,
-    SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT
+    SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    SDL_CONTROLLER_BUTTON_MISC1, SDL_CONTROLLER_BUTTON_PADDLE1, SDL_CONTROLLER_BUTTON_PADDLE2,
+    SDL_CONTROLLER_BUTTON_PADDLE3, SDL_CONTROLLER_BUTTON_PADDLE4, SDL_CONTROLLER_BUTTON_TOUCHPAD,
+    SDL_CONTROLLER_BUTTON_MAX
 } SDL_GameControllerButton;
 SDL_bool SDL_IsGameController(int joystick_index);
 SDL_GameController *SDL_GameControllerOpen(int joystick_index);
@@ -1009,7 +1030,13 @@ int SDL_GameControllerAddMapping(const char *mappingString);
 int SDL_GameControllerAddMappingsFromRW(SDL_RWops *rw, int freerw);
 SDL_RWops *SDL_RWFromFile(const char *file, const char *mode);
 #define SDL_GameControllerAddMappingsFromFile(file) SDL_GameControllerAddMappingsFromRW(SDL_RWFromFile(file, "rb"), 1)
+SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *gamecontroller);
+char *SDL_GameControllerMapping(SDL_GameController *gamecontroller);
+const char *SDL_GameControllerName(SDL_GameController *gamecontroller);
 SDL_Haptic *SDL_HapticOpen(int device_index);
+SDL_Haptic *SDL_HapticOpenFromJoystick(SDL_Joystick *joystick);
+void SDL_HapticClose(SDL_Haptic *haptic);
+int SDL_HapticSetAutocenter(SDL_Haptic *haptic, int autocenter);
 int SDL_HapticRumbleInit(SDL_Haptic *haptic);
 int SDL_HapticRumblePlay(SDL_Haptic *haptic, float strength, Uint32 length);
 Sint16 SDL_GameControllerGetAxis(SDL_GameController *gamecontroller, SDL_GameControllerAxis axis);
@@ -1065,6 +1092,7 @@ const SDL_MAIN = `
 #define SDL_INIT_NOPARACHUTE 0x00100000u
 #define SDL_MESSAGEBOX_ERROR 0x00000010
 #define SDL_HINT_RENDER_SCALE_QUALITY "SDL_RENDER_SCALE_QUALITY"
+#define SDL_HINT_GAMECONTROLLERCONFIG "SDL_GAMECONTROLLERCONFIG"
 #define SDL_HINT_ORIENTATIONS "SDL_IOS_ORIENTATIONS"
 #define SDL_HINT_TOUCH_MOUSE_EVENTS "SDL_TOUCH_MOUSE_EVENTS"
 #define SDL_HINT_RENDER_VSYNC "SDL_RENDER_VSYNC"
@@ -1201,6 +1229,13 @@ export const SDL2_HEADERS = {
   'SDL_main.h': SDL_MAIN_H,
   // A library built against SDL 2 (SDL2_ttf) brackets its declarations with these; on Linux they are empty.
   'SDL_rwops.h': '#include <SDL.h>\n',
+  'SDL_version.h': '#include <SDL.h>\n',
+  'SDL_misc.h': '#include <SDL.h>\n',
+  'SDL_keyboard.h': '#include <SDL.h>\n',
+  'SDL_gamecontroller.h': '#include <SDL.h>\n',
+  'SDL_haptic.h': '#include <SDL.h>\n',
+  /* SDL 2.0.14's: the host names no preferred locale, so SDL_GetPreferredLocales answers NULL, as SDL does then. */
+  'SDL_locale.h': '#include <SDL.h>\n#ifndef _PRISM_SDL_LOCALE_H\n#define _PRISM_SDL_LOCALE_H\ntypedef struct SDL_Locale { const char *language; const char *country; } SDL_Locale;\nSDL_Locale *SDL_GetPreferredLocales(void);\n#endif\n',
   'SDL_thread.h': '#include <SDL.h>\n',
   'begin_code.h': '#ifndef DECLSPEC\n#define DECLSPEC\n#endif\n#ifndef SDLCALL\n#define SDLCALL\n#endif\n',
   'close_code.h': '',

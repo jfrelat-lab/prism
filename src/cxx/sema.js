@@ -40,7 +40,7 @@ import { stmtMethods } from './sema-stmt.js';
  * `usings` are the namespaces a using-directive here makes visible.
  */
 export class Scope {
-  constructor(parent = null, { cls = null, ns = null } = {}) { this.parent = parent; this.map = new Map(); this.cls = cls; this.ns = ns; this.usings = []; }
+  constructor(parent = null, { cls = null, ns = null } = {}) { this.parent = parent; this.map = new Map(); this.cls = cls; this.ns = ns; this.usings = []; this.blockUsings = []; }
   get(name) { return this.map.get(name); }
   set(name, ent) { this.map.set(name, ent); return ent; }
   /** This scope's own entity for name, or one a using-directive here brings in. */
@@ -51,6 +51,23 @@ export class Scope {
     for (const u of this.usings) { if (seen.has(u)) continue; const r = u.find(name, seen); if (r) return r; }
     return undefined;
   }
+}
+/**
+ * An unqualified name through the scopes outward from `scope`: `probe(s)` is what scope s holds (null if nothing).
+ * A block's using-directive makes its namespace's names visible as if declared in the nearest enclosing namespace
+ * (7.3.4/2), so they are looked at there -- after the classes between: STK's `using namespace GUIEngine;` in a
+ * member function, then Screen::getWidget<T>, beside the plain GUIEngine::getWidget.
+ */
+export function outward(scope, probe) {
+  const pending = [];
+  const late = () => { for (const u of pending.splice(0)) { const r = probe(u); if (r) return r; } return null; };
+  for (let s = scope; s; s = s.parent) {
+    if ((s.ns || !s.parent) && pending.length) { const r = late(); if (r) return r; }
+    const r = probe(s);
+    if (r) return r;
+    pending.push(...s.blockUsings);
+  }
+  return late();
 }
 /** The namespace a scope is in (null at file scope): the C prefix of the names declared there. */
 export function nsOf(scope) {
@@ -278,7 +295,7 @@ export class Sema {
     if (it.k === 'usingns') {
       const target = this.qualified(it.qname, env, it);
       if (target?.k !== 'namespace') this.fail(`'${this.qualText(it.qname)}' is not a namespace`, it);
-      scope.usings.push(target.ns.scope);
+      (scope.ns || !scope.parent ? scope.usings : scope.blockUsings).push(target.ns.scope);
       return null;
     }
     const r = this.lookupName(it.qname, env) ?? this.fail(`'${this.qualText(it.qname)}' is not declared`, it);
@@ -349,11 +366,7 @@ export class Sema {
   }
   /** An unqualified name's entity, whatever it is, through the scopes outward. */
   lookupAny(name, env) {
-    for (let s = env.scope; s; s = s.parent) {
-      const e = s.cls ? this.memberEntity(s.cls, name)?.ent : s.find(name);
-      if (e) return e;
-    }
-    return null;
+    return outward(env.scope, (s) => (s.cls ? this.memberEntity(s.cls, name)?.ent : s.find(name)) ?? null);
   }
 
   // ---------------------------------------------------------------- types
@@ -555,11 +568,10 @@ export class Sema {
    * `qualifier`, a namespace too -- the name is the first part of `N::T`.
    */
   lookupType(name, env, qualifier = false) {
-    for (let s = env.scope; s; s = s.parent) {
+    return outward(env.scope, (s) => {
       const e = s.cls ? this.memberEntity(s.cls, name)?.ent : s.find(name);
-      if (e && (e.k === 'type' || e.k === 'template' || (qualifier && e.k === 'namespace'))) return e;
-    }
-    return null;
+      return e && (e.k === 'type' || e.k === 'template' || (qualifier && e.k === 'namespace')) ? e : null;
+    });
   }
   forwardClass(name, key, env, node) {
     // Declared in the nearest non-class scope, as C++ does for an elaborated name seen first here
@@ -1652,7 +1664,16 @@ export class Sema {
       let same = false;
       try { same = this.templateArgList(p.patterns, penv, node).map(T.mangle).join(',') === args.map(T.mangle).join(','); } catch { same = false; }
       if (!same) continue;
-      const score = p.patterns.reduce((s, pat) => s + this.patternScore(pat, names), 0);
+      // A parameter given twice says the two arguments are equal: <tuple>'s __tuple_compare<0, __i, __i, _Tp, _Up>
+      // over __tuple_compare<0, __i, __j, _Tp, _Up>.
+      const seen = new Map();
+      for (const pat of p.patterns) {
+        const st = pat.specs?.type;
+        const n = pat.expr ? (pat.expr.k === 'id' ? pat.expr.name.parts.at(-1)?.name : null)
+          : !pat.expand && !pat.derivs?.length && !pat.specs?.cv?.const && st?.k === 'named' && st.qname.parts.length === 1 && !st.qname.parts[0].targs ? st.qname.parts[0].name : null;
+        if (n && names.includes(n)) seen.set(n, (seen.get(n) ?? 0) + 1);
+      }
+      const score = p.patterns.reduce((s, pat) => s + this.patternScore(pat, names), 0) + [...seen.values()].reduce((s, k) => s + k - 1, 0);
       if (score > bestScore) { best = { ...p, bind }; bestScore = score; tie = false; } else if (score === bestScore) tie = true;
     }
     if (best && tie) this.fail(`${tmpl.name}<${args.map(T.show).join(', ')}>: two partial specialisations match equally`, node);
@@ -1855,6 +1876,9 @@ export class Sema {
       if (isDtor) return this.implicit(cls, 'dtor');
       if (name === 'operator=') return this.implicit(cls, 'assign');
       if (isCtor && !type.params.length) { const f = this.implicit(cls, 'ctor'); if (!cls.ctors.includes(f)) cls.ctors.push(f); return f; }
+      // A defaulted move constructor moves what can be moved (12.8/15): pair(pair&&) = default, a unique_ptr second.
+      // It is a constructor overload resolution sees (the implicit copy is a candidate there already).
+      if (isCtor && type.params.length === 1 && type.params[0].rv) { const f = this.implicit(cls, 'move'); if (!cls.ctors.includes(f)) cls.ctors.push(f); return f; }
       if (isCtor && type.params.length === 1) return this.implicit(cls, 'copy');
       this.fail(`${cls.name}::${raw}: only a special member function can be defaulted`, m);
     }

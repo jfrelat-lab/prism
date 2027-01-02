@@ -4617,6 +4617,312 @@ int main() {
 }
 `);
 
+// A parameter, or a data member declared below the member functions, hides a TEMPLATE of its name (Irrlicht's
+// string::allocator beside std::allocator, STK's `rect` beside core::rect).
+C11('cxx-name-hides-template', `
+#include <stdio.h>
+
+// A member or a local hides a type a using-directive brings in (3.4.1/2: its names are as if declared in the
+// nearest namespace enclosing both): Irrlicht's string<T, TAlloc>::allocator against std::allocator, STK's
+// \`core::recti sized_rect = rect;\` inside \`using namespace core\`.
+namespace lib {
+  template <class T> struct allocator { int dummy; };
+  template <class T> struct rect { T x; };
+  struct Widget { int id; };
+}
+using namespace lib;
+
+struct Alloc { int freed; void deallocate(int n) { freed += n; } };
+struct Str {
+  Str() : array(3) { allocator.freed = 0; }
+  int drop() { allocator.deallocate(array); return allocator.freed; }
+  // declared after the member functions that use it, as irrString.h's are
+  Alloc allocator;
+  int array;
+};
+
+int use(int rect) { int Widget = rect * 2; return Widget + rect; }
+
+int main() {
+  Str s;
+  printf("%d %d\\n", s.drop(), use(5));
+  return 0;
+}
+`);
+
+// A block's using-directive: its names as if declared in the enclosing namespace, so a member function's class
+// comes first (7.3.4/2) -- to the parser and to name lookup (STK's options_screen_video.cpp).
+C11('cxx-block-using-directive-after-class', `
+#include <stdio.h>
+
+namespace GE {
+  struct Widget { int id; };
+  struct Ribbon : Widget { int rows; };
+  // a plain function, as GUIEngine::getWidget is: to the parser, \`getWidget<\` would be a comparison
+  Widget *getWidget(const char *);
+}
+GE::Widget *GE::getWidget(const char *) { static Ribbon r; r.rows = 1; return &r; }
+
+struct Screen {
+  template <class T> T *getWidget(const char *) { static T t; t.rows = 2; return &t; }
+};
+
+struct Video : Screen {
+  int apply(int which);
+};
+// defined out of its class, as OptionsScreenVideo::eventCallback is
+int Video::apply(int which) {
+    if (which) {
+      // STK's options_screen_video.cpp: a block's using-directive, then Screen::getWidget<T> (the member wins).
+      using namespace GE;
+      Ribbon *w1 = getWidget<Ribbon>("resolutions");
+      return w1->rows;
+    }
+    return 0;
+}
+
+namespace outer {
+  int rows = 7;
+  int count() {
+    // a block's directive in a namespace's function: GE's names are found, past the block and its enclosing one
+    { using namespace GE; { Ribbon r; r.rows = rows; Widget *w = &r; return w == &r ? r.rows + 1 : 0; } }
+  }
+}
+
+int main() {
+  Video v;
+  printf("%d %d\\n", v.apply(1), outer::count());
+  return 0;
+}
+`);
+
+// An aggregate whose members have constructors, from nested braces: each member list-initialised by its
+// constructor, in place (no copy), locally, at file scope and static (STK's b3d_mesh_loader.cpp).
+C11('cxx11-aggregate-member-braces', `
+#include <stdio.h>
+
+static int copies = 0;
+struct V3 { float X, Y, Z; V3() : X(0), Y(0), Z(0) {} V3(float x, float y, float z) : X(x), Y(y), Z(z) {}
+  V3(const V3 &o) : X(o.X), Y(o.Y), Z(o.Z) { ++copies; } };
+struct Q { float a, b, c, d; Q(float x, float y, float z, float w) : a(x), b(y), c(z), d(w) {} Q() : a(0), b(0), c(0), d(1) {} };
+
+// An aggregate of classes with constructors, assigned from nested braces: each member from its own braces
+// (STK's b3d_mesh_loader.cpp, \`r.second[index] = { { position }, { rotation }, { scale } };\`).
+struct LocRotScale { V3 m_loc; Q m_rot; V3 m_scale; };
+
+LocRotScale global = { { 1, 1, 2 }, { 0, 0, 0, 3 }, { } };
+float local() { static LocRotScale once = { { 5, 8, 13 } }; return once.m_loc.Z + once.m_rot.d; }
+
+int main() {
+  LocRotScale all[2];
+  V3 position(1, 2, 3), scale(4, 5, 6);
+  Q rotation(0.5f, 0, 0, 0.5f);
+  all[1] = { { position }, { rotation }, { scale } };
+  LocRotScale one = { { 7, 8, 9 }, { }, { position } };
+  printf("%g %g %g %g | %g %g %g %g | copies %d\\n", all[1].m_loc.Y, all[1].m_rot.a, all[1].m_scale.Z, all[0].m_rot.d,
+         one.m_loc.X, one.m_rot.d, one.m_scale.Z, one.m_loc.Z, copies);
+  printf("%g %g %g %g\\n", global.m_loc.Z, global.m_rot.d, global.m_scale.X, local());
+  return 0;
+}
+`);
+
+// A member the braces leave out is value-initialised: one with a default constructor runs it (8.5.1/7).
+C('cxx-aggregate-omitted-member-constructed', `
+#include <stdio.h>
+
+struct Q { float a, d; Q(float x, float w) : a(x), d(w) {} Q() : a(0), d(1) {} };
+struct P2 { int x; Q q; };
+// the members between: a scalar, an array and a pointer, zero
+struct P3 { int x; int y; float f[2]; const char *s; Q q; int z; };
+
+P2 g = { 4 };
+int main() {
+  P2 l = { 3 };
+  static P2 s = { 5 };
+  P3 m = { 9 };
+  static P3 n = { 8 };
+  printf("%g %g %g / %d %d %g %d %g %d / %g %d\\n", l.q.d, g.q.d, s.q.d, m.x, m.y, m.f[1], m.s == 0, m.q.d, m.z, n.q.d, n.y);
+  return 0;
+}
+`);
+
+// A reference to non-const bound through a conversion function returning an lvalue reference (13.3.1.6).
+C('cxx-reference-through-conversion-function', `
+#include <stdio.h>
+
+// A non-const reference bound through a conversion function that returns an lvalue reference (13.3.1.6):
+// STK's \`std::map<std::string, uint32_t>& addr = UserConfigParams::m_address_history;\`.
+template <class K, class V> struct Map { K k; V v; };
+template <class T, class U> struct Param {
+  Map<T, U> m_elements;
+  operator Map<T, U> &() { return m_elements; }
+};
+struct Base { int b; };
+struct Derived : Base { int d; };
+struct Holder { Derived x; operator Derived &() { return x; } };
+
+Param<int, unsigned> history;
+int bump(Map<int, unsigned> &m) { return ++m.v; }
+
+int main() {
+  Map<int, unsigned> &addr = history;
+  addr.v = 41;
+  Holder h;
+  Base &b = h;  // a reference to a base of what it returns
+  b.b = 5;
+  int after = bump(history);
+  printf("%u %d %d\\n", history.m_elements.v, after, h.x.b);
+  return 0;
+}
+`);
+
+// A list of one list: the copy and move constructors take no user-defined conversion of the one item
+// (13.3.3.1/4), and braces an aggregate cannot take convert to nothing (std::map from `{{ {k, v}, ... }}`).
+C11('cxx11-list-of-one-list', `
+#include <stdio.h>
+
+// libstdc++ 4.9's <initializer_list>, whose layout the compiler fills
+namespace std {
+  template <class E> class initializer_list {
+    const E *_M_array; unsigned _M_len;
+    constexpr initializer_list(const E *a, unsigned l) : _M_array(a), _M_len(l) {}
+  public:
+    constexpr initializer_list() : _M_array(0), _M_len(0) {}
+    constexpr unsigned size() const { return _M_len; }
+    constexpr const E *begin() const { return _M_array; }
+    constexpr const E *end() const { return _M_array + _M_len; }
+  };
+}
+
+// \`std::map<unsigned, stringw> readable = {{ { A, "A" }, ... }};\` (STK's gamepad_config.cpp): the outer list has one
+// element, and for the copy and move constructors no user-defined conversion of it is considered (13.3.3.1/4) --
+// so it is the initializer_list constructor's list.
+struct Pair { unsigned k; const char *v; };
+struct Map {
+  int n, how;
+  Map(std::initializer_list<Pair> l) : n((int)l.size()), how(1) {}
+  Map(const Map &o) : n(o.n), how(2) {}
+  Map(Map &&o) : n(o.n), how(3) {}
+};
+struct Vec {
+  int n, how;
+  Vec(std::initializer_list<int> l) : n((int)l.size()), how(1) {}
+  Vec(const Vec &o) : n(o.n), how(2) {}
+};
+
+int main() {
+  Map readable = {{ { 1, "A" }, { 2, "B" }, { 3, "X" } }};
+  Map direct{{ { 1, "A" } }};
+  Vec v = {{ 4 }};  // the int list of one: 4
+  printf("%d %d / %d %d / %d %d\\n", readable.n, readable.how, direct.n, direct.how, v.n, v.how);
+  return 0;
+}
+`);
+
+// A partial specialisation giving one parameter twice is the more specialised (<tuple>'s __tuple_compare).
+C('cxx-partial-specialisation-repeated-parameter', `
+#include <stdio.h>
+
+// A partial specialisation that gives a parameter twice is the more specialised (14.5.5.2): <tuple>'s
+// __tuple_compare<0, __i, __i, _Tp, _Up> (the end of the comparison) over __tuple_compare<0, __i, __j, _Tp, _Up>.
+template <unsigned E, unsigned I, unsigned J, class T, class U> struct Cmp;
+template <unsigned I, unsigned J, class T, class U> struct Cmp<0, I, J, T, U> { static int step() { return 1 + Cmp<0, I + 1, J, T, U>::step(); } };
+template <unsigned I, class T, class U> struct Cmp<0, I, I, T, U> { static int step() { return 100; } };
+template <class A, class B> struct Same { static const int v = 0; };
+template <class A> struct Same<A, A> { static const int v = 1; };
+
+int main() {
+  printf("%d %d %d %d\\n", Cmp<0, 0, 2, int, char>::step(), Cmp<0, 3, 3, int, int>::step(), Same<int, int>::v, Same<int, long>::v);
+  return 0;
+}
+`);
+
+// An xvalue passed by value is moved into the parameter, not copied (a unique_ptr through __push_heap).
+C11('cxx11-xvalue-argument-moved', `
+#include <stdio.h>
+
+// An xvalue given to a parameter by value is moved into it (libstdc++'s __push_heap(..., _Tp __value, ...) called
+// with _GLIBCXX_MOVE(*(__last - 1)), _Tp a unique_ptr whose copy constructor is deleted).
+static int alive = 0, moves = 0;
+struct Uniq {
+  int *p;
+  explicit Uniq(int *q) : p(q) { ++alive; }
+  Uniq(const Uniq &) = delete;
+  Uniq(Uniq &&o) : p(o.p) { o.p = 0; ++alive; ++moves; }
+  ~Uniq() { delete p; --alive; }
+};
+template <class T> T &&mv(T &x) { return static_cast<T &&>(x); }
+
+int take(Uniq u) { return u.p ? *u.p : -1; }
+template <class T> int sink(T v) { return take(mv(v)); }
+
+int main() {
+  Uniq a(new int(7)), b(new int(9));
+  int r1 = take(mv(a));
+  int r2 = sink(static_cast<Uniq &&>(b));
+  printf("%d %d / %d %d / alive %d moves %d\\n", r1, r2, a.p == 0, b.p == 0, alive, moves);
+  return 0;
+}
+`);
+
+// A defaulted move constructor: chosen for an rvalue, it moves each member that can be moved and copies a const one.
+C11('cxx11-defaulted-move-constructor', `
+#include <stdio.h>
+
+// A defaulted move constructor moves each member (12.8/15): libstdc++'s \`constexpr pair(pair&&) = default;\` for a
+// pair<const std::string, std::unique_ptr<...>>, inserted into a map (STK's kart_properties_manager.cpp).
+static int alive = 0, moves = 0, copies = 0;
+struct Uniq {
+  int *p;
+  explicit Uniq(int *q) : p(q) { ++alive; }
+  Uniq(const Uniq &) = delete;
+  Uniq(Uniq &&o) : p(o.p) { o.p = 0; ++alive; ++moves; }
+  ~Uniq() { delete p; --alive; }
+};
+struct Name { int n; Name(int k) : n(k) {} Name(const Name &o) : n(o.n) { ++copies; } };
+template <class A, class B> struct Pair {
+  A first; B second;
+  Pair(const A &a, B &&b) : first(a), second(static_cast<B &&>(b)) {}
+  Pair(const Pair &) = default;
+  Pair(Pair &&) = default;
+};
+template <class T> T &&mv(T &x) { return static_cast<T &&>(x); }
+
+int main() {
+  Pair<const Name, Uniq> p(Name(3), Uniq(new int(5)));
+  Pair<const Name, Uniq> q(mv(p));
+  Pair<const Name, Uniq> *h = new Pair<const Name, Uniq>(static_cast<Pair<const Name, Uniq> &&>(q));
+  printf("%d %d %d / %d %d / alive %d moves %d copies %d\\n", h->first.n, *h->second.p, q.first.n, p.second.p == 0,
+         q.second.p == 0, alive, moves, copies);
+  delete h;
+  printf("alive %d\\n", alive);
+  return 0;
+}
+`);
+
+// An alias-declaration in a block: a typedef of the block (it crashed the compiler: no qualified name to look up).
+C11('cxx11-block-alias-declaration', `
+#include <stdio.h>
+
+template <class A, class B> struct Pair { A first; B second; };
+typedef int Unit;
+
+int main() {
+  int total = 0;
+  {
+    // An alias-declaration in a block (SuperTuxKart's sp_base.cpp, \`using DrawCallPair = std::pair<...>;\`),
+    // hiding one outside it for the block only.
+    using Unit = double;
+    using DrawCallPair = Pair<const char *, Unit>;
+    DrawCallPair p = { "x", 2.5 };
+    total += (int)(p.second * 2) + (int)sizeof(Unit);
+  }
+  Unit after = 3;
+  printf("%d %d\\n", total, (int)sizeof(after) + after);
+  return 0;
+}
+`);
+
 // gcc's abs builtins, which libstdc++'s <cstdlib> calls for std::abs(long long).
 C11('cxx11-gcc-abs-builtins', `
 #include <stdio.h>
