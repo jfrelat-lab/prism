@@ -1475,11 +1475,19 @@ export class Sema {
       if (p.pack && pi < ft.params.length - 1) { out.push({ k: 'pack', items: [] }); continue; }
       if (b) { out.push(b); continue; }
       if (p.pack) continue;               // deduced from nothing: empty
-      if (!p.def) return null;
+      /*
+       * Defaults merge across declarations (14.1/10): a member template defined out of line keeps the ones
+       * its class declared -- <functional>'s `template<typename _Functor, typename> function(_Functor)` has
+       * its `typename = _Requires<...>` in the class only. Such a default reads the declaration's names.
+       */
+      const dp = p.def ? null : ft.declParams?.[pi];
+      const q = dp?.def ? dp : p;
+      if (!q.def) return null;
       // Read where the template was declared: a member template's enclosing class arguments still bound.
-      const denv = { scope: ft.env.scope, cls: null, bind: new Map([...(ft.env.bind ?? []), ...bindParams(ft.params.slice(0, out.length), out)]) };
+      const denv = { scope: ft.env.scope, cls: null, bind: new Map([...(ft.env.bind ?? []), ...bindParams(ft.params.slice(0, out.length), out),
+        ...(dp ? bindParams(ft.declParams.slice(0, out.length), out) : [])]) };
       // A default that fails to substitute is a deduction failure too (14.8.2/5): `typename = decltype(...)`.
-      try { out.push(p.value ? this.templateArg({ expr: p.def }, denv, node) : this.templateArg(p.def, denv, node)); } catch (e) { if (e instanceof CxxError) return null; throw e; }
+      try { out.push(q.value ? this.templateArg({ expr: q.def }, denv, node) : this.templateArg(q.def, denv, node)); } catch (e) { if (e instanceof CxxError) return null; throw e; }
     }
     // A substitution that fails -- `typename enable_if<false>::type`, a member the type has not -- makes no
     // candidate rather than an error (14.8.2/8: SFINAE); libstdc++'s <type_traits> tests types by it.

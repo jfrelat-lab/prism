@@ -4137,6 +4137,41 @@ int main(void) {
 }
 `);
 
+// Default template arguments of a member template defined out of line (<functional>'s function(_Functor)).
+C11('cxx11-member-template-default-from-declaration', `
+#include <stdio.h>
+
+template <bool B, typename T = void> struct enable_if {};
+template <typename T> struct enable_if<true, T> { typedef T type; };
+template <typename T> struct is_int { static const bool value = false; };
+template <> struct is_int<int> { static const bool value = true; };
+
+template <typename R> struct Box {
+  R v;
+  Box() : v(0) {}
+  // The defaults are in the class only; the definitions below rename the parameters or leave them unnamed.
+  template <typename F, typename = typename enable_if<!is_int<F>::value>::type> Box(F f);
+  template <typename U, int N = sizeof(U)> int size(U) const;
+  Box(int x) : v(x + 1000) {}
+};
+
+template <typename R>
+template <typename G, typename>
+Box<R>::Box(G g) : v(g()) {}
+
+template <typename R>
+template <typename W, int M>
+int Box<R>::size(W) const { return M; }
+
+static int seven() { return 7; }
+
+int main() {
+  Box<int> a(seven), b(5);
+  printf("%d %d %d %d\\n", a.v, b.v, a.size('c'), a.size(1.0));
+  return 0;
+}
+`);
+
 // Move members beside defaulted copy ones (shared_ptr's): a T&& member is no copy member.
 C11('cxx11-move-beside-defaulted-copy', `
 #include <stdio.h>
